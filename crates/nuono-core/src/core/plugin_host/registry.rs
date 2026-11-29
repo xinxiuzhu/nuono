@@ -184,7 +184,7 @@ impl PluginHost {
         Ok(host)
     }
 
-    pub async fn register_plugin_config(&self, plugin_cfg: Plugins) {
+    pub async fn register_plugin_config(&self, plugin_cfg: ServicePolicy) {
         let name = plugin_cfg.name.clone();
         if plugin_cfg.enabled {
             self.wait_manager.enable_plugin(&name);
@@ -290,7 +290,7 @@ impl PluginHost {
             .unwrap_or(crate::plugin::PluginWebAccessPolicy::ManageRuntime)
     }
 
-    pub async fn get_plugin_config(&self, name: &str) -> Option<Arc<Plugins>> {
+    pub async fn get_plugin_config(&self, name: &str) -> Option<Arc<ServicePolicy>> {
         self.plugin_registry
             .read()
             .await
@@ -299,7 +299,7 @@ impl PluginHost {
             .map(Self::scoped_service_config)
     }
 
-    pub async fn list_plugin_configs(&self) -> Vec<Arc<Plugins>> {
+    pub async fn list_plugin_configs(&self) -> Vec<Arc<ServicePolicy>> {
         self.plugin_registry
             .read()
             .await
@@ -319,26 +319,23 @@ impl PluginHost {
             })
     }
 
-    pub async fn get_sv_list(
+    pub async fn get_command_groups(
         &self,
         plugin_name: &str,
-    ) -> Vec<(Arc<crate::core::SV>, Vec<Arc<crate::core::Trigger>>)> {
+    ) -> Vec<(String, Vec<Arc<crate::core::Trigger>>)> {
         let mut grouped: HashMap<String, Vec<Arc<crate::core::Trigger>>> = HashMap::new();
         for trigger in self.trigger_registry.get_all_triggers() {
             if trigger.plugin_name.as_deref() != Some(plugin_name) {
                 continue;
             }
-            let sv_name = trigger
-                .sv_name
+            let group = trigger
+                .group
                 .clone()
                 .unwrap_or_else(|| plugin_name.to_string());
-            grouped.entry(sv_name).or_default().push(trigger);
+            grouped.entry(group).or_default().push(trigger);
         }
 
-        grouped
-            .into_iter()
-            .map(|(sv_name, triggers)| (Arc::new(crate::core::SV::new(sv_name)), triggers))
-            .collect()
+        grouped.into_iter().collect()
     }
 
     pub async fn all_plugins(&self) -> Vec<String> {

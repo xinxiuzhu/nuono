@@ -1,7 +1,7 @@
 use nuono_plugin::prelude::*;
 use nuono_plugin::serde_json::json;
 use serde::Deserialize;
-use std::{path::PathBuf, sync::Arc};
+use std::path::PathBuf;
 
 #[derive(Debug, Deserialize, ConfigSchema)]
 struct Settings {
@@ -43,13 +43,13 @@ impl Drop for TempConfig {
 #[tokio::test]
 async fn already_registered_handler_reads_file_updates_without_rebinding() {
     let root = TempConfig(std::env::temp_dir().join(format!(
-            "nuono-live-config-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        )));
+        "nuono-live-config-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    )));
     let manager = nuono_core::config::PluginConfigManager::new(root.0.clone());
     manager
         .register(
@@ -59,25 +59,15 @@ async fn already_registered_handler_reads_file_updates_without_rebinding() {
         )
         .await
         .unwrap();
-    let live = Arc::new(LiveConfig::<Settings>::default());
+    let live = LiveConfig::<Settings>::default();
     live.bind_handle(manager.config_handle("live-test").await.unwrap())
         .unwrap();
-    let plugin = Sample {
-        config: live.clone(),
-    };
-    let command = plugin
-        .commands()
-        .into_iter()
-        .find(|c| c.name == "live-ping")
-        .unwrap();
+
+    let mounted = MountedPlugin::new()
+        .with_group(CommandGroup::with_state(live.clone()).command("live-ping", live_ping));
     let test = nuono_plugin_test::TestBot::new().in_group(123);
     let value = nuono_plugin_test::group_event(123, 456, "live-ping");
-    let event = Event::new(&value);
-    command
-        .handler
-        .as_ref()
-        .unwrap()
-        .handle(test.bot(), &event, MatchData::default())
+    test.call_command(&mounted, "live-ping", &value)
         .await
         .unwrap();
     std::fs::write(
@@ -86,11 +76,7 @@ async fn already_registered_handler_reads_file_updates_without_rebinding() {
     )
     .unwrap();
     manager.refresh("live-test").await.unwrap();
-    command
-        .handler
-        .as_ref()
-        .unwrap()
-        .handle(test.bot(), &event, MatchData::default())
+    test.call_command(&mounted, "live-ping", &value)
         .await
         .unwrap();
     test.assert_sent_texts(&["pong", "updated"]);
@@ -104,19 +90,7 @@ async fn already_registered_handler_reads_file_updates_without_rebinding() {
     );
 }
 
-struct Sample {
-    config: Arc<LiveConfig<Settings>>,
-}
-#[nuono_plugin(name = "Sample", state_fields = "config")]
-impl Plugin for Sample {}
-
-#[nuono_command(pattern = "live-ping")]
-async fn live_ping(
-    bot: &Bot,
-    _event: &Event<'_>,
-    _data: MatchData,
-    state: &LiveConfig<Settings>,
-) -> Result<()> {
+async fn live_ping(bot: Bot, CmdState(state): CmdState<LiveConfig<Settings>>) -> CommandResult {
     let settings = state.snapshot()?;
     bot.send(settings.greeting.as_str()).await?;
     Ok(())

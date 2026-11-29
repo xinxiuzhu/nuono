@@ -94,7 +94,6 @@ async fn unsupported_database_work_fails_instead_of_simulating_success() {
             .await
             .is_err()
     );
-    assert!(context.kv().set("name", "anything").await.is_err());
     assert!(context.db().get_secret("token").await.is_err());
     assert!(
         context

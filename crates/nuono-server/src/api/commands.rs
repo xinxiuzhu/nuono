@@ -42,7 +42,7 @@ pub struct CommandView {
     pub min_permission: Option<String>,
     pub priority: i32,
     pub plugin_name: Option<String>,
-    pub sv_name: Option<String>,
+    pub group: Option<String>,
     pub trigger_type: String,
     pub enabled: bool,
     pub strip_prefix: bool,
@@ -161,7 +161,7 @@ pub async fn list_commands(
                 min_permission: None,
                 priority: c.priority,
                 plugin_name: c.plugin_name.clone(),
-                sv_name: c.sv_name.clone(),
+                group: c.group.clone(),
                 trigger_type: match c.trigger_type {
                     nuono_core::core::TriggerType::Command
                     | nuono_core::core::TriggerType::EventCommand => "Command".to_string(),
@@ -175,7 +175,7 @@ pub async fn list_commands(
     plugin_commands.sort_by(|a, b| {
         a.plugin_name
             .cmp(&b.plugin_name)
-            .then(a.sv_name.cmp(&b.sv_name))
+            .then(a.group.cmp(&b.group))
             .then(a.name.cmp(&b.name))
     });
 
@@ -204,7 +204,7 @@ fn append_core_commands(result: &mut Vec<CommandView>, config: &CoreCommandsConf
                 min_permission: Some(item.definition.min_permission.as_str().into()),
                 priority: 0,
                 plugin_name: None,
-                sv_name: None,
+                group: None,
                 trigger_type: "Command".into(),
                 enabled: item.enabled,
                 strip_prefix: true,
@@ -294,15 +294,15 @@ pub struct TogglePayload {
     #[serde(default)]
     pub plugin_name: Option<String>,
     #[serde(default)]
-    pub sv_name: Option<String>,
+    pub group: Option<String>,
 }
 
 impl TogglePayload {
     fn target(&self) -> Result<CommandOrigin, &'static str> {
         if self.origin == CommandOrigin::Core
-            && (self.plugin_name.is_some() || self.sv_name.is_some())
+            && (self.plugin_name.is_some() || self.group.is_some())
         {
-            return Err("系统核心指令不能指定插件或服务归属");
+            return Err("系统核心指令不能指定插件或分组归属");
         }
         Ok(self.origin)
     }
@@ -349,10 +349,10 @@ pub async fn toggle_command(
     }
     let registry = &state.manager.event_handler.trigger_registry;
 
-    let changed = if body.plugin_name.is_some() || body.sv_name.is_some() {
+    let changed = if body.plugin_name.is_some() || body.group.is_some() {
         registry.toggle_command_scoped(
             body.plugin_name.as_deref(),
-            body.sv_name.as_deref(),
+            body.group.as_deref(),
             &name,
             body.enabled,
         )
@@ -380,7 +380,7 @@ pub async fn toggle_command(
             _ => Vec::new(),
         };
 
-        let command_key = TriggerRegistry::command_config_key(body.sv_name.as_deref(), &name);
+        let command_key = TriggerRegistry::command_config_key(body.group.as_deref(), &name);
 
         if body.enabled {
             disabled.retain(|item| item != &name && item != &command_key);
@@ -409,7 +409,7 @@ mod tests {
     #[test]
     fn explicit_origin_keeps_same_name_core_and_plugin_targets_separate() {
         let plugin: TogglePayload = serde_json::from_value(serde_json::json!({
-            "enabled": false, "plugin_name": "Example", "sv_name": "maintenance"
+            "enabled": false, "plugin_name": "Example", "group": "maintenance"
         }))
         .unwrap();
         let core: TogglePayload = serde_json::from_value(serde_json::json!({
@@ -448,7 +448,7 @@ mod tests {
             min_permission: None,
             priority: 1,
             plugin_name: Some("Example".into()),
-            sv_name: None,
+            group: None,
             trigger_type: "Command".into(),
             enabled: true,
             strip_prefix: true,

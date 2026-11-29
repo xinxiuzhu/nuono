@@ -165,36 +165,48 @@ pub fn templates(root: &Path) -> Result<()> {
         fs::write(
             plugin.join("tests/lifecycle_contracts.rs"),
             r#"use nuono_plugin::prelude::*;
-use std::sync::Arc;
 
 #[derive(Default)]
-struct LifecyclePlugin { runtime: Arc<PluginRuntime> }
+struct LifecyclePlugin;
 
-#[nuono_plugin(name = "lifecycle-contract", state_fields = "runtime")]
-impl Plugin for LifecyclePlugin {
-    fn migrations(&self) -> Vec<PluginMigrationForBackend> {
-        vec![PluginMigrationForBackend {
-            version: 1, description: "notes".into(),
-            pg_sql: "CREATE TABLE lifecycle_contract_notes (id TEXT PRIMARY KEY)".into(),
-            sqlite_sql: "CREATE TABLE lifecycle_contract_notes (id TEXT PRIMARY KEY) STRICT".into(),
-        }]
-    }
-    async fn on_load(&mut self, ctx: &PluginContext) -> Result<()> { self.runtime.bind(ctx) }
+struct LifecycleHooks {
+    ctx: PluginContext,
+}
+
+#[async_trait]
+impl MountedLifecycle for LifecycleHooks {
     async fn on_enable(&mut self) -> Result<()> {
-        let reason: PluginActivationReason = self.runtime.context()?.activation_reason();
+        let reason: PluginActivationReason = self.ctx.activation_reason();
         let _ = reason;
         Ok(())
     }
 }
 
-#[tokio::test]
-async fn macro_preserves_pure_migrations_and_lifecycle_without_host_dependencies() {
-    let mut plugin = LifecyclePlugin::default();
-    let migrations = plugin.migrations();
-    assert_eq!(migrations.len(), 1);
-    PluginMigrationForBackend::validate_all(&migrations).unwrap();
-    plugin.storage_declaration().unwrap().validate().unwrap();
-    assert!(plugin.on_enable().await.is_err(), "no bound lifecycle context yet");
+#[async_trait]
+impl Plugin for LifecyclePlugin {
+    fn describe(&self) -> PluginDescriptor {
+        PluginDescriptor::new("lifecycle-contract", "0.1.0", "生命周期契约测试").migrations(vec![
+            PluginMigrationForBackend {
+                version: 1,
+                description: "notes".into(),
+                pg_sql: "CREATE TABLE lifecycle_contract_notes (id TEXT PRIMARY KEY)".into(),
+                sqlite_sql: "CREATE TABLE lifecycle_contract_notes (id TEXT PRIMARY KEY) STRICT"
+                    .into(),
+            },
+        ])
+    }
+
+    async fn mount(&self, ctx: PluginContext) -> Result<MountedPlugin> {
+        Ok(MountedPlugin::new().with_lifecycle(LifecycleHooks { ctx }))
+    }
+}
+
+#[test]
+fn plugin_descriptor_preserves_pure_migrations_without_host_dependencies() {
+    let desc = LifecyclePlugin.describe();
+    assert_eq!(desc.migrations.len(), 1);
+    PluginMigrationForBackend::validate_all(&desc.migrations).unwrap();
+    desc.effective_storage_declaration().unwrap().validate().unwrap();
 }
 "#,
         )?;
@@ -238,14 +250,13 @@ fn shared_ai_contracts_and_bounded_rag_work_without_a_host() {
 }
 "#,
         )?;
-        // 宏展开与旧版 Agent 兼容路径必须仅靠 SDK 即可正常工作，无需框架 workspace 直接提供 nuono-app 依赖。
+        // 纯 Rust 强类型工具与 Agent 契约必须仅靠 SDK 即可正常工作，无需框架 workspace 直接提供 nuono-app 依赖。
         fs::write(
             plugin.join("tests/agent_contracts.rs"),
-            r#"use nuono_plugin::{agent, nuono_tool, NuonoResult, Value};
+            r#"use nuono_plugin::{agent, NuonoResult, ToolRiskLevel, TypedTool, Value};
 use nuono_plugin::serde_json::json;
 use std::sync::Arc;
 
-#[nuono_tool(name = "fixture.echo", description = "Echo an independent tool call", risk = "low")]
 async fn echo(ctx: agent::tool::AgentToolContext, input: Value) -> NuonoResult<Value> {
     Ok(json!({"user": ctx.agent.user_id, "input": input}))
 }
@@ -259,7 +270,6 @@ struct SearchInput {
     limit: u32,
 }
 
-#[nuono_tool(name = "fixture.typed", description = "A typed SDK-only tool")]
 async fn typed(ctx: nuono_plugin::ToolContext, input: SearchInput) -> NuonoResult<Value> {
     Ok(json!({"user":ctx.actor.value(), "query":input.query, "limit":input.limit}))
 }
@@ -267,7 +277,7 @@ async fn typed(ctx: nuono_plugin::ToolContext, input: SearchInput) -> NuonoResul
 #[tokio::test]
 async fn typed_tool_schema_and_context_work_without_direct_schema_or_app_dependencies() {
     let registry = agent::ToolRegistry::new();
-    registry.register(TypedTool).unwrap();
+    registry.register(TypedTool::new("fixture.typed", "A typed SDK-only tool", typed)).unwrap();
     let context = agent::AgentToolContext::new(agent::AgentContext::from_runtime_event(
         7, &json!({"post_type":"message","user_id":42})
     ).unwrap());
@@ -282,8 +292,10 @@ async fn typed_tool_schema_and_context_work_without_direct_schema_or_app_depende
 }
 
 #[tokio::test]
-async fn macro_tools_execute_through_shared_sdk_and_legacy_agent_contracts() {
-    let sdk_tool: Arc<dyn nuono_plugin::AgentTool> = Arc::new(EchoTool);
+async fn typed_tools_execute_through_shared_sdk_and_agent_contracts() {
+    let tool = TypedTool::new("fixture.echo", "Echo an independent tool call", echo)
+        .with_risk(ToolRiskLevel::LowRisk);
+    let sdk_tool: Arc<dyn nuono_plugin::AgentTool> = Arc::new(tool);
     let legacy_tool: Arc<dyn agent::tool::AgentTool> = sdk_tool;
     let registry: agent::ToolRegistry = agent::tool::ToolRegistry::new();
     registry.register_arc(legacy_tool).unwrap();

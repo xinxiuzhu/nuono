@@ -14,11 +14,11 @@ impl AdapterProvider for Provider {
         }
     }
     fn normalize(&self, bot: &BotIdentity, event: &UnifiedEvent, received: DateTime<Utc>) -> std::result::Result<DomainEvent,DomainModelError> {
-        // Replace this canonical DTO projection with this platform's native identity rules.
+        // 请替换为当前平台的原生身份与事件规范化规则。
         nuono_adapter::canonical::normalize_event(bot,event,received)
     }
     async fn create(&self, _config: AdapterInstanceConfig, _host: Arc<dyn AdapterHost>) -> Result<Arc<dyn AdapterRuntime>> {
-        // Implement AdapterRuntime::run; own producers and RouteLease until stop completes.
+        // 请实现 AdapterRuntime::run，并在停机完成前持有生产者与 RouteLease。
         Err(NuonoError::Validation("请先实现平台连接与收发逻辑".into()))
     }
 }

@@ -82,7 +82,7 @@ pub(super) struct PluginDeclaration {
     pub(super) required_dependencies: Vec<String>,
     pub(super) optional_dependencies: Vec<String>,
     pub(super) storage: nuono_plugin::storage_manifest::PluginStorageDeclaration,
-    pub(super) service_config: Plugins,
+    pub(super) service_config: ServicePolicy,
     pub(super) message_listener: Option<crate::plugin::PluginMessageListener>,
     pub(super) config_default: Value,
     pub(super) config_version: i64,

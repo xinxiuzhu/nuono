@@ -719,7 +719,7 @@ fn generate_with_sources(
             let icon_registration = icons::load(path)?
                 .map(|icon| icon.registration())
                 .unwrap_or_default();
-            factories.push(format!("|| {{ let plugin = plugin_{i}::nuono_create_plugin(); nuono_server::register_source_runtime_name({}, plugin.name()); {icon_registration} plugin }}", quote(&id)?));
+            factories.push(format!("|| {{ let plugin = plugin_{i}::nuono_create_plugin(); let plugin_id = plugin.describe().id; nuono_server::register_source_runtime_name({}, &plugin_id); {icon_registration} plugin }}", quote(&id)?));
         }
         if let Ok(content) = fs::read_to_string(path.join("Cargo.toml")) {
             let value: toml::Value = toml::from_str(&content)?;
@@ -1445,9 +1445,9 @@ mod tests {
         fs::write(plugin.join("icon.ico"), [0, 0, 1, 0]).unwrap();
         let before = source_identity(&plugin).unwrap();
         let (_, main) = generate(&framework, &[("icon-fixture".into(), plugin.clone())]).unwrap();
-        assert!(main.contains("register_source_runtime_name(\"outer-directory\", plugin.name())"));
+        assert!(main.contains("register_source_runtime_name(\"outer-directory\", &plugin_id)"));
         assert!(main.contains(
-            "register_plugin_icon(plugin.name(), \"image/x-icon\", b\"\\x00\\x00\\x01\\x00\")"
+            "register_plugin_icon(&plugin_id, \"image/x-icon\", b\"\\x00\\x00\\x01\\x00\")"
         ));
         assert!(!main.contains("include_bytes!"));
         // 图标文件变更也会改变插件的 `source_hash`，与插件源码享受同等级别的发布一致性保护。

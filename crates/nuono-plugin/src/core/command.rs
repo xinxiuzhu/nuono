@@ -1,10 +1,11 @@
 use crate::api::Bot;
-use crate::core::trigger::{MatchData, Trigger, TriggerHandler, TriggerType};
+use crate::core::trigger::{MatchData, Trigger, TriggerType};
 use crate::plugin::Event;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+pub use crate::extract::CommandGroup;
 pub use nuono_app::permission::{ActorPermission, PermissionLevel};
 
 /// 指令处理器，接收完整事件；平台字符串 ID 与路由保持原样。
@@ -32,15 +33,14 @@ pub struct Command {
     pub to_me: bool,
     #[serde(skip)]
     pub handler: Option<Arc<dyn CommandHandler>>,
-    /// 接收 OneBot Message 的处理器；宏根据函数参数选择，无需声明插件类型。
-    #[serde(skip)]
-    pub message_handler: Option<Arc<dyn TriggerHandler>>,
     pub plugin_name: Option<String>,
-    pub sv_name: Option<String>,
+    /// 可选的管理端功能分组名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     #[serde(default)]
     pub trigger_type: TriggerType,
     pub enabled: bool,
-    /// 是否剥离前缀（对齐 gsuid_core）
+    /// 是否在匹配前剥离插件命令前缀。
     pub strip_prefix: bool,
 }
 
@@ -54,95 +54,84 @@ impl Command {
         }
     }
 
-    /// 创建接收 OneBot Message 的指令。
-    pub fn from_message(name: impl Into<String>, handler: Arc<dyn TriggerHandler>) -> Self {
-        Self {
-            name: name.into(),
-            display_name: None,
-            aliases: vec![],
-            description: String::new(),
-            usage: String::new(),
-            trigger_type: TriggerType::Command,
-            permission: PermissionLevel::Everyone,
-            priority: 0,
-            block: true,
-            to_me: false,
-            handler: None,
-            message_handler: Some(handler),
-            plugin_name: None,
-            sv_name: None,
-            enabled: true,
-            strip_prefix: true,
-        }
-    }
-
     /// 设置管理界面中展示的可读名称，不影响实际的指令匹配模式。
-    pub fn with_display_name(mut self, name: impl Into<String>) -> Self {
+    pub fn display_name(mut self, name: impl Into<String>) -> Self {
         let name = name.into();
         self.display_name = (!name.trim().is_empty()).then_some(name);
         self
     }
 
-    pub fn with_description(mut self, desc: impl Into<String>) -> Self {
+    /// 设置指令功能说明。
+    pub fn description(mut self, desc: impl Into<String>) -> Self {
         self.description = desc.into();
         self
     }
 
     /// 设置文本匹配方式（与处理函数接收 `&Event` 还是 `&Message` 无关）。
     /// `Prefix` 允许参数紧跟在指令词后而无需空格分隔；`Regex` 则会向处理函数提供位置捕获组与具名捕获组。
-    pub fn with_match_type(mut self, match_type: TriggerType) -> Self {
+    pub fn match_type(mut self, match_type: TriggerType) -> Self {
         self.trigger_type = match_type;
         self
     }
 
-    pub fn with_alias(mut self, alias: impl Into<String>) -> Self {
+    /// 追加单个指令别名。
+    pub fn alias(mut self, alias: impl Into<String>) -> Self {
         self.aliases.push(alias.into());
         self
     }
 
-    pub fn with_aliases(mut self, aliases: &[impl AsRef<str>]) -> Self {
-        self.aliases
-            .extend(aliases.iter().map(|alias| alias.as_ref().to_string()));
+    /// 批量追加指令别名。
+    pub fn aliases(mut self, aliases: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.aliases.extend(aliases.into_iter().map(Into::into));
         self
     }
 
-    pub fn with_usage(mut self, usage: impl Into<String>) -> Self {
+    /// 设置用法示例文本。
+    pub fn usage(mut self, usage: impl Into<String>) -> Self {
         self.usage = usage.into();
         self
     }
 
-    pub fn with_permission(mut self, level: PermissionLevel) -> Self {
+    /// 设置指令最低权限等级。
+    pub fn permission(mut self, level: PermissionLevel) -> Self {
         self.permission = level;
         self
     }
 
-    pub fn with_priority(mut self, priority: i32) -> Self {
+    /// 设置指令优先级（数值越小越先执行）。
+    pub fn priority(mut self, priority: i32) -> Self {
         self.priority = priority;
         self
     }
 
-    pub fn with_block(mut self, block: bool) -> Self {
+    /// 设置命中后是否阻断后续低优先级规则。
+    pub fn block(mut self, block: bool) -> Self {
         self.block = block;
         self
     }
 
-    pub fn with_to_me(mut self, to_me: bool) -> Self {
+    /// 设置是否要求 @ 机器人（私聊不受限制）。
+    pub fn to_me(mut self, to_me: bool) -> Self {
         self.to_me = to_me;
         self
     }
 
-    pub fn with_plugin(mut self, name: impl Into<String>) -> Self {
+    /// 设置所属插件名。
+    pub fn plugin(mut self, name: impl Into<String>) -> Self {
         self.plugin_name = Some(name.into());
         self
     }
 
-    pub fn with_sv(mut self, name: impl Into<String>) -> Self {
-        self.sv_name = Some(name.into());
+    /// 设置管理后台功能分组名；空白字符串视为未分组。
+    pub fn group(mut self, name: impl Into<String>) -> Self {
+        let name = name.into();
+        self.group = (!name.trim().is_empty()).then_some(name);
         self
     }
 
-    pub fn no_strip_prefix(mut self) -> Self {
-        self.strip_prefix = false;
+    /// 设置匹配前是否剥离插件命令前缀（支持双向覆写组级默认值）。
+    pub fn strip_prefix(mut self, strip: bool) -> Self {
+        self.strip_prefix = strip;
         self
     }
 
@@ -153,30 +142,14 @@ impl Command {
         patterns
             .into_iter()
             .map(|p| {
-                let mut t = if let Some(handler) = &self.handler {
-                    Trigger::new_event(
-                        self.trigger_type,
-                        p,
-                        self.block,
-                        self.to_me,
-                        handler.clone(),
-                    )
-                } else {
-                    Trigger::new(
-                        self.trigger_type,
-                        p,
-                        "",
-                        self.block,
-                        self.to_me,
-                        self.message_handler
-                            .as_ref()
-                            .cloned()
-                            .unwrap_or_else(|| Arc::new(MockHandler)),
-                    )
-                };
+                let handler = self
+                    .handler
+                    .clone()
+                    .unwrap_or_else(|| Arc::new(NoopCommandHandler));
+                let mut t = Trigger::new(self.trigger_type, p, "", self.block, self.to_me, handler);
                 t.priority = self.priority;
                 t.plugin_name = self.plugin_name.clone();
-                t.sv_name = self.sv_name.clone();
+                t.group = self.group.clone();
                 t.required_permission = Some(self.permission);
                 t
             })
@@ -188,6 +161,7 @@ impl std::fmt::Debug for Command {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Command")
             .field("name", &self.name)
+            .field("group", &self.group)
             .field("aliases", &self.aliases)
             .field("permission", &self.permission)
             .field("enabled", &self.enabled)
@@ -195,15 +169,11 @@ impl std::fmt::Debug for Command {
     }
 }
 
-struct MockHandler;
-#[::async_trait::async_trait]
-impl crate::core::trigger::TriggerHandler for MockHandler {
-    async fn handle(
-        &self,
-        _: &crate::api::Bot,
-        _: &crate::onebot::Message,
-        _: crate::core::trigger::MatchData,
-    ) -> anyhow::Result<()> {
+struct NoopCommandHandler;
+
+#[async_trait]
+impl CommandHandler for NoopCommandHandler {
+    async fn handle(&self, _: &Bot, _: &Event<'_>, _: MatchData) -> anyhow::Result<()> {
         Ok(())
     }
 }
@@ -221,10 +191,9 @@ impl Default for Command {
             block: true,
             to_me: false,
             handler: None,
-            message_handler: None,
             plugin_name: None,
-            sv_name: None,
-            trigger_type: TriggerType::Command,
+            group: None,
+            trigger_type: TriggerType::EventCommand,
             enabled: true,
             strip_prefix: true,
         }
@@ -254,33 +223,33 @@ mod tests {
     }
 
     #[test]
-    fn display_metadata_does_not_change_patterns_aliases_or_legacy_serialization() {
+    fn display_metadata_does_not_change_patterns_aliases_or_serialization() {
         let command = Command::new("^面板(.+)$", Arc::new(TestNativeHandler))
-            .with_sv("角色")
-            .with_alias("^card(.+)$")
-            .with_display_name("角色面板");
+            .group("角色")
+            .alias("^card(.+)$")
+            .display_name("角色面板");
         assert_eq!(command.display_name.as_deref(), Some("角色面板"));
         let triggers = command.to_triggers();
         assert_eq!(triggers[0].pattern, "^面板(.+)$");
         assert_eq!(triggers[1].pattern, "^card(.+)$");
-        let mut legacy = serde_json::to_value(&command).unwrap();
-        legacy.as_object_mut().unwrap().remove("display_name");
-        let restored: Command = serde_json::from_value(legacy).unwrap();
+        let mut raw = serde_json::to_value(&command).unwrap();
+        raw.as_object_mut().unwrap().remove("display_name");
+        let restored: Command = serde_json::from_value(raw).unwrap();
         assert!(restored.display_name.is_none());
-        assert_eq!(restored.sv_name.as_deref(), Some("角色"));
+        assert_eq!(restored.group.as_deref(), Some("角色"));
     }
 
     fn cmd() -> Command {
         Command::new("roll", Arc::new(TestNativeHandler))
-            .with_alias("r")
-            .with_description("掷骰子")
-            .with_usage("roll [count]")
-            .with_permission(PermissionLevel::GroupAdmin)
-            .with_priority(3)
-            .with_block(false)
-            .with_to_me(true)
-            .with_plugin("dice")
-            .with_sv("骰子服务")
+            .alias("r")
+            .description("掷骰子")
+            .usage("roll [count]")
+            .permission(PermissionLevel::GroupAdmin)
+            .priority(3)
+            .block(false)
+            .to_me(true)
+            .plugin("dice")
+            .group("骰子服务")
     }
 
     #[test]
@@ -289,15 +258,14 @@ mod tests {
         assert_eq!(triggers.len(), 2);
         assert!(triggers.iter().all(|t| {
             t.trigger_type == TriggerType::EventCommand
-                && t.event_handler.is_some()
                 && t.required_permission == Some(PermissionLevel::GroupAdmin)
                 && t.plugin_name.as_deref() == Some("dice")
-                && t.sv_name.as_deref() == Some("骰子服务")
+                && t.group.as_deref() == Some("骰子服务")
                 && t.priority == 3
                 && !t.block
                 && t.to_me
         }));
-        // 主命pattern必须排在最前，alias紧随其后。
+        // 主模式必须排在最前，别名紧随其后。
         assert_eq!(triggers[0].pattern, "roll");
         assert_eq!(triggers[1].pattern, "r");
     }
@@ -314,12 +282,10 @@ mod tests {
         assert!(!meta.block);
         assert!(meta.to_me);
         assert_eq!(meta.plugin_name.as_deref(), Some("dice"));
-        assert_eq!(meta.sv_name.as_deref(), Some("骰子服务"));
+        assert_eq!(meta.group.as_deref(), Some("骰子服务"));
         assert_eq!(meta.trigger_type, TriggerType::EventCommand);
         assert!(meta.enabled);
-        // 接收 Event 的指令不会经由 Message 处理器 调度。
         assert!(meta.handler.is_none());
-        assert!(meta.message_handler.is_none());
     }
 
     fn text_message(text: &str) -> crate::onebot::Message {
@@ -343,11 +309,10 @@ mod tests {
                 .is_none()
         );
         let triggers = command
-            .with_match_type(TriggerType::Prefix)
-            .with_alias("阈值")
+            .match_type(TriggerType::Prefix)
+            .alias("阈值")
             .to_triggers();
         for (trigger, input) in triggers.iter().zip(["设置阈值235", "阈值 240"]) {
-            assert!(trigger.is_event_command());
             assert_eq!(
                 trigger.matches(&text_message(input)).unwrap().args,
                 if input.ends_with("235") { "235" } else { "240" }
@@ -358,30 +323,81 @@ mod tests {
     #[test]
     fn event_regex_compiles_captures_alias_patterns_and_rejects_invalid_regex() {
         let triggers = Command::new("^(?P<name>.+)面板$", Arc::new(TestNativeHandler))
-            .with_alias("^(?P<name>.+)面包$")
-            .with_match_type(TriggerType::Regex)
+            .alias("^(?P<name>.+)面包$")
+            .match_type(TriggerType::Regex)
             .to_triggers();
         for (trigger, input) in triggers.iter().zip(["今汐面板", "今夕面包"]) {
-            assert!(trigger.is_event_command());
             let matched = trigger.matches(&text_message(input)).unwrap();
             assert!(matched.regex_named_groups["name"].starts_with('今'));
             assert_eq!(matched.regex_groups.len(), 1);
         }
         let invalid = Command::new("[", Arc::new(TestNativeHandler))
-            .with_match_type(TriggerType::Regex)
+            .match_type(TriggerType::Regex)
             .to_triggers();
-        assert!(invalid[0].is_event_command());
         assert!(invalid[0].matches(&text_message("[")).is_none());
     }
 
     #[test]
     fn event_full_match_requires_the_entire_text() {
         let trigger = Command::new("面板", Arc::new(TestNativeHandler))
-            .with_match_type(TriggerType::FullMatch)
+            .match_type(TriggerType::FullMatch)
             .to_triggers()
             .remove(0);
-        assert!(trigger.is_event_command());
         assert!(trigger.matches(&text_message("面板")).is_some());
         assert!(trigger.matches(&text_message("面板 今汐")).is_none());
+    }
+
+    #[test]
+    fn command_group_builder_shares_defaults_and_supports_bidirectional_overrides() {
+        let direct = Command::new("状态", Arc::new(TestNativeHandler))
+            .group("运维")
+            .display_name("查看状态");
+        assert_eq!(direct.group.as_deref(), Some("运维"));
+        assert_eq!(direct.display_name.as_deref(), Some("查看状态"));
+
+        let group = CommandGroup::named("群务管理")
+            .permission(PermissionLevel::GroupAdmin)
+            .priority(5)
+            .block(false)
+            .to_me(true)
+            .strip_prefix(false);
+
+        let dynamic = group
+            .build_command("禁言", Arc::new(TestNativeHandler))
+            .display_name("禁言成员");
+        assert_eq!(dynamic.group.as_deref(), Some("群务管理"));
+        assert_eq!(dynamic.permission, PermissionLevel::GroupAdmin);
+        assert_eq!(dynamic.priority, 5);
+        assert!(!dynamic.block);
+        assert!(dynamic.to_me);
+        assert!(!dynamic.strip_prefix);
+
+        let built = group
+            .raw_command("踢人", Arc::new(TestNativeHandler))
+            .raw_command_with("解散", Arc::new(TestNativeHandler), |cmd| {
+                cmd.group("高危操作")
+                    .permission(PermissionLevel::GroupOwner)
+                    .priority(1)
+                    .block(true)
+                    .to_me(false)
+                    .strip_prefix(true)
+            })
+            .build();
+        assert_eq!(built.len(), 2);
+        assert_eq!(built[0].name, "踢人");
+        assert_eq!(built[0].group.as_deref(), Some("群务管理"));
+        assert_eq!(built[0].permission, PermissionLevel::GroupAdmin);
+        assert_eq!(built[0].priority, 5);
+        assert!(!built[0].block);
+        assert!(built[0].to_me);
+        assert!(!built[0].strip_prefix);
+
+        assert_eq!(built[1].name, "解散");
+        assert_eq!(built[1].group.as_deref(), Some("高危操作"));
+        assert_eq!(built[1].permission, PermissionLevel::GroupOwner);
+        assert_eq!(built[1].priority, 1);
+        assert!(built[1].block);
+        assert!(!built[1].to_me);
+        assert!(built[1].strip_prefix);
     }
 }

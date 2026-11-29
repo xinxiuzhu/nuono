@@ -6,7 +6,7 @@ use crate::config::schema::{
     ConfigField, ConfigSchema, ConfigValue, StructuredConfig, StructuredConfigField,
 };
 use crate::core::config_schema::{ConfigFieldType, PluginConfigField};
-use crate::core::plugin_service::{PluginArea, Plugins};
+use crate::core::plugin_service::{PluginArea, ServicePolicy};
 use crate::error::{NuonoError, Result};
 
 pub(super) fn toml_contains_datetime(value: &toml::Value) -> bool {
@@ -156,7 +156,7 @@ pub fn is_service_field(key: &str) -> bool {
     key == "auto_listen_enabled" || service_schema(None).contains_key(key)
 }
 
-pub(super) fn service_schema(service_config: Option<&Plugins>) -> ConfigSchema {
+pub(super) fn service_schema(service_config: Option<&ServicePolicy>) -> ConfigSchema {
     let mut structured = StructuredConfig::new();
     // 注入 prefix（插件命令入口前缀，自动监听使用独立能力及开关）
     if !structured.contains_key("prefix") {
@@ -187,20 +187,6 @@ pub(super) fn service_schema(service_config: Option<&Plugins>) -> ConfigSchema {
                 desc: "与插件前缀并列的额外入口；不是需要连续输入的第二层前缀".to_string(),
                 data: force_prefix,
                 options: vec![],
-                section: Some("服务配置".to_string()),
-            },
-        );
-    }
-
-    if !structured.contains_key("allow_empty_prefix") {
-        structured.insert(
-            "allow_empty_prefix".to_string(),
-            StructuredConfigField::Bool {
-                title: "允许空前缀".to_string(),
-                desc: "已停用，仅保留旧配置兼容：有非空有效前缀时必须命中；没有时直接匹配正文，此值不再影响路由".to_string(),
-                data: service_config
-                    .map(|cfg| cfg.allow_empty_prefix)
-                    .unwrap_or(false),
                 section: Some("服务配置".to_string()),
             },
         );
@@ -361,6 +347,317 @@ fn field_default(field: &ConfigField) -> ConfigValue {
     }
 }
 
+/// 判断提交的配置值是否与当前代码声明的字段默认值一致（用于持久化层仅保存显式差异）。
+pub(super) fn matches_field_default(field: &ConfigField, value: &ConfigValue) -> bool {
+    match (field, value) {
+        (ConfigField::Float { default, .. }, ConfigValue::Int(v)) => (*v as f64) == *default,
+        _ => field_default(field) == *value,
+    }
+}
+
+pub(super) fn scope_label(target: nuono_app::config_schema::ConfigurationTarget) -> String {
+    match target {
+        nuono_app::config_schema::ConfigurationTarget::Global => "global".to_owned(),
+        nuono_app::config_schema::ConfigurationTarget::User(id) => format!("user:{id}"),
+        nuono_app::config_schema::ConfigurationTarget::Group(id) => format!("group:{id}"),
+    }
+}
+
+/// 清理已不再声明的旧配置键；`allow_business_prune` 仅在同版本同步时开启，
+/// 避免掩盖显式版本迁移函数遗漏或写错的业务字段名。
+pub(super) fn prune_obsolete_fields(
+    schema: &ConfigSchema,
+    values: &mut serde_json::Map<String, serde_json::Value>,
+    service: &mut serde_json::Map<String, serde_json::Value>,
+    allow_business_prune: bool,
+) -> Vec<String> {
+    let mut pruned = Vec::new();
+    if allow_business_prune {
+        values.retain(|key, _| {
+            if schema.contains_key(key) {
+                true
+            } else {
+                pruned.push(key.clone());
+                false
+            }
+        });
+    }
+    if !schema.contains_key("auto_listen_enabled")
+        && service.remove("auto_listen_enabled").is_some()
+    {
+        pruned.push("auto_listen_enabled".to_owned());
+    }
+    pruned
+}
+
+fn validate_stored_entry(
+    key: &str,
+    raw: &serde_json::Value,
+    target: nuono_app::config_schema::ConfigurationTarget,
+    schema: &ConfigSchema,
+    resources: &[nuono_app::configuration_resources::ConfigurationResourceDefinition],
+) -> std::result::Result<ConfigValue, String> {
+    use nuono_app::config_schema::ConfigurationTarget;
+    let field = schema
+        .get(key)
+        .ok_or_else(|| format!("配置字段 {key} 未在当前声明中定义"))?;
+    let permitted = match target {
+        ConfigurationTarget::Global => true,
+        ConfigurationTarget::User(_) => field.user_scoped(),
+        ConfigurationTarget::Group(_) => field.group_scoped(),
+    };
+    if !permitted {
+        return Err(format!("字段 {key} 不允许在当前作用域下覆盖"));
+    }
+    let value: ConfigValue =
+        serde_json::from_value(raw.clone()).map_err(|_| format!("字段 {key} 的持久化类型错误"))?;
+    validate_config_value(key, &value, field)?;
+    let mut entry = StructuredConfigField::from_config_field(field);
+    set_entry_data(key, &mut entry, value).map_err(|error| error.to_string())?;
+    if target == ConfigurationTarget::Global
+        && let Some(resource) = resources.iter().find(|item| item.key == key)
+    {
+        let text = raw
+            .as_str()
+            .ok_or_else(|| "结构配置必须使用 JSON 文本".to_owned())?;
+        let parsed: nuono_app::configuration_resources::ConfigurationResource =
+            serde_json::from_str(text)
+                .map_err(|error| format!("结构配置 JSON 解析失败: {error}"))?;
+        resource.check(&parsed).map_err(|error| error.to_string())?;
+    }
+    Ok(entry.data_value())
+}
+
+fn make_field_error(
+    scope: &str,
+    field: &str,
+    raw: Option<&serde_json::Value>,
+    is_secret: bool,
+    reason: String,
+) -> crate::config::PluginConfigFieldError {
+    crate::config::PluginConfigFieldError {
+        scope: scope.to_owned(),
+        field: field.to_owned(),
+        old_value: if is_secret { None } else { raw.cloned() },
+        redacted: is_secret,
+        reason,
+    }
+}
+
+/// 收集全局与所有用户/群组覆盖中的全部字段校验冲突（不因首条错误提前终止，并自动脱敏密钥旧值）。
+pub(super) fn collect_configuration_errors(
+    schema: &ConfigSchema,
+    resources: &[nuono_app::configuration_resources::ConfigurationResourceDefinition],
+    global_values: &serde_json::Map<String, serde_json::Value>,
+    global_service: &serde_json::Map<String, serde_json::Value>,
+    overrides: &[nuono_storage::plugin_config_migration::PluginOverrideMigrationEntry],
+) -> Vec<crate::config::PluginConfigFieldError> {
+    use nuono_app::config_schema::ConfigurationTarget;
+    let secret_keys: std::collections::HashSet<String> =
+        secret_fields(schema).into_iter().collect();
+    let mut errors = Vec::new();
+    let mut global_checked = std::collections::HashSet::new();
+
+    for (key, raw) in global_values.iter().chain(global_service) {
+        global_checked.insert(key.clone());
+        if let Err(reason) =
+            validate_stored_entry(key, raw, ConfigurationTarget::Global, schema, resources)
+        {
+            errors.push(make_field_error(
+                "global",
+                key,
+                Some(raw),
+                secret_keys.contains(key),
+                reason,
+            ));
+        }
+    }
+
+    for (key, field) in schema {
+        if global_checked.contains(key) {
+            continue;
+        }
+        let default = field_default(field);
+        if let Err(reason) = validate_config_value(key, &default, field) {
+            let raw = serde_json::to_value(&default).ok();
+            errors.push(make_field_error(
+                "global",
+                key,
+                raw.as_ref(),
+                secret_keys.contains(key),
+                reason,
+            ));
+        }
+    }
+
+    for entry in overrides {
+        let scope = scope_label(entry.target);
+        for (key, raw) in entry.values.iter().chain(&entry.service) {
+            if let Err(reason) = validate_stored_entry(key, raw, entry.target, schema, resources) {
+                errors.push(make_field_error(
+                    &scope,
+                    key,
+                    Some(raw),
+                    secret_keys.contains(key),
+                    reason,
+                ));
+            }
+        }
+    }
+
+    errors.sort_by(|left, right| {
+        left.scope
+            .cmp(&right.scope)
+            .then_with(|| left.field.cmp(&right.field))
+    });
+    errors
+}
+
+/// 在全局配置存在部分冲突字段时生成尽力而为的表单值视图：合法字段保留持久化值，坏字段回退默认值。
+pub(super) fn best_effort_values(
+    schema: &ConfigSchema,
+    resources: &[nuono_app::configuration_resources::ConfigurationResourceDefinition],
+    saved: &nuono_storage::plugins::PluginConfiguration,
+) -> HashMap<String, ConfigValue> {
+    let mut values = schema_to_defaults(schema);
+    for (key, raw) in saved.values.iter().chain(&saved.service) {
+        if let Ok(valid) = validate_stored_entry(
+            key,
+            raw,
+            nuono_app::config_schema::ConfigurationTarget::Global,
+            schema,
+            resources,
+        ) {
+            values.insert(key.clone(), valid);
+        }
+    }
+    values
+}
+
+/// 找出在指定待重置字段集合内、当前校验失败的覆盖项键，避免单字段重置误伤合法的用户/群覆盖。
+pub(super) fn invalid_override_removals(
+    schema: &ConfigSchema,
+    resources: &[nuono_app::configuration_resources::ConfigurationResourceDefinition],
+    overrides: &[nuono_storage::plugin_config_migration::PluginOverrideMigrationEntry],
+    reset_fields: &std::collections::HashSet<String>,
+) -> Vec<(i64, Vec<String>, Vec<String>)> {
+    let mut removals = Vec::new();
+    for entry in overrides {
+        let mut remove_values = Vec::new();
+        let mut remove_service = Vec::new();
+        for (key, raw) in &entry.values {
+            if reset_fields.contains(key)
+                && validate_stored_entry(key, raw, entry.target, schema, resources).is_err()
+            {
+                remove_values.push(key.clone());
+            }
+        }
+        for (key, raw) in &entry.service {
+            if reset_fields.contains(key)
+                && validate_stored_entry(key, raw, entry.target, schema, resources).is_err()
+            {
+                remove_service.push(key.clone());
+            }
+        }
+        if !remove_values.is_empty() || !remove_service.is_empty() {
+            removals.push((entry.id, remove_values, remove_service));
+        }
+    }
+    removals
+}
+
+/// 收集同版本覆盖记录中残留的已删除旧字段（及已移除自动监听能力插件的 `auto_listen_enabled`），
+/// 避免“删除字段 A + 字段 B 冲突”启动回滚后，修复 B 时被覆盖表里残留的 A 卡住。
+pub(super) fn obsolete_override_removals(
+    schema: &ConfigSchema,
+    overrides: &[nuono_storage::plugin_config_migration::PluginOverrideMigrationEntry],
+) -> Vec<(i64, Vec<String>, Vec<String>)> {
+    let allow_auto_listen = schema.contains_key("auto_listen_enabled");
+    let mut removals = Vec::new();
+    for entry in overrides {
+        let remove_values: Vec<String> = entry
+            .values
+            .keys()
+            .filter(|key| !schema.contains_key(*key))
+            .cloned()
+            .collect();
+        let remove_service =
+            if !allow_auto_listen && entry.service.contains_key("auto_listen_enabled") {
+                vec!["auto_listen_enabled".to_owned()]
+            } else {
+                Vec::new()
+            };
+        if !remove_values.is_empty() || !remove_service.is_empty() {
+            removals.push((entry.id, remove_values, remove_service));
+        }
+    }
+    removals
+}
+
+/// 按覆盖记录 ID 合并多组待清理字段列表，去重并保持稳定顺序。
+pub(super) fn merge_override_removals(
+    first: Vec<(i64, Vec<String>, Vec<String>)>,
+    second: Vec<(i64, Vec<String>, Vec<String>)>,
+) -> Vec<(i64, Vec<String>, Vec<String>)> {
+    let mut merged: std::collections::BTreeMap<i64, (Vec<String>, Vec<String>)> =
+        std::collections::BTreeMap::new();
+    for (id, values, service) in first.into_iter().chain(second) {
+        let entry = merged.entry(id).or_default();
+        for key in values {
+            if !entry.0.contains(&key) {
+                entry.0.push(key);
+            }
+        }
+        for key in service {
+            if !entry.1.contains(&key) {
+                entry.1.push(key);
+            }
+        }
+    }
+    merged
+        .into_iter()
+        .map(|(id, (values, service))| (id, values, service))
+        .collect()
+}
+
+pub(super) fn format_field_errors_summary(
+    errors: &[crate::config::PluginConfigFieldError],
+) -> String {
+    match errors {
+        [] => "配置校验失败".to_owned(),
+        [single] => {
+            if single.scope == "global" {
+                format!("配置校验失败：{}（{}）", single.field, single.reason)
+            } else {
+                format!(
+                    "配置校验失败：{}.{}（{}）",
+                    single.scope, single.field, single.reason
+                )
+            }
+        }
+        many => {
+            let preview: Vec<String> = many
+                .iter()
+                .take(3)
+                .map(|item| {
+                    if item.scope == "global" {
+                        format!("{}（{}）", item.field, item.reason)
+                    } else {
+                        format!("{}.{}（{}）", item.scope, item.field, item.reason)
+                    }
+                })
+                .collect();
+            let suffix = if many.len() > 3 { " 等" } else { "" };
+            format!(
+                "配置校验失败（共 {} 项冲突）：{}{}",
+                many.len(),
+                preview.join("；"),
+                suffix
+            )
+        }
+    }
+}
+
 pub(crate) fn set_entry_data(
     key: &str,
     entry: &mut StructuredConfigField,
@@ -390,23 +687,6 @@ fn area_to_string(area: PluginArea) -> String {
         PluginArea::All | PluginArea::FollowPlugin | _ => "ALL",
     }
     .to_string()
-}
-
-pub(super) fn sanitize_component(name: &str) -> String {
-    let sanitized = name
-        .chars()
-        .map(|c| match c {
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-            c if c.is_control() => '_',
-            c => c,
-        })
-        .collect::<String>();
-    let trimmed = sanitized.trim();
-    if trimmed.is_empty() {
-        "default".to_string()
-    } else {
-        trimmed.to_string()
-    }
 }
 
 /// 所有文件和 HTTP 保存入口共用的校验。错误只描述字段和约束，不包含配置值。

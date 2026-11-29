@@ -1,13 +1,13 @@
 //! TestBot 自身的回路测试：捕获发送、上下文路由、事件构造 helper。
 
 use nuono_plugin::prelude::*;
-use nuono_plugin_test::{TestBot, event, group_message, notice_event, private_event};
+use nuono_plugin_test::{TestBot, event, group_event, notice_event, private_event};
 
 struct PingHandler;
 
 #[async_trait]
-impl TriggerHandler for PingHandler {
-    async fn handle(&self, bot: &Bot, _msg: &Message, _data: MatchData) -> Result<()> {
+impl CommandHandler for PingHandler {
+    async fn handle(&self, bot: &Bot, _event: &Event<'_>, _data: MatchData) -> Result<()> {
         bot.send("pong!").await?;
         Ok(())
     }
@@ -16,9 +16,9 @@ impl TriggerHandler for PingHandler {
 #[tokio::test]
 async fn group_send_is_captured_as_group_action() {
     let test = TestBot::new().in_group(42);
-    let msg = group_message(42, 7, "ping");
+    let raw = group_event(42, 7, "ping");
     PingHandler
-        .handle(test.bot(), &msg, MatchData::new("ping".into()))
+        .handle(test.bot(), &event(&raw), MatchData::new("ping".into()))
         .await
         .unwrap();
 
@@ -35,9 +35,9 @@ async fn group_send_is_captured_as_group_action() {
 #[tokio::test]
 async fn private_send_routes_to_private_action() {
     let test = TestBot::new().in_private(7);
-    let msg = nuono_plugin_test::private_message(7, "ping");
+    let raw = private_event(7, "ping");
     PingHandler
-        .handle(test.bot(), &msg, MatchData::new("ping".into()))
+        .handle(test.bot(), &event(&raw), MatchData::new("ping".into()))
         .await
         .unwrap();
 

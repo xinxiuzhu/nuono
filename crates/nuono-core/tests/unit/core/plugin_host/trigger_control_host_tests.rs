@@ -60,54 +60,14 @@ struct AdmissionPlugin {
     child: Arc<ChildGate>,
 }
 
+struct AdmissionLifecycle {
+    calls: Arc<Mutex<Vec<String>>>,
+    tasks: Arc<PluginTaskScope>,
+    child: Arc<ChildGate>,
+}
+
 #[async_trait::async_trait]
-impl Plugin for AdmissionPlugin {
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn version(&self) -> &str {
-        "1"
-    }
-    fn description(&self) -> &str {
-        "host admission fixture"
-    }
-    fn service_config(&self) -> Plugins {
-        let config = Plugins::new(&self.name)
-            .with_prefix(vec![self.prefix.into()])
-            .with_area(PluginArea::All);
-        if self.listener {
-            config.with_auto_listen_enabled(true)
-        } else {
-            config
-        }
-    }
-    fn message_listener(&self) -> Option<PluginMessageListener> {
-        self.listener.then(|| {
-            PluginMessageListener::new("links")
-                .with_text_pattern(r"https?://")
-                .unwrap()
-        })
-    }
-    fn triggers(&self) -> Vec<Trigger> {
-        self.rules
-            .iter()
-            .map(|rule| {
-                let mut trigger = Trigger::new_event(
-                    TriggerType::FullMatch,
-                    rule.pattern,
-                    rule.block,
-                    false,
-                    Arc::new(RecordingRule {
-                        label: rule.label,
-                        calls: self.calls.clone(),
-                    }),
-                )
-                .with_priority(rule.priority);
-                trigger.required_permission = rule.permission;
-                trigger
-            })
-            .collect()
-    }
+impl nuono_plugin::MountedLifecycle for AdmissionLifecycle {
     async fn on_event(&self, event: &Event) -> anyhow::Result<PluginResponse> {
         if event.post_type() != "message" {
             self.calls.lock().unwrap().push("notice".into());
@@ -134,6 +94,67 @@ impl Plugin for AdmissionPlugin {
     async fn on_message(&self, _: &Event, _: &str, _: &str) -> anyhow::Result<PluginResponse> {
         self.calls.lock().unwrap().push("wait-callback".into());
         Ok(PluginResponse::Stop)
+    }
+}
+
+impl AdmissionPlugin {
+    fn build_mounted(&self) -> nuono_plugin::MountedPlugin {
+        let triggers = self
+            .rules
+            .iter()
+            .map(|rule| {
+                let mut trigger = Trigger::new(
+                    TriggerType::FullMatch,
+                    rule.pattern,
+                    "",
+                    rule.block,
+                    false,
+                    Arc::new(RecordingRule {
+                        label: rule.label,
+                        calls: self.calls.clone(),
+                    }),
+                )
+                .priority(rule.priority);
+                trigger.required_permission = rule.permission;
+                trigger
+            })
+            .collect::<Vec<_>>();
+        nuono_plugin::MountedPlugin::new()
+            .with_triggers(triggers)
+            .with_lifecycle(AdmissionLifecycle {
+                calls: self.calls.clone(),
+                tasks: self.tasks.clone(),
+                child: self.child.clone(),
+            })
+    }
+}
+
+#[async_trait::async_trait]
+impl Plugin for AdmissionPlugin {
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        let config = ServicePolicy::new(&self.name)
+            .prefix([self.prefix])
+            .area(PluginArea::All);
+        let config = if self.listener {
+            config.auto_listen_enabled(true)
+        } else {
+            config
+        };
+        let mut descriptor =
+            nuono_plugin::PluginDescriptor::new(&self.name, "1", "host admission fixture")
+                .service_policy(config);
+        if self.listener {
+            descriptor = descriptor.message_listener(
+                PluginMessageListener::new("links")
+                    .with_text_pattern(r"https?://")
+                    .unwrap(),
+            );
+        }
+        descriptor
+    }
+
+    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+        Ok(self.build_mounted())
     }
 }
 
@@ -166,17 +187,17 @@ impl AdmissionFixture {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let tasks = Arc::new(PluginTaskScope::new(&h.plugin));
         let child = Arc::new(ChildGate::default());
-        let loaded = LoadedPlugin {
-            plugin: Box::new(AdmissionPlugin {
-                name: h.plugin.clone(),
-                prefix,
-                listener,
-                rules,
-                calls: calls.clone(),
-                tasks: tasks.clone(),
-                child: child.clone(),
-            }),
+        let plugin = AdmissionPlugin {
+            name: h.plugin.clone(),
+            prefix,
+            listener,
+            rules,
+            calls: calls.clone(),
+            tasks: tasks.clone(),
+            child: child.clone(),
         };
+        let mounted = plugin.build_mounted();
+        let loaded = LoadedPlugin::with_mounted(plugin, mounted);
         let declaration = collect_declaration_sync(&loaded).unwrap();
         h.host.remember_plugin_declaration(&declaration).await;
         let manager = h.host.config_manager.read().await.as_ref().unwrap().clone();
@@ -385,9 +406,10 @@ async fn rejected_rule_retains_its_block_value_and_does_not_count_as_failure() {
         .await;
         let tail = Arc::new(Mutex::new(Vec::new()));
         f.h.host.trigger_registry().register(
-            Trigger::new_event(
+            Trigger::new(
                 TriggerType::FullMatch,
                 "ping",
+                "",
                 false,
                 false,
                 Arc::new(RecordingRule {
@@ -395,7 +417,7 @@ async fn rejected_rule_retains_its_block_value_and_does_not_count_as_failure() {
                     calls: tail.clone(),
                 }),
             )
-            .with_priority(10),
+            .priority(10),
         );
         let first = f.dispatch_rules("ping", 7).await;
         assert!(first.matched);

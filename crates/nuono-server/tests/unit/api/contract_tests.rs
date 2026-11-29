@@ -13,6 +13,8 @@ mod companion_experience;
 mod group_authorizations;
 #[path = "personas/upload_fault_tests.rs"]
 mod persona_upload_fault_tests;
+#[path = "plugin_config_recovery.rs"]
+mod plugin_config_recovery;
 #[path = "plugin_roles.rs"]
 mod plugin_roles;
 #[path = "system_control.rs"]
@@ -985,7 +987,7 @@ async fn core_commands_config_toggle_and_safety_floor_contract() {
         StatusCode::FORBIDDEN
     );
 
-    // 默认目录仅包含 help / status / restart，不包含已移除的语言切换指令。
+    // 默认目录仅包含 help / status / restart / update_all，不包含已移除的语言切换指令。
     let (status, initial) = f.authenticated("/api/commands/core/config", &owner).await;
     assert_eq!(status, StatusCode::OK, "{initial}");
     assert_eq!(initial["data"]["prefix"], "nuono");
@@ -995,7 +997,7 @@ async fn core_commands_config_toggle_and_safety_floor_contract() {
         .iter()
         .map(|item| item["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, vec!["help", "status", "restart"]);
+    assert_eq!(ids, vec!["help", "status", "restart", "update_all"]);
 
     // 尝试突破安全下限（将 restart 降级为 Everyone）、空前缀、重复别名均被 400 拒绝。
     for invalid_payload in [
@@ -1083,7 +1085,7 @@ async fn core_commands_config_toggle_and_safety_floor_contract() {
         .iter()
         .filter(|item| item["origin"] == "core")
         .collect();
-    assert_eq!(core_items.len(), 3);
+    assert_eq!(core_items.len(), 4);
     assert_eq!(core_items[0]["name"], "help");
     assert_eq!(core_items[0]["aliases"], json!(["菜单"]));
     assert_eq!(core_items[1]["name"], "status");
@@ -1091,6 +1093,8 @@ async fn core_commands_config_toggle_and_safety_floor_contract() {
     assert_eq!(core_items[2]["name"], "restart");
     assert_eq!(core_items[2]["enabled"], false);
     assert_eq!(core_items[2]["min_permission"], "BotAdmin");
+    assert_eq!(core_items[3]["name"], "update_all");
+    assert_eq!(core_items[3]["min_permission"], "BotAdmin");
 
     // 运行时认领校验：普通闲聊和已删除的语言指令绝不被拦截，自定义前缀与别名正确命中。
     let core = &f.state.manager.core_commands;

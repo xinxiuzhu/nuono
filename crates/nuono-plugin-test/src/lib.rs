@@ -11,20 +11,34 @@
 //!
 //! ```rust,standalone_crate
 //! use nuono_plugin::prelude::*;
-//! use nuono_plugin_test::{TestBot, group_event};
+//! use nuono_plugin::serde_json::json;
+//! use nuono_plugin_test::{TestBot, TestHost, group_event};
 //!
-//! #[nuono_plugin(name = "PingPlugin")]
+//! #[derive(Default)]
 //! struct PingPlugin;
 //!
-//! #[nuono_command(pattern = "ping")]
-//! async fn ping(bot: &Bot, _event: &Event<'_>, _data: MatchData) -> Result<()> {
+//! async fn ping(bot: Bot) -> CommandResult {
 //!     bot.send("pong").await?;
 //!     Ok(())
 //! }
 //!
+//! #[async_trait]
+//! impl Plugin for PingPlugin {
+//!     fn describe(&self) -> PluginDescriptor {
+//!         PluginDescriptor::new("PingPlugin", "0.1.0", "测试插件")
+//!     }
+//!
+//!     async fn mount(&self, _ctx: PluginContext) -> Result<MountedPlugin> {
+//!         Ok(MountedPlugin::new().with_group(CommandGroup::new().command("ping", ping)))
+//!     }
+//! }
+//!
 //! async fn ping_replies_pong() -> Result<()> {
+//!     let host = TestHost::new()?;
+//!     let ctx = host.context("PingPlugin", json!({}))?;
+//!     let mounted = PingPlugin.mount(ctx).await?;
 //!     let test = TestBot::new().in_group(12345);
-//!     test.call_command(&PingPlugin, "ping", &group_event(12345, 1, "ping"))
+//!     test.call_command(&mounted, "ping", &group_event(12345, 1, "ping"))
 //!         .await?;
 //!
 //!     test.assert_sent_texts(&["pong"]);
@@ -230,50 +244,43 @@ impl TestBot {
         );
     }
 
-    /// 调用已注册的指令处理函数，保留字符串形式的平台原生身份。
+    /// 调用已挂载插件中的指令处理函数，保留字符串形式的平台原生身份。
     /// 直接测试指令业务逻辑，跳过宿主的前缀匹配与权限/冷却策略检查。
-    pub async fn call_command<P: nuono_plugin::Plugin + ?Sized>(
+    pub async fn call_command(
         &self,
-        plugin: &P,
+        mounted: &nuono_plugin::MountedPlugin,
         name: &str,
         value: &(impl nuono_plugin::serde::Serialize + ?Sized),
     ) -> anyhow::Result<()> {
         let value = serde_json::to_value(value)?;
         let event = Event::new(&value);
         let data = nuono_plugin::MatchData::new(event.text().to_string());
-        self.call_command_with(plugin, name, &event, data).await
+        self.call_command_with(mounted, name, &event, data).await
     }
 
-    /// 用显式事件和匹配参数调用已注册的处理函数，保留原生领域身份。
+    /// 用显式事件和匹配参数调用已挂载插件中的处理函数，保留原生领域身份。
     ///
     /// 不执行前缀匹配、权限或冷却检查，也不解析参数。测试自行传入
     /// `MatchData::new(...).with_args(...)` 和 `Event::with_domain(...)`。
-    pub async fn call_command_with<P: nuono_plugin::Plugin + ?Sized>(
+    pub async fn call_command_with(
         &self,
-        plugin: &P,
+        mounted: &nuono_plugin::MountedPlugin,
         name: &str,
         event: &Event<'_>,
         data: nuono_plugin::MatchData,
     ) -> anyhow::Result<()> {
-        let command = plugin
-            .commands()
-            .into_iter()
+        let command = mounted
+            .commands
+            .iter()
             .find(|command| {
                 command.name == name || command.aliases.iter().any(|alias| alias == name)
             })
-            .ok_or_else(|| anyhow::anyhow!("plugin {} has no command {name}", plugin.name()))?;
-        if let Some(handler) = command.handler {
-            handler.handle(self.bot(), event, data).await
-        } else if let Some(handler) = command.message_handler {
-            let value = event.raw();
-            let message = match serde_json::from_value::<nuono_plugin::Message>(value.clone()) {
-                Ok(message) => message,
-                Err(_) => nuono_plugin::onebot::parse_message(&serde_json::to_string(value)?)?,
-            };
-            handler.handle(self.bot(), &message, data).await
-        } else {
-            Err(anyhow::anyhow!("command {name} has no handler"))
-        }
+            .ok_or_else(|| anyhow::anyhow!("mounted plugin has no command {name}"))?;
+        let handler = command
+            .handler
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("command {name} has no handler"))?;
+        handler.handle(self.bot(), event, data).await
     }
 
     /// 清空已记录的 action 与应答脚本。

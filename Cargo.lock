@@ -3524,7 +3524,6 @@ dependencies = [
  "futures",
  "http",
  "image",
- "inventory",
  "metrics",
  "nuono-ai",
  "nuono-app",

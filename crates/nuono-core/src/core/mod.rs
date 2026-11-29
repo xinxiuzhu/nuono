@@ -66,7 +66,7 @@ pub use model::{
 pub use onebot_client::ApiClient;
 pub use paths::Paths;
 pub use permission::{ActorPermission, PermissionLevel, PermissionManager};
-pub use plugin_service::{PluginArea, Plugins, SV, SVList};
+pub use plugin_service::{PluginArea, ServicePolicy};
 pub use runtime_action_router::{RuntimeActionReceipt, RuntimeActionRouter, RuntimeBotRoute};
 pub use runtime_stages::{
     AgentRuntimeStage, CoreCommandsRuntimeStage, EventPublishRuntimeStage, FilterRuntimeStage,
@@ -82,7 +82,7 @@ pub use transport::{
     ActionTransport, BotInstanceKey, ConnectionId, ConnectionRegistry, ProtocolDescriptor,
     RegisteredConnection, TransportAction,
 };
-pub use trigger::{MatchData, Trigger, TriggerHandler, TriggerType};
+pub use trigger::{MatchData, Trigger, TriggerType};
 pub use trigger_engine::{BusinessTrigger, BusinessTriggerType, TriggerEngine, TriggerMatch};
 pub use trigger_registry::TriggerRegistry;
 

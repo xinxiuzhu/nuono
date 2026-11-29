@@ -88,6 +88,14 @@ impl HostedPlugin {
         *hosted.epoch.write().unwrap_or_else(|e| e.into_inner()) = epoch;
         hosted
     }
+    #[cfg(test)]
+    pub(super) fn with_name_for_test(name: &str, plugin: LoadedPlugin) -> Self {
+        Self {
+            name: name.into(),
+            plugin: Arc::new(RwLock::new(plugin)),
+            epoch: Arc::new(std::sync::RwLock::new(InvocationEpoch::new())),
+        }
+    }
     pub(super) fn name(&self) -> &str {
         &self.name
     }

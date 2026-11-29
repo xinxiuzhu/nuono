@@ -226,7 +226,18 @@ impl PluginConfigManager {
                     } else {
                         &mut saved.values
                     };
-                    target.insert(field.key, serde_json::to_value(actual)?);
+                    let json_value = serde_json::to_value(actual)?;
+                    let is_resource = self.resource_definition(name, &field.key).await.is_ok();
+                    let matches_default = !is_resource
+                        && schema.get(&field.key).is_some_and(|declared| {
+                            serde_json::from_value::<ConfigValue>(json_value.clone())
+                                .is_ok_and(|typed| super::matches_field_default(declared, &typed))
+                        });
+                    if matches_default {
+                        target.remove(&field.key);
+                    } else {
+                        target.insert(field.key, json_value);
+                    }
                 }
             }
         }
@@ -280,6 +291,7 @@ impl PluginConfigManager {
             Some(declared_version),
         )
         .await?;
+        self.failed_schemas.write().await.remove(name);
         self.schemas
             .write()
             .await

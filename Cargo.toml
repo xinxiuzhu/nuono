@@ -104,7 +104,6 @@ sha2 = "0.11"
 ipnet = "2.11"
 if-addrs = "0.15"
 once_cell = "1.19"
-inventory = "0.3"
 unicode-segmentation = "1.12"
 unicode-width = "0.2"
 

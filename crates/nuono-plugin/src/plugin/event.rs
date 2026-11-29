@@ -9,14 +9,12 @@ use serde_json::Value;
 /// # 示例
 ///
 /// ```rust
-/// use nuono_plugin::{async_trait, Event, Plugin, PluginResponse, Result};
-/// # struct PingPlugin;
+/// use nuono_plugin::{async_trait, Event, MountedLifecycle, PluginResponse, Result};
+///
+/// struct PingLifecycle;
 ///
 /// #[async_trait]
-/// impl Plugin for PingPlugin {
-/// #     fn name(&self) -> &str { "PingPlugin" }
-/// #     fn version(&self) -> &str { "1.0.0" }
-/// #     fn description(&self) -> &str { "事件回复示例" }
+/// impl MountedLifecycle for PingLifecycle {
 ///     async fn on_event(&self, event: &Event) -> Result<PluginResponse> {
 ///         match event.command_text() {
 ///             "ping" => Ok(event.reply_text("pong!")),
@@ -31,7 +29,7 @@ use serde_json::Value;
 /// # });
 /// # let event = Event::new(&raw).with_command_context("demo", "ping");
 /// # let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
-/// # let response = runtime.block_on(PingPlugin.on_event(&event)).unwrap();
+/// # let response = runtime.block_on(PingLifecycle.on_event(&event)).unwrap();
 /// # let PluginResponse::Reply(reply) = response else { panic!("应回复 pong"); };
 /// # assert_eq!(reply["params"]["user_id"], 42);
 /// # assert_eq!(reply["params"]["message"][0]["data"]["text"], "pong!");

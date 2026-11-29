@@ -35,31 +35,34 @@ impl CommandHandler for InteractionRule {
         Ok(())
     }
 }
+struct InteractionLifecycle {
+    name: String,
+    calls: Arc<Mutex<Vec<String>>>,
+    tasks: Arc<PluginTaskScope>,
+}
+
+impl InteractionLifecycle {
+    fn question(&self, event: &Event<'_>, callback_id: &str) -> PluginResponse {
+        let PluginResponse::Reply(reply_message) =
+            event.reply(crate::api::MessageSegment::buttons(vec![vec![
+                nuono_plugin::api::button::ButtonOne::new("选择", "choice"),
+            ]]))
+        else {
+            unreachable!();
+        };
+        PluginResponse::WaitReply {
+            reply_message,
+            session_id: crate::onebot::try_build_session_id(42, event.raw()).unwrap(),
+            timeout_secs: 10,
+            callback_id: callback_id.into(),
+            plugin_name: self.name.clone(),
+            event_context: event.raw().clone(),
+        }
+    }
+}
+
 #[async_trait::async_trait]
-impl Plugin for InteractionPlugin {
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn version(&self) -> &str {
-        "1"
-    }
-    fn description(&self) -> &str {
-        "interaction fixture"
-    }
-    fn service_config(&self) -> Plugins {
-        Plugins::new(&self.name)
-            .with_prefix(vec![self.prefix.into()])
-            .with_area(PluginArea::All)
-    }
-    fn triggers(&self) -> Vec<Trigger> {
-        vec![Trigger::new_event(
-            TriggerType::FullMatch,
-            "ping",
-            self.block,
-            false,
-            Arc::new(InteractionRule(self.calls.clone())),
-        )]
-    }
+impl nuono_plugin::MountedLifecycle for InteractionLifecycle {
     async fn on_event(&self, event: &Event) -> anyhow::Result<PluginResponse> {
         self.calls
             .lock()
@@ -122,23 +125,38 @@ impl Plugin for InteractionPlugin {
         Ok(PluginResponse::Continue)
     }
 }
+
 impl InteractionPlugin {
-    fn question(&self, event: &Event<'_>, callback_id: &str) -> PluginResponse {
-        let PluginResponse::Reply(reply_message) =
-            event.reply(crate::api::MessageSegment::buttons(vec![vec![
-                nuono_plugin::api::button::ButtonOne::new("选择", "choice"),
-            ]]))
-        else {
-            unreachable!();
-        };
-        PluginResponse::WaitReply {
-            reply_message,
-            session_id: crate::onebot::try_build_session_id(42, event.raw()).unwrap(),
-            timeout_secs: 10,
-            callback_id: callback_id.into(),
-            plugin_name: self.name.clone(),
-            event_context: event.raw().clone(),
-        }
+    fn build_mounted(&self) -> nuono_plugin::MountedPlugin {
+        nuono_plugin::MountedPlugin::new()
+            .with_triggers(vec![Trigger::new(
+                TriggerType::FullMatch,
+                "ping",
+                "",
+                self.block,
+                false,
+                Arc::new(InteractionRule(self.calls.clone())),
+            )])
+            .with_lifecycle(InteractionLifecycle {
+                name: self.name.clone(),
+                calls: self.calls.clone(),
+                tasks: self.tasks.clone(),
+            })
+    }
+}
+
+#[async_trait::async_trait]
+impl Plugin for InteractionPlugin {
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        nuono_plugin::PluginDescriptor::new(&self.name, "1", "interaction fixture").service_policy(
+            ServicePolicy::new(&self.name)
+                .prefix([self.prefix])
+                .area(PluginArea::All),
+        )
+    }
+
+    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+        Ok(self.build_mounted())
     }
 }
 struct Fixture {
@@ -152,15 +170,15 @@ impl Fixture {
         let h = Harness::new("interaction").await;
         let calls = Arc::new(Mutex::new(Vec::new()));
         let tasks = Arc::new(PluginTaskScope::new(&h.plugin));
-        let loaded = LoadedPlugin {
-            plugin: Box::new(InteractionPlugin {
-                name: h.plugin.clone(),
-                calls: calls.clone(),
-                prefix,
-                block,
-                tasks: tasks.clone(),
-            }),
+        let plugin = InteractionPlugin {
+            name: h.plugin.clone(),
+            calls: calls.clone(),
+            prefix,
+            block,
+            tasks: tasks.clone(),
         };
+        let mounted = plugin.build_mounted();
+        let loaded = LoadedPlugin::with_mounted(plugin, mounted);
         let declaration = super::super::loading::collect_declaration_sync(&loaded).unwrap();
         h.host.remember_plugin_declaration(&declaration).await;
         h.host.prepare_runtime_config(&declaration).await.unwrap();
@@ -337,15 +355,15 @@ async fn chat_and_button_callbacks_share_the_same_domain_admission_scope() {
 async fn empty_prefix_button_commands_keep_the_registered_plugin_owner() {
     let f = Fixture::new("", false).await;
     let other_calls = Arc::new(Mutex::new(Vec::new()));
-    let other = LoadedPlugin {
-        plugin: Box::new(InteractionPlugin {
-            name: format!("{}Other", f.h.plugin),
-            calls: other_calls.clone(),
-            prefix: "",
-            block: true,
-            tasks: Arc::new(PluginTaskScope::new("other-fixture")),
-        }),
+    let other_plugin = InteractionPlugin {
+        name: format!("{}Other", f.h.plugin),
+        calls: other_calls.clone(),
+        prefix: "",
+        block: true,
+        tasks: Arc::new(PluginTaskScope::new("other-fixture")),
     };
+    let other_mounted = other_plugin.build_mounted();
+    let other = LoadedPlugin::with_mounted(other_plugin, other_mounted);
     let declaration = super::super::loading::collect_declaration_sync(&other).unwrap();
     f.h.host.remember_plugin_declaration(&declaration).await;
     f.h.host
@@ -397,14 +415,15 @@ async fn discord_channel_chat_and_command_buttons_match_rules_without_changing_n
     f.h.host.set_unlimited_trigger_policy_for_test(&f.h.plugin);
     let captured = Arc::new(Mutex::new(Vec::new()));
     f.h.host.trigger_registry().register(
-        Trigger::new_event(
+        Trigger::new(
             TriggerType::FullMatch,
             "inspect",
+            "",
             true,
             false,
             Arc::new(ChannelRule(captured.clone())),
         )
-        .with_plugin_name(&f.h.plugin),
+        .plugin_name(&f.h.plugin),
     );
     let route = crate::core::RuntimeBotRoute::new("discord", "fixture-channel", "42");
     let raw =

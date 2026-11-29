@@ -68,18 +68,15 @@ async fn asset_grants_are_scoped_and_reused_only_for_the_same_session_and_activa
 }
 
 struct PageFixture;
+#[async_trait::async_trait]
 impl nuono_plugin::Plugin for PageFixture {
-    fn name(&self) -> &str {
-        "WebPageFixture"
-    }
-    fn version(&self) -> &str {
-        "1.0.0"
-    }
-    fn description(&self) -> &str {
-        "Generic WebUI contract fixture"
-    }
-    fn web_pages(&self) -> Vec<PluginWebPage> {
-        vec![
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        nuono_plugin::PluginDescriptor::new(
+            "WebPageFixture",
+            "1.0.0",
+            "Generic WebUI contract fixture",
+        )
+        .web_pages(vec![
             PluginWebPage::new(
                 "overview",
                 "Overview",
@@ -99,7 +96,14 @@ impl nuono_plugin::Plugin for PageFixture {
                     b"<html>staff only</html>",
                 )],
             ),
-        ]
+        ])
+    }
+
+    async fn mount(
+        &self,
+        _ctx: nuono_plugin::PluginContext,
+    ) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+        Ok(nuono_plugin::MountedPlugin::new())
     }
 }
 

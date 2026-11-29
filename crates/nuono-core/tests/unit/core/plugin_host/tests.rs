@@ -1,8 +1,7 @@
 use super::*;
 use crate::config::PluginConfigManager;
 use crate::core::command::{Command, CommandHandler};
-use crate::core::trigger::{MatchData, Trigger, TriggerHandler, TriggerType};
-use crate::onebot::Message;
+use crate::core::trigger::{MatchData, Trigger, TriggerType};
 use crate::plugin::{LoadedPlugin, Plugin};
 use crate::service::group_plugins;
 use sea_orm::ConnectionTrait;
@@ -316,11 +315,11 @@ async fn disabled_plugin_web_handler_is_not_dispatched() {
 struct NoopHandler;
 
 #[async_trait::async_trait]
-impl TriggerHandler for NoopHandler {
+impl CommandHandler for NoopHandler {
     async fn handle(
         &self,
         _bot: &crate::api::Bot,
-        _event: &Message,
+        _event: &Event<'_>,
         _data: MatchData,
     ) -> anyhow::Result<()> {
         Ok(())
@@ -360,17 +359,12 @@ struct CommandTextPlugin {
     received: Arc<std::sync::Mutex<Vec<Value>>>,
 }
 
+struct CommandTextLifecycle {
+    received: Arc<std::sync::Mutex<Vec<Value>>>,
+}
+
 #[async_trait::async_trait]
-impl Plugin for CommandTextPlugin {
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn version(&self) -> &str {
-        "1.0.0"
-    }
-    fn description(&self) -> &str {
-        "记录宿主路由的原消息及命令正文"
-    }
+impl nuono_plugin::MountedLifecycle for CommandTextLifecycle {
     async fn on_event(&self, event: &Event) -> anyhow::Result<PluginResponse> {
         self.received.lock().unwrap().push(serde_json::json!({
             "text": event.text(),
@@ -382,19 +376,36 @@ impl Plugin for CommandTextPlugin {
     }
 }
 
+impl CommandTextPlugin {
+    fn build_mounted(&self) -> nuono_plugin::MountedPlugin {
+        nuono_plugin::MountedPlugin::new().with_lifecycle(CommandTextLifecycle {
+            received: self.received.clone(),
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl Plugin for CommandTextPlugin {
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        nuono_plugin::PluginDescriptor::new(&self.name, "1.0.0", "记录宿主路由的原消息及命令正文")
+    }
+
+    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+        Ok(self.build_mounted())
+    }
+}
+
 #[tokio::test]
 async fn on_event_obeys_plugin_namespace_and_preserves_raw_event() {
     let h = Harness::new("prefix-on-event").await;
     let received = Arc::new(std::sync::Mutex::new(Vec::new()));
-    h.host.plugins.write().await[0] = LoadedPlugin {
-        plugin: Box::new(CommandTextPlugin {
-            name: h.plugin.clone(),
-            received: received.clone(),
-        }),
-    }
-    .into();
-    let mut config = Plugins::new(&h.plugin).with_prefix(vec!["url".into()]);
-    config.allow_empty_prefix = true;
+    let cmd_plugin = CommandTextPlugin {
+        name: h.plugin.clone(),
+        received: received.clone(),
+    };
+    let mounted = cmd_plugin.build_mounted();
+    h.host.plugins.write().await[0] = LoadedPlugin::with_mounted(cmd_plugin, mounted).into();
+    let config = ServicePolicy::new(&h.plugin).prefix(["url"]);
     h.host.register_plugin_config(config).await;
     let filter = PluginFilterContext {
         user_id: "u1".into(),
@@ -423,10 +434,10 @@ async fn on_event_obeys_plugin_namespace_and_preserves_raw_event() {
     assert_eq!(
         received.lock().unwrap().len(),
         1,
-        "非空前缀不能被 allow_empty_prefix 绕过"
+        "非空前缀不能被无前缀消息绕过"
     );
 
-    let peer = Plugins::new("LongerNamespace").with_prefix(vec!["urlmusic".into()]);
+    let peer = ServicePolicy::new("LongerNamespace").prefix(["urlmusic"]);
     h.host.register_plugin_config(peer).await;
     let mut longer = raw.clone();
     longer["raw_message"] = serde_json::json!("urlmusic登录");
@@ -437,7 +448,7 @@ async fn on_event_obeys_plugin_namespace_and_preserves_raw_event() {
         "短前缀插件不能抢占长前缀"
     );
 
-    let conflicting = Plugins::new("ConflictingNamespace").with_prefix(vec!["URL".into()]);
+    let conflicting = ServicePolicy::new("ConflictingNamespace").prefix(["URL"]);
     h.host.register_plugin_config(conflicting).await;
     let outcome = h.host.process_message("", &raw, &filter).await;
     assert!(matches!(outcome.response, PluginResponse::Reply(_)));
@@ -453,7 +464,7 @@ async fn on_event_obeys_plugin_namespace_and_preserves_raw_event() {
 #[tokio::test]
 async fn explicit_peer_namespace_cannot_enter_unprefixed_callbacks_or_waits() {
     let h = Harness::new("prefix-peer").await;
-    let mut peer = Plugins::new("ReservedNamespace").with_prefix(vec!["ww".into()]);
+    let mut peer = ServicePolicy::new("ReservedNamespace").prefix(["ww"]);
     peer.enabled = false;
     h.host.register_plugin_config(peer).await;
     let event = serde_json::json!({
@@ -485,32 +496,16 @@ async fn explicit_peer_namespace_cannot_enter_unprefixed_callbacks_or_waits() {
     h.cleanup().await;
 }
 
+struct CountingLifecycle {
+    events: Arc<AtomicUsize>,
+    messages: Arc<AtomicUsize>,
+}
+
 #[async_trait::async_trait]
-impl Plugin for CountingPlugin {
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn version(&self) -> &str {
-        "1.0.0"
-    }
-    fn description(&self) -> &str {
-        "用于开关断言的测试插件"
-    }
-    fn event_filter(&self) -> crate::plugin::PluginEventFilter {
-        self.filter
-    }
-    fn secret_fields(&self) -> Vec<crate::plugin::PluginSecretField> {
-        self.secret_fields.clone()
-    }
+impl nuono_plugin::MountedLifecycle for CountingLifecycle {
     async fn on_event(&self, _event: &Event) -> anyhow::Result<PluginResponse> {
         self.events.fetch_add(1, Ordering::SeqCst);
         Ok(PluginResponse::Stop)
-    }
-    async fn handle_web_request(
-        &self,
-        _request: &crate::plugin::PluginWebRequest,
-    ) -> crate::plugin::PluginWebResponse {
-        crate::plugin::PluginWebResponse::Json(serde_json::json!({"ok": true}))
     }
     async fn on_message(
         &self,
@@ -520,6 +515,50 @@ impl Plugin for CountingPlugin {
     ) -> anyhow::Result<PluginResponse> {
         self.messages.fetch_add(1, Ordering::SeqCst);
         Ok(PluginResponse::Stop)
+    }
+}
+
+impl CountingPlugin {
+    fn build_mounted(&self) -> nuono_plugin::MountedPlugin {
+        let router = nuono_plugin::PluginWebRouter::new()
+            .route(
+                "/save",
+                nuono_plugin::web::post(|| async {
+                    nuono_plugin::web::Json(serde_json::json!({"ok": true}))
+                })
+                .access(crate::plugin::PluginWebAccessPolicy::Public),
+            )
+            .route(
+                "/dashboard",
+                nuono_plugin::web::get(|| async {
+                    nuono_plugin::web::Json(serde_json::json!({"ok": true}))
+                })
+                .access(crate::plugin::PluginWebAccessPolicy::Authenticated),
+            );
+        nuono_plugin::MountedPlugin::new()
+            .with_web(router)
+            .with_lifecycle(CountingLifecycle {
+                events: self.events.clone(),
+                messages: self.messages.clone(),
+            })
+    }
+
+    fn into_mounted(self) -> LoadedPlugin {
+        let mounted = self.build_mounted();
+        LoadedPlugin::with_mounted(self, mounted)
+    }
+}
+
+#[async_trait::async_trait]
+impl Plugin for CountingPlugin {
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        nuono_plugin::PluginDescriptor::new(&self.name, "1.0.0", "用于开关断言的测试插件")
+            .event_filter(self.filter)
+            .secret_fields(self.secret_fields.clone())
+    }
+
+    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+        Ok(self.build_mounted())
     }
 }
 
@@ -561,22 +600,21 @@ impl Harness {
         let events = Arc::new(AtomicUsize::new(0));
         let messages = Arc::new(AtomicUsize::new(0));
         host.plugins.write().await.push(
-            LoadedPlugin {
-                plugin: Box::new(CountingPlugin {
-                    name: plugin.clone(),
-                    events: events.clone(),
-                    messages: messages.clone(),
-                    filter: crate::plugin::PluginEventFilter::ALL,
-                    secret_fields: vec![],
-                }),
+            CountingPlugin {
+                name: plugin.clone(),
+                events: events.clone(),
+                messages: messages.clone(),
+                filter: crate::plugin::PluginEventFilter::ALL,
+                secret_fields: vec![],
             }
+            .into_mounted()
             .into(),
         );
         db.sync_plugin(&plugin, "1.0.0", &serde_json::json!({}))
             .await
             .unwrap();
         // 注册表快照就是全局开关的来源，和真实启动路径一致。
-        let mut cfg = Plugins::new(&plugin);
+        let mut cfg = ServicePolicy::new(&plugin);
         cfg.enabled = true;
         cfg.area = PluginArea::All;
         host.config_manager
@@ -657,15 +695,14 @@ impl Harness {
         let events = self.events.clone();
         let messages = self.messages.clone();
         let name = self.plugin.clone();
-        let loaded = LoadedPlugin {
-            plugin: Box::new(CountingPlugin {
-                name,
-                events,
-                messages,
-                filter: crate::plugin::PluginEventFilter::ALL,
-                secret_fields: fields,
-            }),
-        };
+        let loaded = CountingPlugin {
+            name,
+            events,
+            messages,
+            filter: crate::plugin::PluginEventFilter::ALL,
+            secret_fields: fields,
+        }
+        .into_mounted();
         self.host
             .register_plugin_secret_schema(&loaded)
             .await
@@ -728,7 +765,7 @@ async fn global_disable_beats_group_enable() {
         .await
         .unwrap();
     // 注册表快照也要跟着改，真实路径由 `toggle` 负责。
-    let mut cfg = Plugins::new(&h.plugin);
+    let mut cfg = ServicePolicy::new(&h.plugin);
     cfg.enabled = false;
     cfg.area = PluginArea::All;
     h.host.register_plugin_config(cfg).await;
@@ -824,7 +861,7 @@ async fn wait_reply_callback_respects_enablement() {
     );
 
     // 全局停用同样拦住回调。
-    let mut cfg = Plugins::new(&h.plugin);
+    let mut cfg = ServicePolicy::new(&h.plugin);
     cfg.enabled = false;
     h.host.register_plugin_config(cfg).await;
     h.host
@@ -849,7 +886,7 @@ async fn event_filter_blocks_undeclared_post_types() {
     let h = Harness::new("filter").await;
     let group = h.group("any");
     // 把已注册插件换成 MESSAGES 过滤（Harness 只装 ALL，这里直接替换注册表）。
-    let mut cfg = Plugins::new(&h.plugin);
+    let mut cfg = ServicePolicy::new(&h.plugin);
     cfg.enabled = true;
     cfg.area = PluginArea::All;
     h.host.register_plugin_config(cfg).await;
@@ -860,13 +897,14 @@ async fn event_filter_blocks_undeclared_post_types() {
             let events = h.events.clone();
             let messages = h.messages.clone();
             let name = h.plugin.clone();
-            loaded.plugin.write().await.plugin = Box::new(CountingPlugin {
+            *loaded.plugin.write().await = CountingPlugin {
                 name,
                 events,
                 messages,
                 filter: crate::plugin::PluginEventFilter::MESSAGES,
                 secret_fields: vec![],
-            });
+            }
+            .into_mounted();
         }
     }
 
@@ -978,14 +1016,14 @@ async fn plugin_secret_schema_rejects_duplicate_and_invalid_fields() {
     let events = h.events.clone();
     let messages = h.messages.clone();
     let name = h.plugin.clone();
-    let make = |fields: Vec<crate::plugin::PluginSecretField>| LoadedPlugin {
-        plugin: Box::new(CountingPlugin {
+    let make = |fields: Vec<crate::plugin::PluginSecretField>| {
+        LoadedPlugin::new(CountingPlugin {
             name: name.clone(),
             events: events.clone(),
             messages: messages.clone(),
             filter: crate::plugin::PluginEventFilter::ALL,
             secret_fields: fields,
-        }),
+        })
     };
 
     // 空字段 key
@@ -1021,18 +1059,14 @@ struct StatefulSecretPlugin {
 
 #[async_trait::async_trait]
 impl Plugin for StatefulSecretPlugin {
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn version(&self) -> &str {
-        "1.0.0"
-    }
-    fn description(&self) -> &str {
-        "有状态 secret_fields 的测试插件"
-    }
-    fn secret_fields(&self) -> Vec<crate::plugin::PluginSecretField> {
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
         self.fetch_count.fetch_add(1, Ordering::SeqCst);
-        self.fields.clone()
+        nuono_plugin::PluginDescriptor::new(&self.name, "1.0.0", "有状态 secret_fields 的测试插件")
+            .secret_fields(self.fields.clone())
+    }
+
+    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+        Ok(nuono_plugin::MountedPlugin::new())
     }
 }
 
@@ -1041,13 +1075,11 @@ async fn stateful_secret_fields_fetched_once_and_shared_with_store() {
     let h = Harness::new("statefulsecret").await;
     let fetch_count = Arc::new(AtomicUsize::new(0));
     let fields = vec![crate::plugin::PluginSecretField::new("ck", "CK", "desc")];
-    let loaded = LoadedPlugin {
-        plugin: Box::new(StatefulSecretPlugin {
-            name: h.plugin.clone(),
-            fetch_count: fetch_count.clone(),
-            fields,
-        }),
-    };
+    let loaded = LoadedPlugin::new(StatefulSecretPlugin {
+        name: h.plugin.clone(),
+        fetch_count: fetch_count.clone(),
+        fields,
+    });
     h.host.register_plugin_secret_schema(&loaded).await.unwrap();
     // 构造 context 必须复用已验证 snapshot，不得再一次调用 secret_fields。
     let ctx = h
@@ -1078,14 +1110,14 @@ async fn plugins_without_secret_fields_accept_legacy_names() {
     let h = Harness::new("legacyname").await;
     let events = h.events.clone();
     let messages = h.messages.clone();
-    let make = |plugin_name: String, fields: Vec<crate::plugin::PluginSecretField>| LoadedPlugin {
-        plugin: Box::new(CountingPlugin {
+    let make = |plugin_name: String, fields: Vec<crate::plugin::PluginSecretField>| {
+        LoadedPlugin::new(CountingPlugin {
             name: plugin_name,
             events: events.clone(),
             messages: messages.clone(),
             filter: crate::plugin::PluginEventFilter::ALL,
             secret_fields: fields,
-        }),
+        })
     };
     // 无 secret 的旧式名称：允许加载。
     let legacy = make("My Plugin.你好".to_string(), vec![]);
@@ -1118,17 +1150,15 @@ async fn reload_swap_clears_old_schema_and_registers_new() {
 
     let events = h.events.clone();
     let messages = h.messages.clone();
-    let new_loaded = LoadedPlugin {
-        plugin: Box::new(CountingPlugin {
-            name: h.plugin.clone(),
-            events,
-            messages,
-            filter: crate::plugin::PluginEventFilter::ALL,
-            secret_fields: vec![crate::plugin::PluginSecretField::new(
-                "token", "Token", "desc",
-            )],
-        }),
-    };
+    let new_loaded = LoadedPlugin::new(CountingPlugin {
+        name: h.plugin.clone(),
+        events,
+        messages,
+        filter: crate::plugin::PluginEventFilter::ALL,
+        secret_fields: vec![crate::plugin::PluginSecretField::new(
+            "token", "Token", "desc",
+        )],
+    });
     let new_schema = vec![crate::plugin::PluginSecretField::new(
         "token", "Token", "desc",
     )];
@@ -1238,34 +1268,37 @@ struct FailingUnloadPlugin {
     fields: Vec<crate::plugin::PluginSecretField>,
 }
 
+struct FailingUnloadLifecycle;
+
 #[async_trait::async_trait]
-impl Plugin for FailingUnloadPlugin {
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn version(&self) -> &str {
-        "1.0.0"
-    }
-    fn description(&self) -> &str {
-        "on_unload 失败的测试插件"
-    }
-    fn secret_fields(&self) -> Vec<crate::plugin::PluginSecretField> {
-        self.fields.clone()
-    }
+impl nuono_plugin::MountedLifecycle for FailingUnloadLifecycle {
     async fn on_unload(&mut self) -> anyhow::Result<()> {
         anyhow::bail!("unload boom");
+    }
+}
+
+#[async_trait::async_trait]
+impl Plugin for FailingUnloadPlugin {
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        nuono_plugin::PluginDescriptor::new(&self.name, "1.0.0", "on_unload 失败的测试插件")
+            .secret_fields(self.fields.clone())
+    }
+
+    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+        Ok(nuono_plugin::MountedPlugin::new().with_lifecycle(FailingUnloadLifecycle))
     }
 }
 
 #[tokio::test]
 async fn unload_failure_still_clears_schema() {
     let h = Harness::new("unloadfail").await;
-    let loaded = LoadedPlugin {
-        plugin: Box::new(FailingUnloadPlugin {
+    let loaded = LoadedPlugin::with_mounted(
+        FailingUnloadPlugin {
             name: h.plugin.clone(),
             fields: vec![crate::plugin::PluginSecretField::new("ck", "CK", "desc")],
-        }),
-    };
+        },
+        nuono_plugin::MountedPlugin::new().with_lifecycle(FailingUnloadLifecycle),
+    );
     h.host.register_plugin_secret_schema(&loaded).await.unwrap();
     h.host.plugins.write().await.push(loaded.into());
     assert_eq!(h.host.plugin_secret_schemas().await.len(), 1);
@@ -1288,14 +1321,14 @@ async fn init_dedup_rejects_duplicate_initial_instances() {
     h.db.sync_plugin(&name, "previous", &serde_json::json!({}))
         .await
         .unwrap();
-    let make = |secret_fields| LoadedPlugin {
-        plugin: Box::new(CountingPlugin {
+    let make = |secret_fields| {
+        LoadedPlugin::new(CountingPlugin {
             name: name.clone(),
             events: events.clone(),
             messages: messages.clone(),
             filter: crate::plugin::PluginEventFilter::ALL,
             secret_fields,
-        }),
+        })
     };
     let plan = h
         .host
@@ -1363,40 +1396,33 @@ impl DeclarationCandidatePlugin {
 
 #[async_trait::async_trait]
 impl Plugin for DeclarationCandidatePlugin {
-    fn name(&self) -> &str {
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
         assert!(!self.panic_name, "name panic");
-        &self.name
-    }
-
-    fn version(&self) -> &str {
-        "2.0.0"
-    }
-
-    fn description(&self) -> &str {
-        "候选声明预检测试插件"
-    }
-
-    fn secret_fields(&self) -> Vec<crate::plugin::PluginSecretField> {
-        vec![crate::plugin::PluginSecretField::new(
+        assert!(!self.panic_commands, "commands panic");
+        let mut secrets = vec![crate::plugin::PluginSecretField::new(
             "token",
             "Token",
             "new candidate secret",
-        )]
+        )];
+        if self.panic_config_fields {
+            secrets.push(crate::plugin::PluginSecretField::new(
+                "bad.key",
+                "Invalid",
+                "触发声明校验失败",
+            ));
+        }
+        nuono_plugin::PluginDescriptor::new(&self.name, "2.0.0", "候选声明预检测试插件")
+            .secret_fields(secrets)
+            .config_fields(vec![crate::core::PluginConfigField::boolean(
+                "feature_enabled",
+                "Feature",
+                "candidate declaration",
+                true,
+            )])
     }
 
-    fn config_fields(&self) -> Vec<crate::core::PluginConfigField> {
-        assert!(!self.panic_config_fields, "config_fields panic");
-        vec![crate::core::PluginConfigField::boolean(
-            "feature_enabled",
-            "Feature",
-            "candidate declaration",
-            true,
-        )]
-    }
-
-    fn commands(&self) -> Vec<Command> {
-        assert!(!self.panic_commands, "commands panic");
-        vec![]
+    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+        Ok(nuono_plugin::MountedPlugin::new())
     }
 }
 
@@ -1423,21 +1449,17 @@ async fn resolve_load_candidates_has_no_host_or_database_side_effects() {
     let plan = h
         .host
         .resolve_load_candidates(vec![
-            LoadedPlugin {
-                plugin: Box::new(DeclarationCandidatePlugin::new(valid_name.clone())),
-            },
-            LoadedPlugin {
-                plugin: Box::new(CountingPlugin {
-                    name: invalid_name.clone(),
-                    events: h.events.clone(),
-                    messages: h.messages.clone(),
-                    filter: crate::plugin::PluginEventFilter::ALL,
-                    secret_fields: vec![
-                        crate::plugin::PluginSecretField::new("ck", "CK", "d"),
-                        crate::plugin::PluginSecretField::new("ck", "CK2", "d2"),
-                    ],
-                }),
-            },
+            LoadedPlugin::new(DeclarationCandidatePlugin::new(valid_name.clone())),
+            LoadedPlugin::new(CountingPlugin {
+                name: invalid_name.clone(),
+                events: h.events.clone(),
+                messages: h.messages.clone(),
+                filter: crate::plugin::PluginEventFilter::ALL,
+                secret_fields: vec![
+                    crate::plugin::PluginSecretField::new("ck", "CK", "d"),
+                    crate::plugin::PluginSecretField::new("ck", "CK2", "d2"),
+                ],
+            }),
         ])
         .await
         .unwrap();
@@ -1460,15 +1482,11 @@ async fn resolve_load_candidates_has_no_host_or_database_side_effects() {
     let result = h
         .host
         .resolve_load_candidates(vec![
-            LoadedPlugin {
-                plugin: Box::new(DeclarationCandidatePlugin::new(valid_name.clone())),
-            },
-            LoadedPlugin {
-                plugin: Box::new(DeclarationCandidatePlugin {
-                    panic_name: true,
-                    ..DeclarationCandidatePlugin::new("unknown".into())
-                }),
-            },
+            LoadedPlugin::new(DeclarationCandidatePlugin::new(valid_name.clone())),
+            LoadedPlugin::new(DeclarationCandidatePlugin {
+                panic_name: true,
+                ..DeclarationCandidatePlugin::new("unknown".into())
+            }),
         ])
         .await;
     assert!(result.is_err(), "name panic 应转成 Err，不能传播 panic");
@@ -1517,9 +1535,9 @@ async fn init_installs_only_new_batch_and_does_not_publish_on_database_failure()
         .count();
     let new_name = format!("New{}", h.plugin);
     h.host
-        .init_with_plugins(vec![LoadedPlugin {
-            plugin: Box::new(DeclarationCandidatePlugin::new(new_name.clone())),
-        }])
+        .init_with_plugins(vec![LoadedPlugin::new(DeclarationCandidatePlugin::new(
+            new_name.clone(),
+        ))])
         .await
         .unwrap();
     let installed = h.host.all_plugins().await;
@@ -1556,9 +1574,9 @@ async fn init_installs_only_new_batch_and_does_not_publish_on_database_failure()
     let failed_name = format!("Failed{}", h.plugin);
     assert!(
         h.host
-            .init_with_plugins(vec![LoadedPlugin {
-                plugin: Box::new(DeclarationCandidatePlugin::new(failed_name.clone())),
-            }])
+            .init_with_plugins(vec![LoadedPlugin::new(DeclarationCandidatePlugin::new(
+                failed_name.clone(),
+            ))])
             .await
             .is_err()
     );
@@ -1588,14 +1606,14 @@ async fn init_installs_only_new_batch_and_does_not_publish_on_database_failure()
 
 #[test]
 fn reload_requires_exactly_one_candidate() {
-    let make = |n: &str| LoadedPlugin {
-        plugin: Box::new(CountingPlugin {
+    let make = |n: &str| {
+        LoadedPlugin::new(CountingPlugin {
             name: n.to_string(),
             events: Arc::new(AtomicUsize::new(0)),
             messages: Arc::new(AtomicUsize::new(0)),
             filter: crate::plugin::PluginEventFilter::ALL,
             secret_fields: vec![],
-        }),
+        })
     };
     assert!(
         single_reload_candidate(vec![], "x").is_err(),
@@ -1622,29 +1640,13 @@ struct ActivationFailPlugin {
     secret_fields: Vec<crate::plugin::PluginSecretField>,
 }
 
+struct ActivationFailLifecycle {
+    fail_on_enable: bool,
+    panic_on_enable: bool,
+}
+
 #[async_trait::async_trait]
-impl Plugin for ActivationFailPlugin {
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn version(&self) -> &str {
-        "1.0.0"
-    }
-    fn description(&self) -> &str {
-        "激活失败测试插件"
-    }
-    fn secret_fields(&self) -> Vec<crate::plugin::PluginSecretField> {
-        self.secret_fields.clone()
-    }
-    async fn on_load(&mut self, _ctx: &PluginContext) -> anyhow::Result<()> {
-        if self.fail_on_load {
-            anyhow::bail!("on_load 失败");
-        }
-        if self.panic_on_load {
-            panic!("on_load panic");
-        }
-        Ok(())
-    }
+impl nuono_plugin::MountedLifecycle for ActivationFailLifecycle {
     async fn on_enable(&mut self) -> anyhow::Result<()> {
         if self.fail_on_enable {
             anyhow::bail!("on_enable 失败");
@@ -1653,6 +1655,29 @@ impl Plugin for ActivationFailPlugin {
             panic!("on_enable panic");
         }
         Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl Plugin for ActivationFailPlugin {
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        nuono_plugin::PluginDescriptor::new(&self.name, "1.0.0", "激活失败测试插件")
+            .secret_fields(self.secret_fields.clone())
+    }
+
+    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+        if self.fail_on_load {
+            anyhow::bail!("on_load 失败");
+        }
+        if self.panic_on_load {
+            panic!("on_load panic");
+        }
+        Ok(
+            nuono_plugin::MountedPlugin::new().with_lifecycle(ActivationFailLifecycle {
+                fail_on_enable: self.fail_on_enable,
+                panic_on_enable: self.panic_on_enable,
+            }),
+        )
     }
 }
 
@@ -1686,24 +1711,18 @@ struct CountingCommandsPlugin {
 
 #[async_trait::async_trait]
 impl Plugin for CountingCommandsPlugin {
-    fn name(&self) -> &str {
-        &self.name
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        nuono_plugin::PluginDescriptor::new(&self.name, "1.0.0", "command 声明快照测试插件")
     }
 
-    fn version(&self) -> &str {
-        "1.0.0"
-    }
-
-    fn description(&self) -> &str {
-        "command 声明快照测试插件"
-    }
-
-    fn commands(&self) -> Vec<Command> {
+    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
         let call = self.declarations.fetch_add(1, Ordering::SeqCst) + 1;
-        vec![Command::new(
-            format!("native-{call}"),
-            Arc::new(NoopNativeHandler),
-        )]
+        Ok(
+            nuono_plugin::MountedPlugin::new().with_commands(vec![Command::new(
+                format!("native-{call}"),
+                Arc::new(NoopNativeHandler),
+            )]),
+        )
     }
 }
 
@@ -1712,12 +1731,10 @@ async fn enable_registers_commands_from_single_declaration_snapshot_and_cleans_t
     let (host, db, name) = host_for_activation_test().await;
     let declarations = Arc::new(AtomicUsize::new(0));
     host.plugins.write().await.push(
-        LoadedPlugin {
-            plugin: Box::new(CountingCommandsPlugin {
-                name: name.clone(),
-                declarations: declarations.clone(),
-            }),
-        }
+        LoadedPlugin::new(CountingCommandsPlugin {
+            name: name.clone(),
+            declarations: declarations.clone(),
+        })
         .into(),
     );
     host.db
@@ -1810,9 +1827,7 @@ async fn toggle_enable_activation_failure_is_fail_closed() {
             panic_on_enable,
             secret_fields: vec![crate::plugin::PluginSecretField::new("ck", "CK", "desc")],
         };
-        let loaded = LoadedPlugin {
-            plugin: Box::new(plugin),
-        };
+        let loaded = LoadedPlugin::new(plugin);
         host.register_plugin_secret_schema(&loaded).await.unwrap();
         host.plugins.write().await.push(loaded.into());
         host.db
@@ -1858,30 +1873,25 @@ struct TriggerPlugin {
 
 #[async_trait::async_trait]
 impl Plugin for TriggerPlugin {
-    fn name(&self) -> &str {
-        &self.name
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        nuono_plugin::PluginDescriptor::new(&self.name, "1.0.0", "trigger 注册测试插件")
+            .secret_fields(self.secret_fields.clone())
     }
-    fn version(&self) -> &str {
-        "1.0.0"
-    }
-    fn description(&self) -> &str {
-        "trigger 注册测试插件"
-    }
-    fn secret_fields(&self) -> Vec<crate::plugin::PluginSecretField> {
-        self.secret_fields.clone()
-    }
-    fn triggers(&self) -> Vec<Trigger> {
+
+    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
         if self.panic_on_triggers {
             panic!("triggers panic");
         }
-        vec![Trigger::new(
-            TriggerType::Keyword,
-            &self.trigger_pattern,
-            "/",
-            false,
-            false,
-            Arc::new(NoopHandler),
-        )]
+        Ok(
+            nuono_plugin::MountedPlugin::new().with_triggers(vec![Trigger::new(
+                TriggerType::Keyword,
+                &self.trigger_pattern,
+                "/",
+                false,
+                false,
+                Arc::new(NoopHandler),
+            )]),
+        )
     }
 }
 
@@ -1891,15 +1901,13 @@ impl Plugin for TriggerPlugin {
 async fn activation_panic_in_registration_is_fail_closed_and_scope_clean() {
     let (host, db, name_a) = host_for_activation_test().await;
     let key_a = format!("plugin.{name_a}.ck");
-    // A：triggers() 里 panic。
-    let loaded_a = LoadedPlugin {
-        plugin: Box::new(TriggerPlugin {
-            name: name_a.clone(),
-            panic_on_triggers: true,
-            secret_fields: vec![crate::plugin::PluginSecretField::new("ck", "CK", "desc")],
-            trigger_pattern: "a".into(),
-        }),
-    };
+    // A：mount() 里 panic。
+    let loaded_a = LoadedPlugin::new(TriggerPlugin {
+        name: name_a.clone(),
+        panic_on_triggers: true,
+        secret_fields: vec![crate::plugin::PluginSecretField::new("ck", "CK", "desc")],
+        trigger_pattern: "a".into(),
+    });
     host.register_plugin_secret_schema(&loaded_a).await.unwrap();
     host.plugins.write().await.push(loaded_a.into());
     host.db
@@ -1927,14 +1935,12 @@ async fn activation_panic_in_registration_is_fail_closed_and_scope_clean() {
     // B：正常注册一个 trigger，归属必须是 B 自己（A 的 registration scope 未泄漏）。
     let bid = uuid::Uuid::new_v4().simple().to_string();
     let name_b = format!("TriggerB{}", &bid[..8]);
-    let loaded_b = LoadedPlugin {
-        plugin: Box::new(TriggerPlugin {
-            name: name_b.clone(),
-            panic_on_triggers: false,
-            secret_fields: vec![],
-            trigger_pattern: "hello".into(),
-        }),
-    };
+    let loaded_b = LoadedPlugin::new(TriggerPlugin {
+        name: name_b.clone(),
+        panic_on_triggers: false,
+        secret_fields: vec![],
+        trigger_pattern: "hello".into(),
+    });
     host.plugins.write().await.push(loaded_b.into());
     host.db
         .sync_plugin(&name_b, "1.0.0", &serde_json::json!({}))
@@ -1966,31 +1972,38 @@ struct CommandThenToolsPanicPlugin {
     name: String,
 }
 
+struct PanickingTool;
+
 #[async_trait::async_trait]
-impl Plugin for CommandThenToolsPanicPlugin {
+impl AgentTool for PanickingTool {
     fn name(&self) -> &str {
-        &self.name
-    }
-    fn version(&self) -> &str {
-        "1.0.0"
+        panic!("tools panic");
     }
     fn description(&self) -> &str {
-        "command 注册后 tools panic 插件"
+        "panics during registration"
     }
-    fn commands(&self) -> Vec<Command> {
-        vec![Command::from_message("cmd", Arc::new(NoopHandler))]
+    async fn call(&self, _: AgentToolContext, _: Value) -> Result<Value> {
+        Ok(Value::Null)
     }
-    fn tools(&self) -> Vec<Arc<dyn AgentTool>> {
-        panic!("tools panic");
+}
+
+#[async_trait::async_trait]
+impl Plugin for CommandThenToolsPanicPlugin {
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        nuono_plugin::PluginDescriptor::new(&self.name, "1.0.0", "command 注册后 tools panic 插件")
+    }
+
+    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+        Ok(nuono_plugin::MountedPlugin::new()
+            .with_commands(vec![Command::new("cmd", Arc::new(NoopHandler))])
+            .with_tool(PanickingTool))
     }
 }
 
 #[tokio::test]
 async fn activation_tools_panic_cleans_up_registered_commands() {
     let (host, db, name) = host_for_activation_test().await;
-    let loaded = LoadedPlugin {
-        plugin: Box::new(CommandThenToolsPanicPlugin { name: name.clone() }),
-    };
+    let loaded = LoadedPlugin::new(CommandThenToolsPanicPlugin { name: name.clone() });
     host.plugins.write().await.push(loaded.into());
     host.db
         .sync_plugin(&name, "1.0.0", &serde_json::json!({}))
@@ -2034,26 +2047,19 @@ struct ConfigDeclPanicPlugin {
 
 #[async_trait::async_trait]
 impl Plugin for ConfigDeclPanicPlugin {
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn version(&self) -> &str {
-        "1.0.0"
-    }
-    fn description(&self) -> &str {
-        "config 声明 panic 测试插件"
-    }
-    fn config_fields(&self) -> Vec<crate::core::PluginConfigField> {
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
         if self.panic_config_fields {
             panic!("config_fields panic");
         }
-        vec![]
-    }
-    fn service_config(&self) -> Plugins {
         if self.panic_service_config {
             panic!("service_config panic");
         }
-        Plugins::new(self.name())
+        nuono_plugin::PluginDescriptor::new(&self.name, "1.0.0", "config 声明 panic 测试插件")
+            .service_policy(ServicePolicy::new(&self.name))
+    }
+
+    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+        Ok(nuono_plugin::MountedPlugin::new())
     }
 }
 
@@ -2064,18 +2070,19 @@ async fn enable_config_declaration_panic_is_fail_closed() {
         (false, true, "service_config panic"),
     ] {
         let (host, db, name) = host_for_activation_test().await;
-        let loaded = LoadedPlugin {
-            plugin: Box::new(ConfigDeclPanicPlugin {
-                name: name.clone(),
-                panic_config_fields: panic_schema,
-                panic_service_config: panic_service,
-            }),
-        };
+        let loaded = LoadedPlugin::new(ConfigDeclPanicPlugin {
+            name: name.clone(),
+            panic_config_fields: panic_schema,
+            panic_service_config: panic_service,
+        });
         host.db
             .sync_plugin(&name, "1.0.0", &serde_json::json!({}))
             .await
             .unwrap();
-        host.plugins.write().await.push(loaded.into());
+        host.plugins
+            .write()
+            .await
+            .push(HostedPlugin::with_name_for_test(&name, loaded));
         assert!(
             host.toggle(&name, true).await.is_err(),
             "[{label}] 激活必须失败"
@@ -2100,20 +2107,12 @@ struct FailDisableCommandPlugin {
     fail_on_disable: bool,
 }
 
+struct FailDisableLifecycle {
+    fail_on_disable: bool,
+}
+
 #[async_trait::async_trait]
-impl Plugin for FailDisableCommandPlugin {
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn version(&self) -> &str {
-        "1.0.0"
-    }
-    fn description(&self) -> &str {
-        "disable 失败测试插件"
-    }
-    fn commands(&self) -> Vec<Command> {
-        vec![Command::from_message("cmd", Arc::new(NoopHandler))]
-    }
+impl nuono_plugin::MountedLifecycle for FailDisableLifecycle {
     async fn on_disable(&mut self) -> anyhow::Result<()> {
         if self.fail_on_disable {
             anyhow::bail!("disable boom");
@@ -2122,21 +2121,34 @@ impl Plugin for FailDisableCommandPlugin {
     }
 }
 
+#[async_trait::async_trait]
+impl Plugin for FailDisableCommandPlugin {
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        nuono_plugin::PluginDescriptor::new(&self.name, "1.0.0", "disable 失败测试插件")
+    }
+
+    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+        Ok(nuono_plugin::MountedPlugin::new()
+            .with_commands(vec![Command::new("cmd", Arc::new(NoopHandler))])
+            .with_lifecycle(FailDisableLifecycle {
+                fail_on_disable: self.fail_on_disable,
+            }))
+    }
+}
+
 #[tokio::test]
 async fn disable_on_disable_error_still_disables_and_cleans() {
     let (host, db, name) = host_for_activation_test().await;
-    let loaded = LoadedPlugin {
-        plugin: Box::new(FailDisableCommandPlugin {
-            name: name.clone(),
-            fail_on_disable: true,
-        }),
-    };
+    let loaded = LoadedPlugin::new(FailDisableCommandPlugin {
+        name: name.clone(),
+        fail_on_disable: true,
+    });
     host.plugins.write().await.push(loaded.into());
     host.db
         .sync_plugin(&name, "1.0.0", &serde_json::json!({}))
         .await
         .unwrap();
-    host.register_plugin_config(crate::core::Plugins::new(&name))
+    host.register_plugin_config(crate::core::ServicePolicy::new(&name))
         .await;
 
     assert!(host.toggle(&name, true).await.is_ok(), "启用应成功");
@@ -2221,32 +2233,19 @@ struct UnloadSpawnPlugin {
     tasks: std::sync::Mutex<Option<Arc<PluginTaskScope>>>,
 }
 
+struct UnloadSpawnLifecycle {
+    fail_on_unload: bool,
+    tasks: Arc<PluginTaskScope>,
+}
+
 #[async_trait::async_trait]
-impl Plugin for UnloadSpawnPlugin {
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn version(&self) -> &str {
-        "1.0.0"
-    }
-    fn description(&self) -> &str {
-        "on_unload 里再 spawn 的测试插件"
-    }
-    fn commands(&self) -> Vec<Command> {
-        vec![Command::from_message("cmd", Arc::new(NoopHandler))]
-    }
-    async fn on_load(&mut self, ctx: &PluginContext) -> anyhow::Result<()> {
-        *self.tasks.lock().unwrap() = Some(ctx.tasks().clone());
-        Ok(())
-    }
+impl nuono_plugin::MountedLifecycle for UnloadSpawnLifecycle {
     async fn on_unload(&mut self) -> anyhow::Result<()> {
-        if let Some(tasks) = self.tasks.lock().unwrap().clone() {
-            tasks.spawn("late", async {
-                loop {
-                    tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
-                }
-            });
-        }
+        self.tasks.spawn("late", async {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+            }
+        });
         if self.fail_on_unload {
             anyhow::bail!("unload boom");
         }
@@ -2254,22 +2253,38 @@ impl Plugin for UnloadSpawnPlugin {
     }
 }
 
+#[async_trait::async_trait]
+impl Plugin for UnloadSpawnPlugin {
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        nuono_plugin::PluginDescriptor::new(&self.name, "1.0.0", "on_unload 里再 spawn 的测试插件")
+    }
+
+    async fn mount(&self, ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+        let tasks = ctx.tasks().clone();
+        *self.tasks.lock().unwrap() = Some(tasks.clone());
+        Ok(nuono_plugin::MountedPlugin::new()
+            .with_commands(vec![Command::new("cmd", Arc::new(NoopHandler))])
+            .with_lifecycle(UnloadSpawnLifecycle {
+                fail_on_unload: self.fail_on_unload,
+                tasks,
+            }))
+    }
+}
+
 #[tokio::test]
 async fn shutdown_reaps_unload_spawn_and_clears_state() {
     let (host, db, name) = host_for_activation_test().await;
-    let loaded = LoadedPlugin {
-        plugin: Box::new(UnloadSpawnPlugin {
-            name: name.clone(),
-            fail_on_unload: true,
-            tasks: std::sync::Mutex::new(None),
-        }),
-    };
+    let loaded = LoadedPlugin::new(UnloadSpawnPlugin {
+        name: name.clone(),
+        fail_on_unload: true,
+        tasks: std::sync::Mutex::new(None),
+    });
     host.plugins.write().await.push(loaded.into());
     host.db
         .sync_plugin(&name, "1.0.0", &serde_json::json!({}))
         .await
         .unwrap();
-    host.register_plugin_config(crate::core::Plugins::new(&name))
+    host.register_plugin_config(crate::core::ServicePolicy::new(&name))
         .await;
     // 登记一个待回复回调，验证 shutdown 会清空。
     host.register_pending_wait("sess".to_string(), name.clone())
@@ -2315,17 +2330,13 @@ struct PanickingSecretPlugin {
 
 #[async_trait::async_trait]
 impl Plugin for PanickingSecretPlugin {
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn version(&self) -> &str {
-        "1.0.0"
-    }
-    fn description(&self) -> &str {
-        "secret_fields panic 测试插件"
-    }
-    fn secret_fields(&self) -> Vec<crate::plugin::PluginSecretField> {
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        let _ = &self.name;
         panic!("secret_fields boom");
+    }
+
+    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+        Ok(nuono_plugin::MountedPlugin::new())
     }
 }
 
@@ -2338,16 +2349,14 @@ async fn reload_secret_field_panic_is_caught_and_preserves_old_state() {
     .await;
     let key = format!("plugin.{}.ck", h.plugin);
 
-    // 构造一个 secret_fields() 会 panic 的新候选（未加入集合，模拟磁盘加载结果）。
+    // 构造一个 describe() 会 panic 的新候选（未加入集合，模拟磁盘加载结果）。
     let events = h.events.clone();
     let messages = h.messages.clone();
-    let panicking = LoadedPlugin {
-        plugin: Box::new(PanickingSecretPlugin {
-            name: h.plugin.clone(),
-            _events: events,
-            _messages: messages,
-        }),
-    };
+    let panicking = LoadedPlugin::new(PanickingSecretPlugin {
+        name: h.plugin.clone(),
+        _events: events,
+        _messages: messages,
+    });
 
     // was_enabled=false：panic 发生在 swap 之前，旧实例 / schema / 授权必须保持原样。
     let r = h
@@ -2393,13 +2402,11 @@ async fn reload_declaration_panic_preserves_enabled_old_instance() {
         let before_plugins = h.host.all_plugins().await;
         let before_description = h.host.get_plugin_info(&h.plugin).await.description;
         let old_secret_key = format!("plugin.{}.ck", h.plugin);
-        let candidate = LoadedPlugin {
-            plugin: Box::new(DeclarationCandidatePlugin {
-                panic_config_fields,
-                panic_commands,
-                ..DeclarationCandidatePlugin::new(h.plugin.clone())
-            }),
-        };
+        let candidate = LoadedPlugin::new(DeclarationCandidatePlugin {
+            panic_config_fields,
+            panic_commands,
+            ..DeclarationCandidatePlugin::new(h.plugin.clone())
+        });
         let result = h
             .host
             .reload_with_candidate(&h.plugin, candidate, true)
@@ -2432,12 +2439,10 @@ async fn reload_restores_enabled_plugin_from_single_command_snapshot() {
     h.host
         .reload_with_candidate(
             &h.plugin,
-            LoadedPlugin {
-                plugin: Box::new(CountingCommandsPlugin {
-                    name: h.plugin.clone(),
-                    declarations: declarations.clone(),
-                }),
-            },
+            LoadedPlugin::new(CountingCommandsPlugin {
+                name: h.plugin.clone(),
+                declarations: declarations.clone(),
+            }),
             true,
         )
         .await
@@ -2478,38 +2483,24 @@ struct DisabledConfigurationPlugin {
 
 #[async_trait::async_trait]
 impl Plugin for DisabledConfigurationPlugin {
-    fn name(&self) -> &str {
-        &self.name
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        nuono_plugin::PluginDescriptor::new(&self.name, "1.0.0", "禁用实例的配置声明测试插件")
+            .config_fields(vec![crate::core::PluginConfigField::boolean(
+                self.field,
+                "Feature",
+                "disabled plugin configuration",
+                true,
+            )])
+            .secret_fields(vec![crate::plugin::PluginSecretField::new(
+                self.field,
+                "Secret",
+                "disabled plugin secret",
+            )])
     }
 
-    fn version(&self) -> &str {
-        "1.0.0"
-    }
-
-    fn description(&self) -> &str {
-        "禁用实例的配置声明测试插件"
-    }
-
-    fn config_fields(&self) -> Vec<crate::core::PluginConfigField> {
-        vec![crate::core::PluginConfigField::boolean(
-            self.field,
-            "Feature",
-            "disabled plugin configuration",
-            true,
-        )]
-    }
-
-    fn secret_fields(&self) -> Vec<crate::plugin::PluginSecretField> {
-        vec![crate::plugin::PluginSecretField::new(
-            self.field,
-            "Secret",
-            "disabled plugin secret",
-        )]
-    }
-
-    async fn on_load(&mut self, _ctx: &PluginContext) -> anyhow::Result<()> {
+    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
         self.loads.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        Ok(nuono_plugin::MountedPlugin::new())
     }
 }
 
@@ -2521,13 +2512,11 @@ async fn reload_disabled_plugin_updates_forms_without_activation_or_task_scope()
         .await
         .unwrap();
     db.set_plugin_enabled(&name, false).await.unwrap();
-    host.init_with_plugins(vec![LoadedPlugin {
-        plugin: Box::new(DisabledConfigurationPlugin {
-            name: name.clone(),
-            field: "old_feature",
-            loads: loads.clone(),
-        }),
-    }])
+    host.init_with_plugins(vec![LoadedPlugin::new(DisabledConfigurationPlugin {
+        name: name.clone(),
+        field: "old_feature",
+        loads: loads.clone(),
+    })])
     .await
     .unwrap();
     let manager = host.config_manager.read().await.as_ref().cloned().unwrap();
@@ -2547,13 +2536,11 @@ async fn reload_disabled_plugin_updates_forms_without_activation_or_task_scope()
 
     host.reload_with_candidate(
         &name,
-        LoadedPlugin {
-            plugin: Box::new(DisabledConfigurationPlugin {
-                name: name.clone(),
-                field: "new_feature",
-                loads: loads.clone(),
-            }),
-        },
+        LoadedPlugin::new(DisabledConfigurationPlugin {
+            name: name.clone(),
+            field: "new_feature",
+            loads: loads.clone(),
+        }),
         false,
     )
     .await
@@ -2591,18 +2578,16 @@ async fn init_invalid_candidate_database_converge_failure_is_fatal() {
     // 构造 secret 声明非法的候选（重复字段），安装阶段必须将其 DB 状态收敛为 disabled。
     let events = h.events.clone();
     let messages = h.messages.clone();
-    let bad = LoadedPlugin {
-        plugin: Box::new(CountingPlugin {
-            name: "BadCand".to_string(),
-            events,
-            messages,
-            filter: crate::plugin::PluginEventFilter::ALL,
-            secret_fields: vec![
-                crate::plugin::PluginSecretField::new("ck", "CK", "d"),
-                crate::plugin::PluginSecretField::new("ck", "CK2", "d2"),
-            ],
-        }),
-    };
+    let bad = LoadedPlugin::new(CountingPlugin {
+        name: "BadCand".to_string(),
+        events,
+        messages,
+        filter: crate::plugin::PluginEventFilter::ALL,
+        secret_fields: vec![
+            crate::plugin::PluginSecretField::new("ck", "CK", "d"),
+            crate::plugin::PluginSecretField::new("ck", "CK2", "d2"),
+        ],
+    });
     // 让 DB 读/写都失败：DROP plugins 表，使收敛 set_plugin_enabled(false) 报错。
     // 测试桩：通过显式 DDL 删除 `plugins` 表，模拟后续查询该表失败的场景。
     h.db.orm()
@@ -2631,18 +2616,16 @@ async fn init_invalid_candidate_database_converge_failure_is_fatal() {
 async fn disable_purges_only_own_pending_waits() {
     let (host, db, name) = host_for_activation_test().await;
     let other = format!("Other{}", &uuid::Uuid::new_v4().simple().to_string()[..6]);
-    let loaded = LoadedPlugin {
-        plugin: Box::new(FailDisableCommandPlugin {
-            name: name.clone(),
-            fail_on_disable: true,
-        }),
-    };
+    let loaded = LoadedPlugin::new(FailDisableCommandPlugin {
+        name: name.clone(),
+        fail_on_disable: true,
+    });
     host.plugins.write().await.push(loaded.into());
     host.db
         .sync_plugin(&name, "1.0.0", &serde_json::json!({}))
         .await
         .unwrap();
-    host.register_plugin_config(crate::core::Plugins::new(&name))
+    host.register_plugin_config(crate::core::ServicePolicy::new(&name))
         .await;
     host.toggle(&name, true).await.unwrap();
 
@@ -2670,16 +2653,14 @@ async fn disable_purges_only_own_pending_waits() {
 async fn activation_failure_cleanup_purges_only_own_pending_waits() {
     let (host, db, name) = host_for_activation_test().await;
     let other = format!("Other{}", &uuid::Uuid::new_v4().simple().to_string()[..6]);
-    let loaded = LoadedPlugin {
-        plugin: Box::new(ActivationFailPlugin {
-            name: name.clone(),
-            fail_on_load: true,
-            panic_on_load: false,
-            fail_on_enable: false,
-            panic_on_enable: false,
-            secret_fields: vec![],
-        }),
-    };
+    let loaded = LoadedPlugin::new(ActivationFailPlugin {
+        name: name.clone(),
+        fail_on_load: true,
+        panic_on_load: false,
+        fail_on_enable: false,
+        panic_on_enable: false,
+        secret_fields: vec![],
+    });
     host.plugins.write().await.push(loaded.into());
     host.db
         .sync_plugin(&name, "1.0.0", &serde_json::json!({}))
@@ -2712,7 +2693,7 @@ async fn activation_failure_cleanup_purges_only_own_pending_waits() {
 async fn toggle_db_read_error_fails_closed_and_preserves_state() {
     let h = Harness::new("toggledberr").await;
     // 显式把注册表快照置为 enabled=true（Harness 默认即如此，这里强调断言基准）。
-    let mut cfg = Plugins::new(&h.plugin);
+    let mut cfg = ServicePolicy::new(&h.plugin);
     cfg.enabled = true;
     cfg.area = PluginArea::All;
     h.host.register_plugin_config(cfg).await;
@@ -2747,26 +2728,12 @@ struct LiveConfigPlugin {
     changes: Arc<AtomicUsize>,
     accepted: Arc<AtomicUsize>,
 }
+struct LiveConfigLifecycle {
+    changes: Arc<AtomicUsize>,
+    accepted: Arc<AtomicUsize>,
+}
 #[async_trait::async_trait]
-impl Plugin for LiveConfigPlugin {
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn version(&self) -> &str {
-        "1.0.0"
-    }
-    fn description(&self) -> &str {
-        "live file config test"
-    }
-    fn config_fields(&self) -> Vec<crate::core::config_schema::PluginConfigField> {
-        vec![crate::core::config_schema::PluginConfigField::number(
-            "count", "Count", "", 3,
-        )]
-    }
-    async fn on_load(&mut self, _ctx: &PluginContext) -> anyhow::Result<()> {
-        self.loads.fetch_add(1, Ordering::SeqCst);
-        Ok(())
-    }
+impl nuono_plugin::MountedLifecycle for LiveConfigLifecycle {
     async fn on_config_changed(&mut self, config: &Value) -> anyhow::Result<()> {
         self.changes.fetch_add(1, Ordering::SeqCst);
         let value = config["count"].as_u64().unwrap();
@@ -2775,6 +2742,24 @@ impl Plugin for LiveConfigPlugin {
         }
         self.accepted.store(value as usize, Ordering::SeqCst);
         Ok(())
+    }
+}
+#[async_trait::async_trait]
+impl Plugin for LiveConfigPlugin {
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        nuono_plugin::PluginDescriptor::new(&self.name, "1.0.0", "live file config test")
+            .config_fields(vec![crate::core::config_schema::PluginConfigField::number(
+                "count", "Count", "", 3,
+            )])
+    }
+    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+        self.loads.fetch_add(1, Ordering::SeqCst);
+        Ok(
+            nuono_plugin::MountedPlugin::new().with_lifecycle(LiveConfigLifecycle {
+                changes: self.changes.clone(),
+                accepted: self.accepted.clone(),
+            }),
+        )
     }
 }
 #[tokio::test]
@@ -2788,14 +2773,12 @@ async fn monitor_refreshes_plugin_and_services_without_reloading_or_repeating_er
     let loads = Arc::new(AtomicUsize::new(0));
     let changes = Arc::new(AtomicUsize::new(0));
     let accepted = Arc::new(AtomicUsize::new(0));
-    *h.host.plugins.write().await = vec![LoadedPlugin {
-        plugin: Box::new(LiveConfigPlugin {
-            name: h.plugin.clone(),
-            loads: loads.clone(),
-            changes: changes.clone(),
-            accepted: accepted.clone(),
-        }),
-    }]
+    *h.host.plugins.write().await = vec![LoadedPlugin::new(LiveConfigPlugin {
+        name: h.plugin.clone(),
+        loads: loads.clone(),
+        changes: changes.clone(),
+        accepted: accepted.clone(),
+    })]
     .into_iter()
     .map(Into::into)
     .collect();
@@ -2862,7 +2845,7 @@ async fn legacy_plugin_priority_is_preserved_without_a_service_setting() {
         )))
         .await;
     let manager = h.host.config_manager.read().await.as_ref().unwrap().clone();
-    let defaults = Plugins::new(&h.plugin);
+    let defaults = ServicePolicy::new(&h.plugin);
     manager
         .register_with_service_config(&h.plugin, Default::default(), Some(&defaults))
         .await
@@ -2932,14 +2915,12 @@ async fn scoped_config_save_releases_command_lock_before_monitor_callback_and_up
     let loads = Arc::new(AtomicUsize::new(0));
     let changes = Arc::new(AtomicUsize::new(0));
     let accepted = Arc::new(AtomicUsize::new(0));
-    *h.host.plugins.write().await = vec![LoadedPlugin {
-        plugin: Box::new(LiveConfigPlugin {
-            name: h.plugin.clone(),
-            loads: loads.clone(),
-            changes: changes.clone(),
-            accepted: accepted.clone(),
-        }),
-    }]
+    *h.host.plugins.write().await = vec![LoadedPlugin::new(LiveConfigPlugin {
+        name: h.plugin.clone(),
+        loads: loads.clone(),
+        changes: changes.clone(),
+        accepted: accepted.clone(),
+    })]
     .into_iter()
     .map(Into::into)
     .collect();
@@ -3028,33 +3009,45 @@ async fn scoped_config_save_releases_command_lock_before_monitor_callback_and_up
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unified_sdk_uses_real_host_services_and_reaps_subscriptions() {
     use crate::core::event_bus::EventType;
-    use nuono_app::plugin_data::PluginDataStore;
+    use nuono_app::plugin_data::{PluginDataStore, PluginStateCollection, PluginStateScope};
     let h = Harness::new("unified-sdk").await;
     // 本批安装会保留已有实例；本用例只让 SDK probe 消费事件，显式禁用默认 Stop 插件。
     h.host.toggle(&h.plugin, false).await.unwrap();
     h.host
-        .init_with_plugins(vec![LoadedPlugin {
-            plugin: super::sdk_fixture::nuono_create_plugin(),
-        }])
+        .init_with_plugins(vec![LoadedPlugin::from_boxed(
+            super::sdk_fixture::nuono_create_plugin(),
+        )])
         .await
         .unwrap();
-    let wait_key = |key: &'static str| async {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while h.db.kv_get("sdk-probe", key).await.unwrap().is_none() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
+    let global_state =
+        PluginStateCollection::new("sdk-probe", "default", PluginStateScope::global()).unwrap();
+    let wait_key = |key: &'static str| {
+        let db = h.db.clone();
+        let collection = global_state.clone();
+        async move {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while db.state_get(&collection, key).await.unwrap().is_none() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+        }
     };
     wait_key("task-started").await;
     assert_eq!(
-        h.db.kv_get("sdk-probe", "loaded").await.unwrap().as_deref(),
-        Some("yes")
+        h.db.state_get(&global_state, "loaded")
+            .await
+            .unwrap()
+            .map(|record| record.value),
+        Some(serde_json::json!("yes"))
     );
     assert_eq!(
-        h.db.kv_get("sdk-probe", "bus").await.unwrap().as_deref(),
-        Some("yes")
+        h.db.state_get(&global_state, "bus")
+            .await
+            .unwrap()
+            .map(|record| record.value),
+        Some(serde_json::json!("yes"))
     );
     let event_type = EventType::PluginEvent("probe".into());
     assert_eq!(h.host.event_bus.subscriber_count(event_type.clone()), 1);
@@ -3072,9 +3065,7 @@ async fn unified_sdk_uses_real_host_services_and_reaps_subscriptions() {
     h.host
         .reload_with_candidate(
             "sdk-probe",
-            LoadedPlugin {
-                plugin: super::sdk_fixture::nuono_create_plugin(),
-            },
+            LoadedPlugin::from_boxed(super::sdk_fixture::nuono_create_plugin()),
             true,
         )
         .await
@@ -3094,8 +3085,6 @@ async fn sdk_runtime_context_and_subscriptions_follow_host_recreation() {
     use nuono_plugin::PluginStateScope;
 
     let h = Harness::new("sdk-runtime").await;
-    let runtime = nuono_plugin::PluginRuntime::default();
-    assert!(runtime.context().is_err());
     let ctx = h
         .host
         .plugin_context(
@@ -3104,8 +3093,7 @@ async fn sdk_runtime_context_and_subscriptions_follow_host_recreation() {
             PluginActivationReason::Enable,
         )
         .await;
-    runtime.bind(&ctx).unwrap();
-    assert_eq!(runtime.context().unwrap().plugin_name(), h.plugin);
+    assert_eq!(ctx.plugin_name(), h.plugin);
     let target = nuono_plugin::RuntimeMessageTarget::group(
         nuono_plugin::RuntimeBotRoute::new("qq_official", "east", "bot"),
         "group-openid",
@@ -3119,6 +3107,11 @@ async fn sdk_runtime_context_and_subscriptions_follow_host_recreation() {
         .set("city", 1, "杭州")
         .await
         .unwrap();
+    ctx.global_state()
+        .unwrap()
+        .set("theme", 1, "dark")
+        .await
+        .unwrap();
     let next = h
         .host
         .plugin_context(
@@ -3128,20 +3121,7 @@ async fn sdk_runtime_context_and_subscriptions_follow_host_recreation() {
         )
         .await;
     assert!(ctx.tasks().is_closed());
-    assert!(runtime.context().is_err());
-    assert!(runtime.bind(&ctx).is_err());
-    runtime.bind(&next).unwrap();
-    assert_eq!(
-        runtime
-            .context()
-            .unwrap()
-            .subscriptions()
-            .list("weather")
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(next.subscriptions().list("weather").await.unwrap().len(), 1);
     let record = next
         .state("preferences", PluginStateScope::global())
         .unwrap()
@@ -3151,8 +3131,15 @@ async fn sdk_runtime_context_and_subscriptions_follow_host_recreation() {
         .unwrap();
     assert_eq!(record.value_version, 1);
     assert_eq!(record.value, "杭州");
+    let theme = next
+        .global_state()
+        .unwrap()
+        .get("theme")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(theme.value, "dark");
     next.tasks().shutdown().await;
-    assert!(runtime.context().is_err());
     h.cleanup().await;
 }
 
@@ -3236,9 +3223,13 @@ async fn managed_plugin_state_validates_input_and_keeps_owner_collection_and_sco
     assert!(prefs.set("city", 2, &nested).await.is_err());
     assert!(prefs.get("  city").await.is_err());
 
-    ctx.kv().set("city", "null").await.unwrap();
-    assert_eq!(ctx.kv().get("city").await.unwrap().as_deref(), Some("null"));
-    assert_eq!(ctx.kv().clear().await.unwrap(), 1);
+    let global = ctx.global_state().unwrap();
+    global.set("city", 1, "null").await.unwrap();
+    assert_eq!(
+        global.get("city").await.unwrap().unwrap().value,
+        json!("null")
+    );
+    assert!(global.delete("city").await.unwrap());
     assert_eq!(prefs.get("city").await.unwrap().unwrap(), first[0].1);
     assert!(prefs.delete("city").await.unwrap());
     assert!(!prefs.delete("city").await.unwrap());
@@ -3250,22 +3241,9 @@ struct DatabasePolicyFixture {
     name: String,
     panic_policy: bool,
 }
-#[async_trait::async_trait]
-impl Plugin for DatabasePolicyFixture {
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn version(&self) -> &str {
-        "1.0.0"
-    }
-    fn description(&self) -> &str {
-        "database policy fixture"
-    }
-    fn database_tables(&self) -> Vec<String> {
-        vec![format!("{}_notes", self.name)]
-    }
-    fn migrations(&self) -> Vec<nuono_plugin::PluginMigrationForBackend> {
-        let sql = format!("CREATE TABLE {}_notes (id TEXT PRIMARY KEY)", self.name);
+impl DatabasePolicyFixture {
+    fn sample_migrations(name: &str) -> Vec<nuono_plugin::PluginMigrationForBackend> {
+        let sql = format!("CREATE TABLE {name}_notes (id TEXT PRIMARY KEY)");
         vec![nuono_plugin::PluginMigrationForBackend {
             version: 1,
             description: "notes storage".into(),
@@ -3273,14 +3251,27 @@ impl Plugin for DatabasePolicyFixture {
             sqlite_sql: format!("{sql} STRICT"),
         }]
     }
-    fn database_management(&self) -> Vec<nuono_plugin::db::DatabaseTablePolicy> {
+}
+#[async_trait::async_trait]
+impl Plugin for DatabasePolicyFixture {
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
         if self.panic_policy {
             panic!("fixture declaration failure");
         }
-        vec![nuono_plugin::db::DatabaseTablePolicy::read(
-            format!("{}_notes", self.name),
-            vec![nuono_plugin::db::DatabaseColumnPolicy::read("id")],
-        )]
+        let table = format!("{}_notes", self.name);
+        nuono_plugin::PluginDescriptor::new(&self.name, "1.0.0", "database policy fixture")
+            .database_tables(vec![table.clone()])
+            .migrations(Self::sample_migrations(&self.name))
+            .host_extensions(|ext| {
+                ext.database_management(vec![nuono_plugin::db::DatabaseTablePolicy::read(
+                    table,
+                    vec![nuono_plugin::db::DatabaseColumnPolicy::read("id")],
+                )])
+            })
+    }
+
+    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+        Ok(nuono_plugin::MountedPlugin::new())
     }
 }
 
@@ -3290,23 +3281,36 @@ async fn database_declarations_include_disabled_plugins_and_isolate_policy_panic
     let healthy = format!("{}_healthy", h.plugin.to_ascii_lowercase());
     let broken = format!("{}_broken", h.plugin.to_ascii_lowercase());
     h.host
-        .init_with_plugins(vec![
-            LoadedPlugin {
-                plugin: Box::new(DatabasePolicyFixture {
-                    name: healthy.clone(),
-                    panic_policy: false,
-                }),
-            },
-            LoadedPlugin {
-                plugin: Box::new(DatabasePolicyFixture {
-                    name: broken.clone(),
-                    panic_policy: true,
-                }),
-            },
-        ])
+        .init_with_plugins(vec![LoadedPlugin::new(DatabasePolicyFixture {
+            name: healthy.clone(),
+            panic_policy: false,
+        })])
         .await
         .unwrap();
-    let mut config = Plugins::new(&healthy);
+    // 为 broken 登记已持久化表归属，并注入一个在读取描述时 panic 的实例，验证隔离不拖垮结构检查。
+    let broken_storage = nuono_plugin::storage_manifest::PluginStorageDeclaration::from_migrations(
+        &broken,
+        DatabasePolicyFixture::sample_migrations(&broken),
+    )
+    .unwrap();
+    h.db.sync_plugin(&broken, "1.0.0", &serde_json::json!({}))
+        .await
+        .unwrap();
+    h.db.register_plugin_storage(&broken, "1.0.0", &broken_storage)
+        .await
+        .unwrap();
+    h.host
+        .plugins
+        .write()
+        .await
+        .push(HostedPlugin::with_name_for_test(
+            &broken,
+            LoadedPlugin::new(DatabasePolicyFixture {
+                name: broken.clone(),
+                panic_policy: true,
+            }),
+        ));
+    let mut config = ServicePolicy::new(&healthy);
     config.enabled = false;
     h.host.register_plugin_config(config).await;
     let declarations = h.host.database_management_declarations().await.unwrap();

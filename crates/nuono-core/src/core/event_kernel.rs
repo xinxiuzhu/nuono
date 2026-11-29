@@ -1570,7 +1570,7 @@ mod tests {
             entered: matcher_entered.clone(),
         });
         for enabled in [true, false] {
-            let mut slash = crate::core::Plugins::new("SlashBridge").with_prefix(vec!["/".into()]);
+            let mut slash = crate::core::ServicePolicy::new("SlashBridge").prefix(["/"]);
             slash.enabled = enabled;
             host.register_plugin_config(slash).await;
             let event = serde_json::json!({

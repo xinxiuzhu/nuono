@@ -12,7 +12,13 @@ struct Calls {
 struct Probe {
     name: String,
     calls: Arc<Calls>,
-    scope: Option<Arc<PluginTaskScope>>,
+    fail_enable: bool,
+    enable_wait: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+}
+
+struct ProbeLifecycle {
+    calls: Arc<Calls>,
+    scope: Arc<PluginTaskScope>,
     fail_enable: bool,
     enable_wait: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 }
@@ -22,56 +28,54 @@ impl Probe {
         Self {
             name: name.into(),
             calls,
-            scope: None,
             fail_enable: false,
             enable_wait: None,
         }
     }
 
     fn loaded(self) -> LoadedPlugin {
-        LoadedPlugin {
-            plugin: Box::new(self),
-        }
+        LoadedPlugin::new(self)
     }
 }
 
 #[async_trait::async_trait]
-impl Plugin for Probe {
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn version(&self) -> &str {
-        "1.0.0"
-    }
-    fn description(&self) -> &str {
-        "business start probe"
-    }
-
-    async fn on_load(&mut self, ctx: &PluginContext) -> anyhow::Result<()> {
-        self.calls.loaded.fetch_add(1, Ordering::SeqCst);
-        self.scope = Some(ctx.tasks().clone());
-        let calls = self.calls.clone();
-        ctx.tasks().spawn("loaded-worker", async move {
-            calls.background.fetch_add(1, Ordering::SeqCst);
-        });
-        Ok(())
-    }
-
+impl nuono_plugin::MountedLifecycle for ProbeLifecycle {
     async fn on_enable(&mut self) -> anyhow::Result<()> {
         self.calls.enabled.fetch_add(1, Ordering::SeqCst);
         let calls = self.calls.clone();
-        self.scope
-            .as_ref()
-            .expect("probe was loaded")
-            .spawn("enabled-worker", async move {
-                calls.background.fetch_add(1, Ordering::SeqCst);
-            });
+        self.scope.spawn("enabled-worker", async move {
+            calls.background.fetch_add(1, Ordering::SeqCst);
+        });
         if let Some((entered, release)) = &self.enable_wait {
             entered.notify_one();
             release.notified().await;
         }
         anyhow::ensure!(!self.fail_enable, "probe external service unavailable");
         Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl Plugin for Probe {
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        nuono_plugin::PluginDescriptor::new(&self.name, "1.0.0", "business start probe")
+    }
+
+    async fn mount(&self, ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+        self.calls.loaded.fetch_add(1, Ordering::SeqCst);
+        let scope = ctx.tasks().clone();
+        let calls = self.calls.clone();
+        ctx.tasks().spawn("loaded-worker", async move {
+            calls.background.fetch_add(1, Ordering::SeqCst);
+        });
+        Ok(
+            nuono_plugin::MountedPlugin::new().with_lifecycle(ProbeLifecycle {
+                calls: self.calls.clone(),
+                scope,
+                fail_enable: self.fail_enable,
+                enable_wait: self.enable_wait.clone(),
+            }),
+        )
     }
 }
 

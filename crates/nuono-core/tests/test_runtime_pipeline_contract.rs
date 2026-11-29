@@ -14,12 +14,11 @@ use nuono_core::core::event_bus::{
 };
 use nuono_core::core::paths::Paths;
 use nuono_core::core::{
-    ApiClient, CommandDispatchServices, EventHandler, EventKernel, EventKernelPipeline,
-    FilterHandler, FrameworkControl, MatchData, MatcherRegistry, PermissionManager,
-    RuntimeEventPipeline, RuntimeEventStage, SessionManager, TaskExecutor, Trigger, TriggerHandler,
-    TriggerRegistry, TriggerType,
+    ApiClient, CommandDispatchServices, CommandHandler, EventHandler, EventKernel,
+    EventKernelPipeline, FilterHandler, FrameworkControl, MatchData, MatcherRegistry,
+    PermissionManager, RuntimeEventPipeline, RuntimeEventStage, SessionManager, TaskExecutor,
+    Trigger, TriggerRegistry, TriggerType,
 };
-use nuono_core::onebot::Message;
 use nuono_core::plugin::Event as PluginEvent;
 use nuono_core::{ConfigManager, Database};
 use serde_json::{Value, json};
@@ -164,11 +163,11 @@ impl nuono_core::core::CommandHandler for RouteCaptureNativeHandler {
 }
 
 #[async_trait]
-impl TriggerHandler for RecordingTriggerHandler {
+impl CommandHandler for RecordingTriggerHandler {
     async fn handle(
         &self,
         _bot: &Bot,
-        _event: &Message,
+        _event: &PluginEvent<'_>,
         _match_data: MatchData,
     ) -> anyhow::Result<()> {
         self.count.fetch_add(1, Ordering::SeqCst);
@@ -345,9 +344,7 @@ async fn explicit_plugin_namespace_bypasses_waits_and_fallbacks_without_changing
     let owner = "PrefixOwner";
     fixture
         .plugin_host
-        .register_plugin_config(
-            nuono_core::core::Plugins::new(owner).with_prefix(vec!["url".into()]),
-        )
+        .register_plugin_config(nuono_core::core::ServicePolicy::new(owner).prefix(["url"]))
         .await;
     let called = Arc::new(AtomicUsize::new(0));
     fixture.trigger_registry.register(
@@ -362,7 +359,7 @@ async fn explicit_plugin_namespace_bypasses_waits_and_fallbacks_without_changing
                 fail: false,
             }),
         )
-        .with_plugin_name(owner),
+        .plugin_name(owner),
     );
     let fallback = Arc::new(AtomicUsize::new(0));
     let fallback_called = fallback.clone();
@@ -424,9 +421,7 @@ async fn conflicting_plugin_prefix_replies_before_callbacks_and_preserves_pendin
     for name in ["PrefixA", "PrefixB"] {
         fixture
             .plugin_host
-            .register_plugin_config(
-                nuono_core::core::Plugins::new(name).with_prefix(vec!["ww".into()]),
-            )
+            .register_plugin_config(nuono_core::core::ServicePolicy::new(name).prefix(["ww"]))
             .await;
     }
     let called = Arc::new(AtomicUsize::new(0));
@@ -1169,7 +1164,7 @@ async fn sandbox_commands_capture_legacy_routed_and_native_replies_without_onebo
             "virtual-mention",
             Arc::new(VirtualConversationCommand { wait: false }),
         )
-        .with_to_me(true)
+        .to_me(true)
         .to_triggers()
         .pop()
         .unwrap(),
@@ -1244,7 +1239,7 @@ async fn sandbox_inline_wait_accepts_followup_and_other_sessions_cannot_satisfy_
     let fixture = RuntimeFixture::new().await;
     fixture
         .plugin_host
-        .register_plugin_config(nuono_core::core::Plugins::new("VirtualConversation"))
+        .register_plugin_config(nuono_core::core::ServicePolicy::new("VirtualConversation"))
         .await;
     fixture.trigger_registry.register(
         nuono_core::core::Command::new(
@@ -1254,7 +1249,7 @@ async fn sandbox_inline_wait_accepts_followup_and_other_sessions_cannot_satisfy_
         .to_triggers()
         .pop()
         .unwrap()
-        .with_plugin_name("VirtualConversation"),
+        .plugin_name("VirtualConversation"),
     );
     let bot_id = -9000000000001_i64;
     let route = RuntimeBotRoute::new("onebot", "sandbox-wait", bot_id.to_string());
@@ -1386,7 +1381,7 @@ async fn notices_and_requests_cannot_consume_a_private_message_wait() {
 
 #[tokio::test]
 async fn waiting_replies_recheck_blacklists_permissions_and_plugin_policy() {
-    use nuono_core::core::{PluginArea, Plugins};
+    use nuono_core::core::{PluginArea, ServicePolicy};
     for policy in [
         "blacklist",
         "banned",
@@ -1397,7 +1392,7 @@ async fn waiting_replies_recheck_blacklists_permissions_and_plugin_policy() {
         "plugin_whitelist",
     ] {
         let fixture = RuntimeFixture::new().await;
-        let mut config = Plugins::new("WaitingPolicy");
+        let mut config = ServicePolicy::new("WaitingPolicy");
         fixture
             .plugin_host
             .register_plugin_config(config.clone())
@@ -1500,7 +1495,7 @@ async fn waiting_replies_recheck_blacklists_permissions_and_plugin_policy() {
 #[tokio::test]
 async fn disabled_plugin_waits_are_cancelled_without_swallowing_next_message() {
     let fixture = RuntimeFixture::new().await;
-    let mut config = nuono_core::core::Plugins::new("DisabledWait");
+    let mut config = nuono_core::core::ServicePolicy::new("DisabledWait");
     fixture
         .plugin_host
         .register_plugin_config(config.clone())
@@ -1534,9 +1529,7 @@ async fn reserved_ai_entry_preserves_an_unprefixed_wait_even_with_slash_plugin()
     let fixture = RuntimeFixture::new().await;
     fixture
         .plugin_host
-        .register_plugin_config(
-            nuono_core::core::Plugins::new("Slash").with_prefix(vec!["/".into()]),
-        )
+        .register_plugin_config(nuono_core::core::ServicePolicy::new("Slash").prefix(["/"]))
         .await;
     let mut event = message_event();
     event["raw_message"] = json!("/ai hello");
@@ -1572,7 +1565,7 @@ async fn waiting_replies_respect_group_shutdown_and_fail_closed_on_filter_errors
             .unwrap();
         fixture
             .plugin_host
-            .register_plugin_config(nuono_core::core::Plugins::new("GroupWait"))
+            .register_plugin_config(nuono_core::core::ServicePolicy::new("GroupWait"))
             .await;
         let mut event = message_event();
         event["message_type"] = json!("group");

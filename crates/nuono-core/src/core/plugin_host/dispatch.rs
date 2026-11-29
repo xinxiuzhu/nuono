@@ -390,7 +390,10 @@ impl PluginHost {
         PluginProcessResult::continue_without_plugin()
     }
 
-    pub(super) fn plugin_allows_event(plugin: &Plugins, filter_ctx: &PluginFilterContext) -> bool {
+    pub(super) fn plugin_allows_event(
+        plugin: &ServicePolicy,
+        filter_ctx: &PluginFilterContext,
+    ) -> bool {
         plugin.enabled
             && plugin.check_area(&filter_ctx.msg_type)
             && plugin.check_permission(filter_ctx.actor_permission)
@@ -400,7 +403,7 @@ impl PluginHost {
     async fn auto_listening_allows(
         &self,
         name: &str,
-        config: &Plugins,
+        config: &ServicePolicy,
         group: Option<&str>,
     ) -> bool {
         let Some(default) = config.auto_listen_enabled else {
@@ -414,7 +417,7 @@ impl PluginHost {
 
     /// 群级开关这一层，独立于同步的 [`Self::plugin_allows_event`]。
     ///
-    /// 没有并进那个门里：解析是 async，而那个门是对 `Plugins` 快照的纯谓词 —— 改成 async
+    /// 没有并进那个门里：解析是 async，而那个门是对 `ServicePolicy` 快照的纯谓词 —— 改成 async
     /// 会让它必须拿着宿主和数据库才能测，而它现在的价值正是不用。所以拆成两段，调用方
     /// 先过便宜的同步门，只有已经通过的插件才付这一次解析的代价。
     ///

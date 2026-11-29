@@ -1,7 +1,7 @@
 use crate::{
     Database,
     error::{NuonoError, Result},
-    plugin_kv::{PluginKVStore, RecordSet, state_value},
+    plugin_kv::{RecordSet, state_value},
 };
 use nuono_app::plugin_data::*;
 use sea_orm::{ConnectionTrait, Statement};
@@ -198,25 +198,6 @@ impl PluginDataStore for Database {
     }
     async fn delete_secret(&self, key: &str) -> Result<()> {
         Database::delete_secret(self, key).await
-    }
-    async fn kv_get(&self, namespace: &str, key: &str) -> Result<Option<String>> {
-        PluginKVStore::new(self.clone(), namespace).get(key).await
-    }
-    async fn kv_set(&self, namespace: &str, key: &str, value: &str) -> Result<()> {
-        PluginKVStore::new(self.clone(), namespace)
-            .set(key, value)
-            .await
-    }
-    async fn kv_delete(&self, namespace: &str, key: &str) -> Result<bool> {
-        PluginKVStore::new(self.clone(), namespace)
-            .delete(key)
-            .await
-    }
-    async fn kv_list(&self, namespace: &str) -> Result<Vec<(String, String)>> {
-        PluginKVStore::new(self.clone(), namespace).list().await
-    }
-    async fn kv_clear(&self, namespace: &str) -> Result<u64> {
-        PluginKVStore::new(self.clone(), namespace).clear().await
     }
     async fn state_get(
         &self,

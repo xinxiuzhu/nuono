@@ -38,17 +38,13 @@ struct WaitingPlugin {
     probe: Arc<Probe>,
 }
 
+struct WaitingLifecycle {
+    name: String,
+    probe: Arc<Probe>,
+}
+
 #[async_trait::async_trait]
-impl Plugin for WaitingPlugin {
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn version(&self) -> &str {
-        "1"
-    }
-    fn description(&self) -> &str {
-        "WaitReply fault fixture"
-    }
+impl nuono_plugin::MountedLifecycle for WaitingLifecycle {
     async fn on_message(&self, _: &Event, _: &str, _: &str) -> anyhow::Result<PluginResponse> {
         let _resources = DropCount(self.probe.clone());
         self.probe.entered.notify_one();
@@ -69,6 +65,26 @@ impl Plugin for WaitingPlugin {
                 Ok(response(&self.name, "next", 1))
             }
         }
+    }
+}
+
+impl WaitingPlugin {
+    fn build_mounted(&self) -> nuono_plugin::MountedPlugin {
+        nuono_plugin::MountedPlugin::new().with_lifecycle(WaitingLifecycle {
+            name: self.name.clone(),
+            probe: self.probe.clone(),
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl Plugin for WaitingPlugin {
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        nuono_plugin::PluginDescriptor::new(&self.name, "1", "WaitReply fault fixture")
+    }
+
+    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+        Ok(self.build_mounted())
     }
 }
 
@@ -126,13 +142,12 @@ impl Fixture {
             waits: h.host.wait_manager.clone(),
             held: Mutex::new(Vec::new()),
         });
-        h.host.plugins.write().await[0] = LoadedPlugin {
-            plugin: Box::new(WaitingPlugin {
-                name: h.plugin.clone(),
-                probe: probe.clone(),
-            }),
-        }
-        .into();
+        let waiting = WaitingPlugin {
+            name: h.plugin.clone(),
+            probe: probe.clone(),
+        };
+        let mounted = waiting.build_mounted();
+        h.host.plugins.write().await[0] = LoadedPlugin::with_mounted(waiting, mounted).into();
         h.host
             .task_scopes
             .write()

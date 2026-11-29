@@ -613,7 +613,7 @@ mod tests {
         tokio::fs::write(&path, "prefix = [\"url\"]\n")
             .await
             .unwrap();
-        let policy = Plugins::new("Listener").with_auto_listen_enabled(true);
+        let policy = ServicePolicy::new("Listener").auto_listen_enabled(true);
         manager
             .register_with_service_config("Listener", ConfigSchema::new(), Some(&policy))
             .await
@@ -685,7 +685,7 @@ mod tests {
             .register_with_service_config(
                 "Ordinary",
                 ConfigSchema::new(),
-                Some(&Plugins::new("Ordinary")),
+                Some(&ServicePolicy::new("Ordinary")),
             )
             .await
             .unwrap();
@@ -741,7 +741,7 @@ mod tests {
             .register_with_service_config(
                 "DemoPlugin",
                 ConfigSchema::default(),
-                Some(&Plugins::new("DemoPlugin").with_prefix(vec!["dm".to_string()])),
+                Some(&ServicePolicy::new("DemoPlugin").prefix(["dm"])),
             )
             .await
             .unwrap();
@@ -1150,18 +1150,35 @@ mod tests {
                 .is_empty()
         );
         let before = manager.read_latest("Example").await.unwrap();
+        // 保存与当前默认值相同的字段不应把默认值快照写进数据库。
+        let unchanged = manager
+            .update_config_versioned(
+                "Example",
+                serde_json::json!({"count": 8, "greeting": "original"}),
+                &before.revision,
+            )
+            .await
+            .unwrap();
+        assert!(
+            db.plugin_configuration("Example")
+                .await
+                .unwrap()
+                .values
+                .is_empty(),
+            "与代码默认值一致的字段不应落库"
+        );
         manager
             .update_config_versioned(
                 "Example",
-                serde_json::json!({"count": 8, "prefix": ["!"]}),
-                &before.revision,
+                serde_json::json!({"count": 12, "prefix": ["!"]}),
+                &unchanged.revision,
             )
             .await
             .unwrap();
         let saved = db.plugin_configuration("Example").await.unwrap();
         assert_eq!(
             saved.values,
-            serde_json::Map::from_iter([("count".into(), serde_json::json!(8))])
+            serde_json::Map::from_iter([("count".into(), serde_json::json!(12))])
         );
         assert_eq!(saved.service["prefix"], serde_json::json!(["!"]));
         assert_eq!(
@@ -1182,12 +1199,12 @@ mod tests {
             .unwrap();
         let after = restarted.get_runtime_config("Example").await.unwrap();
         assert_eq!(
-            after["count"], 8,
-            "explicit value equal to the old default remains explicit"
+            after["count"], 12,
+            "显式差异覆盖在代码默认值变更后仍保持生效"
         );
         assert_eq!(
             after["greeting"], "new default",
-            "missing value inherits updated code default"
+            "未覆盖字段自动继承更新后的代码默认值"
         );
         assert_eq!(restarted.status("Example").await.source, "database");
         let revision = restarted.read_latest("Example").await.unwrap().revision;
@@ -1916,5 +1933,928 @@ mod resource_tests {
 
         db.shutdown().await.unwrap();
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn same_version_startup_auto_prunes_obsolete_fields_across_global_overrides_and_secrets()
+    {
+        use crate::config::schema::ConfigValue;
+        use crate::core::config_schema::PluginConfigField;
+        use nuono_app::configuration::{ConfigurationActor, ConfigurationMode};
+        use nuono_storage::plugin_overrides::{OverridePatch, OverrideTarget};
+        use sea_orm::ConnectionTrait;
+
+        let db = crate::test_support::test_db(4).await;
+        let root = std::env::temp_dir().join(format!("nuono-prune-{}", uuid::Uuid::new_v4()));
+        let owner = db
+            .create_user(crate::db::NewUser {
+                username: "prune-owner".into(),
+                email: None,
+                password: "a-valid-password-123".into(),
+                role: "owner".into(),
+                status: "active".into(),
+                email_verified: false,
+            })
+            .await
+            .unwrap()
+            .id;
+        let member = db
+            .create_user(crate::db::NewUser {
+                username: "prune-member".into(),
+                email: None,
+                password: "a-valid-password-123".into(),
+                role: "user".into(),
+                status: "active".into(),
+                email_verified: false,
+            })
+            .await
+            .unwrap()
+            .id;
+        let group = db
+            .ensure_group(
+                &nuono_storage::groups::GroupIdentity {
+                    platform: "qq".into(),
+                    namespace: "".into(),
+                    conversation_kind: "group:numeric".into(),
+                    native_parent_id: "".into(),
+                    native_group_id: "99001".into(),
+                },
+                "prune-group",
+            )
+            .await
+            .unwrap();
+
+        let old_schema = plugin_fields_to_schema(&[
+            PluginConfigField::number("timeout_secs", "超时秒数", "", 60)
+                .user_scoped()
+                .group_scoped(),
+            PluginConfigField::number("list_limit", "列表上限", "", 60)
+                .user_scoped()
+                .group_scoped(),
+            PluginConfigField::password("old_secret", "旧密钥", "")
+                .user_scoped()
+                .group_scoped(),
+        ])
+        .unwrap();
+        let old_service = ServicePolicy::new("memes-probe").auto_listen_enabled(true);
+
+        let initial = PluginConfigManager::with_database(root.clone(), db.clone());
+        initial
+            .register_with_service_config("memes-probe", old_schema, Some(&old_service))
+            .await
+            .unwrap();
+        let rev = initial.read_latest("memes-probe").await.unwrap().revision;
+        initial
+            .set_values_as(
+                owner,
+                "memes-probe",
+                HashMap::from([
+                    ("timeout_secs".into(), ConfigValue::Int(30)),
+                    ("list_limit".into(), ConfigValue::Int(80)),
+                    (
+                        "old_secret".into(),
+                        ConfigValue::String("legacy-global-secret".into()),
+                    ),
+                    ("auto_listen_enabled".into(), ConfigValue::Bool(false)),
+                    ("prefix".into(), ConfigValue::ListStr(vec!["!".into()])),
+                ]),
+                &rev,
+            )
+            .await
+            .unwrap();
+
+        let policy_rev = db.plugin_policy("memes-probe").await.unwrap().revision;
+        db.save_plugin_policy(
+            owner,
+            "memes-probe",
+            nuono_storage::plugin_global_settings::PluginPolicyPatch {
+                expected_revision: policy_rev,
+                allow_user_overrides: Some(true),
+                allow_group_overrides: Some(true),
+                enabled: None,
+            },
+        )
+        .await
+        .unwrap();
+        let actor = ConfigurationActor {
+            user_id: owner,
+            mode: ConfigurationMode::Administrator,
+        };
+        crate::service::plugin_configuration::save(
+            &db,
+            &initial,
+            &actor,
+            "memes-probe",
+            OverrideTarget::User(member),
+            OverridePatch {
+                config_version: 1,
+                set_config: serde_json::json!({
+                    "timeout_secs": 45,
+                    "list_limit": 25,
+                    "old_secret": "legacy-user-secret"
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        crate::service::plugin_configuration::save(
+            &db,
+            &initial,
+            &actor,
+            "memes-probe",
+            OverrideTarget::Group(group.id),
+            OverridePatch {
+                config_version: 1,
+                set_config: serde_json::json!({"list_limit": 10})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                set_service: serde_json::json!({"auto_listen_enabled": false})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        // 插件新版本仍为 config_version = 1，但删除了 list_limit、old_secret 与自动监听能力。
+        let new_schema = plugin_fields_to_schema(&[PluginConfigField::number(
+            "timeout_secs",
+            "超时秒数",
+            "",
+            60,
+        )
+        .user_scoped()
+        .group_scoped()])
+        .unwrap();
+        let new_service = ServicePolicy::new("memes-probe");
+        let restarted = PluginConfigManager::with_database(root.clone(), db.clone());
+        restarted
+            .register_with_service_config("memes-probe", new_schema, Some(&new_service))
+            .await
+            .unwrap();
+
+        let global = db.plugin_configuration("memes-probe").await.unwrap();
+        assert_eq!(
+            global.values,
+            serde_json::Map::from_iter([("timeout_secs".into(), serde_json::json!(30))])
+        );
+        assert_eq!(
+            global.service,
+            serde_json::Map::from_iter([("prefix".into(), serde_json::json!(["!"]))])
+        );
+
+        let user_override = db
+            .plugin_override("memes-probe", OverrideTarget::User(member))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&user_override.config_patch_json).unwrap(),
+            serde_json::json!({"timeout_secs": 45})
+        );
+        assert!(
+            db.plugin_override("memes-probe", OverrideTarget::Group(group.id))
+                .await
+                .unwrap()
+                .is_none(),
+            "仅剩已清理旧字段的空覆盖记录应被自动删除"
+        );
+
+        let secret_rows: i64 = db
+            .orm()
+            .query_one_raw(sea_orm::Statement::from_string(
+                db.backend(),
+                "SELECT COUNT(*) AS cnt FROM nuono_runtime_secrets WHERE owner_plugin_id = 'memes-probe'",
+            ))
+            .await
+            .unwrap()
+            .unwrap()
+            .try_get("", "cnt")
+            .unwrap();
+        assert_eq!(secret_rows, 0, "已清理旧密钥字段对应的密钥表记录应被回收");
+
+        let audit_rows: i64 = db
+            .orm()
+            .query_one_raw(sea_orm::Statement::from_string(
+                db.backend(),
+                "SELECT COUNT(*) AS cnt FROM nuono_audit_events WHERE action = 'plugin.config.prune' AND actor_plugin_id = 'memes-probe'",
+            ))
+            .await
+            .unwrap()
+            .unwrap()
+            .try_get("", "cnt")
+            .unwrap();
+        assert_eq!(audit_rows, 1, "启动期自动清理旧字段应写入审计记录");
+
+        // 写接口仍必须严格拒绝未声明字段。
+        let latest_rev = restarted.read_latest("memes-probe").await.unwrap().revision;
+        assert!(
+            restarted
+                .set_values_as(
+                    owner,
+                    "memes-probe",
+                    HashMap::from([("list_limit".into(), ConfigValue::Int(10))]),
+                    &latest_rev,
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            restarted
+                .reset_fields_as(
+                    Some(owner),
+                    "memes-probe",
+                    &["list_limit".into()],
+                    &latest_rev
+                )
+                .await
+                .is_err()
+        );
+
+        db.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn explicit_version_upgrade_keeps_strict_validation_for_migration_output() {
+        use crate::config::schema::ConfigValue;
+        use crate::core::config_schema::PluginConfigField;
+        use nuono_app::config_schema::{ConfigurationMigration, ConfigurationTarget};
+
+        struct BuggyMigration;
+        impl ConfigurationMigration for BuggyMigration {
+            fn upgrade(
+                &self,
+                _from: i64,
+                _to: i64,
+                _target: ConfigurationTarget,
+                values: &serde_json::Map<String, serde_json::Value>,
+            ) -> std::result::Result<serde_json::Map<String, serde_json::Value>, String>
+            {
+                let mut next = values.clone();
+                if let Some(value) = next.remove("legacy_key") {
+                    next.insert("typo_undeclared_key".into(), value);
+                }
+                Ok(next)
+            }
+        }
+
+        let db = crate::test_support::test_db(2).await;
+        let root = std::env::temp_dir().join(format!("nuono-mig-strict-{}", uuid::Uuid::new_v4()));
+        let manager = PluginConfigManager::with_database(root.clone(), db.clone());
+        let v1_schema = plugin_fields_to_schema(&[PluginConfigField::text(
+            "legacy_key",
+            "旧字段",
+            "",
+            "default",
+        )])
+        .unwrap();
+        manager.register("mig-probe", v1_schema).await.unwrap();
+        let rev = manager.read_latest("mig-probe").await.unwrap().revision;
+        manager
+            .set_values_if_revision(
+                "mig-probe",
+                HashMap::from([("legacy_key".into(), ConfigValue::String("custom-v1".into()))]),
+                Some(&rev),
+            )
+            .await
+            .unwrap();
+
+        let v2_schema =
+            plugin_fields_to_schema(&[PluginConfigField::text("new_key", "新字段", "", "default")])
+                .unwrap();
+        let restarted = PluginConfigManager::with_database(root.clone(), db.clone());
+        let migration = BuggyMigration;
+        let err = restarted
+            .register_with_migration("mig-probe", v2_schema, None, 2, Some(&migration))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("typo_undeclared_key"));
+        assert_eq!(
+            db.plugin_configuration("mig-probe")
+                .await
+                .unwrap()
+                .config_version,
+            1,
+            "显式迁移产物校验失败必须回滚版本升级"
+        );
+        let status = restarted.status("mig-probe").await;
+        assert_eq!(status.field_errors.len(), 1);
+        assert_eq!(status.field_errors[0].field, "typo_undeclared_key");
+        assert_eq!(
+            status.field_errors[0].old_value,
+            Some(serde_json::json!("custom-v1"))
+        );
+
+        db.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn startup_conflict_retains_metadata_redacts_secrets_and_supports_incremental_repair() {
+        use crate::config::schema::ConfigValue;
+        use crate::core::config_schema::{ConfigFieldOption, PluginConfigField};
+        use nuono_storage::plugin_overrides::OverrideTarget;
+        use sea_orm::ConnectionTrait;
+
+        let db = crate::test_support::test_db(4).await;
+        let root = std::env::temp_dir().join(format!("nuono-repair-{}", uuid::Uuid::new_v4()));
+        let owner = db
+            .create_user(crate::db::NewUser {
+                username: "repair-owner".into(),
+                email: None,
+                password: "a-valid-password-123".into(),
+                role: "owner".into(),
+                status: "active".into(),
+                email_verified: false,
+            })
+            .await
+            .unwrap()
+            .id;
+        let member = db
+            .create_user(crate::db::NewUser {
+                username: "repair-member".into(),
+                email: None,
+                password: "a-valid-password-123".into(),
+                role: "user".into(),
+                status: "active".into(),
+                email_verified: false,
+            })
+            .await
+            .unwrap()
+            .id;
+
+        let schema = plugin_fields_to_schema(&[
+            PluginConfigField::number("timeout_secs", "超时", "", 60)
+                .with_min(1)
+                .with_max(120)
+                .user_scoped(),
+            PluginConfigField::select(
+                "mode",
+                "模式",
+                "",
+                "fast",
+                vec![
+                    ConfigFieldOption {
+                        value: "fast".into(),
+                        label: "快速".into(),
+                    },
+                    ConfigFieldOption {
+                        value: "safe".into(),
+                        label: "稳健".into(),
+                    },
+                ],
+            ),
+            PluginConfigField::password("api_key", "密钥", ""),
+            PluginConfigField::text("greeting", "问候", "", "hello"),
+        ])
+        .unwrap();
+
+        db.sync_plugin("repair-probe", "1.0.0", &serde_json::json!({}))
+            .await
+            .unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        // 构造多种真实冲突：类型错误、枚举非法、密钥类型损坏、废弃字段残留、合法自定义字段以及超范围的用户覆盖。
+        db.orm()
+            .execute_raw(sea_orm::Statement::from_sql_and_values(
+                db.backend(),
+                "UPDATE nuono_plugins SET config_json = $1, allow_user_overrides = TRUE, revision = 3, updated_at_ms = $2 WHERE plugin_id = 'repair-probe'",
+                [
+                    serde_json::json!({
+                        "timeout_secs": "not-a-number",
+                        "mode": "broken_mode",
+                        "api_key": 12345,
+                        "list_limit": 60,
+                        "greeting": "custom-hi"
+                    })
+                    .to_string()
+                    .into(),
+                    now.into(),
+                ],
+            ))
+            .await
+            .unwrap();
+        db.orm()
+            .execute_raw(sea_orm::Statement::from_sql_and_values(
+                db.backend(),
+                "INSERT INTO nuono_plugin_overrides (plugin_id, user_id, group_id, enabled, config_patch_json, service_patch_json, revision, created_at_ms, updated_at_ms) VALUES ('repair-probe', $1, NULL, NULL, $2, '{}', 1, $3, $3)",
+                [
+                    member.into(),
+                    serde_json::json!({"timeout_secs": 999}).to_string().into(),
+                    now.into(),
+                ],
+            ))
+            .await
+            .unwrap();
+
+        let manager = PluginConfigManager::with_database(root.clone(), db.clone());
+        assert!(manager.register("repair-probe", schema).await.is_err());
+        assert!(manager.is_in_config_recovery("repair-probe").await);
+        assert!(
+            !manager
+                .list_configs()
+                .await
+                .contains(&"repair-probe".to_owned()),
+            "冲突插件不得进入运行期配置名单"
+        );
+
+        let snap = manager.management_snapshot("repair-probe").await.unwrap();
+        assert_eq!(snap.status.revision.as_deref(), Some("3"));
+        assert!(snap.schema.contains_key("timeout_secs"));
+        assert_eq!(
+            snap.values.get("greeting"),
+            Some(&ConfigValue::String("custom-hi".into())),
+            "同插件中的合法字段应保留用户自定义值"
+        );
+        assert_eq!(
+            snap.values.get("timeout_secs"),
+            Some(&ConfigValue::Int(60)),
+            "冲突字段在表单视图中回退默认值"
+        );
+        assert!(snap.overridden_keys.contains(&"timeout_secs".to_owned()));
+        assert!(snap.overridden_keys.contains(&"mode".to_owned()));
+        assert!(!snap.overridden_keys.contains(&"api_key".to_owned()));
+        assert_eq!(snap.status.field_errors.len(), 4);
+
+        let secret_err = snap
+            .status
+            .field_errors
+            .iter()
+            .find(|item| item.field == "api_key")
+            .unwrap();
+        assert!(secret_err.redacted);
+        assert!(
+            secret_err.old_value.is_none(),
+            "密钥冲突字段的旧值必须脱敏隐藏，不能返回明文"
+        );
+        let timeout_err = snap
+            .status
+            .field_errors
+            .iter()
+            .find(|item| item.scope == "global" && item.field == "timeout_secs")
+            .unwrap();
+        assert_eq!(
+            timeout_err.old_value,
+            Some(serde_json::json!("not-a-number"))
+        );
+        let user_timeout_err = snap
+            .status
+            .field_errors
+            .iter()
+            .find(|item| item.scope == format!("user:{member}") && item.field == "timeout_secs")
+            .unwrap();
+        assert_eq!(user_timeout_err.old_value, Some(serde_json::json!(999)));
+
+        // 第 1 步：覆盖保存 mode，不能被另外仍损坏的字段阻塞。
+        manager
+            .set_values_as(
+                owner,
+                "repair-probe",
+                HashMap::from([("mode".into(), ConfigValue::String("safe".into()))]),
+                snap.status.revision.as_deref().unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(manager.is_in_config_recovery("repair-probe").await);
+        let after_step1 = manager.management_snapshot("repair-probe").await.unwrap();
+        assert_eq!(after_step1.status.revision.as_deref(), Some("4"));
+        assert_eq!(after_step1.status.field_errors.len(), 3);
+        assert!(
+            !after_step1
+                .status
+                .field_errors
+                .iter()
+                .any(|item| item.field == "mode")
+        );
+
+        // 第 2 步：单字段重置 timeout_secs，同时清理全局与冲突的用户覆盖。
+        manager
+            .reset_fields_as(
+                Some(owner),
+                "repair-probe",
+                &["timeout_secs".into()],
+                after_step1.status.revision.as_deref().unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(manager.is_in_config_recovery("repair-probe").await);
+        assert!(
+            db.plugin_override("repair-probe", OverrideTarget::User(member))
+                .await
+                .unwrap()
+                .is_none(),
+            "单字段重置应同步清理该字段在覆盖记录中的冲突值"
+        );
+        let after_step2 = manager.management_snapshot("repair-probe").await.unwrap();
+        assert_eq!(after_step2.status.revision.as_deref(), Some("5"));
+        assert_eq!(after_step2.status.field_errors.len(), 1);
+        assert_eq!(after_step2.status.field_errors[0].field, "api_key");
+
+        // 第 3 步：覆盖保存 api_key，全部冲突消除并自动转入正常有效态。
+        manager
+            .set_values_as(
+                owner,
+                "repair-probe",
+                HashMap::from([("api_key".into(), ConfigValue::String("fixed-secret".into()))]),
+                after_step2.status.revision.as_deref().unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(!manager.is_in_config_recovery("repair-probe").await);
+        let final_status = manager.status("repair-probe").await;
+        assert!(final_status.error.is_none());
+        assert!(final_status.field_errors.is_empty());
+        let runtime = manager.get_runtime_config("repair-probe").await.unwrap();
+        assert_eq!(runtime["greeting"], "custom-hi");
+        assert_eq!(runtime["mode"], "safe");
+        assert_eq!(runtime["timeout_secs"], 60);
+        assert_eq!(runtime["api_key"], "fixed-secret");
+        assert!(
+            !db.plugin_configuration("repair-probe")
+                .await
+                .unwrap()
+                .values
+                .contains_key("list_limit"),
+            "修复保存时顺带清理混合残留的旧字段"
+        );
+
+        db.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn diff_only_persistence_strips_default_values_for_business_and_service_fields() {
+        use crate::config::schema::ConfigValue;
+        use crate::core::config_schema::PluginConfigField;
+        use sea_orm::ConnectionTrait;
+
+        let db = crate::test_support::test_db(2).await;
+        let root = std::env::temp_dir().join(format!("nuono-diff-only-{}", uuid::Uuid::new_v4()));
+        let manager = PluginConfigManager::with_database(root.clone(), db.clone());
+        let schema = plugin_fields_to_schema(&[
+            PluginConfigField::text("greeting", "Greeting", "", "hello"),
+            PluginConfigField::decimal("ratio", "Ratio", "", 1.0),
+            PluginConfigField::password("token", "Token", ""),
+        ])
+        .unwrap();
+        let service = ServicePolicy::new("diff-probe").prefix(["/"]);
+        manager
+            .register_with_service_config("diff-probe", schema, Some(&service))
+            .await
+            .unwrap();
+
+        let rev1 = manager.read_latest("diff-probe").await.unwrap().revision;
+        manager
+            .set_values_if_revision(
+                "diff-probe",
+                HashMap::from([
+                    ("greeting".into(), ConfigValue::String("custom".into())),
+                    ("ratio".into(), ConfigValue::Float(2.5)),
+                    ("token".into(), ConfigValue::String("secret-1".into())),
+                    ("prefix".into(), ConfigValue::ListStr(vec!["!".into()])),
+                    ("area".into(), ConfigValue::String("ALL".into())),
+                ]),
+                Some(&rev1),
+            )
+            .await
+            .unwrap();
+        let saved = db.plugin_configuration("diff-probe").await.unwrap();
+        assert_eq!(saved.values.len(), 3);
+        assert_eq!(
+            saved.service,
+            serde_json::Map::from_iter([("prefix".into(), serde_json::json!(["!"]))]),
+            "与默认值相同的服务字段 area 不应落库"
+        );
+
+        // 将全部字段改回代码默认值（含浮点 1.0 用整数 1 表示、密钥清空为空串）后，库中差异应全部清空。
+        let rev2 = manager.read_latest("diff-probe").await.unwrap().revision;
+        manager
+            .set_values_if_revision(
+                "diff-probe",
+                HashMap::from([
+                    ("greeting".into(), ConfigValue::String("hello".into())),
+                    ("ratio".into(), ConfigValue::Int(1)),
+                    ("token".into(), ConfigValue::String(String::new())),
+                    ("prefix".into(), ConfigValue::ListStr(vec!["/".into()])),
+                ]),
+                Some(&rev2),
+            )
+            .await
+            .unwrap();
+        let cleared = db.plugin_configuration("diff-probe").await.unwrap();
+        assert!(
+            cleared.values.is_empty(),
+            "改回默认值的业务字段应从库中移除"
+        );
+        assert!(
+            cleared.service.is_empty(),
+            "改回默认值的服务字段应从库中移除"
+        );
+        let secret_rows: i64 = db
+            .orm()
+            .query_one_raw(sea_orm::Statement::from_string(
+                db.backend(),
+                "SELECT COUNT(*) AS cnt FROM nuono_runtime_secrets WHERE owner_plugin_id = 'diff-probe'",
+            ))
+            .await
+            .unwrap()
+            .unwrap()
+            .try_get("", "cnt")
+            .unwrap();
+        assert_eq!(secret_rows, 0, "清空可选密钥后应删除对应密钥记录");
+
+        db.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn mixed_same_version_delete_and_breaking_change_repairs_via_both_post_and_delete() {
+        use crate::config::schema::ConfigValue;
+        use crate::core::config_schema::PluginConfigField;
+        use nuono_app::configuration::{ConfigurationActor, ConfigurationMode};
+        use nuono_storage::plugin_overrides::{OverridePatch, OverrideTarget};
+        use sea_orm::ConnectionTrait;
+
+        for use_reset in [false, true] {
+            let db = crate::test_support::test_db(4).await;
+            let root = std::env::temp_dir().join(format!(
+                "nuono-mixed-repair-{}-{}",
+                use_reset,
+                uuid::Uuid::new_v4()
+            ));
+            let owner = db
+                .create_user(crate::db::NewUser {
+                    username: "mixed-owner".into(),
+                    email: None,
+                    password: "a-valid-password-123".into(),
+                    role: "owner".into(),
+                    status: "active".into(),
+                    email_verified: false,
+                })
+                .await
+                .unwrap()
+                .id;
+            let member = db
+                .create_user(crate::db::NewUser {
+                    username: "mixed-member".into(),
+                    email: None,
+                    password: "a-valid-password-123".into(),
+                    role: "user".into(),
+                    status: "active".into(),
+                    email_verified: false,
+                })
+                .await
+                .unwrap()
+                .id;
+            let group = db
+                .ensure_group(
+                    &nuono_storage::groups::GroupIdentity {
+                        platform: "qq".into(),
+                        namespace: "".into(),
+                        conversation_kind: "group:numeric".into(),
+                        native_parent_id: "".into(),
+                        native_group_id: "778899".into(),
+                    },
+                    "mixed-group",
+                )
+                .await
+                .unwrap();
+
+            // 旧版声明（config_version = 1）：含待删字段 deleted_a、deleted_secret、自动监听开关，以及文本型 broken_b 与保留字段 keep_c。
+            let old_schema = plugin_fields_to_schema(&[
+                PluginConfigField::number("deleted_a", "待删字段 A", "", 10)
+                    .user_scoped()
+                    .group_scoped(),
+                PluginConfigField::password("deleted_secret", "待删密钥", "")
+                    .user_scoped()
+                    .group_scoped(),
+                PluginConfigField::text("broken_b", "待变类型字段 B", "", "init"),
+                PluginConfigField::text("keep_c", "保留字段 C", "", "default")
+                    .user_scoped()
+                    .group_scoped(),
+            ])
+            .unwrap();
+            let old_service = ServicePolicy::new("mixed-probe").auto_listen_enabled(true);
+            let initial = PluginConfigManager::with_database(root.clone(), db.clone());
+            initial
+                .register_with_service_config("mixed-probe", old_schema, Some(&old_service))
+                .await
+                .unwrap();
+            let rev = initial.read_latest("mixed-probe").await.unwrap().revision;
+            initial
+                .set_values_as(
+                    owner,
+                    "mixed-probe",
+                    HashMap::from([
+                        ("deleted_a".into(), ConfigValue::Int(60)),
+                        (
+                            "deleted_secret".into(),
+                            ConfigValue::String("global-old-sec".into()),
+                        ),
+                        (
+                            "broken_b".into(),
+                            ConfigValue::String("not-a-number".into()),
+                        ),
+                        ("keep_c".into(), ConfigValue::String("global-keep".into())),
+                        ("auto_listen_enabled".into(), ConfigValue::Bool(false)),
+                    ]),
+                    &rev,
+                )
+                .await
+                .unwrap();
+            let policy_rev = db.plugin_policy("mixed-probe").await.unwrap().revision;
+            db.save_plugin_policy(
+                owner,
+                "mixed-probe",
+                nuono_storage::plugin_global_settings::PluginPolicyPatch {
+                    expected_revision: policy_rev,
+                    allow_user_overrides: Some(true),
+                    allow_group_overrides: Some(true),
+                    enabled: None,
+                },
+            )
+            .await
+            .unwrap();
+            let actor = ConfigurationActor {
+                user_id: owner,
+                mode: ConfigurationMode::Administrator,
+            };
+            crate::service::plugin_configuration::save(
+                &db,
+                &initial,
+                &actor,
+                "mixed-probe",
+                OverrideTarget::User(member),
+                OverridePatch {
+                    config_version: 1,
+                    set_config: serde_json::json!({
+                        "deleted_a": 99,
+                        "deleted_secret": "user-old-sec",
+                        "keep_c": "user-keep"
+                    })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            crate::service::plugin_configuration::save(
+                &db,
+                &initial,
+                &actor,
+                "mixed-probe",
+                OverrideTarget::Group(group.id),
+                OverridePatch {
+                    config_version: 1,
+                    set_config: serde_json::json!({"deleted_a": 88})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                    set_service: serde_json::json!({"auto_listen_enabled": false})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+            // 同版本升级：删除 deleted_a、deleted_secret 和自动监听，同时将 broken_b 从文本破坏性改为整数。
+            let new_schema = plugin_fields_to_schema(&[
+                PluginConfigField::number("broken_b", "整数 B", "", 30),
+                PluginConfigField::text("keep_c", "保留字段 C", "", "default")
+                    .user_scoped()
+                    .group_scoped(),
+            ])
+            .unwrap();
+            let new_service = ServicePolicy::new("mixed-probe");
+            let restarted = PluginConfigManager::with_database(root.clone(), db.clone());
+            assert!(
+                restarted
+                    .register_with_service_config("mixed-probe", new_schema, Some(&new_service))
+                    .await
+                    .is_err()
+            );
+            assert!(restarted.is_in_config_recovery("mixed-probe").await);
+
+            // 启动校验失败应回滚事务：此时全局与覆盖表里仍保留 deleted_a。
+            let pre_global = db.plugin_configuration("mixed-probe").await.unwrap();
+            assert!(pre_global.values.contains_key("deleted_a"));
+            let pre_user = db
+                .plugin_override("mixed-probe", OverrideTarget::User(member))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(pre_user.config_patch_json.contains("deleted_a"));
+            assert!(
+                db.plugin_override("mixed-probe", OverrideTarget::Group(group.id))
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+
+            let snap = restarted.management_snapshot("mixed-probe").await.unwrap();
+            assert_eq!(snap.status.field_errors.len(), 1);
+            assert_eq!(snap.status.field_errors[0].field, "broken_b");
+            let rev = snap.status.revision.as_deref().unwrap();
+
+            // 客户端显式写入/重置已删除的未声明字段 deleted_a 仍必须被严格拒绝。
+            assert!(
+                restarted
+                    .set_values_as(
+                        owner,
+                        "mixed-probe",
+                        HashMap::from([("deleted_a".into(), ConfigValue::Int(1))]),
+                        rev,
+                    )
+                    .await
+                    .is_err()
+            );
+            assert!(
+                restarted
+                    .reset_fields_as(Some(owner), "mixed-probe", &["deleted_a".into()], rev)
+                    .await
+                    .is_err()
+            );
+
+            // 修复字段 B（分别覆盖 POST 覆盖保存 与 DELETE 单字段重置 两条链路）。
+            if use_reset {
+                restarted
+                    .reset_fields_as(Some(owner), "mixed-probe", &["broken_b".into()], rev)
+                    .await
+                    .unwrap();
+            } else {
+                restarted
+                    .set_values_as(
+                        owner,
+                        "mixed-probe",
+                        HashMap::from([("broken_b".into(), ConfigValue::Int(42))]),
+                        rev,
+                    )
+                    .await
+                    .unwrap();
+            }
+
+            assert!(
+                !restarted.is_in_config_recovery("mixed-probe").await,
+                "修复 B 后不应被全局或覆盖表中残留的废弃字段 A 卡住（use_reset={use_reset}）"
+            );
+            let final_status = restarted.status("mixed-probe").await;
+            assert!(final_status.error.is_none());
+            assert!(final_status.field_errors.is_empty());
+
+            // 校验全局、用户覆盖、群覆盖及孤儿密钥均已一并原子清理。
+            let post_global = db.plugin_configuration("mixed-probe").await.unwrap();
+            assert!(!post_global.values.contains_key("deleted_a"));
+            assert!(!post_global.values.contains_key("deleted_secret"));
+            assert!(!post_global.service.contains_key("auto_listen_enabled"));
+            assert_eq!(post_global.values["keep_c"], "global-keep");
+
+            let post_user = db
+                .plugin_override("mixed-probe", OverrideTarget::User(member))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&post_user.config_patch_json).unwrap(),
+                serde_json::json!({"keep_c": "user-keep"})
+            );
+            assert!(
+                db.plugin_override("mixed-probe", OverrideTarget::Group(group.id))
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "仅剩废弃字段的群覆盖记录应被自动删除"
+            );
+            let secret_rows: i64 = db
+                .orm()
+                .query_one_raw(sea_orm::Statement::from_string(
+                    db.backend(),
+                    "SELECT COUNT(*) AS cnt FROM nuono_runtime_secrets WHERE owner_plugin_id = 'mixed-probe'",
+                ))
+                .await
+                .unwrap()
+                .unwrap()
+                .try_get("", "cnt")
+                .unwrap();
+            assert_eq!(secret_rows, 0, "残留旧密钥记录应同步回收");
+
+            let runtime = restarted.get_runtime_config("mixed-probe").await.unwrap();
+            assert_eq!(runtime["broken_b"], if use_reset { 30 } else { 42 });
+            assert_eq!(runtime["keep_c"], "global-keep");
+
+            db.shutdown().await.unwrap();
+            let _ = std::fs::remove_dir_all(root);
+        }
     }
 }

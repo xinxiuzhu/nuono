@@ -3,13 +3,13 @@ use super::*;
 #[tokio::test]
 async fn service_patch_preserves_omitted_policy_and_supports_explicit_clears() {
     use nuono_core::config::{ConfigSchema, PluginConfigManager};
-    use nuono_core::core::plugin_service::Plugins;
+    use nuono_core::core::plugin_service::ServicePolicy;
 
     let root = std::env::temp_dir().join(format!("nuono-service-patch-{}", uuid::Uuid::new_v4()));
     let manager = PluginConfigManager::new(root.clone());
-    let mut policy = Plugins::new("PatchProbe")
-        .with_prefix(vec!["old".into()])
-        .with_auto_listen_enabled(false);
+    let mut policy = ServicePolicy::new("PatchProbe")
+        .prefix(["old"])
+        .auto_listen_enabled(false);
     policy.min_permission = PermissionLevel::BotOwner;
     policy.area = PluginArea::Direct;
     policy.white_list = vec!["trusted".into()];
@@ -38,7 +38,7 @@ async fn service_patch_preserves_omitted_policy_and_supports_explicit_clears() {
     assert_eq!(saved["auto_listen_enabled"], false);
 
     let patch: PluginServicePatch = serde_json::from_value(serde_json::json!({
-        "white_list": [], "disable_force_prefix": false, "allow_empty_prefix": true
+        "white_list": [], "disable_force_prefix": false
     }))
     .unwrap();
     let patch = patch.into_values();
@@ -48,7 +48,6 @@ async fn service_patch_preserves_omitted_policy_and_supports_explicit_clears() {
     assert_eq!(saved["white_list"], serde_json::json!([]));
     assert_eq!(saved["disable_force_prefix"], false);
     assert_eq!(saved["min_permission"], "BotOwner");
-    assert_eq!(saved["allow_empty_prefix"], false);
     assert_eq!(saved["auto_listen_enabled"], false);
     let patch: PluginServicePatch = serde_json::from_value(serde_json::json!({
         "auto_listen_enabled": true,
@@ -73,7 +72,7 @@ async fn service_patch_preserves_omitted_policy_and_supports_explicit_clears() {
 #[tokio::test]
 async fn service_patch_cannot_enable_automatic_listening_without_a_declared_capability() {
     use nuono_core::config::{ConfigSchema, PluginConfigManager};
-    use nuono_core::core::plugin_service::Plugins;
+    use nuono_core::core::plugin_service::ServicePolicy;
 
     let root = std::env::temp_dir().join(format!("nuono-listener-patch-{}", uuid::Uuid::new_v4()));
     let manager = PluginConfigManager::new(root.clone());
@@ -81,7 +80,7 @@ async fn service_patch_cannot_enable_automatic_listening_without_a_declared_capa
         .register_with_service_config(
             "Ordinary",
             ConfigSchema::new(),
-            Some(&Plugins::new("Ordinary")),
+            Some(&ServicePolicy::new("Ordinary")),
         )
         .await
         .unwrap();
@@ -197,6 +196,7 @@ fn plugin_list_exposes_description_beside_existing_fields() {
         description: "Plugin metadata supplied by the host".into(),
         icon_url: None,
         diagnostics: PluginDiagnostics::default(),
+        config_error: None,
     };
     let json = serde_json::to_value(item).unwrap();
     assert_eq!(json["name"], "probe");
@@ -220,10 +220,9 @@ fn service_config_has_no_plugin_priority_or_framework_field() {
     assert!(defaults.prefix.is_empty());
     assert!(defaults.force_prefix.is_empty());
     let mut service: PluginServiceConfig = serde_json::from_value(serde_json::json!({
-        "priority": 99, "min_permission": "GroupOwner", "prefix": ["probe"], "allow_empty_prefix": true
+        "priority": 99, "min_permission": "GroupOwner", "prefix": ["probe"]
     }))
     .unwrap();
-    assert!(service.allow_empty_prefix);
     let values = HashMap::from([
         ("priority".into(), ConfigValue::Int(-9999)),
         (

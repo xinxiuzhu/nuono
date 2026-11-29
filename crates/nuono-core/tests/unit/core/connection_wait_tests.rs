@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    core::{Command, CommandHandler, MatchData, Plugins},
+    core::{Command, CommandHandler, MatchData},
     plugin::{Event, LoadedPlugin, Plugin, PluginResponse},
 };
 use sea_orm::TransactionTrait;
@@ -54,27 +54,12 @@ struct WaitPlugin {
     name: String,
     handler: Arc<WaitCommand>,
 }
+struct WaitLifecycle {
+    name: String,
+    handler: Arc<WaitCommand>,
+}
 #[async_trait::async_trait]
-impl Plugin for WaitPlugin {
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn version(&self) -> &str {
-        "1"
-    }
-    fn description(&self) -> &str {
-        "bounded dispatcher test"
-    }
-    fn service_config(&self) -> Plugins {
-        Plugins::new(&self.name).with_prefix(vec!["t".into()])
-    }
-    fn commands(&self) -> Vec<Command> {
-        vec![
-            Command::new("wait", self.handler.clone()),
-            Command::new("ping", self.handler.clone()),
-            Command::new("pool", self.handler.clone()),
-        ]
-    }
+impl nuono_plugin::MountedLifecycle for WaitLifecycle {
     async fn on_event(&self, event: &Event) -> anyhow::Result<PluginResponse> {
         if event.command_text() == "async" {
             return Ok(PluginResponse::WaitReply {
@@ -91,6 +76,28 @@ impl Plugin for WaitPlugin {
     async fn on_message(&self, _: &Event, _: &str, _: &str) -> anyhow::Result<PluginResponse> {
         self.handler.seen.lock().unwrap().push("async reply".into());
         Ok(PluginResponse::Continue)
+    }
+}
+#[async_trait::async_trait]
+impl Plugin for WaitPlugin {
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        nuono_plugin::PluginDescriptor::new(&self.name, "1", "bounded dispatcher test")
+            .prefix(["t"])
+    }
+    async fn mount(
+        &self,
+        _ctx: nuono_plugin::PluginContext,
+    ) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+        Ok(nuono_plugin::MountedPlugin::new()
+            .with_commands([
+                Command::new("wait", self.handler.clone()),
+                Command::new("ping", self.handler.clone()),
+                Command::new("pool", self.handler.clone()),
+            ])
+            .with_lifecycle(WaitLifecycle {
+                name: self.name.clone(),
+                handler: self.handler.clone(),
+            }))
     }
 }
 fn message(text: &str) -> InboundPostEvent {
@@ -134,16 +141,14 @@ async fn ordered_onebot_dispatch_delivers_early_queued_reply_without_running_bus
     let release = Arc::new(tokio::sync::Notify::new());
     let seen = Arc::new(Mutex::new(Vec::new()));
     let plugin_name = format!("wait-{}", uuid::Uuid::new_v4().simple());
-    host.init_with_plugins(vec![LoadedPlugin {
-        plugin: Box::new(WaitPlugin {
-            name: plugin_name.clone(),
-            handler: Arc::new(WaitCommand {
-                db: db.clone(),
-                release: release.clone(),
-                seen: seen.clone(),
-            }),
+    host.init_with_plugins(vec![LoadedPlugin::new(WaitPlugin {
+        name: plugin_name.clone(),
+        handler: Arc::new(WaitCommand {
+            db: db.clone(),
+            release: release.clone(),
+            seen: seen.clone(),
         }),
-    }])
+    })])
     .await
     .unwrap();
     // 该测试桩重点验证连续快速发送不同指令时的队列与语言偏好行为。

@@ -24,31 +24,20 @@ struct RoleFixturePlugin {
 
 #[async_trait::async_trait]
 impl Plugin for RoleFixturePlugin {
-    fn name(&self) -> &str {
-        self.name
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        nuono_plugin::PluginDescriptor::new(self.name, "1.0.0", "插件角色 HTTP 接口验收测试桩")
+            .optional_dependencies(self.optional.clone())
+            .host_extensions(|ext| ext.plugin_role(self.role))
     }
 
-    fn version(&self) -> &str {
-        "1.0.0"
-    }
-
-    fn description(&self) -> &str {
-        "插件角色 HTTP 接口验收测试桩"
-    }
-
-    fn plugin_role(&self) -> PluginRole {
-        self.role
-    }
-
-    fn optional_dependencies(&self) -> Vec<&'static str> {
-        self.optional.clone()
-    }
-
-    async fn on_load(&mut self, ctx: &nuono_core::plugin::PluginContext) -> anyhow::Result<()> {
+    async fn mount(
+        &self,
+        ctx: nuono_core::plugin::PluginContext,
+    ) -> anyhow::Result<nuono_plugin::MountedPlugin> {
         if self.role.is_service() {
             ctx.register_service(Arc::new(DummyUpstreamHandler));
         }
-        Ok(())
+        Ok(nuono_plugin::MountedPlugin::new())
     }
 }
 
@@ -63,20 +52,16 @@ async fn service_plugins_are_hidden_from_group_personal_and_non_owner_apis() {
         .manager
         .plugin_host
         .init_with_plugins(vec![
-            LoadedPlugin {
-                plugin: Box::new(RoleFixturePlugin {
-                    name: "feature_probe",
-                    role: PluginRole::Feature,
-                    optional: vec!["service_probe"],
-                }),
-            },
-            LoadedPlugin {
-                plugin: Box::new(RoleFixturePlugin {
-                    name: "service_probe",
-                    role: PluginRole::Service,
-                    optional: vec![],
-                }),
-            },
+            LoadedPlugin::new(RoleFixturePlugin {
+                name: "feature_probe",
+                role: PluginRole::Feature,
+                optional: vec!["service_probe"],
+            }),
+            LoadedPlugin::new(RoleFixturePlugin {
+                name: "service_probe",
+                role: PluginRole::Service,
+                optional: vec![],
+            }),
         ])
         .await
         .expect("注入测试插件失败");

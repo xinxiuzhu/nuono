@@ -621,14 +621,23 @@ mod tests {
             .unwrap()
             .unwrap();
         let fail = db
-            .upgrade_plugin_configuration("settings_probe", 2, &[], |_, target, values, _| {
-                if matches!(
-                    target,
-                    nuono_app::config_schema::ConfigurationTarget::User(_)
-                ) {
+            .upgrade_plugin_configuration("settings_probe", 2, &[], |input| {
+                if input.overrides.iter().any(|entry| {
+                    matches!(
+                        entry.target,
+                        nuono_app::config_schema::ConfigurationTarget::User(_)
+                    )
+                }) {
                     Err(NuonoError::ConfigValidation("bad user config".into()))
                 } else {
-                    Ok(values.clone())
+                    Ok(
+                        crate::plugin_config_migration::PluginConfigurationMigrationOutput {
+                            global_values: input.global_values,
+                            global_service: input.global_service,
+                            overrides: input.overrides,
+                            pruned_keys: Vec::new(),
+                        },
+                    )
                 }
             })
             .await;
@@ -648,12 +657,23 @@ mod tests {
                 .revision,
             row.revision
         );
-        db.upgrade_plugin_configuration("settings_probe", 2, &[], |_, _, values, _| {
-            let mut values = values.clone();
-            if let Some(value) = values.remove("greeting") {
-                values.insert("welcome".into(), value);
+        db.upgrade_plugin_configuration("settings_probe", 2, &[], |mut input| {
+            if let Some(value) = input.global_values.remove("greeting") {
+                input.global_values.insert("welcome".into(), value);
             }
-            Ok(values)
+            for entry in &mut input.overrides {
+                if let Some(value) = entry.values.remove("greeting") {
+                    entry.values.insert("welcome".into(), value);
+                }
+            }
+            Ok(
+                crate::plugin_config_migration::PluginConfigurationMigrationOutput {
+                    global_values: input.global_values,
+                    global_service: input.global_service,
+                    overrides: input.overrides,
+                    pruned_keys: Vec::new(),
+                },
+            )
         })
         .await
         .unwrap();

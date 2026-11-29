@@ -224,21 +224,6 @@ impl PluginDataStore for MemoryState {
     async fn delete_secret(&self, _key: &str) -> NuonoResult<()> {
         Err(unsupported())
     }
-    async fn kv_get(&self, _namespace: &str, _key: &str) -> NuonoResult<Option<String>> {
-        Err(unsupported())
-    }
-    async fn kv_set(&self, _namespace: &str, _key: &str, _value: &str) -> NuonoResult<()> {
-        Err(unsupported())
-    }
-    async fn kv_delete(&self, _namespace: &str, _key: &str) -> NuonoResult<bool> {
-        Err(unsupported())
-    }
-    async fn kv_list(&self, _namespace: &str) -> NuonoResult<Vec<(String, String)>> {
-        Err(unsupported())
-    }
-    async fn kv_clear(&self, _namespace: &str) -> NuonoResult<u64> {
-        Err(unsupported())
-    }
     async fn migrate(&self, _namespace: &str, _migrations: &[PluginMigration]) -> NuonoResult<()> {
         Err(unsupported())
     }

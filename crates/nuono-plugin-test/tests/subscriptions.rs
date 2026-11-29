@@ -1,3 +1,4 @@
+use nuono_plugin::db::PluginDataStore;
 use nuono_plugin::{Database, Event, RuntimeBotRoute, RuntimeMessageTarget, Subscriptions};
 use nuono_plugin_test::TestBot;
 use serde_json::json;
@@ -76,8 +77,24 @@ async fn subscriptions_survive_recreation_keep_plugin_and_bot_isolation_and_rout
     second.unwrap();
     assert_eq!(a.list("concurrent").await.unwrap().len(), 1);
     assert!(a.remove("concurrent", &target).await.unwrap());
-    sdk_db.kv_set("weather", "unrelated", "test").await.unwrap();
-    sdk_db.kv_clear("weather").await.unwrap();
+    let collection = nuono_plugin::db::PluginStateCollection::new(
+        "weather",
+        "default",
+        nuono_plugin::PluginStateScope::global(),
+    )
+    .unwrap();
+    PluginDataStore::state_set(
+        &sdk_db,
+        &collection,
+        "unrelated",
+        1,
+        json!("test").to_string(),
+    )
+    .await
+    .unwrap();
+    PluginDataStore::state_delete(&sdk_db, &collection, "unrelated")
+        .await
+        .unwrap();
     assert_eq!(a.list("daily").await.unwrap().len(), 2);
     drop(a);
     let restored = Subscriptions::new(sdk_db, "weather");

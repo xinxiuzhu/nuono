@@ -84,8 +84,17 @@ pub trait ConfigSchema: DeserializeOwned {
 /// assert_eq!(config.get().unwrap().greeting, "pong");
 /// ```
 pub struct LiveConfig<T> {
-    state: RwLock<LiveConfigState>,
+    state: Arc<RwLock<LiveConfigState>>,
     marker: PhantomData<fn() -> T>,
+}
+
+impl<T> Clone for LiveConfig<T> {
+    fn clone(&self) -> Self {
+        Self {
+            state: self.state.clone(),
+            marker: PhantomData,
+        }
+    }
 }
 
 impl<T> std::fmt::Debug for LiveConfig<T> {
@@ -124,10 +133,10 @@ impl LiveConfigState {
 impl<T: ConfigSchema> Default for LiveConfig<T> {
     fn default() -> Self {
         Self {
-            state: RwLock::new(LiveConfigState {
+            state: Arc::new(RwLock::new(LiveConfigState {
                 handle: PluginConfigHandle::new(T::default_value()),
                 cached: None,
-            }),
+            })),
             marker: PhantomData,
         }
     }

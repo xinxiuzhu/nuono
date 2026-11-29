@@ -1,6 +1,6 @@
 //! 插件前缀是消息命名空间；规则匹配和普通事件回调共享这个入口。
 
-use super::{PluginHost, Plugins};
+use super::{PluginHost, ServicePolicy};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PluginMessageRoute {
@@ -59,7 +59,7 @@ impl PluginHost {
 
 fn resolve_message_route<'a>(
     text: &str,
-    plugins: impl IntoIterator<Item = &'a Plugins>,
+    plugins: impl IntoIterator<Item = &'a ServicePolicy>,
 ) -> PluginMessageRoute {
     // 与 AgentRuntime::clean_trigger_content 的现有入口一致；不扩展大小写或分隔符。
     if text.starts_with("/ai ") {
@@ -107,8 +107,8 @@ mod tests {
 
     #[test]
     fn framework_agent_command_precedes_plugin_prefixes_without_expanding_its_syntax() {
-        let slash = Plugins::new("Slash").with_prefix(vec!["/".into()]);
-        let ai = Plugins::new("AiPrefix").with_prefix(vec!["/ai".into()]);
+        let slash = ServicePolicy::new("Slash").prefix(["/"]);
+        let ai = ServicePolicy::new("AiPrefix").prefix(["/ai"]);
         let route = resolve_message_route("/ai 问题", [&slash, &ai]);
         assert_eq!(route, PluginMessageRoute::FrameworkAgent);
         assert!(route.is_explicit());
@@ -126,9 +126,9 @@ mod tests {
 
     #[test]
     fn longest_explicit_prefix_routes_case_insensitively_and_excludes_empty_plugins() {
-        let url = Plugins::new("Links").with_prefix(vec!["url".into()]);
-        let music = Plugins::new("Music").with_prefix(vec!["urlmusic".into()]);
-        let ambient = Plugins::new("Ambient");
+        let url = ServicePolicy::new("Links").prefix(["url"]);
+        let music = ServicePolicy::new("Music").prefix(["urlmusic"]);
+        let ambient = ServicePolicy::new("Ambient");
         let configs = [&url, &music, &ambient];
         assert_eq!(
             resolve_message_route("  URLmusic 登录 ", configs),
@@ -150,10 +150,10 @@ mod tests {
 
     #[test]
     fn duplicate_prefixes_in_one_plugin_are_not_cross_plugin_conflicts() {
-        let first = Plugins::new("A")
-            .with_prefix(vec!["ww".into(), "WW".into()])
-            .with_force_prefix(vec!["ww".into()]);
-        let second = Plugins::new("B").with_prefix(vec!["WW".into()]);
+        let first = ServicePolicy::new("A")
+            .prefix(["ww", "WW"])
+            .force_prefix(["ww"]);
+        let second = ServicePolicy::new("B").prefix(["WW"]);
         assert_eq!(
             resolve_message_route("ww帮助", [&first]),
             PluginMessageRoute::Plugin {
@@ -175,9 +175,9 @@ mod tests {
 
     #[test]
     fn disabled_namespaces_are_reserved_and_unicode_boundaries_are_safe() {
-        let mut plugin = Plugins::new("Disabled").with_prefix(vec!["dm".into(), "示例".into()]);
+        let mut plugin = ServicePolicy::new("Disabled").prefix(["dm", "示例"]);
         plugin.enabled = false;
-        let other = Plugins::new("Other").with_prefix(vec!["d".into(), "x".into()]);
+        let other = ServicePolicy::new("Other").prefix(["d", "x"]);
         assert!(matches!(
             resolve_message_route("dm帮助", [&plugin, &other]),
             PluginMessageRoute::Plugin { name, .. } if name == "Disabled"

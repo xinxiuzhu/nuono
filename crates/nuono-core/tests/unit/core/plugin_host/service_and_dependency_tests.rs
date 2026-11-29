@@ -72,39 +72,24 @@ impl TestPlugin {
     }
 
     fn loaded(self) -> LoadedPlugin {
-        LoadedPlugin {
-            plugin: Box::new(self),
-        }
+        LoadedPlugin::new(self)
     }
 }
 
 #[async_trait::async_trait]
 impl Plugin for TestPlugin {
-    fn name(&self) -> &str {
-        self.name
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        nuono_plugin::PluginDescriptor::new(
+            self.name,
+            "1.0.0",
+            "插件角色、依赖拓扑与通用服务总线测试桩",
+        )
+        .required_dependencies(self.required.clone())
+        .optional_dependencies(self.optional.clone())
+        .host_extensions(|ext| ext.plugin_role(self.role))
     }
 
-    fn version(&self) -> &str {
-        "1.0.0"
-    }
-
-    fn description(&self) -> &str {
-        "插件角色、依赖拓扑与通用服务总线测试桩"
-    }
-
-    fn plugin_role(&self) -> PluginRole {
-        self.role
-    }
-
-    fn required_dependencies(&self) -> Vec<&'static str> {
-        self.required.clone()
-    }
-
-    fn optional_dependencies(&self) -> Vec<&'static str> {
-        self.optional.clone()
-    }
-
-    async fn on_load(&mut self, ctx: &PluginContext) -> anyhow::Result<()> {
+    async fn mount(&self, ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
         self.load_order
             .lock()
             .expect("锁已中毒")
@@ -120,7 +105,7 @@ impl Plugin for TestPlugin {
                 .and_then(|val| val["tag"].as_str().map(str::to_owned));
             *self.observed_service_in_load.lock().expect("锁已中毒") = found;
         }
-        Ok(())
+        Ok(nuono_plugin::MountedPlugin::new())
     }
 }
 

@@ -1,7 +1,7 @@
 use super::*;
 use nuono_core::{
     api::Bot,
-    core::{Command, CommandHandler, MatchData, Plugins},
+    core::{Command, CommandHandler, MatchData, ServicePolicy},
     plugin::Event,
 };
 
@@ -86,14 +86,14 @@ async fn web_chat_resumes_owns_and_runs_real_commands_without_test_privileges() 
     f.state
         .manager
         .plugin_host
-        .register_plugin_config(Plugins::new("WebChatTest"))
+        .register_plugin_config(ServicePolicy::new("WebChatTest"))
         .await;
     for trigger in Command::new("web-chat-proof", Arc::new(ReplyCommand)).to_triggers() {
         f.state
             .manager
             .plugin_host
             .trigger_registry()
-            .register(trigger.with_plugin_name("WebChatTest"));
+            .register(trigger.plugin_name("WebChatTest"));
     }
     let (status, receipt) = f
         .authenticated_json(
@@ -190,24 +190,24 @@ async fn web_chat_maps_site_roles_avoids_shadow_users_and_routes_fallback_to_ass
     f.state
         .manager
         .plugin_host
-        .register_plugin_config(Plugins::new("WebChatAuthTest"))
+        .register_plugin_config(ServicePolicy::new("WebChatAuthTest"))
         .await;
     for trigger in Command::new("web-chat-admin-cmd", Arc::new(AdminOnlyCommand))
-        .with_permission(PermissionLevel::BotAdmin)
+        .permission(PermissionLevel::BotAdmin)
         .to_triggers()
     {
         f.state
             .manager
             .plugin_host
             .trigger_registry()
-            .register(trigger.with_plugin_name("WebChatAuthTest"));
+            .register(trigger.plugin_name("WebChatAuthTest"));
     }
     for trigger in Command::new("web-chat-public-cmd", Arc::new(ReplyCommand)).to_triggers() {
         f.state
             .manager
             .plugin_host
             .trigger_registry()
-            .register(trigger.with_plugin_name("WebChatAuthTest"));
+            .register(trigger.plugin_name("WebChatAuthTest"));
     }
 
     let send_and_wait = |session_token: String, chat_id: String, text: String| {

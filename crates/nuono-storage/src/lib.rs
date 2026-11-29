@@ -16,7 +16,7 @@ pub mod group_authorizations;
 pub mod groups;
 pub mod identity_resolver;
 pub mod messages;
-mod plugin_config_migration;
+pub mod plugin_config_migration;
 pub mod plugin_debug;
 pub mod plugin_global_settings;
 pub mod plugin_overrides;

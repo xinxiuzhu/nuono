@@ -8,9 +8,23 @@ struct ContractPlugin {
     name: String,
     steps: Arc<Mutex<Vec<(&'static str, PluginActivationReason)>>>,
     declarations: Arc<AtomicUsize>,
-    reason: Option<PluginActivationReason>,
     migrations: Vec<PluginMigrationForBackend>,
     fail_enable: bool,
+}
+
+struct ContractLifecycle {
+    steps: Arc<Mutex<Vec<(&'static str, PluginActivationReason)>>>,
+    reason: PluginActivationReason,
+    fail_enable: bool,
+}
+
+#[async_trait::async_trait]
+impl nuono_plugin::MountedLifecycle for ContractLifecycle {
+    async fn on_enable(&mut self) -> anyhow::Result<()> {
+        self.steps.lock().unwrap().push(("enable", self.reason));
+        anyhow::ensure!(!self.fail_enable, "enable rejected");
+        Ok(())
+    }
 }
 
 impl ContractPlugin {
@@ -20,7 +34,6 @@ impl ContractPlugin {
             name,
             steps: Default::default(),
             declarations: Default::default(),
-            reason: None,
             migrations: vec![PluginMigrationForBackend {
                 version: 1,
                 description: "activation contract".into(),
@@ -32,45 +45,29 @@ impl ContractPlugin {
     }
 
     fn loaded(&self) -> LoadedPlugin {
-        LoadedPlugin {
-            plugin: Box::new(self.clone()),
-        }
+        LoadedPlugin::new(self.clone())
     }
 }
 
 #[async_trait::async_trait]
 impl Plugin for ContractPlugin {
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn version(&self) -> &str {
-        "1.0.0"
-    }
-    fn description(&self) -> &str {
-        "activation contract"
-    }
-    fn migrations(&self) -> Vec<PluginMigrationForBackend> {
-        self.declarations.fetch_add(1, Ordering::SeqCst);
-        self.migrations.clone()
-    }
-    fn storage_declaration(
-        &self,
-    ) -> nuono_error::Result<nuono_plugin::storage_manifest::PluginStorageDeclaration> {
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
         use nuono_plugin::storage_manifest::{
             PluginStorageDeclaration, PluginStorageVersion, PortableManifest,
         };
-        let migrations = self.migrations();
-        PluginMigrationForBackend::validate_all(&migrations)?;
+        self.declarations.fetch_add(1, Ordering::SeqCst);
         let mut manifest = PortableManifest::empty(&self.name);
         manifest.table_prefix = "activation_".into();
         manifest.postgres_schema =
             "CREATE TABLE activation_contract (value TEXT PRIMARY KEY)".into();
         manifest.sqlite_schema =
             "CREATE TABLE activation_contract (value TEXT PRIMARY KEY) STRICT".into();
-        Ok(PluginStorageDeclaration {
+        let storage = PluginStorageDeclaration {
             manifest,
-            versions: migrations
-                .into_iter()
+            versions: self
+                .migrations
+                .iter()
+                .cloned()
                 .map(|migration| PluginStorageVersion {
                     version: migration.version,
                     description: migration.description,
@@ -78,9 +75,12 @@ impl Plugin for ContractPlugin {
                     sqlite_sql: migration.sqlite_sql,
                 })
                 .collect(),
-        })
+        };
+        nuono_plugin::PluginDescriptor::new(&self.name, "1.0.0", "activation contract")
+            .host_extensions(|ext| ext.storage_declaration(storage))
     }
-    async fn on_load(&mut self, ctx: &PluginContext) -> anyhow::Result<()> {
+
+    async fn mount(&self, ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
         // 建表语句故意不加 IF NOT EXISTS 或冲突忽略：一旦迁移被重复执行就会直接报错。
         assert_eq!(
             ctx.db()
@@ -89,20 +89,15 @@ impl Plugin for ContractPlugin {
                 .len(),
             1
         );
-        self.reason = Some(ctx.activation_reason());
-        self.steps
-            .lock()
-            .unwrap()
-            .push(("load", ctx.activation_reason()));
-        Ok(())
-    }
-    async fn on_enable(&mut self) -> anyhow::Result<()> {
-        self.steps
-            .lock()
-            .unwrap()
-            .push(("enable", self.reason.unwrap()));
-        anyhow::ensure!(!self.fail_enable, "enable rejected");
-        Ok(())
+        let reason = ctx.activation_reason();
+        self.steps.lock().unwrap().push(("load", reason));
+        Ok(
+            nuono_plugin::MountedPlugin::new().with_lifecycle(ContractLifecycle {
+                steps: self.steps.clone(),
+                reason,
+                fail_enable: self.fail_enable,
+            }),
+        )
     }
 }
 

@@ -46,7 +46,6 @@ tokio = { workspace = true, features = ["fs", "io-util", "macros"] }
 once_cell = { workspace = true }
 futures = { workspace = true }
 http = "1.1"
-inventory = { workspace = true }
 metrics = { workspace = true }
 image = { workspace = true, optional = true }
 

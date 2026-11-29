@@ -1,10 +1,8 @@
-//! Native 插件的宿主侧 API 与生命周期契约。
+//! 插件运行期宿主上下文与能力契约。
 //!
-//! 插件通过 [`Plugin`] trait 暴露生命周期、事件、命令和工具，通过稳定接口连接宿主。
-//! 插件对象由普通 Rust 工厂创建，生命周期由宿主管理。
+//! 插件通过两段式 [`Plugin`] trait 声明静态元数据（`describe`）并在宿主上下文就绪后挂载运行期能力（`mount`）。
 
-mod runtime_handle;
-pub use runtime_handle::PluginRuntime;
+pub use crate::factory::Plugin;
 
 /// 本轮激活的来源；三种来源遵循相同的初始化和启用顺序。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,25 +25,18 @@ pub use services::{
     PluginServiceError, PluginServiceHandler, PluginServiceRegistry, PluginServiceResult,
 };
 
-use crate::agent::AgentTool;
 use crate::api::Bot;
 pub use crate::config::PluginConfigHandle;
-use crate::core::command::Command;
-use crate::core::config_schema::PluginConfigField;
 use crate::core::event_bus::EventBus;
 use crate::core::framework_control::FrameworkControl;
 use crate::core::log_context;
 use crate::core::permission::PermissionManager;
-use crate::core::plugin_service::Plugins;
-use crate::core::trigger::Trigger;
 use crate::db::Database;
 use anyhow::Result;
-use async_trait::async_trait;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub mod db_models;
 pub mod event;
 mod message_listener;
 mod state;
@@ -53,8 +44,6 @@ pub use message_listener::PluginMessageListener;
 pub use state::{PluginStateScope, PluginStateStore, PluginStateValue};
 
 pub use event::Event;
-
-pub use db_models::PluginKVStore;
 
 // ── 插件 secret 声明、规范化与作用域存储 ──
 //
@@ -628,11 +617,17 @@ impl PluginContext {
         T::from_value(self.current_config().as_ref())
     }
 
+    /// 创建并绑定到当前宿主句柄的热更新配置对象，省去手动 `default() + bind(ctx)` 样板。
+    pub fn live_config<T: crate::ConfigSchema>(&self) -> Result<crate::LiveConfig<T>> {
+        let config = crate::LiveConfig::<T>::default();
+        config.bind(self)?;
+        Ok(config)
+    }
+
     pub fn current_config(&self) -> Arc<Value> {
         self.config_handle.snapshot()
     }
 
-    /// 本插件的 KV 存储；命名空间由宿主身份确定。
     /// 插件注册名，用于日志和业务命名空间。
     pub fn plugin_name(&self) -> &str {
         self.tasks.plugin_name()
@@ -657,12 +652,14 @@ impl PluginContext {
         self.tasks.schedule(name, schedule, job)
     }
 
-    pub fn kv(&self) -> db_models::PluginKVStore {
-        db_models::PluginKVStore::from_database(self.db.clone(), self.secrets.plugin_name.clone())
-    }
-
-    pub fn kv_store(&self, plugin_name: &str) -> db_models::PluginKVStore {
-        db_models::PluginKVStore::from_database(self.db.clone(), plugin_name)
+    /// 打开当前插件默认集合（`"default"`）下的全局共享状态存取器。
+    ///
+    /// 等价于 `self.state("default", PluginStateScope::global())`，适合存放简单的插件级键值状态。
+    ///
+    /// # Errors
+    /// 插件身份不符合持久化命名规则时返回错误。
+    pub fn global_state(&self) -> crate::error::Result<PluginStateStore> {
+        self.state("default", PluginStateScope::global())
     }
 
     /// 打开当前插件的共享状态集合。宿主绑定插件身份。
@@ -1295,22 +1292,14 @@ impl PluginWebResponse {
 /// 保持既有行为。类别可用 `|` 组合：
 ///
 /// ```rust
-/// use nuono_plugin::{Plugin, PluginEventFilter};
-/// # struct MyPlugin;
+/// use nuono_plugin::{PluginDescriptor, PluginEventFilter};
 ///
-/// impl Plugin for MyPlugin {
-/// #     fn name(&self) -> &str { "MyPlugin" }
-/// #     fn version(&self) -> &str { "1.0.0" }
-/// #     fn description(&self) -> &str { "事件过滤示例" }
-///     fn event_filter(&self) -> PluginEventFilter {
-///         PluginEventFilter::MESSAGES | PluginEventFilter::NOTICES
-///     }
-/// }
-/// # let filter = MyPlugin.event_filter();
-/// # assert!(filter.accepts("message"));
-/// # assert!(filter.accepts("notice"));
-/// # assert!(!filter.accepts("request"));
-/// # assert!(!filter.accepts("meta_event"));
+/// let descriptor = PluginDescriptor::new("MyPlugin", "1.0.0", "事件过滤示例")
+///     .event_filter(PluginEventFilter::MESSAGES | PluginEventFilter::NOTICES);
+/// assert!(descriptor.event_filter.accepts("message"));
+/// assert!(descriptor.event_filter.accepts("notice"));
+/// assert!(!descriptor.event_filter.accepts("request"));
+/// assert!(!descriptor.event_filter.accepts("meta_event"));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PluginEventFilter(u8);
@@ -1835,242 +1824,6 @@ impl Drop for PluginTaskScope {
 /// 回调可能在宿主持有当前插件实例锁时跨 `.await` 执行。插件不得同步重入需要修改自身
 /// 生命周期的宿主操作。宿主会捕获 Rust panic 并转成错误，但已经发生的外部副作用不会回滚，
 /// 插件工厂的 Rust panic 同样在实例化边界被捕获。
-#[async_trait]
-pub trait Plugin: Send + Sync {
-    /// 全局稳定的插件标识，用于配置目录、数据库记录和工具命名空间。
-    fn name(&self) -> &str;
-
-    /// 面向用户的展示名称，不参与身份、配置目录、路由或工具命名空间。
-    /// 宿主去掉首尾空白；空白名称回退到稳定的 `name()`。
-    fn display_name(&self) -> &str {
-        self.name()
-    }
-
-    /// 插件自身版本，与框架及 SDK 包版本分别管理。
-    fn version(&self) -> &str;
-
-    /// 面向管理员和帮助页面的简短说明。
-    fn description(&self) -> &str;
-
-    /// 插件角色分级：默认作为业务功能插件（`Feature`），底层基础设施插件应返回 `Service`。
-    fn plugin_role(&self) -> PluginRole {
-        PluginRole::Feature
-    }
-
-    /// 强依赖的上游插件 ID 列表：缺失或未启用时本插件无法启用，上游停用时会被拦截。
-    fn required_dependencies(&self) -> Vec<&'static str> {
-        vec![]
-    }
-
-    /// 可选依赖的上游插件 ID 列表：若已安装则优先于本插件加载，上游停用或缺失时允许优雅降级。
-    fn optional_dependencies(&self) -> Vec<&'static str> {
-        vec![]
-    }
-
-    /// 部署服务限制与扩展能力的纯声明，由宿主随启停、失败和重载统一管理。
-    /// 不要在 on_load 中注册不可撤销的全局扩展点。
-    fn extensions(&self) -> crate::PluginExtensions {
-        crate::PluginExtensions::default()
-    }
-
-    /// 账号合并参与者：借用宿主数据库事务执行本插件的数据合并，不得独立提交事务。
-    fn account_merge(
-        &self,
-    ) -> Option<std::sync::Arc<dyn nuono_app::account_merge::AccountMergeParticipant>> {
-        None
-    }
-
-    /// 纯声明业务 schema 迁移；宿主校验完整列表并在 on_load 前事务执行未应用版本。
-    /// 已发布版本的 SQL 不可修改；新增版本向前迁移，停用/卸载不会删除数据或回滚 schema。
-    fn migrations(&self) -> Vec<crate::PluginMigrationForBackend> {
-        vec![]
-    }
-
-    /// 当前持久清单与迁移历史分开声明；结构、资产和账号归属由注册表保留。
-    /// 默认适配 CREATE-only migrations；ALTER 迁移须显式提供完整结果清单。
-    fn storage_declaration(
-        &self,
-    ) -> nuono_error::Result<crate::storage_manifest::PluginStorageDeclaration> {
-        crate::storage_manifest::PluginStorageDeclaration::from_migrations(
-            self.name(),
-            self.migrations(),
-        )
-    }
-
-    /// 本插件拥有的业务表的准确名称，用于数据库管理目录分组。
-    /// 只声明归属，不授予记录浏览、导出或修改权限；共享宿主表不要在此声明。
-    fn database_tables(&self) -> Vec<String> {
-        vec![]
-    }
-
-    /// 数据库管理公开的列与记录操作。仅可声明 database_tables() 中唯一归属本插件的表。
-    /// 列声明允许管理员读取和导出；省略列保持保护。新增字段不会自动公开。
-    /// 写操作必须维护业务约束；账务、凭据和跨表业务宜保留专用管理入口。
-    fn database_management(&self) -> Vec<crate::db::DatabaseTablePolicy> {
-        vec![]
-    }
-
-    /// 返回可公开展示在 `nuono状态` 卡片上的最多 4 个聚合指标。
-    ///
-    /// 此入口不接收用户或群身份，所有调用者看到相同的公开信息。不得返回账号、凭据、
-    /// 用户记录或群私有数据。仅读取已有快照/轻量聚合；宿主有超时、并发及总预算限制，
-    /// future 被取消时不得留下后台工作。空列表隐藏本插件行，默认不参与。
-    async fn status_metrics(
-        &self,
-        _request: &crate::status::PluginStatusRequest,
-    ) -> Result<Vec<crate::status::PluginStatusMetric>> {
-        Ok(vec![])
-    }
-
-    /// 注入宿主资源并完成可重复的本地初始化，不连接外部服务或执行持续业务。
-    async fn on_load(&mut self, _ctx: &PluginContext) -> Result<()> {
-        Ok(())
-    }
-
-    /// 文件配置通过校验后通知插件更新派生状态。先校验并构造新状态，再替换旧状态。
-    /// 默认无操作；保留 config_handle 的插件可直接读取最新快照。
-    async fn on_config_changed(&mut self, _config: &Value) -> Result<()> {
-        Ok(())
-    }
-
-    /// 释放插件独占资源；代码保留在当前可执行程序中。
-    async fn on_unload(&mut self) -> Result<()> {
-        Ok(())
-    }
-
-    /// 登记启用期后台行为；宿主只在管理服务和首次设置完成后调用。
-    /// 外部连接应在受管后台任务中建立，不能在此等待外部服务上线。
-    async fn on_enable(&mut self) -> Result<()> {
-        Ok(())
-    }
-
-    /// 停止启用期行为。实现应允许在进程关闭时被 best-effort 调用。
-    async fn on_disable(&mut self) -> Result<()> {
-        Ok(())
-    }
-
-    /// 声明插件关心的入站事件类别；未声明类别的事件不会进入 `on_event`。
-    ///
-    /// 默认 [`PluginEventFilter::ALL`]。只处理消息的插件应返回
-    /// [`PluginEventFilter::MESSAGES`]，宿主会在派发前过滤掉 notice/request/meta，
-    /// 既省掉插件里的前置判断，也减少无谓的回调。
-    fn event_filter(&self) -> PluginEventFilter {
-        PluginEventFilter::ALL
-    }
-
-    /// 处理普通入站事件；消息须通过命令前缀门控，notice 等仍按事件类别派发。
-    async fn on_event(&self, _event: &Event) -> Result<PluginResponse> {
-        Ok(PluginResponse::Continue)
-    }
-
-    /// 处理宿主已登记的交互按钮回调（宿主在调用前已完成操作人、会话作用域和当前访问权限校验）。
-    /// 普通命令按钮会直接走常规命令派发链路，不会进入此回调。
-    async fn on_interaction(
-        &self,
-        _event: &Event<'_>,
-        _interaction: &crate::api::interaction::PluginInteraction,
-    ) -> Result<PluginResponse> {
-        Ok(PluginResponse::Continue)
-    }
-
-    /// 声明独立的自动消息监听范围，默认没有此能力。
-    fn message_listener(&self) -> Option<PluginMessageListener> {
-        None
-    }
-
-    /// 处理声明范围内的无前缀消息；权限、群开关和诊断与普通入口相同。
-    /// 与 on_event 二选一；Continue 仍继续后续插件和触发器，返回值遵循现有传播语义。
-    async fn on_message_listen(&self, _event: &Event) -> Result<PluginResponse> {
-        Ok(PluginResponse::Continue)
-    }
-
-    /// 接收先前 `WaitReply` 登记会话的下一条消息。
-    async fn on_message(
-        &self,
-        _event: &Event,
-        _session_id: &str,
-        _callback_id: &str,
-    ) -> Result<PluginResponse> {
-        Ok(PluginResponse::Continue)
-    }
-
-    /// 返回声明式非命令触发器；宿主会在插件启用时为其附加插件作用域。
-    ///
-    /// 这是唯一的触发器注册入口；旧的 `register_triggers` / `register_commands`
-    /// 回调式注册已移除（宿主从不调用它们）。
-    fn triggers(&self) -> Vec<Trigger> {
-        vec![]
-    }
-
-    /// 返回声明式命令；装饰器宏收集的命令也通过此入口注册。
-    fn commands(&self) -> Vec<Command> {
-        vec![]
-    }
-
-    /// 声明插件 Web 路由。路径相对于 `/api/plugin/{plugin_name}`，权限默认必须显式选择；
-    /// 未声明的请求由宿主按 `ManageRuntime` 处理。
-    fn web_routes(&self) -> Vec<PluginWebRoute> {
-        vec![]
-    }
-
-    /// 声明嵌入式、独立构建的 WebUI 页面，每次激活时收集一次。
-    fn web_pages(&self) -> Vec<PluginWebPage> {
-        vec![]
-    }
-
-    /// 返回 Agent 工具；宿主会将名称改写为 `plugin.<plugin>.<tool>`。
-    fn tools(&self) -> Vec<Arc<dyn AgentTool>> {
-        vec![]
-    }
-
-    /// 声明按需读取的 Agent 工作流。宿主注册只读的 `plugin.<plugin>.skill.<id>` 工具，
-    /// 禁用或卸载时与普通工具一起移除；正文不改变自主等级、本人身份或审批要求。
-    fn agent_skills(&self) -> Vec<PluginAgentSkill> {
-        vec![]
-    }
-
-    fn service_config(&self) -> Plugins {
-        Plugins::new(self.name())
-    }
-
-    /// 声明本插件的 secret 字段（token、外部账号凭据等）。
-    ///
-    /// 字段 key 是插件内唯一的名字；宿主把它规范化为 `plugin.<plugin_name>.<key>` 存进
-    /// `runtime_secrets`，并通过 [`PluginContext::secrets`] 以本地 key 供插件存取。
-    /// 未声明字段的读写删会被拒绝。空值、非法字符或重复字段会在加载阶段拒绝本插件。
-    fn secret_fields(&self) -> Vec<PluginSecretField> {
-        vec![]
-    }
-
-    /// 唯一业务配置声明入口；默认值、表单和校验从字段派生。无配置时返回空列表。
-    fn config_fields(&self) -> Vec<PluginConfigField> {
-        vec![]
-    }
-
-    /// 声明结构化配置资源（由插件自定义校验逻辑、支持按资源独立 CAS 并发更新的复杂配置项）。
-    fn config_resources(
-        &self,
-    ) -> Vec<nuono_app::configuration_resources::ConfigurationResourceDefinition> {
-        vec![]
-    }
-
-    /// 持久化业务配置的数据格式版本号（独立于插件 crate 的发布版本号）。
-    fn config_version(&self) -> i64 {
-        1
-    }
-
-    /// 在插件激活前，将旧版全局配置与结构化配置资源一并迁移至当前配置版本。
-    fn config_migration(
-        &self,
-    ) -> Option<Arc<dyn nuono_app::config_schema::ConfigurationMigration>> {
-        None
-    }
-
-    async fn handle_web_request(&self, _req: &PluginWebRequest) -> PluginWebResponse {
-        PluginWebResponse::NotFound
-    }
-}
-
 #[cfg(test)]
 mod task_scope_tests {
     #[tokio::test]

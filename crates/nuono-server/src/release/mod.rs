@@ -25,9 +25,10 @@ pub(super) fn collect(factories: &[PluginFactory]) -> Result<ApplicationDescript
             .iter()
             .map(|factory| {
                 let plugin = factory();
-                let migrations = plugin.migrations();
+                let descriptor = plugin.describe();
+                let migrations = descriptor.migrations;
                 nuono_plugin::PluginMigrationForBackend::validate_all(&migrations)?;
-                Ok((plugin.name().to_owned(), migrations))
+                Ok((descriptor.id, migrations))
             })
             .collect::<Result<Vec<_>>>()
     })

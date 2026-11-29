@@ -24,10 +24,7 @@ pub use cooldown::CooldownTracker;
 pub use host_logging::{HostLogBridge, HostLogLevel, HostLogRecord};
 pub use runtime_action_router::{RuntimeActionReceipt, RuntimeActionRouter, RuntimeBotRoute};
 pub use stats::CommandStatsManager;
-pub use trigger::{
-    CommandOrigin, MatchData, Trigger, TriggerHandler, TriggerType, command_trigger,
-    prefix_trigger, regex_trigger,
-};
+pub use trigger::{CommandOrigin, MatchData, Trigger, TriggerType};
 pub use trigger_registry::TriggerRegistry;
 pub mod permission {
     pub use crate::permission::{

@@ -26,54 +26,52 @@ impl CapabilityProvider for Policy {
         vec!["view_policy_fixture"]
     }
 }
+struct ServicePolicyLifecycle {
+    fail_disable: bool,
+}
+
+#[async_trait::async_trait]
+impl nuono_plugin::MountedLifecycle for ServicePolicyLifecycle {
+    async fn on_disable(&mut self) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.fail_disable, "policy fixture cleanup failed");
+        Ok(())
+    }
+}
+
 impl ServicePolicyPlugin {
     fn loaded(&self) -> LoadedPlugin {
-        LoadedPlugin {
-            plugin: Box::new(self.clone()),
-        }
+        LoadedPlugin::new(self.clone())
     }
 }
 #[async_trait::async_trait]
 impl Plugin for ServicePolicyPlugin {
-    fn name(&self) -> &str {
-        &self.name
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        nuono_plugin::PluginDescriptor::new(&self.name, "1.0.0", "managed service policy fixture")
+            .web_pages(vec![
+                nuono_plugin::PluginWebPage::new(
+                    "account",
+                    "Service account",
+                    vec![nuono_plugin::PluginWebAsset::new(
+                        "index.html",
+                        "text/html",
+                        b"<html></html>",
+                    )],
+                )
+                .with_access(nuono_plugin::PluginWebAccessPolicy::Authenticated),
+            ])
+            .host_extensions(|ext| ext.protects_services(true).capabilities(Arc::new(Policy)))
     }
-    fn version(&self) -> &str {
-        "1.0.0"
-    }
-    fn description(&self) -> &str {
-        "managed service policy fixture"
-    }
-    fn extensions(&self) -> nuono_plugin::PluginExtensions {
-        nuono_plugin::PluginExtensions::new()
-            .with_service_entitlement(Arc::new(Policy))
-            .with_capabilities(Arc::new(Policy))
-    }
-    fn web_pages(&self) -> Vec<nuono_plugin::PluginWebPage> {
-        vec![
-            nuono_plugin::PluginWebPage::new(
-                "account",
-                "Service account",
-                vec![nuono_plugin::PluginWebAsset::new(
-                    "index.html",
-                    "text/html",
-                    b"<html></html>",
-                )],
-            )
-            .with_access(nuono_plugin::PluginWebAccessPolicy::Authenticated),
-        ]
-    }
-    async fn on_load(&mut self, _: &PluginContext) -> anyhow::Result<()> {
+    async fn mount(&self, _: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
         assert!(
             !nuono_app::entitlement::is_group_active(7).await,
             "activation is closed before callbacks"
         );
         anyhow::ensure!(!self.fail_load, "policy fixture load failed");
-        Ok(())
-    }
-    async fn on_disable(&mut self) -> anyhow::Result<()> {
-        anyhow::ensure!(!self.fail_disable, "policy fixture cleanup failed");
-        Ok(())
+        Ok(nuono_plugin::MountedPlugin::new()
+            .with_service_entitlement(Arc::new(Policy))
+            .with_lifecycle(ServicePolicyLifecycle {
+                fail_disable: self.fail_disable,
+            }))
     }
 }
 
@@ -208,8 +206,7 @@ async fn two_phase_factory_plugin_mounts_entitlement_and_web_router_cleanly() {
     }
 
     use nuono_plugin::{
-        FactoryPlugin, MountedPlugin, PluginDescriptor, PluginFactory, PluginWebAccessPolicy,
-        PluginWebRouter,
+        MountedPlugin, Plugin, PluginDescriptor, PluginWebAccessPolicy, PluginWebRouter,
         core_seams::{EntitlementDecision, GroupEntitlementQuery},
         web::{ApiJson, get},
     };
@@ -233,26 +230,24 @@ async fn two_phase_factory_plugin_mounts_entitlement_and_web_router_cleanly() {
         name: String,
     }
     #[async_trait::async_trait]
-    impl PluginFactory for DemoFactory {
+    impl Plugin for DemoFactory {
         fn describe(&self) -> PluginDescriptor {
             PluginDescriptor::new(&self.name, "0.1.0", "two-phase factory test")
-                .protects_services(true)
+                .host_extensions(|ext| ext.protects_services(true))
         }
 
         async fn mount(&self, ctx: PluginContext) -> anyhow::Result<MountedPlugin> {
             // 确认在 mount(ctx) 尚未执行完毕期间，权限校验默认采取拒绝策略（fail-closed）。
             assert!(!nuono_app::entitlement::is_group_active(42).await);
             let _ = ctx.db().backend();
-            let router = PluginWebRouter::new()
-                .route(
-                    "/ping",
-                    get(|| async { ApiJson(serde_json::json!({"pong": true})) })
-                        .access(PluginWebAccessPolicy::Public),
-                )
-                .into_erased();
+            let router = PluginWebRouter::new().route(
+                "/ping",
+                get(|| async { ApiJson(serde_json::json!({"pong": true})) })
+                    .access(PluginWebAccessPolicy::Public),
+            );
             Ok(MountedPlugin::new()
                 .with_service_entitlement(Arc::new(LiveEntitlement))
-                .with_web_router(router))
+                .with_web(router))
         }
     }
 
@@ -261,9 +256,7 @@ async fn two_phase_factory_plugin_mounts_entitlement_and_web_router_cleanly() {
     assert!(!nuono_app::entitlement::requires_assistant_grant());
 
     let (host, db, name) = host_for_activation_test().await;
-    let loaded = LoadedPlugin {
-        plugin: Box::new(FactoryPlugin::new(DemoFactory { name: name.clone() })),
-    };
+    let loaded = LoadedPlugin::new(DemoFactory { name: name.clone() });
     host.init_with_plugins(vec![loaded]).await.unwrap();
 
     // 完成挂载与激活后，实时权限策略生效：群 42 放行，群 999 拒绝。

@@ -1,20 +1,303 @@
-//! 编译进宿主程序的 Rust 插件接口约定与工厂类型重导出。
+//! 编译进宿主程序的 Rust 插件接口约定与宿主侧加载封装。
 pub use nuono_plugin::plugin::*;
 pub mod source_loader;
+
+use std::sync::{Arc, OnceLock};
+
+/// 宿主侧持有的已发现插件实例，封装静态描述缓存与运行期挂载结果。
 pub struct LoadedPlugin {
-    pub plugin: Box<dyn Plugin>,
+    plugin: Box<dyn Plugin>,
+    descriptor: OnceLock<nuono_plugin::PluginDescriptor>,
+    mounted: Option<nuono_plugin::MountedPlugin>,
 }
 
-impl std::ops::Deref for LoadedPlugin {
-    type Target = Box<dyn Plugin>;
-    fn deref(&self) -> &Self::Target {
-        &self.plugin
+impl LoadedPlugin {
+    /// 封装任意实现 [`Plugin`] 的业务插件实例（惰性调用 `describe`，由宿主 panic 边界统一保护）。
+    pub fn new(plugin: impl Plugin) -> Self {
+        Self::from_boxed(Box::new(plugin))
     }
-}
 
-impl std::ops::DerefMut for LoadedPlugin {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.plugin
+    /// 封装已装箱的动态分发插件实例。
+    pub fn from_boxed(plugin: Box<dyn Plugin>) -> Self {
+        Self {
+            plugin,
+            descriptor: OnceLock::new(),
+            mounted: None,
+        }
+    }
+
+    /// 测试辅助：构造已处于挂载态的插件实例。
+    #[cfg(test)]
+    pub(crate) fn with_mounted(plugin: impl Plugin, mounted: nuono_plugin::MountedPlugin) -> Self {
+        Self {
+            plugin: Box::new(plugin),
+            descriptor: OnceLock::new(),
+            mounted: Some(mounted),
+        }
+    }
+
+    /// 返回当前插件缓存的静态描述符（首次访问时同步调用 `describe`）。
+    pub fn descriptor(&self) -> &nuono_plugin::PluginDescriptor {
+        self.descriptor.get_or_init(|| self.plugin.describe())
+    }
+
+    /// 清除缓存的静态描述符，使下一次读取按新激活周期重新调用 `describe`。
+    pub(crate) fn reset_descriptor(&mut self) {
+        self.descriptor = OnceLock::new();
+    }
+
+    pub fn name(&self) -> &str {
+        &self.descriptor().id
+    }
+
+    pub fn display_name(&self) -> &str {
+        self.descriptor().effective_display_name()
+    }
+
+    pub fn version(&self) -> &str {
+        &self.descriptor().version
+    }
+
+    pub fn description(&self) -> &str {
+        &self.descriptor().description
+    }
+
+    pub fn plugin_role(&self) -> PluginRole {
+        self.descriptor().plugin_role
+    }
+
+    pub fn required_dependencies(&self) -> Vec<&'static str> {
+        self.descriptor().required_dependencies.clone()
+    }
+
+    pub fn optional_dependencies(&self) -> Vec<&'static str> {
+        self.descriptor().optional_dependencies.clone()
+    }
+
+    pub fn extensions(&self) -> nuono_plugin::PluginExtensions {
+        self.descriptor()
+            .effective_extensions(self.mounted.as_ref())
+    }
+
+    pub fn account_merge(
+        &self,
+    ) -> Option<Arc<dyn nuono_app::account_merge::AccountMergeParticipant>> {
+        self.descriptor().account_merge.clone()
+    }
+
+    pub fn storage_declaration(
+        &self,
+    ) -> nuono_error::Result<nuono_plugin::storage_manifest::PluginStorageDeclaration> {
+        self.descriptor().effective_storage_declaration()
+    }
+
+    pub fn database_management(&self) -> Vec<nuono_plugin::db::DatabaseTablePolicy> {
+        self.descriptor().database_management.clone()
+    }
+
+    pub fn config_fields(&self) -> Vec<crate::core::PluginConfigField> {
+        self.descriptor().config_fields.clone()
+    }
+
+    pub fn config_resources(
+        &self,
+    ) -> Vec<nuono_app::configuration_resources::ConfigurationResourceDefinition> {
+        self.descriptor().config_resources.clone()
+    }
+
+    pub fn config_version(&self) -> i64 {
+        self.descriptor().config_version
+    }
+
+    pub fn config_migration(
+        &self,
+    ) -> Option<Arc<dyn nuono_app::config_schema::ConfigurationMigration>> {
+        self.descriptor().config_migration.clone()
+    }
+
+    pub fn secret_fields(&self) -> Vec<PluginSecretField> {
+        self.descriptor().secret_fields.clone()
+    }
+
+    pub fn service_config(&self) -> nuono_plugin::ServicePolicy {
+        self.descriptor().effective_service_policy()
+    }
+
+    pub fn event_filter(&self) -> PluginEventFilter {
+        self.descriptor().event_filter
+    }
+
+    pub fn message_listener(&self) -> Option<PluginMessageListener> {
+        self.descriptor().message_listener.clone()
+    }
+
+    pub fn web_pages(&self) -> Vec<PluginWebPage> {
+        self.descriptor().web_pages.clone()
+    }
+
+    pub fn web_routes(&self) -> Vec<PluginWebRoute> {
+        if let Some(router) = self
+            .mounted
+            .as_ref()
+            .and_then(|mounted| mounted.web_router.as_ref())
+        {
+            return router.routes();
+        }
+        self.descriptor().web_routes.clone()
+    }
+
+    pub fn commands(&self) -> Vec<crate::core::command::Command> {
+        self.mounted
+            .as_ref()
+            .map(|mounted| mounted.commands.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn triggers(&self) -> Vec<crate::core::trigger::Trigger> {
+        self.mounted
+            .as_ref()
+            .map(|mounted| mounted.triggers.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn tools(&self) -> Vec<Arc<dyn crate::agent::AgentTool>> {
+        self.mounted
+            .as_ref()
+            .map(|mounted| mounted.tools.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn agent_skills(&self) -> Vec<PluginAgentSkill> {
+        self.mounted
+            .as_ref()
+            .map(|mounted| mounted.agent_skills.clone())
+            .unwrap_or_default()
+    }
+
+    pub async fn mount(&mut self, ctx: PluginContext) -> anyhow::Result<()> {
+        let mounted = self.plugin.mount(ctx).await?;
+        self.mounted = Some(mounted);
+        Ok(())
+    }
+
+    pub async fn on_enable(&mut self) -> anyhow::Result<()> {
+        if let Some(lifecycle) = self
+            .mounted
+            .as_mut()
+            .and_then(|mounted| mounted.lifecycle.as_mut())
+        {
+            lifecycle.on_enable().await?;
+        }
+        Ok(())
+    }
+
+    pub async fn on_disable(&mut self) -> anyhow::Result<()> {
+        if let Some(lifecycle) = self
+            .mounted
+            .as_mut()
+            .and_then(|mounted| mounted.lifecycle.as_mut())
+        {
+            lifecycle.on_disable().await?;
+        }
+        Ok(())
+    }
+
+    pub async fn on_unload(&mut self) -> anyhow::Result<()> {
+        if let Some(mut mounted) = self.mounted.take()
+            && let Some(lifecycle) = mounted.lifecycle.as_mut()
+        {
+            lifecycle.on_unload().await?;
+        }
+        Ok(())
+    }
+
+    pub async fn on_config_changed(&mut self, config: &serde_json::Value) -> anyhow::Result<()> {
+        if let Some(lifecycle) = self
+            .mounted
+            .as_mut()
+            .and_then(|mounted| mounted.lifecycle.as_mut())
+        {
+            lifecycle.on_config_changed(config).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn on_event(&self, event: &Event<'_>) -> anyhow::Result<PluginResponse> {
+        if let Some(lifecycle) = self
+            .mounted
+            .as_ref()
+            .and_then(|mounted| mounted.lifecycle.as_ref())
+        {
+            return lifecycle.on_event(event).await;
+        }
+        Ok(PluginResponse::Continue)
+    }
+
+    pub async fn on_interaction(
+        &self,
+        event: &Event<'_>,
+        interaction: &nuono_plugin::api::interaction::PluginInteraction,
+    ) -> anyhow::Result<PluginResponse> {
+        if let Some(lifecycle) = self
+            .mounted
+            .as_ref()
+            .and_then(|mounted| mounted.lifecycle.as_ref())
+        {
+            return lifecycle.on_interaction(event, interaction).await;
+        }
+        Ok(PluginResponse::Continue)
+    }
+
+    pub async fn on_message_listen(&self, event: &Event<'_>) -> anyhow::Result<PluginResponse> {
+        if let Some(lifecycle) = self
+            .mounted
+            .as_ref()
+            .and_then(|mounted| mounted.lifecycle.as_ref())
+        {
+            return lifecycle.on_message_listen(event).await;
+        }
+        Ok(PluginResponse::Continue)
+    }
+
+    pub async fn on_message(
+        &self,
+        event: &Event<'_>,
+        session_id: &str,
+        callback_id: &str,
+    ) -> anyhow::Result<PluginResponse> {
+        if let Some(lifecycle) = self
+            .mounted
+            .as_ref()
+            .and_then(|mounted| mounted.lifecycle.as_ref())
+        {
+            return lifecycle.on_message(event, session_id, callback_id).await;
+        }
+        Ok(PluginResponse::Continue)
+    }
+
+    pub async fn status_metrics(
+        &self,
+        request: &nuono_plugin::status::PluginStatusRequest,
+    ) -> anyhow::Result<Vec<nuono_plugin::status::PluginStatusMetric>> {
+        if let Some(lifecycle) = self
+            .mounted
+            .as_ref()
+            .and_then(|mounted| mounted.lifecycle.as_ref())
+        {
+            return lifecycle.status_metrics(request).await;
+        }
+        Ok(Vec::new())
+    }
+
+    pub async fn handle_web_request(&self, req: &PluginWebRequest) -> PluginWebResponse {
+        if let Some(router) = self
+            .mounted
+            .as_ref()
+            .and_then(|mounted| mounted.web_router.as_ref())
+        {
+            return router.handle(req).await;
+        }
+        PluginWebResponse::NotFound
     }
 }
 

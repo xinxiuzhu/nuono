@@ -1,7 +1,8 @@
 //! 使用独立的临时数据库文件验证 SQLite 初始建表迁移。
 
 use super::run_framework;
-use crate::{config::DatabaseConfig, db::Database, plugin_kv::PluginKVStore};
+use crate::{config::DatabaseConfig, db::Database};
+use nuono_app::plugin_data::{PluginDataStore, PluginStateCollection, PluginStateScope};
 use sea_orm::{
     ConnectOptions, ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement,
     TransactionTrait,
@@ -89,8 +90,11 @@ async fn sqlite_baseline_bootstraps_once_and_reopens_with_data_intact() {
     )
     .await
     .unwrap();
-    let kv = PluginKVStore::new(db.clone(), "fixture");
-    kv.set("state", "{\"count\":42}").await.unwrap();
+    let collection =
+        PluginStateCollection::new("fixture", "default", PluginStateScope::global()).unwrap();
+    db.state_set(&collection, "state", 1, "{\"count\":42}".into())
+        .await
+        .unwrap();
     db.set_global_config("fixture-setting", serde_json::json!({"enabled":true}))
         .await
         .unwrap();
@@ -99,12 +103,12 @@ async fn sqlite_baseline_bootstraps_once_and_reopens_with_data_intact() {
     let reopened = Database::from_config(&fixture.config).await.unwrap();
     assert_eq!(applied_at(reopened.orm()).await, original_ledger);
     assert_eq!(
-        PluginKVStore::new(reopened.clone(), "fixture")
-            .get("state")
+        reopened
+            .state_get(&collection, "state")
             .await
             .unwrap()
-            .as_deref(),
-        Some("{\"count\":42}")
+            .map(|entry| entry.value),
+        Some(serde_json::json!({"count": 42}))
     );
     assert_eq!(
         reopened.get_global_config("fixture-setting").await.unwrap(),

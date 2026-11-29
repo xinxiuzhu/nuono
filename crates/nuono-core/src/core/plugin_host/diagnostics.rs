@@ -341,34 +341,6 @@ impl PluginHost {
     }
 }
 
-struct ObservedTriggerHandler {
-    inner: Arc<dyn crate::core::TriggerHandler>,
-    metrics: Arc<PluginMetrics>,
-    callback: String,
-    epoch: Option<super::InvocationEpoch>,
-}
-
-#[async_trait::async_trait]
-impl crate::core::TriggerHandler for ObservedTriggerHandler {
-    async fn handle(
-        &self,
-        bot: &crate::api::Bot,
-        event: &crate::onebot::Message,
-        data: crate::core::MatchData,
-    ) -> anyhow::Result<()> {
-        let call = self
-            .metrics
-            .observe(&self.callback, self.inner.handle(bot, event, data));
-        match &self.epoch {
-            Some(epoch) => epoch
-                .run(call)
-                .await
-                .unwrap_or_else(|| Err(anyhow::anyhow!("插件调用代次已撤销"))),
-            None => call.await,
-        }
-    }
-}
-
 struct ObservedCommandHandler {
     inner: Arc<dyn crate::core::CommandHandler>,
     metrics: Arc<PluginMetrics>,
@@ -403,22 +375,12 @@ pub(super) fn observe_trigger(
     epoch: Option<super::InvocationEpoch>,
 ) -> crate::core::Trigger {
     let callback = format!("trigger:{:?}:{}", trigger.trigger_type, trigger.pattern);
-    // 跨平台 Event 触发器内部带有一个占位用的旧版 message handler，不能将其包装计入回调统计。
-    if let Some(inner) = trigger.event_handler.take() {
-        trigger.event_handler = Some(Arc::new(ObservedCommandHandler {
-            inner,
-            metrics,
-            callback,
-            epoch,
-        }));
-    } else {
-        trigger.handler = Arc::new(ObservedTriggerHandler {
-            inner: trigger.handler,
-            metrics,
-            callback,
-            epoch,
-        });
-    }
+    trigger.handler = Arc::new(ObservedCommandHandler {
+        inner: trigger.handler,
+        metrics,
+        callback,
+        epoch,
+    });
     trigger
 }
 
@@ -430,13 +392,6 @@ pub(super) fn observe_command(
     let callback = format!("command:{}", command.name);
     if let Some(inner) = command.handler.take() {
         command.handler = Some(Arc::new(ObservedCommandHandler {
-            inner,
-            metrics,
-            callback,
-            epoch,
-        }));
-    } else if let Some(inner) = command.message_handler.take() {
-        command.message_handler = Some(Arc::new(ObservedTriggerHandler {
             inner,
             metrics,
             callback,

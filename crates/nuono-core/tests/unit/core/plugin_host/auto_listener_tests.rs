@@ -11,32 +11,14 @@ struct ListenerPlugin {
     prefix: String,
 }
 
+struct ListenerLifecycle {
+    name: String,
+    mode: Arc<AtomicU8>,
+    received: Arc<Mutex<Vec<(String, String, Value)>>>,
+}
+
 #[async_trait::async_trait]
-impl Plugin for ListenerPlugin {
-    fn version(&self) -> &str {
-        "1.0.0"
-    }
-    fn description(&self) -> &str {
-        "listener fixture"
-    }
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn service_config(&self) -> Plugins {
-        Plugins::new(&self.name)
-            .with_prefix(vec![self.prefix.clone()])
-            .with_auto_listen_enabled(true)
-            .with_area(PluginArea::All)
-    }
-    fn message_listener(&self) -> Option<PluginMessageListener> {
-        self.declarations.fetch_add(1, Ordering::SeqCst);
-        Some(
-            PluginMessageListener::new("链接及分享卡片")
-                .with_text_pattern(r"(?i)https?://")
-                .unwrap()
-                .with_segment_types(["json"]),
-        )
-    }
+impl nuono_plugin::MountedLifecycle for ListenerLifecycle {
     async fn on_event(&self, event: &Event) -> anyhow::Result<PluginResponse> {
         self.received.lock().unwrap().push((
             "command".into(),
@@ -71,6 +53,38 @@ impl Plugin for ListenerPlugin {
     }
 }
 
+#[async_trait::async_trait]
+impl Plugin for ListenerPlugin {
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        self.declarations.fetch_add(1, Ordering::SeqCst);
+        nuono_plugin::PluginDescriptor::new(&self.name, "1.0.0", "listener fixture")
+            .service_policy(
+                ServicePolicy::new(&self.name)
+                    .prefix([self.prefix.clone()])
+                    .auto_listen_enabled(true)
+                    .area(PluginArea::All),
+            )
+            .message_listener(
+                PluginMessageListener::new("链接及分享卡片")
+                    .with_text_pattern(r"(?i)https?://")
+                    .unwrap()
+                    .with_segment_types(["json"]),
+            )
+    }
+    async fn mount(
+        &self,
+        _ctx: nuono_plugin::PluginContext,
+    ) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+        Ok(
+            nuono_plugin::MountedPlugin::new().with_lifecycle(ListenerLifecycle {
+                name: self.name.clone(),
+                mode: self.mode.clone(),
+                received: self.received.clone(),
+            }),
+        )
+    }
+}
+
 struct Fixture {
     h: Harness,
     mode: Arc<AtomicU8>,
@@ -84,15 +98,21 @@ impl Fixture {
         let mode = Arc::new(AtomicU8::new(0));
         let received = Arc::new(Mutex::new(Vec::new()));
         let declarations = Arc::new(AtomicUsize::new(0));
-        let loaded = LoadedPlugin {
-            plugin: Box::new(ListenerPlugin {
+        let mounted = nuono_plugin::MountedPlugin::new().with_lifecycle(ListenerLifecycle {
+            name: h.plugin.clone(),
+            mode: mode.clone(),
+            received: received.clone(),
+        });
+        let loaded = LoadedPlugin::with_mounted(
+            ListenerPlugin {
                 name: h.plugin.clone(),
                 mode: mode.clone(),
                 received: received.clone(),
                 declarations: declarations.clone(),
                 prefix: prefix.into(),
-            }),
-        };
+            },
+            mounted,
+        );
         let declaration = collect_declaration_sync(&loaded).unwrap();
         h.host.remember_plugin_declaration(&declaration).await;
         let manager = h.host.config_manager.read().await.as_ref().unwrap().clone();
@@ -162,12 +182,12 @@ async fn automatic_listener_routes_bare_links_and_cards_but_keeps_command_namesp
 async fn automatic_listener_cannot_capture_another_owner_reserved_route_or_conflict() {
     let f = Fixture::new("url").await;
     f.h.host
-        .register_plugin_config(Plugins::new("peer").with_prefix(vec!["ww".into()]))
+        .register_plugin_config(ServicePolicy::new("peer").prefix(["ww"]))
         .await;
     f.run(Fixture::event("wwhttps://example.com")).await;
     f.run(Fixture::event("/ai https://example.com")).await;
     f.h.host
-        .register_plugin_config(Plugins::new("duplicate").with_prefix(vec!["url".into()]))
+        .register_plugin_config(ServicePolicy::new("duplicate").prefix(["url"]))
         .await;
     assert!(matches!(
         f.run(Fixture::event("urlhttps://example.com"))

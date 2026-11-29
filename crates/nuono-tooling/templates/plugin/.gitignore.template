@@ -1,9 +1,9 @@
-# Rust build and profiling output; keep Cargo.lock
+# Rust 构建与性能分析产物（保留 Cargo.lock）
 target/
 *.profraw
 *.profdata
 
-# Operating system metadata
+# 操作系统元数据文件
 .DS_Store
 ._*
 .AppleDouble/
@@ -17,7 +17,7 @@ ehthumbs.db
 Desktop.ini
 $RECYCLE.BIN/
 
-# Local runtime state and installation metadata
+# 本地运行数据与安装元数据
 /data/
 /logs/
 /cache/
@@ -26,7 +26,7 @@ $RECYCLE.BIN/
 /.nuono-pin
 *.log
 
-# Local secrets; keep documented examples
+# 本地密钥文件（保留示例模板）
 .env
 .env.*
 !.env.example
@@ -36,7 +36,7 @@ $RECYCLE.BIN/
 !.env.*.sample
 !.env.*.template
 
-# Helper caches and local environments
+# 辅助脚本缓存与本地环境
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -46,7 +46,7 @@ __pycache__/
 .venv/
 venv/
 
-# Local editor state
+# 本地编辑器状态
 .idea/
 .vscode/*.local.*
 .vscode/settings.local.json

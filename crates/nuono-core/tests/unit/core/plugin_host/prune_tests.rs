@@ -89,9 +89,9 @@ async fn complete_startup_retains_removed_identity_settings() {
     db.set_plugin_enabled(&current, false).await.unwrap();
     assert_eq!(retained(&db, &old).await.unwrap().enabled, Some(false));
 
-    host.init_registered_plugins(vec![LoadedPlugin {
-        plugin: Box::new(DeclarationCandidatePlugin::new(current.clone())),
-    }])
+    host.init_registered_plugins(vec![LoadedPlugin::new(DeclarationCandidatePlugin::new(
+        current.clone(),
+    ))])
     .await
     .unwrap();
 
@@ -155,22 +155,18 @@ async fn complete_startup_keeps_rejected_and_failed_current_identities() {
         seed_registration(&db, name).await;
     }
     host.init_registered_plugins(vec![
-        LoadedPlugin {
-            plugin: Box::new(DeclarationCandidatePlugin {
-                panic_config_fields: true,
-                ..DeclarationCandidatePlugin::new(rejected.clone())
-            }),
-        },
-        LoadedPlugin {
-            plugin: Box::new(ActivationFailPlugin {
-                name: failed.clone(),
-                fail_on_load: true,
-                panic_on_load: false,
-                fail_on_enable: false,
-                panic_on_enable: false,
-                secret_fields: vec![],
-            }),
-        },
+        LoadedPlugin::new(DeclarationCandidatePlugin {
+            panic_config_fields: true,
+            ..DeclarationCandidatePlugin::new(rejected.clone())
+        }),
+        LoadedPlugin::new(ActivationFailPlugin {
+            name: failed.clone(),
+            fail_on_load: true,
+            panic_on_load: false,
+            fail_on_enable: false,
+            panic_on_enable: false,
+            secret_fields: vec![],
+        }),
     ])
     .await
     .unwrap();
@@ -195,12 +191,10 @@ async fn incomplete_identity_discovery_never_prunes_existing_records() {
     let (host, db, name) = host_for_activation_test().await;
     seed_registration(&db, &name).await;
     let result = host
-        .init_registered_plugins(vec![LoadedPlugin {
-            plugin: Box::new(DeclarationCandidatePlugin {
-                panic_name: true,
-                ..DeclarationCandidatePlugin::new(name.clone())
-            }),
-        }])
+        .init_registered_plugins(vec![LoadedPlugin::new(DeclarationCandidatePlugin {
+            panic_name: true,
+            ..DeclarationCandidatePlugin::new(name.clone())
+        })])
         .await;
     assert!(result.is_err());
     assert_eq!(registered_names(&db).await, vec![name.clone()]);
@@ -215,9 +209,9 @@ async fn partial_injection_cannot_be_used_to_prune_a_running_host() {
     let (host, db, old) = host_for_activation_test().await;
     let current = format!("Current{old}");
     seed_registration(&db, &old).await;
-    host.init_with_plugins(vec![LoadedPlugin {
-        plugin: Box::new(DeclarationCandidatePlugin::new(current.clone())),
-    }])
+    host.init_with_plugins(vec![LoadedPlugin::new(DeclarationCandidatePlugin::new(
+        current.clone(),
+    ))])
     .await
     .unwrap();
 
@@ -244,9 +238,9 @@ async fn startup_rejects_undeclared_triggers_without_deleting_uninstalled_data()
     db.orm().execute_unprepared(fixture_sql).await.unwrap();
 
     assert!(
-        host.init_registered_plugins(vec![LoadedPlugin {
-            plugin: Box::new(DeclarationCandidatePlugin::new(current.clone())),
-        }])
+        host.init_registered_plugins(vec![LoadedPlugin::new(DeclarationCandidatePlugin::new(
+            current.clone(),
+        ))])
         .await
         .is_err()
     );

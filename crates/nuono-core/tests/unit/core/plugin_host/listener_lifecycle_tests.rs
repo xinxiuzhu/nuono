@@ -11,41 +11,13 @@ struct ChangingListener {
     commands: Arc<AtomicUsize>,
 }
 
+struct ChangingListenerLifecycle {
+    listens: Arc<AtomicUsize>,
+    commands: Arc<AtomicUsize>,
+}
+
 #[async_trait::async_trait]
-impl Plugin for ChangingListener {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn version(&self) -> &str {
-        "1.0.0"
-    }
-
-    fn description(&self) -> &str {
-        "监听声明生命周期测试"
-    }
-
-    fn service_config(&self) -> Plugins {
-        self.declarations.fetch_add(1, Ordering::SeqCst);
-        Plugins::new(&self.name)
-            .with_prefix(vec!["go".into()])
-            .with_auto_listen_enabled(true)
-    }
-
-    fn message_listener(&self) -> Option<PluginMessageListener> {
-        self.declarations.fetch_add(1, Ordering::SeqCst);
-        let pattern = match self.mode.load(Ordering::SeqCst) {
-            1 => "^alpha$",
-            2 => "^beta$",
-            _ => return None,
-        };
-        Some(
-            PluginMessageListener::new("当前激活周期的监听范围")
-                .with_text_pattern(pattern)
-                .unwrap(),
-        )
-    }
-
+impl nuono_plugin::MountedLifecycle for ChangingListenerLifecycle {
     async fn on_event(&self, _: &Event) -> anyhow::Result<PluginResponse> {
         self.commands.fetch_add(1, Ordering::SeqCst);
         Ok(PluginResponse::Continue)
@@ -54,6 +26,42 @@ impl Plugin for ChangingListener {
     async fn on_message_listen(&self, _: &Event) -> anyhow::Result<PluginResponse> {
         self.listens.fetch_add(1, Ordering::SeqCst);
         Ok(PluginResponse::Continue)
+    }
+}
+
+#[async_trait::async_trait]
+impl Plugin for ChangingListener {
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        self.declarations.fetch_add(1, Ordering::SeqCst);
+        let mut descriptor =
+            nuono_plugin::PluginDescriptor::new(&self.name, "1.0.0", "监听声明生命周期测试")
+                .service_policy(
+                    ServicePolicy::new(&self.name)
+                        .prefix(["go"])
+                        .auto_listen_enabled(true),
+                );
+        let pattern = match self.mode.load(Ordering::SeqCst) {
+            1 => Some("^alpha$"),
+            2 => Some("^beta$"),
+            _ => None,
+        };
+        if let Some(pattern) = pattern {
+            descriptor = descriptor.message_listener(
+                PluginMessageListener::new("当前激活周期的监听范围")
+                    .with_text_pattern(pattern)
+                    .unwrap(),
+            );
+        }
+        descriptor
+    }
+
+    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+        Ok(
+            nuono_plugin::MountedPlugin::new().with_lifecycle(ChangingListenerLifecycle {
+                listens: self.listens.clone(),
+                commands: self.commands.clone(),
+            }),
+        )
     }
 }
 
@@ -99,15 +107,13 @@ async fn enable_publishes_the_current_listener_declaration_and_preserves_disable
     let declarations = Arc::new(AtomicUsize::new(0));
     let listens = Arc::new(AtomicUsize::new(0));
     let commands = Arc::new(AtomicUsize::new(0));
-    host.init_with_plugins(vec![LoadedPlugin {
-        plugin: Box::new(ChangingListener {
-            name: name.clone(),
-            mode: mode.clone(),
-            declarations: declarations.clone(),
-            listens: listens.clone(),
-            commands: commands.clone(),
-        }),
-    }])
+    host.init_with_plugins(vec![LoadedPlugin::new(ChangingListener {
+        name: name.clone(),
+        mode: mode.clone(),
+        declarations: declarations.clone(),
+        listens: listens.clone(),
+        commands: commands.clone(),
+    })])
     .await
     .unwrap();
     // 验证连续消息之间的监听器声明变更，关闭准入限流以免干扰测试。

@@ -2,7 +2,8 @@ use super::*;
 use crate::plugin::LoadedPlugin;
 use nuono_app::localization::{Locale, LocaleScope};
 use nuono_plugin::{
-    Command, CommandHandler, Event as PluginEvent, Plugin, PluginResponse, Plugins,
+    Command, CommandHandler, Event as PluginEvent, MountedLifecycle, MountedPlugin, Plugin,
+    PluginContext, PluginDescriptor, PluginResponse,
 };
 use serde_json::{Value, json};
 use std::sync::Mutex;
@@ -25,26 +26,14 @@ fn capture(records: &Captures, stage: &'static str, event: &PluginEvent<'_>) {
     ));
 }
 
+struct LocaleLifecycle {
+    name: String,
+    captures: Captures,
+    locales: nuono_app::localization::LocaleService,
+}
+
 #[async_trait::async_trait]
-impl Plugin for LocaleProbe {
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn version(&self) -> &str {
-        "1.0.0"
-    }
-    fn description(&self) -> &str {
-        "locale pipeline fixture"
-    }
-    fn service_config(&self) -> Plugins {
-        Plugins::new(&self.name).with_prefix(vec!["loc".into()])
-    }
-    fn commands(&self) -> Vec<Command> {
-        vec![Command::new(
-            "ping",
-            Arc::new(LocaleCommand(self.captures.clone())),
-        )]
-    }
+impl MountedLifecycle for LocaleLifecycle {
     async fn on_event(&self, event: &PluginEvent) -> anyhow::Result<PluginResponse> {
         capture(&self.captures, "event", event);
         if event.command_text() == "wait" {
@@ -73,6 +62,25 @@ impl Plugin for LocaleProbe {
     ) -> anyhow::Result<PluginResponse> {
         capture(&self.captures, "wait", event);
         Ok(PluginResponse::Continue)
+    }
+}
+
+#[async_trait::async_trait]
+impl Plugin for LocaleProbe {
+    fn describe(&self) -> PluginDescriptor {
+        PluginDescriptor::new(&self.name, "1.0.0", "locale pipeline fixture").prefix(["loc"])
+    }
+    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<MountedPlugin> {
+        Ok(MountedPlugin::new()
+            .with_commands([Command::new(
+                "ping",
+                Arc::new(LocaleCommand(self.captures.clone())),
+            )])
+            .with_lifecycle(LocaleLifecycle {
+                name: self.name.clone(),
+                captures: self.captures.clone(),
+                locales: self.locales.clone(),
+            }))
     }
 }
 
@@ -127,13 +135,11 @@ async fn locale_runtime_snapshot_is_shared_by_event_command_and_wait_and_isolate
     .unwrap();
     let captures = Arc::new(Mutex::new(Vec::new()));
     let plugin_name = format!("LocaleProbe{}", uuid::Uuid::new_v4().simple());
-    host.init_with_plugins(vec![LoadedPlugin {
-        plugin: Box::new(LocaleProbe {
-            name: plugin_name.clone(),
-            captures: captures.clone(),
-            locales: locales.clone(),
-        }),
-    }])
+    host.init_with_plugins(vec![LoadedPlugin::new(LocaleProbe {
+        name: plugin_name.clone(),
+        captures: captures.clone(),
+        locales: locales.clone(),
+    })])
     .await
     .unwrap();
     // 该测试桩重点验证连续快速发送不同指令时的队列与语言偏好行为。

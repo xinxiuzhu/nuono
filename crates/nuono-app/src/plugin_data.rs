@@ -599,11 +599,6 @@ pub trait PluginDataStore: Send + Sync {
     async fn get_secret(&self, key: &str) -> Result<Option<String>>;
     async fn set_secret(&self, key: &str, value: &str) -> Result<()>;
     async fn delete_secret(&self, key: &str) -> Result<()>;
-    async fn kv_get(&self, namespace: &str, key: &str) -> Result<Option<String>>;
-    async fn kv_set(&self, namespace: &str, key: &str, value: &str) -> Result<()>;
-    async fn kv_delete(&self, namespace: &str, key: &str) -> Result<bool>;
-    async fn kv_list(&self, namespace: &str) -> Result<Vec<(String, String)>>;
-    async fn kv_clear(&self, namespace: &str) -> Result<u64>;
     /// 读取宿主绑定的集合内的一条状态。
     async fn state_get(
         &self,

@@ -24,7 +24,7 @@ use crate::core::{
     cooldown::CooldownTracker,
     framework_control::FrameworkControl,
     permission::{ActorPermission, PermissionLevel, PermissionManager},
-    plugin_service::{PluginArea, Plugins},
+    plugin_service::{PluginArea, ServicePolicy},
     stats::CommandStatsManager,
 };
 use crate::db::Database;
@@ -222,7 +222,7 @@ pub struct PluginHost {
     /// 完整目录清理是每个宿主的一次性启动操作，包括明确的零插件宿主。
     inventory_reconciliation_started: std::sync::atomic::AtomicBool,
     trigger_registry: Arc<TriggerRegistry>,
-    plugin_registry: RwLock<HashMap<String, Arc<Plugins>>>,
+    plugin_registry: RwLock<HashMap<String, Arc<ServicePolicy>>>,
     pub cooldown_tracker: Arc<CooldownTracker>,
     pub command_stats: Arc<CommandStatsManager>,
     pub wait_manager: Arc<WaitManager>,

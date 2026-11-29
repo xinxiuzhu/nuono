@@ -135,8 +135,10 @@ impl PluginHost {
             )
             .await
         {
-            mgr.register_resources(&declaration.name, previous_resources)
-                .await?;
+            if !mgr.is_in_config_recovery(&declaration.name).await {
+                mgr.register_resources(&declaration.name, previous_resources)
+                    .await?;
+            }
             return Err(error);
         }
         let config = mgr
@@ -204,6 +206,9 @@ impl PluginHost {
         let Some(mgr) = self.config_manager.read().await.as_ref().cloned() else {
             return Ok(());
         };
+        if mgr.is_in_config_recovery(name).await {
+            return Ok(());
+        }
         mgr.refresh(name).await?;
         let status = mgr.status(name).await;
         let Some(revision) = status.revision else {
@@ -299,7 +304,11 @@ impl PluginHost {
         })
     }
 
-    pub(super) async fn service_config_from_file(&self, name: &str, defaults: Plugins) -> Plugins {
+    pub(super) async fn service_config_from_file(
+        &self,
+        name: &str,
+        defaults: ServicePolicy,
+    ) -> ServicePolicy {
         let mut cfg = defaults;
         cfg.name = name.to_string();
 
@@ -316,9 +325,9 @@ impl PluginHost {
     }
 
     pub(super) fn apply_service_values(
-        mut cfg: Plugins,
+        mut cfg: ServicePolicy,
         values: HashMap<String, ConfigValue>,
-    ) -> Plugins {
+    ) -> ServicePolicy {
         for (key, value) in values {
             match (key.as_str(), value) {
                 ("prefix", ConfigValue::ListStr(v)) => cfg.prefix = v,
@@ -333,7 +342,6 @@ impl PluginHost {
                 }
                 ("area", ConfigValue::String(v)) => cfg.area = PluginArea::parse_lossy(&v),
                 ("disable_force_prefix", ConfigValue::Bool(v)) => cfg.disable_force_prefix = v,
-                ("allow_empty_prefix", ConfigValue::Bool(v)) => cfg.allow_empty_prefix = v,
                 ("auto_listen_enabled", ConfigValue::Bool(v))
                     if cfg.auto_listen_enabled.is_some() =>
                 {
@@ -346,7 +354,7 @@ impl PluginHost {
         cfg
     }
 
-    pub(super) fn scoped_service_config(config: Arc<Plugins>) -> Arc<Plugins> {
+    pub(super) fn scoped_service_config(config: Arc<ServicePolicy>) -> Arc<ServicePolicy> {
         let Some(scoped) = nuono_plugin::config::runtime_configuration(&config.name) else {
             return config;
         };

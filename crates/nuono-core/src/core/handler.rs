@@ -7,13 +7,12 @@ use crate::core::{
     CommandStatsManager, CooldownTracker, EventBus, PermissionManager,
     event_kernel::RuntimeActionSink,
     plugin_host::PluginHost,
-    plugin_service::{PluginArea, Plugins},
+    plugin_service::{PluginArea, ServicePolicy},
     trigger::{MatchData, Trigger},
     trigger_registry::TriggerRegistry,
 };
 use crate::db::Database;
 use crate::error::{NuonoError, Result};
-use crate::onebot::parse_message;
 use crate::plugin::Event;
 use serde_json::Value;
 
@@ -102,7 +101,7 @@ impl EventHandler {
     }
 
     /// 获取插件配置（优先从 PluginHost 查询）
-    async fn get_plugin_cfg(&self, name: &str) -> Option<Arc<Plugins>> {
+    async fn get_plugin_cfg(&self, name: &str) -> Option<Arc<ServicePolicy>> {
         if let Some(ref host) = self.plugin_host {
             host.get_plugin_config(name).await
         } else {
@@ -341,54 +340,13 @@ impl EventHandler {
                 None => Some(raw_text.trim()),
             };
             if let Some(candidate_text) = candidate_text {
-                if trigger_ref.is_event_command() {
-                    // 跨平台 Event 触发器（含 Command 以及 Keyword/Prefix/Suffix/Regex/FullMatch/File/Message）
-                    // 直接在规范 Event 上匹配，不经过 OneBot parse_message。
-                    let runtime_event = Event::with_domain(&event_value, domain);
-                    if let Some(md) = trigger_ref.matches_event(&runtime_event, candidate_text) {
-                        matches.push(TriggerResult {
-                            trigger: trigger_ref.clone(),
-                            match_data: md,
-                            command_text: candidate_text.to_string(),
-                        });
-                    }
-                } else {
-                    // 基于原始事件克隆，只替换 raw_message 为候选文本。
-                    // 保持所有其他字段完整，确保 parse_message 不会失败。
-                    let mut test_value = event_value.clone();
-                    if let Some(obj) = test_value.as_object_mut() {
-                        obj.insert(
-                            "raw_message".to_string(),
-                            serde_json::Value::String(candidate_text.to_string()),
-                        );
-                    }
-
-                    let parser_event = onebot_parser_event(&test_value);
-                    let test_json = match serde_json::to_string(&parser_event) {
-                        Ok(s) => s,
-                        Err(e) => {
-                            error!(trigger = %trigger_ref.pattern, error = %e, "序列化测试消息失败");
-                            continue;
-                        }
-                    };
-                    match parse_message(&test_json) {
-                        Ok(msg) => {
-                            if let Some(md) = trigger_ref.matches(&msg) {
-                                matches.push(TriggerResult {
-                                    trigger: trigger_ref.clone(),
-                                    match_data: md,
-                                    command_text: candidate_text.to_string(),
-                                });
-                            }
-                        }
-                        Err(e) => {
-                            error!(
-                                trigger = %trigger_ref.pattern,
-                                error = %e,
-                                "触发器匹配时消息解析失败"
-                            );
-                        }
-                    }
+                let runtime_event = Event::with_domain(&event_value, domain);
+                if let Some(md) = trigger_ref.matches_event(&runtime_event, candidate_text) {
+                    matches.push(TriggerResult {
+                        trigger: trigger_ref.clone(),
+                        match_data: md,
+                        command_text: candidate_text.to_string(),
+                    });
                 }
             }
         }
@@ -482,92 +440,43 @@ impl EventHandler {
                 group_id.as_deref(),
             );
 
-            // 指令：handler 直接拿到 `Event`（借自原始 runtime `Value`），不经
-            // OneBot 数值投影 / 哈希，字符串 ID、route()、raw_event()、raw segments 保真。
-            // 接收 Message 的指令：仍走 `parse_message`。两者共享以上同样的门控、排序与 block 语义。
-            let legacy_message = if result.trigger.is_event_command() {
-                None
-            } else {
-                let parser_event = onebot_parser_event(&event_value);
-                let event_json_str = match serde_json::to_string(&parser_event) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        error!(trigger = %result.trigger.pattern, error = %e, "序列化事件消息失败");
-                        continue;
-                    }
-                };
-                match parse_message(&event_json_str) {
-                    Ok(message) => Some(message),
-                    Err(e) => {
-                        error!(bot_id = %bot_id, trigger_type = ?result.trigger.trigger_type,
-                            trigger = %result.trigger.pattern, propagation_stopped = result.trigger.block,
-                            error = %e, "触发器执行时消息解析失败；仍按 block 配置决定后续传播");
-                        continue;
-                    }
-                }
-            };
+            // 统一跨平台事件派发：处理器直接接收借自原始 runtime `Value` 的 `Event`，
+            // 保留平台原生字符串 ID、`route()`、`raw()` 与消息段。
             let handle = async {
                 // 仅统计通过参数解析与准入检查、真正进入执行的回调；
                 // 统计仅记录声明的触发模式元数据，不包含运行期消息正文、正则捕获、参数或执行结果。
-                if !result.trigger.is_event_command() || result.trigger.event_handler.is_some() {
-                    if let (Some(event), Some(plugin)) =
-                        (domain, result.trigger.plugin_name.as_deref())
-                    {
-                        let kind = if result.trigger.origin_command.is_some()
-                            || matches!(
-                                result.trigger.trigger_type,
-                                nuono_plugin::core::TriggerType::Command
-                                    | nuono_plugin::core::TriggerType::EventCommand
-                            ) {
-                            nuono_storage::activity::ActivityKind::Command
-                        } else {
-                            nuono_storage::activity::ActivityKind::Rule
-                        };
-                        self.db.record_activity(event, plugin, kind);
-                    }
-                    record_status_command_entry(
-                        &self.db,
-                        domain,
-                        bot_id,
-                        &user_id,
-                        &result.trigger,
-                    );
+                if let (Some(event), Some(plugin)) = (domain, result.trigger.plugin_name.as_deref())
+                {
+                    let kind = if result.trigger.origin_command.is_some()
+                        || matches!(
+                            result.trigger.trigger_type,
+                            nuono_plugin::core::TriggerType::Command
+                                | nuono_plugin::core::TriggerType::EventCommand
+                        ) {
+                        nuono_storage::activity::ActivityKind::Command
+                    } else {
+                        nuono_storage::activity::ActivityKind::Rule
+                    };
+                    self.db.record_activity(event, plugin, kind);
                 }
-                if result.trigger.is_event_command() {
-                    match result.trigger.event_handler.as_ref() {
-                        Some(handler) => {
-                            handler
-                                .handle(
-                                    &bot,
-                                    &Event::with_domain(&event_value, domain)
-                                        .with_locale_context(locale)
-                                        .with_command_context(
-                                            message_route
-                                                .as_ref()
-                                                .map(|route| route.prefix())
-                                                .unwrap_or(""),
-                                            &result.command_text,
-                                        ),
-                                    result.match_data,
-                                )
-                                .await
-                        }
-                        None => Err(anyhow::anyhow!(
-                            "Command 触发器 {} 缺少 event_handler",
-                            result.trigger.pattern
-                        )),
-                    }
-                } else {
-                    result
-                        .trigger
-                        .handler
-                        .handle(
-                            &bot,
-                            legacy_message.as_ref().expect("legacy message parsed"),
-                            result.match_data,
-                        )
-                        .await
-                }
+                record_status_command_entry(&self.db, domain, bot_id, &user_id, &result.trigger);
+                result
+                    .trigger
+                    .handler
+                    .handle(
+                        &bot,
+                        &Event::with_domain(&event_value, domain)
+                            .with_locale_context(locale)
+                            .with_command_context(
+                                message_route
+                                    .as_ref()
+                                    .map(|route| route.prefix())
+                                    .unwrap_or(""),
+                                &result.command_text,
+                            ),
+                        result.match_data,
+                    )
+                    .await
             };
             let handle_outcome = match lease {
                 Some((plugin, guard)) => {
@@ -673,115 +582,6 @@ impl TriggerResult {
     }
 }
 
-/// 为旧 OneBot 强类型 parser 构造数值身份副本；原事件仍保留平台原生字符串 ID。
-fn onebot_parser_event(event: &Value) -> Value {
-    let mut projected = event.clone();
-    let Some(object) = projected.as_object_mut() else {
-        return projected;
-    };
-
-    // 旧版 OneBot 解析器只认识私聊和群聊两种变体；这里将频道（channel）事件临时映射为群聊结构供其解析，而业务处理器仍读取原始频道事件。
-    if object.get("message_type").and_then(Value::as_str) == Some("channel") {
-        object.insert("message_type".to_string(), serde_json::json!("group"));
-        if let Some(channel) = object.get("channel_id").cloned() {
-            object.insert("group_id".to_string(), channel);
-        }
-    }
-
-    let native_self_id = object.get("self_id").cloned();
-    let projected_self_id = native_self_id
-        .as_ref()
-        .and_then(|value| legacy_parser_i64("bot", value));
-    if let Some(id) = projected_self_id {
-        object.insert("self_id".to_string(), serde_json::json!(id));
-    }
-    for (key, scope) in [("user_id", "actor"), ("group_id", "group")] {
-        if let Some(value) = object.get(key).cloned()
-            && let Some(id) = legacy_parser_i64(scope, &value)
-        {
-            object.insert(key.to_string(), serde_json::json!(id));
-        }
-    }
-    if let Some(value) = object.get("message_id").cloned()
-        && let Some(id) = legacy_parser_i32("message", &value)
-    {
-        object.insert("message_id".to_string(), serde_json::json!(id));
-    }
-    if let Some(sender) = object.get_mut("sender").and_then(Value::as_object_mut)
-        && let Some(value) = sender.get("user_id").cloned()
-        && let Some(id) = legacy_parser_i64("actor", &value)
-    {
-        sender.insert("user_id".to_string(), serde_json::json!(id));
-    }
-    if let (Some(native_self_id), Some(projected_self_id), Some(segments)) = (
-        native_self_id.as_ref().and_then(identity_value),
-        projected_self_id,
-        object.get_mut("message").and_then(Value::as_array_mut),
-    ) {
-        for segment in segments {
-            let Some(qq) = segment
-                .get_mut("data")
-                .and_then(Value::as_object_mut)
-                .and_then(|data| data.get_mut("qq"))
-            else {
-                continue;
-            };
-            if identity_value(qq).as_deref() == Some(native_self_id.as_str()) {
-                *qq = serde_json::json!(projected_self_id.to_string());
-            }
-        }
-    }
-
-    projected
-}
-
-fn identity_value(value: &Value) -> Option<String> {
-    match value {
-        Value::String(value) if !value.trim().is_empty() => Some(value.trim().to_string()),
-        Value::Number(value) => Some(value.to_string()),
-        _ => None,
-    }
-}
-
-fn legacy_parser_i64(scope: &str, value: &Value) -> Option<i64> {
-    match value {
-        Value::Number(number) => number
-            .as_i64()
-            .or_else(|| Some(stable_legacy_id(scope, &number.to_string()))),
-        Value::String(value) if !value.trim().is_empty() => value
-            .trim()
-            .parse::<i64>()
-            .ok()
-            .or_else(|| Some(stable_legacy_id(scope, value.trim()))),
-        _ => None,
-    }
-}
-
-fn legacy_parser_i32(scope: &str, value: &Value) -> Option<i32> {
-    match value {
-        Value::Number(number) => number
-            .as_i64()
-            .and_then(|value| i32::try_from(value).ok())
-            .or_else(|| Some(stable_legacy_id(scope, &number.to_string()) as i32)),
-        Value::String(value) if !value.trim().is_empty() => value
-            .trim()
-            .parse::<i32>()
-            .ok()
-            .or_else(|| Some(stable_legacy_id(scope, value.trim()) as i32)),
-        _ => None,
-    }
-}
-
-fn stable_legacy_id(scope: &str, value: &str) -> i64 {
-    let mut hash = 0xcbf29ce484222325_u64;
-    for byte in scope.bytes().chain(std::iter::once(0)).chain(value.bytes()) {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    let id = hash % i32::MAX as u64;
-    id.max(1) as i64
-}
-
 fn get_text(v: &Value, key: &str) -> String {
     v.get(key)
         .and_then(|v| v.as_str())
@@ -824,11 +624,11 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl crate::core::trigger::TriggerHandler for CountingTriggerHandler {
+    impl crate::core::command::CommandHandler for CountingTriggerHandler {
         async fn handle(
             &self,
             _bot: &Bot,
-            _event: &crate::onebot::Message,
+            _event: &Event<'_>,
             _match_data: MatchData,
         ) -> anyhow::Result<()> {
             self.count.fetch_add(1, Ordering::SeqCst);
@@ -840,22 +640,16 @@ mod tests {
 
     #[async_trait::async_trait]
     impl crate::plugin::Plugin for TriggerTestPlugin {
-        fn name(&self) -> &str {
-            &self.0
+        fn describe(&self) -> nuono_plugin::PluginDescriptor {
+            nuono_plugin::PluginDescriptor::new(&self.0, "1.0.0", "群开关触发器测试插件")
+                .area(PluginArea::All)
         }
 
-        fn version(&self) -> &str {
-            "1.0.0"
-        }
-
-        fn description(&self) -> &str {
-            "群开关触发器测试插件"
-        }
-
-        fn service_config(&self) -> Plugins {
-            let mut config = Plugins::new(&self.0).with_area(PluginArea::All);
-            config.allow_empty_prefix = true;
-            config
+        async fn mount(
+            &self,
+            _ctx: nuono_plugin::PluginContext,
+        ) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+            Ok(nuono_plugin::MountedPlugin::new())
         }
     }
 
@@ -898,15 +692,14 @@ mod tests {
             .unwrap();
 
             let plugin = format!("TriggerGated{}", &id[..8]);
-            host.init_with_plugins(vec![crate::plugin::LoadedPlugin {
-                plugin: Box::new(TriggerTestPlugin(plugin.clone())),
-            }])
+            host.init_with_plugins(vec![crate::plugin::LoadedPlugin::new(TriggerTestPlugin(
+                plugin.clone(),
+            ))])
             .await
             .unwrap();
-            let mut cfg = Plugins::new(&plugin);
+            let mut cfg = ServicePolicy::new(&plugin);
             cfg.enabled = true;
             cfg.area = PluginArea::All;
-            cfg.allow_empty_prefix = true;
             host.register_plugin_config(cfg).await;
 
             let count = Arc::new(AtomicUsize::new(0));
@@ -1057,7 +850,7 @@ mod tests {
         crate::service::plugins::set_plugin_enabled(&h.db, &h.plugin, false)
             .await
             .unwrap();
-        let mut cfg = Plugins::new(&h.plugin);
+        let mut cfg = ServicePolicy::new(&h.plugin);
         cfg.enabled = false;
         cfg.area = PluginArea::All;
         h.host.register_plugin_config(cfg).await;
@@ -1108,52 +901,6 @@ mod tests {
             get_identity_opt(&event, "group_id").unwrap().as_deref(),
             Some("30003")
         );
-    }
-
-    #[test]
-    fn parser_projection_converts_native_ids_without_mutating_source() {
-        let event = json!({
-            "self_id": "bot-app-id",
-            "user_id": "user-openid",
-            "group_id": "group-openid",
-            "message_id": "message-native-id",
-            "sender": {"user_id": "user-openid"},
-            "message": [{"type": "at", "data": {"qq": "bot-app-id"}}]
-        });
-
-        let projected = onebot_parser_event(&event);
-        for key in ["self_id", "user_id", "group_id", "message_id"] {
-            assert!(projected[key].is_number(), "{key} was not projected");
-        }
-        assert_eq!(projected["sender"]["user_id"], projected["user_id"]);
-        assert_eq!(
-            projected["message"][0]["data"]["qq"],
-            projected["self_id"].as_i64().unwrap().to_string()
-        );
-        assert_eq!(event["user_id"], "user-openid");
-        assert_eq!(event["group_id"], "group-openid");
-        assert_eq!(event["message"][0]["data"]["qq"], "bot-app-id");
-        assert_eq!(onebot_parser_event(&event)["user_id"], projected["user_id"]);
-    }
-
-    #[test]
-    fn parser_projection_maps_channels_only_in_the_legacy_matcher_view() {
-        let event = json!({
-            "post_type":"message", "message_type":"channel", "sub_type":"normal",
-            "self_id":"42", "user_id":"7", "message_id":"click", "sender":{"user_id":"7"},
-            "channel_id":"18446744073709551000", "guild_id":"18446744073709551001",
-            "raw_message":"ping", "message":[{"type":"text","data":{"text":"ping"}}],
-            "route":{"platform":"discord","instance_id":"fixture","bot_self_id":"42"}
-        });
-        let projected = onebot_parser_event(&event);
-        assert_eq!(projected["message_type"], "group");
-        assert!(projected["group_id"].is_number());
-        assert!(parse_message(&projected.to_string()).is_ok());
-        assert_eq!(event["message_type"], "channel");
-        assert!(event.get("group_id").is_none());
-        assert_eq!(projected["channel_id"], event["channel_id"]);
-        assert_eq!(projected["guild_id"], event["guild_id"]);
-        assert_eq!(projected["route"], event["route"]);
     }
 
     #[test]
@@ -1248,11 +995,12 @@ mod tests {
                 .register_with_service_config(
                     &plugin,
                     Default::default(),
-                    Some(&Plugins::new(&plugin)),
+                    Some(&ServicePolicy::new(&plugin)),
                 )
                 .await
                 .unwrap();
-            host.register_plugin_config(Plugins::new(&plugin)).await;
+            host.register_plugin_config(ServicePolicy::new(&plugin))
+                .await;
             // 这些测试桩需要连续发送消息验证路由与触发匹配；触发准入限流已有专门的宿主集成测试覆盖，此处放开限流以免干扰捕获断言。
             host.set_unlimited_trigger_policy_for_test(&plugin);
 
@@ -1284,11 +1032,10 @@ mod tests {
         }
 
         /// 注册本插件的运行时配置（决定 area/pm/黑白名单/前缀 门控）。
-        async fn set_plugin_cfg(&self, cfg: impl FnOnce(Plugins) -> Plugins) {
-            let mut c = Plugins::new(&self.plugin);
+        async fn set_plugin_cfg(&self, cfg: impl FnOnce(ServicePolicy) -> ServicePolicy) {
+            let mut c = ServicePolicy::new(&self.plugin);
             c.enabled = true;
             c.area = PluginArea::All;
-            c.allow_empty_prefix = true;
             let c = cfg(c);
             self.manager
                 .register_with_service_config(&self.plugin, Default::default(), Some(&c))
@@ -1318,10 +1065,10 @@ mod tests {
                 err,
             });
             let cmd = crate::core::command::Command::new(pattern, handler.clone())
-                .with_block(block)
-                .with_priority(2)
-                .with_plugin(&self.plugin)
-                .with_permission(permission);
+                .block(block)
+                .priority(2)
+                .plugin(&self.plugin)
+                .permission(permission);
             self.host.trigger_registry().register_command(cmd);
             self.natives
                 .lock()
@@ -1393,11 +1140,11 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl crate::core::trigger::TriggerHandler for OrderMessageHandler {
+    impl crate::core::command::CommandHandler for OrderMessageHandler {
         async fn handle(
             &self,
             _bot: &Bot,
-            _event: &crate::onebot::Message,
+            _event: &Event<'_>,
             _data: MatchData,
         ) -> anyhow::Result<()> {
             self.count.fetch_add(1, Ordering::SeqCst);
@@ -1609,12 +1356,7 @@ mod tests {
     #[tokio::test]
     async fn plugin_prefix_is_the_only_command_prefix() {
         let h = NativeHarness::new("plugin-prefix").await;
-        h.set_plugin_cfg(|mut config| {
-            config.prefix = vec!["ww".to_string()];
-            config.allow_empty_prefix = false;
-            config
-        })
-        .await;
+        h.set_plugin_cfg(|config| config.prefix(["ww"])).await;
         h.register_native("查询", true, false);
 
         assert!(
@@ -1645,13 +1387,7 @@ mod tests {
     #[tokio::test]
     async fn every_rule_uses_the_plugin_gate_and_passes_routed_body_with_raw_event() {
         let h = NativeHarness::new("all-rule-prefixes").await;
-        h.set_plugin_cfg(|mut config| {
-            config.prefix = vec!["ww".into()];
-            // 即使历史配置中开启了 allow_empty_prefix，也不会恢复旧版正则/消息触发器绕过前缀限制的行为。
-            config.allow_empty_prefix = true;
-            config
-        })
-        .await;
+        h.set_plugin_cfg(|config| config.prefix(["ww"])).await;
         for (kind, pattern) in [
             (TriggerType::Prefix, "查询"),
             (TriggerType::Suffix, "AbC"),
@@ -1670,8 +1406,8 @@ mod tests {
                 err: false,
             });
             h.host.trigger_registry().register(
-                Trigger::new_event(kind, pattern, false, false, capture.clone())
-                    .with_plugin_name(&h.plugin),
+                Trigger::new(kind, pattern, "", false, false, capture.clone())
+                    .plugin_name(&h.plugin),
             );
             for (text, expected) in [
                 ("查询 AbC", false),
@@ -1706,8 +1442,7 @@ mod tests {
     #[tokio::test]
     async fn message_rules_still_require_permission_and_at_me() {
         let h = NativeHarness::new("message-rule-gates").await;
-        h.set_plugin_cfg(|config| config.with_prefix(vec!["ww".into()]))
-            .await;
+        h.set_plugin_cfg(|config| config.prefix(["ww"])).await;
         let capture = Arc::new(CaptureNativeHandler {
             label: "message".into(),
             order: h.order.clone(),
@@ -1716,16 +1451,15 @@ mod tests {
             command_context: Default::default(),
             err: false,
         });
-        let mut rule = Trigger::new_event(TriggerType::Message, "", false, false, capture.clone())
-            .with_plugin_name(&h.plugin);
-        rule.required_permission = Some(PermissionLevel::BotAdmin);
+        let rule = Trigger::new(TriggerType::Message, "", "", false, false, capture.clone())
+            .plugin_name(&h.plugin)
+            .permission(PermissionLevel::BotAdmin);
         h.host.trigger_registry().register(rule);
         let event = native_private("qq", "bot", "u-1", "m-1", "ww测试");
         assert!(!h.dispatch(&event).await.matched);
         h.host.trigger_registry().unregister_by_plugin(&h.plugin);
         h.host.trigger_registry().register(
-            Trigger::new_event(TriggerType::Message, "", false, true, capture)
-                .with_plugin_name(&h.plugin),
+            Trigger::new(TriggerType::Message, "", "", false, true, capture).plugin_name(&h.plugin),
         );
         let mut group = event;
         group["message_type"] = json!("group");
@@ -1742,13 +1476,12 @@ mod tests {
     #[tokio::test]
     async fn explicit_namespace_excludes_other_plugins_even_with_higher_rule_priority() {
         let h = NativeHarness::new("namespace-isolation").await;
-        h.set_plugin_cfg(|config| config.with_prefix(vec!["url".into()]))
-            .await;
+        h.set_plugin_cfg(|config| config.prefix(["url"])).await;
         h.register_native("QQ音乐登录", false, false);
         let count = Arc::new(AtomicUsize::new(0));
-        for (name, prefixes) in [("Ambient", vec![]), ("Short", vec!["u".into()])] {
+        for (name, prefixes) in [("Ambient", vec![]), ("Short", vec!["u"])] {
             h.host
-                .register_plugin_config(Plugins::new(name).with_prefix(prefixes))
+                .register_plugin_config(ServicePolicy::new(name).prefix(prefixes))
                 .await;
             h.host.trigger_registry().register(
                 Trigger::new(
@@ -1761,8 +1494,8 @@ mod tests {
                         count: count.clone(),
                     }),
                 )
-                .with_plugin_name(name)
-                .with_priority(-100),
+                .plugin_name(name)
+                .priority(-100),
             );
         }
         let result = h
@@ -1779,7 +1512,7 @@ mod tests {
         assert_eq!(count.load(Ordering::SeqCst), 0);
         assert_eq!(h.args("QQ音乐登录").as_deref(), Some("TokenAbC"));
         h.host
-            .register_plugin_config(Plugins::new("Conflict").with_prefix(vec!["URL".into()]))
+            .register_plugin_config(ServicePolicy::new("Conflict").prefix(["URL"]))
             .await;
         assert!(
             !h.dispatch(&native_private("qq", "bot", "u-1", "m-2", "urlQQ音乐登录"))
@@ -1817,12 +1550,7 @@ mod tests {
     #[tokio::test]
     async fn native_prefix_and_regex_preserve_event_and_obey_command_toggle() {
         let h = NativeHarness::new("native-match-type").await;
-        h.set_plugin_cfg(|mut config| {
-            config.prefix = vec!["ww".into()];
-            config.allow_empty_prefix = false;
-            config
-        })
-        .await;
+        h.set_plugin_cfg(|config| config.prefix(["ww"])).await;
         for (kind, pattern, text) in [
             (TriggerType::Prefix, "设置阈值", "ww设置阈值235"),
             (TriggerType::Regex, "^(?P<name>.+)面板$", "ww今汐面板"),
@@ -1836,8 +1564,8 @@ mod tests {
                 err: false,
             });
             let command = crate::core::command::Command::new(pattern, handler.clone())
-                .with_match_type(kind)
-                .with_plugin(&h.plugin);
+                .match_type(kind)
+                .plugin(&h.plugin);
             h.host.trigger_registry().register_command(command);
             h.natives.lock().unwrap().push((pattern.into(), handler));
             let event = native_private(
@@ -1868,11 +1596,7 @@ mod tests {
     #[tokio::test]
     async fn command_permission_gate() {
         let h = NativeHarness::new("perm").await;
-        h.set_plugin_cfg(|mut c| {
-            c.allow_empty_prefix = true;
-            c
-        })
-        .await;
+        h.set_plugin_cfg(|c| c).await;
 
         h.register_native_perm("super", true, false, PermissionLevel::BotAdmin);
         h.register_native("everyone", true, false);
@@ -1897,11 +1621,7 @@ mod tests {
     #[tokio::test]
     async fn cross_platform_non_command_triggers_match_event_directly() {
         let h = NativeHarness::new("cross-platform-triggers").await;
-        h.set_plugin_cfg(|mut c| {
-            c.allow_empty_prefix = true;
-            c
-        })
-        .await;
+        h.set_plugin_cfg(|c| c).await;
         let capture = Arc::new(CaptureNativeHandler {
             label: "kw".into(),
             order: h.order.clone(),
@@ -1911,14 +1631,15 @@ mod tests {
             err: false,
         });
         h.host.trigger_registry().register(
-            Trigger::new_event(
+            Trigger::new(
                 TriggerType::Keyword,
                 "活动公告",
+                "",
                 true,
                 false,
                 capture.clone(),
             )
-            .with_plugin_name(&h.plugin),
+            .plugin_name(&h.plugin),
         );
         h.natives.lock().unwrap().push(("kw".into(), capture));
 
@@ -1941,12 +1662,7 @@ mod tests {
     async fn command_area_black_white_gate() {
         // area=Group + 私聊 => 跳过。
         let h = NativeHarness::new("area").await;
-        h.set_plugin_cfg(|mut c| {
-            c.area = PluginArea::Group;
-            c.allow_empty_prefix = true;
-            c
-        })
-        .await;
+        h.set_plugin_cfg(|c| c.area(PluginArea::Group)).await;
         h.register_native("ping", true, false);
         assert!(
             !h.dispatch(&native_private("qq", "bot", "u-1", "m-1", "ping"))
@@ -1958,12 +1674,7 @@ mod tests {
 
         // black_list 命中 => 跳过。
         let h = NativeHarness::new("black").await;
-        h.set_plugin_cfg(|mut c| {
-            c.black_list = vec!["u-1".to_string()];
-            c.allow_empty_prefix = true;
-            c
-        })
-        .await;
+        h.set_plugin_cfg(|c| c.black_list(["u-1"])).await;
         h.register_native("ping", true, false);
         assert!(
             !h.dispatch(&native_private("qq", "bot", "u-1", "m-1", "ping"))
@@ -1975,12 +1686,7 @@ mod tests {
 
         // white_list 不含当前用户 => 跳过。
         let h = NativeHarness::new("white").await;
-        h.set_plugin_cfg(|mut c| {
-            c.white_list = vec!["other".to_string()];
-            c.allow_empty_prefix = true;
-            c
-        })
-        .await;
+        h.set_plugin_cfg(|c| c.white_list(["other"])).await;
         h.register_native("ping", true, false);
         assert!(
             !h.dispatch(&native_private("qq", "bot", "u-1", "m-1", "ping"))
@@ -2055,7 +1761,7 @@ mod tests {
                     false,
                     handler.clone(),
                 )
-                .with_priority(rule_priority),
+                .priority(rule_priority),
             ),
             match_data: MatchData::default(),
             command_text: String::new(),
@@ -2084,8 +1790,7 @@ mod tests {
         let h = NativeHarness::new("rule-priority").await;
         h.set_plugin_cfg(|config| config).await;
         let peer_name = format!("{}Peer", h.plugin);
-        let mut peer_config = Plugins::new(&peer_name).with_area(PluginArea::All);
-        peer_config.allow_empty_prefix = true;
+        let peer_config = ServicePolicy::new(&peer_name).area(PluginArea::All);
         h.host.register_plugin_config(peer_config).await;
 
         for (plugin_name, label, rule_priority, block) in [
@@ -2103,9 +1808,9 @@ mod tests {
             });
             h.host.trigger_registry().register_command(
                 crate::core::command::Command::new("ping", handler)
-                    .with_plugin(plugin_name)
-                    .with_priority(rule_priority)
-                    .with_block(block),
+                    .plugin(plugin_name)
+                    .priority(rule_priority)
+                    .block(block),
             );
         }
 

@@ -2,7 +2,7 @@
 
 use crate::db::{Database, PluginStateCollection};
 use crate::error::Result;
-use serde::Serialize;
+use serde::{Serialize, de::DeserializeOwned};
 
 pub use crate::db::{PluginStateScope, PluginStateValue};
 
@@ -24,6 +24,27 @@ impl PluginStateStore {
     /// 键无效、记录损坏或存储查询失败时返回错误。
     pub async fn get(&self, key: &str) -> Result<Option<PluginStateValue>> {
         self.db.state_get(&self.collection, key).await
+    }
+
+    /// 读取状态并直接反序列化为目标类型，缺失时返回 `None`。
+    ///
+    /// 适用于无需手动分支处理格式版本的轻量键值存取。
+    ///
+    /// # Errors
+    /// 键无效、记录损坏、目标类型反序列化失败或存储查询失败时返回错误。
+    pub async fn get_as<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        self.get(key)
+            .await?
+            .map(|entry| serde_json::from_value(entry.value).map_err(Into::into))
+            .transpose()
+    }
+
+    /// 以默认版本（`1`）原子写入一条 JSON 状态值，等价于 `set(key, 1, value)`。
+    ///
+    /// # Errors
+    /// 键、JSON 编码或大小不符合约定，或存储写入失败时返回错误。
+    pub async fn put<T: Serialize + ?Sized>(&self, key: &str, value: &T) -> Result<()> {
+        self.set(key, 1, value).await
     }
 
     /// 原子替换一条状态的完整值及格式版本。

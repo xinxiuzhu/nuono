@@ -41,11 +41,13 @@ pub async fn list(
                 };
                 let icon_url = crate::plugin_icons::url(&info.name);
                 let diagnostics = state.manager.plugin_host.plugin_diagnostics(&info.name);
+                let config_error = state.plugin_config.status(&info.name).await.error;
                 items.push(PluginListItem {
                     info,
                     description: metadata.description.clone(),
                     icon_url,
                     diagnostics,
+                    config_error,
                 });
             }
             ApiResponse::ok(items)
@@ -95,14 +97,18 @@ pub async fn list_services(
             continue;
         }
         let service_config = plugin_service_config(&state, &plugin.name).await;
-        let svs = state.manager.plugin_host.get_sv_list(&plugin.name).await;
-        for (sv, triggers) in svs {
+        let groups = state
+            .manager
+            .plugin_host
+            .get_command_groups(&plugin.name)
+            .await;
+        for (group_name, triggers) in groups {
             let priority = rule_priority(&triggers);
 
             items.push(ServiceListItem {
                 plugin: plugin.name.clone(),
                 plugin_display_name: plugin.display_name.clone(),
-                name: sv.name.clone(),
+                name: group_name,
                 enabled: plugin.enabled,
                 min_permission: service_config.min_permission,
                 priority,
@@ -140,13 +146,17 @@ pub async fn list_triggers(
             continue;
         }
         let service_config = plugin_service_config(&state, &plugin.name).await;
-        let svs = state.manager.plugin_host.get_sv_list(&plugin.name).await;
-        for (sv, triggers) in svs {
+        let groups = state
+            .manager
+            .plugin_host
+            .get_command_groups(&plugin.name)
+            .await;
+        for (group_name, triggers) in groups {
             for trigger in triggers {
                 items.push(TriggerListItem {
                     plugin_name: plugin.name.clone(),
                     plugin_display_name: plugin.display_name.clone(),
-                    service_name: sv.name.clone(),
+                    service_name: group_name.clone(),
                     trigger_type: trigger_type_to_string(trigger.trigger_type),
                     pattern: trigger.pattern.clone(),
                     prefix: trigger.prefix.clone(),
@@ -229,7 +239,7 @@ pub async fn detail(
             priority: c.priority,
             enabled: c.enabled,
             plugin_name: c.plugin_name.clone(),
-            sv_name: c.sv_name.clone(),
+            group: c.group.clone(),
             trigger_type: format!("{:?}", c.trigger_type),
             strip_prefix: c.strip_prefix,
         })
@@ -246,7 +256,6 @@ pub async fn detail(
             force_prefix: p.force_prefix.clone(),
             disable_force_prefix: p.disable_force_prefix,
             auto_listen_enabled: p.auto_listen_enabled.unwrap_or(false),
-            allow_empty_prefix: p.allow_empty_prefix,
             alias: p.alias.clone(),
         })
         .unwrap_or_default();
@@ -258,10 +267,10 @@ pub async fn detail(
             .is_some_and(|p| p.auto_listen_enabled.is_some()),
     );
 
-    let svs = state.manager.plugin_host.get_sv_list(&name).await;
-    let sv_list: Vec<ServiceView> = svs
+    let command_groups = state.manager.plugin_host.get_command_groups(&name).await;
+    let groups: Vec<ServiceView> = command_groups
         .into_iter()
-        .map(|(sv, triggers)| {
+        .map(|(group_name, triggers)| {
             let priority = rule_priority(&triggers);
             let trigger_views: Vec<TriggerView> = triggers
                 .iter()
@@ -271,7 +280,7 @@ pub async fn detail(
                         .origin_command
                         .as_ref()
                         .filter(|origin| {
-                            origin.plugin_name == t.plugin_name && origin.sv_name == t.sv_name
+                            origin.plugin_name == t.plugin_name && origin.group == t.group
                         })
                         .map(|origin| origin.command_name.clone()),
                     pattern: t.pattern.clone(),
@@ -282,7 +291,7 @@ pub async fn detail(
                 })
                 .collect();
             ServiceView {
-                name: sv.name.clone(),
+                name: group_name,
                 config: SvConfig {
                     min_permission: service_config.min_permission,
                     priority,
@@ -297,7 +306,7 @@ pub async fn detail(
         })
         .collect();
 
-    let trigger_summary = summarize_triggers(&sv_list);
+    let trigger_summary = summarize_triggers(&groups);
 
     // 从插件配置读取 prefix，缺省时回落到 service config。
     let prefix = match values.get("prefix") {
@@ -321,6 +330,8 @@ pub async fn detail(
         allow_user_overrides: settings.allow_user_overrides,
         status: if enabled {
             "active".to_string()
+        } else if !snapshot.status.field_errors.is_empty() || snapshot.status.error.is_some() {
+            "config_error".to_string()
         } else {
             "inactive".to_string()
         },
@@ -333,7 +344,7 @@ pub async fn detail(
                 text_pattern: listener.text_pattern().map(str::to_string),
                 segment_types: listener.segment_types().to_vec(),
             }),
-        sv_list,
+        groups,
         config_fields: fields,
         schema,
         values,
@@ -346,7 +357,6 @@ pub async fn detail(
         min_permission: service_config.min_permission,
         area: service_config.area.clone(),
         disable_force_prefix: service_config.disable_force_prefix,
-        allow_empty_prefix: service_config.allow_empty_prefix,
         black_list: service_config.black_list.clone(),
         white_list: service_config.white_list.clone(),
         trigger_summary,

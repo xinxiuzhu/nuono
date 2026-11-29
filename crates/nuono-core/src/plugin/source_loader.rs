@@ -32,7 +32,7 @@ fn instantiate_factories(
         .iter()
         .map(|factory| {
             std::panic::catch_unwind(*factory)
-                .map(|plugin| LoadedPlugin { plugin })
+                .map(LoadedPlugin::from_boxed)
                 .map_err(|_| anyhow::anyhow!("plugin constructor panicked"))
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
@@ -47,16 +47,19 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Plugin for FixturePlugin {
-        fn name(&self) -> &str {
-            "FixturePlugin"
+        fn describe(&self) -> nuono_plugin::PluginDescriptor {
+            nuono_plugin::PluginDescriptor::new(
+                "FixturePlugin",
+                "1.0.0",
+                "Factory discovery fixture",
+            )
         }
 
-        fn version(&self) -> &str {
-            "1.0.0"
-        }
-
-        fn description(&self) -> &str {
-            "Factory discovery fixture"
+        async fn mount(
+            &self,
+            _ctx: nuono_plugin::PluginContext,
+        ) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+            Ok(nuono_plugin::MountedPlugin::new())
         }
     }
 

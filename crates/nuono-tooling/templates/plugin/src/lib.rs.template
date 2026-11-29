@@ -1,44 +1,36 @@
 use nuono_plugin::prelude::*;
-use std::sync::Arc;
+
 mod default_config;
 use default_config::Config;
 
 #[derive(Default)]
-struct MyPlugin {
-    config: Arc<LiveConfig<Config>>,
-}
+struct MyPlugin;
 
-#[nuono_command(pattern = "问候")]
-async fn greet(
-    bot: &Bot,
-    _event: &Event<'_>,
-    _data: MatchData,
-    config: &LiveConfig<Config>,
-) -> Result<()> {
+async fn greet(bot: Bot, CmdState(config): CmdState<LiveConfig<Config>>) -> CommandResult {
     let settings = config.snapshot()?;
     bot.send(settings.greeting.as_str()).await?;
     Ok(())
 }
 
-#[nuono_plugin(
-    name = "{{package_name}}",
-    version = "0.1.0",
-    description = "A Nuono plugin",
-    state_fields = "config"
-)]
+#[async_trait]
 impl Plugin for MyPlugin {
-    fn config_fields(&self) -> Vec<PluginConfigField> {
-        Config::get_schema()
+    fn describe(&self) -> PluginDescriptor {
+        PluginDescriptor::new("{{package_name}}", "0.1.0", "Nuono 示例插件")
+            .config::<Config>()
+            .event_filter(PluginEventFilter::MESSAGES)
     }
 
-    fn event_filter(&self) -> PluginEventFilter {
-        PluginEventFilter::MESSAGES
-    }
-
-    // 此处只准备本地资源。外连、轮询等业务在 on_enable 中登记为受管任务，
-    // 框架会等待管理服务及首次管理员设置完成后再放行。
-    async fn on_load(&mut self, ctx: &PluginContext) -> Result<()> {
-        self.config.bind(ctx)
+    // 此处准备本地状态并挂载指令、工具或 Web 路由；外连、轮询等持续后台业务
+    // 应在 `MountedLifecycle::on_enable` 中登记，框架会待管理服务就绪后放行。
+    async fn mount(&self, ctx: PluginContext) -> Result<MountedPlugin> {
+        let config = ctx.live_config::<Config>()?;
+        // 需要按功能拆分组时，可构造多个 `CommandGroup::with_state(state).group("分组名")`。
+        let commands = CommandGroup::with_state(config).command_with("问候", greet, |c| {
+            c.display_name("发送问候")
+                .description("向当前会话发送问候语")
+                .usage("问候")
+        });
+        Ok(MountedPlugin::new().with_group(commands))
     }
 }
 
@@ -48,7 +40,7 @@ register_plugin!(MyPlugin);
 mod tests {
     use super::*;
     use nuono_plugin::serde_json::json;
-    use nuono_plugin_test::{TestBot, TestHost, group_event};
+    use nuono_plugin_test::{TestBot, TestHost, group_event, private_event};
 
     #[test]
     fn configuration_declaration_is_valid() {
@@ -57,39 +49,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn command_metadata_is_declared() {
+        let host = TestHost::new().unwrap();
+        let plugin = MyPlugin;
+        let desc = plugin.describe();
+        let ctx = host.context(&desc.id, json!({})).unwrap();
+        let mounted = plugin.mount(ctx).await.unwrap();
+        assert_eq!(mounted.commands.len(), 1);
+        assert_eq!(mounted.commands[0].name, "问候");
+        assert_eq!(mounted.commands[0].display_name.as_deref(), Some("发送问候"));
+        assert_eq!(mounted.commands[0].description, "向当前会话发送问候语");
+        assert_eq!(mounted.commands[0].usage, "问候");
+    }
+
+    #[tokio::test]
     async fn greeting_uses_the_runtime_config() {
         let host = TestHost::new().unwrap();
-        let mut plugin = MyPlugin::default();
-        let context = host
-            .context(plugin.name(), json!({"greeting": "hello"}))
-            .unwrap();
-        plugin.on_load(&context).await.unwrap();
+        let plugin = MyPlugin;
+        let desc = plugin.describe();
+        let ctx = host.context(&desc.id, json!({"greeting": "hello"})).unwrap();
+        let mounted = plugin.mount(ctx).await.unwrap();
         let test = TestBot::new().in_group(123);
-        test.call_command(&plugin, "问候", &group_event(123, 456, "问候"))
+        test.call_command(&mounted, "问候", &group_event(123, 456, "问候"))
             .await
             .unwrap();
         test.assert_sent_texts(&["hello"]);
     }
 
     #[tokio::test]
-    async fn greeting_uses_declared_defaults_before_loading() {
+    async fn greeting_uses_declared_defaults() {
+        let host = TestHost::new().unwrap();
+        let plugin = MyPlugin;
+        let desc = plugin.describe();
+        let ctx = host.context(&desc.id, json!({})).unwrap();
+        let mounted = plugin.mount(ctx).await.unwrap();
         let test = TestBot::new().in_private(456);
-        let message = nuono_plugin_test::private_event(456, "问候");
-        test.call_command(&MyPlugin::default(), "问候", &message)
+        test.call_command(&mounted, "问候", &private_event(456, "问候"))
             .await
             .unwrap();
         test.assert_sent_texts(&["你好呀！"]);
-    }
-
-    #[tokio::test]
-    async fn unrelated_events_continue() {
-        let message = group_event(123, 456, "hello");
-        assert!(matches!(
-            MyPlugin::default()
-                .on_event(&Event::new(&message))
-                .await
-                .unwrap(),
-            PluginResponse::Continue
-        ));
     }
 }

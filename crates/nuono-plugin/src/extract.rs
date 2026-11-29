@@ -65,6 +65,10 @@ impl<'a> CommandContext<'a> {
     }
 }
 
+/// 推荐的指令处理函数返回值：`Err(CommandRejection::reply(...))` 回复友好提示，
+/// 通过 `?` 传播的 [`crate::NuonoError`] 或 [`anyhow::Error`] 一律走内部错误通道，绝不向聊天群泄露底层错误细节。
+pub type CommandResult<T = ()> = std::result::Result<T, CommandRejection>;
+
 /// 提取器或前置守卫拒绝执行时的处置结果。
 #[derive(Debug)]
 #[non_exhaustive]
@@ -73,7 +77,7 @@ pub enum CommandRejection {
     Reply(String),
     /// 静默终止本次指令执行（不回复也不报错）。
     Silent,
-    /// 作为内部错误向上抛给宿主诊断与日志。
+    /// 作为内部错误向上抛给宿主记录日志与诊断，绝不将原始错误文本直接发到聊天群。
     Error(anyhow::Error),
 }
 
@@ -323,6 +327,27 @@ pub struct EventSnapshot {
     pub command_text: String,
 }
 
+impl EventSnapshot {
+    /// 以只读借用视图 [`Event`] 访问原始载荷、领域事件、语言上下文及命令前缀信息。
+    pub fn as_event(&self) -> Event<'_> {
+        let event =
+            Event::with_domain(&self.raw, self.domain.as_ref()).with_locale_context(self.locale);
+        if self.command_prefix.is_empty() && self.command_text.is_empty() {
+            event
+        } else {
+            event.with_command_context(&self.command_prefix, &self.command_text)
+        }
+    }
+
+    /// 获取原始消息文本。
+    pub fn text(&self) -> &str {
+        self.raw
+            .get("raw_message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+    }
+}
+
 #[async_trait]
 impl<S: Send + Sync> FromCommandContext<S> for EventSnapshot {
     async fn from_command_context(
@@ -512,11 +537,20 @@ async fn handle_rejection(bot: &Bot, rejection: CommandRejection) -> anyhow::Res
     }
 }
 
-/// 声明式指令与跨平台触发规则分组构造器：共享状态、服务分组、默认权限与前置守卫。
+/// 声明式指令与跨平台触发规则分组构造器：共享状态、功能分组、默认权限/调度配置与前置守卫。
+///
+/// 组级声明的 `group`、`permission`、`priority`、`block`、`to_me` 与 `guard` 对组内指令和
+/// 非指令触发器一致生效；单条回调（`command_with` / `keyword_with` / `regex_with` / `trigger_with`）
+/// 中的显式设置始终优先覆写组默认值。面向全员的被动监听规则应放在独立分组中，或在回调内显式
+/// 覆写 `.permission(PermissionLevel::Everyone)`，避免误继承管理员组权限与守卫。
 pub struct CommandGroup<S = ()> {
     state: S,
-    sv_name: Option<String>,
+    group: Option<String>,
     default_permission: PermissionLevel,
+    default_priority: i32,
+    default_block: Option<bool>,
+    default_to_me: bool,
+    default_strip_prefix: bool,
     guards: Vec<Arc<dyn CommandGuard<S>>>,
     commands: Vec<Command>,
     triggers: Vec<Trigger>,
@@ -525,8 +559,12 @@ pub struct CommandGroup<S = ()> {
 impl<S> std::fmt::Debug for CommandGroup<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CommandGroup")
-            .field("sv_name", &self.sv_name)
+            .field("group", &self.group)
             .field("default_permission", &self.default_permission)
+            .field("default_priority", &self.default_priority)
+            .field("default_block", &self.default_block)
+            .field("default_to_me", &self.default_to_me)
+            .field("default_strip_prefix", &self.default_strip_prefix)
             .field("guard_count", &self.guards.len())
             .field("command_count", &self.commands.len())
             .field("trigger_count", &self.triggers.len())
@@ -541,9 +579,14 @@ impl Default for CommandGroup<()> {
 }
 
 impl CommandGroup<()> {
-    /// 创建无状态指令分组。
+    /// 创建无状态无名指令分组。
     pub fn new() -> Self {
         Self::with_state(())
+    }
+
+    /// 创建无状态命名指令分组（等价于 `CommandGroup::new().group(name)`）。
+    pub fn named(name: impl Into<String>) -> Self {
+        Self::new().group(name)
     }
 }
 
@@ -552,29 +595,116 @@ impl<S: Clone + Send + Sync + 'static> CommandGroup<S> {
     pub fn with_state(state: S) -> Self {
         Self {
             state,
-            sv_name: None,
+            group: None,
             default_permission: PermissionLevel::Everyone,
+            default_priority: 0,
+            default_block: None,
+            default_to_me: false,
+            default_strip_prefix: true,
             guards: Vec::new(),
             commands: Vec::new(),
             triggers: Vec::new(),
         }
     }
 
-    /// 为本分组下所有后续指令设置服务分组名（SV）。
-    pub fn sv(mut self, name: impl Into<String>) -> Self {
-        self.sv_name = Some(name.into());
+    /// 为本分组下所有后续指令与触发器设置功能分组名；空白字符串视为未分组。
+    pub fn group(mut self, name: impl Into<String>) -> Self {
+        let name = name.into();
+        self.group = (!name.trim().is_empty()).then_some(name);
         self
     }
 
-    /// 为本分组下所有后续指令设置默认权限等级。
+    /// 为本分组下所有后续指令与非指令触发器设置默认最低聊天权限等级。
+    ///
+    /// 如需对全员开放被动监听（如违禁词检测），请单独建组或在回调内显式覆写
+    /// `.permission(PermissionLevel::Everyone)`。
     pub fn permission(mut self, level: PermissionLevel) -> Self {
         self.default_permission = level;
         self
     }
 
-    /// 挂载前置守卫（按添加顺序依次执行）。
+    /// 为本分组下所有后续指令与触发器设置默认优先级（数值越小越先执行）。
+    pub fn priority(mut self, priority: i32) -> Self {
+        self.default_priority = priority;
+        self
+    }
+
+    /// 为本分组下所有后续指令与触发器设置默认命中阻断行为。
+    pub fn block(mut self, block: bool) -> Self {
+        self.default_block = Some(block);
+        self
+    }
+
+    /// 为本分组下所有后续指令与触发器设置默认是否要求 @ 机器人。
+    pub fn to_me(mut self, to_me: bool) -> Self {
+        self.default_to_me = to_me;
+        self
+    }
+
+    /// 为本分组下所有后续指令设置默认是否剥离命令前缀。
+    pub fn strip_prefix(mut self, strip_prefix: bool) -> Self {
+        self.default_strip_prefix = strip_prefix;
+        self
+    }
+
+    /// 挂载前置守卫（按添加顺序依次执行，对本分组内所有指令与非指令触发器一致生效）。
     pub fn guard(mut self, guard: impl CommandGuard<S> + 'static) -> Self {
         self.guards.push(Arc::new(guard));
+        self
+    }
+
+    fn apply_command_defaults(&self, mut command: Command) -> Command {
+        command = command
+            .permission(self.default_permission)
+            .priority(self.default_priority)
+            .block(self.default_block.unwrap_or(true))
+            .to_me(self.default_to_me)
+            .strip_prefix(self.default_strip_prefix);
+        if let Some(group) = &self.group {
+            command = command.group(group.clone());
+        }
+        command
+    }
+
+    fn apply_trigger_defaults(&self, mut trigger: Trigger) -> Trigger {
+        trigger = trigger
+            .priority(self.default_priority)
+            .permission(self.default_permission)
+            .block(self.default_block.unwrap_or(false))
+            .to_me(self.default_to_me);
+        if let Some(group) = &self.group {
+            trigger = trigger.group(group.clone());
+        }
+        trigger
+    }
+
+    /// 构造一条已继承本分组默认分组名、权限、优先级与调度选项的底层 [`Command`]（便于在动态循环中逐条定制）。
+    pub fn build_command(
+        &self,
+        pattern: impl Into<String>,
+        handler: Arc<dyn crate::core::command::CommandHandler>,
+    ) -> Command {
+        self.apply_command_defaults(Command::new(pattern, handler))
+    }
+
+    /// 注册一条手写 [`CommandHandler`] 指令，自动继承本分组的默认分组名、权限与调度选项。
+    pub fn raw_command(
+        self,
+        pattern: impl Into<String>,
+        handler: Arc<dyn crate::core::command::CommandHandler>,
+    ) -> Self {
+        self.raw_command_with(pattern, handler, |cmd| cmd)
+    }
+
+    /// 注册一条手写 [`CommandHandler`] 指令并通过回调定制单条属性（回调中显式设置优先生效）。
+    pub fn raw_command_with(
+        mut self,
+        pattern: impl Into<String>,
+        handler: Arc<dyn crate::core::command::CommandHandler>,
+        configure: impl FnOnce(Command) -> Command,
+    ) -> Self {
+        let command = self.build_command(pattern, handler);
+        self.commands.push(configure(command));
         self
     }
 
@@ -604,10 +734,7 @@ impl<S: Clone + Send + Sync + 'static> CommandGroup<S> {
             handler,
             _marker: std::marker::PhantomData,
         });
-        let mut command = Command::new(pattern, wrapped).with_permission(self.default_permission);
-        if let Some(sv) = &self.sv_name {
-            command = command.with_sv(sv.clone());
-        }
+        let command = self.apply_command_defaults(Command::new(pattern, wrapped));
         self.commands.push(configure(command));
         self
     }
@@ -630,31 +757,62 @@ impl<S: Clone + Send + Sync + 'static> CommandGroup<S> {
             handler,
             _marker: std::marker::PhantomData,
         });
-        let mut trigger = Trigger::new_event(trigger_type, pattern, false, false, wrapped)
-            .with_permission(self.default_permission);
-        if let Some(sv) = &self.sv_name {
-            trigger = trigger.with_sv_name(sv.clone());
-        }
+        let trigger = self.apply_trigger_defaults(Trigger::new(
+            trigger_type,
+            pattern,
+            "",
+            false,
+            false,
+            wrapped,
+        ));
         self.triggers.push(configure(trigger));
         self
     }
 
-    /// 注册跨平台关键词触发规则（默认不阻断）。
+    /// 注册跨平台关键词触发规则（默认不阻断，继承本分组的权限与守卫）。
     pub fn keyword<H, E>(self, pattern: impl Into<String>, handler: H) -> Self
     where
         H: TypedCommandHandler<S, E>,
         E: Send + Sync + 'static,
     {
-        self.trigger_with(TriggerType::Keyword, pattern, handler, |t| t)
+        self.keyword_with(pattern, handler, |t| t)
     }
 
-    /// 注册跨平台正则触发规则（捕获组可通过 `MatchData` 读取，默认不阻断）。
+    /// 注册跨平台关键词触发规则并通过回调覆写阻断、权限或优先级等属性。
+    pub fn keyword_with<H, E>(
+        self,
+        pattern: impl Into<String>,
+        handler: H,
+        configure: impl FnOnce(Trigger) -> Trigger,
+    ) -> Self
+    where
+        H: TypedCommandHandler<S, E>,
+        E: Send + Sync + 'static,
+    {
+        self.trigger_with(TriggerType::Keyword, pattern, handler, configure)
+    }
+
+    /// 注册跨平台正则触发规则（捕获组可通过 `MatchData` 读取，默认不阻断，继承本分组的权限与守卫）。
     pub fn regex<H, E>(self, pattern: impl Into<String>, handler: H) -> Self
     where
         H: TypedCommandHandler<S, E>,
         E: Send + Sync + 'static,
     {
-        self.trigger_with(TriggerType::Regex, pattern, handler, |t| t)
+        self.regex_with(pattern, handler, |t| t)
+    }
+
+    /// 注册跨平台正则触发规则并通过回调覆写阻断、权限或优先级等属性。
+    pub fn regex_with<H, E>(
+        self,
+        pattern: impl Into<String>,
+        handler: H,
+        configure: impl FnOnce(Trigger) -> Trigger,
+    ) -> Self
+    where
+        H: TypedCommandHandler<S, E>,
+        E: Send + Sync + 'static,
+    {
+        self.trigger_with(TriggerType::Regex, pattern, handler, configure)
     }
 
     /// 注册跨平台前缀触发规则。
@@ -682,6 +840,29 @@ impl<S: Clone + Send + Sync + 'static> CommandGroup<S> {
         E: Send + Sync + 'static,
     {
         self.trigger_with(TriggerType::FullMatch, pattern, handler, |t| t)
+    }
+
+    /// 注册跨平台文件扩展名触发规则（如 `"json"`、`"png"`）。
+    pub fn file<H, E>(self, pattern: impl Into<String>, handler: H) -> Self
+    where
+        H: TypedCommandHandler<S, E>,
+        E: Send + Sync + 'static,
+    {
+        self.file_with(pattern, handler, |t| t)
+    }
+
+    /// 注册跨平台文件扩展名触发规则并通过回调覆写属性。
+    pub fn file_with<H, E>(
+        self,
+        pattern: impl Into<String>,
+        handler: H,
+        configure: impl FnOnce(Trigger) -> Trigger,
+    ) -> Self
+    where
+        H: TypedCommandHandler<S, E>,
+        E: Send + Sync + 'static,
+    {
+        self.trigger_with(TriggerType::File, pattern, handler, configure)
     }
 
     /// 注册跨平台任意消息触发规则。
@@ -715,7 +896,7 @@ impl<S: Clone + Send + Sync + 'static> CommandGroup<S> {
         self.triggers
     }
 
-    /// 同时产出全部指令与跨平台触发规则（便于在 `PluginFactory::mount` 中一次性挂载）。
+    /// 同时产出全部指令与跨平台触发规则（便于在 `Plugin::mount` 中一次性挂载）。
     pub fn build_parts(self) -> (Vec<Command>, Vec<Trigger>) {
         (self.commands, self.triggers)
     }
@@ -767,11 +948,11 @@ mod tests {
 
         let state = TestState::default();
         let commands = CommandGroup::with_state(state.clone())
-            .sv("demo")
-            .command_with("calc", handler, |cmd| cmd.with_aliases(&["c"]))
+            .group("demo")
+            .command_with("calc", handler, |cmd| cmd.aliases(["c"]))
             .build();
         assert_eq!(commands.len(), 1);
-        assert_eq!(commands[0].sv_name.as_deref(), Some("demo"));
+        assert_eq!(commands[0].group.as_deref(), Some("demo"));
         assert_eq!(commands[0].aliases, vec!["c"]);
 
         let bot = Bot::new(
@@ -813,5 +994,97 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(state.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn nuono_error_routes_to_internal_error_without_sending_chat_reply() {
+        use std::sync::Mutex;
+
+        struct RecordingSink(Mutex<Vec<Value>>);
+
+        #[async_trait]
+        impl crate::RuntimeActionSink for RecordingSink {
+            async fn send_action(&self, action: Value) -> crate::NuonoResult<()> {
+                self.0.lock().expect("锁未中毒").push(action);
+                Ok(())
+            }
+        }
+
+        async fn failing_handler() -> CommandResult {
+            Err(crate::NuonoError::DatabaseQuery(
+                "SELECT * FROM secret_credentials failed".into(),
+            ))?;
+            Ok(())
+        }
+
+        let sink = Arc::new(RecordingSink(Mutex::new(Vec::new())));
+        let mut bot = Bot::new(
+            1,
+            Arc::new(EventBus::new()),
+            Arc::new(WaitManager::new()),
+            Arc::new(ApiClient::new()),
+            None,
+            Some(sink.clone()),
+        );
+        let raw = json!({
+            "post_type": "message",
+            "message_type": "group",
+            "self_id": 1,
+            "group_id": 20002,
+            "user_id": 10001,
+            "raw_message": "fail"
+        });
+        bot.set_current_message(
+            crate::api::bot::MessageContext::from_onebot_json(&raw).expect("valid message context"),
+        );
+
+        let commands = CommandGroup::new().command("fail", failing_handler).build();
+        let err = commands[0]
+            .handler
+            .as_ref()
+            .expect("command handler")
+            .handle(&bot, &Event::new(&raw), MatchData::new("fail".into()))
+            .await
+            .expect_err("内部错误必须返回给宿主而非吞掉");
+        assert!(err.to_string().contains("secret_credentials"));
+        assert!(
+            sink.0.lock().expect("锁未中毒").is_empty(),
+            "NuonoError 转换为 CommandRejection 时绝不能向聊天群发送底层错误文本"
+        );
+    }
+
+    #[test]
+    fn trigger_inherits_group_permission_and_supports_per_trigger_override() {
+        async fn noop() -> CommandResult {
+            Ok(())
+        }
+
+        let (_, triggers) = CommandGroup::named("群务管理")
+            .permission(PermissionLevel::GroupAdmin)
+            .priority(5)
+            .keyword("管理日志", noop)
+            .keyword_with("违禁词", noop, |t| {
+                t.permission(PermissionLevel::Everyone).block(true)
+            })
+            .file("json", noop)
+            .build_parts();
+
+        assert_eq!(triggers.len(), 3);
+        assert_eq!(triggers[0].group.as_deref(), Some("群务管理"));
+        assert_eq!(
+            triggers[0].required_permission,
+            Some(PermissionLevel::GroupAdmin)
+        );
+        assert!(!triggers[0].block);
+
+        assert_eq!(triggers[1].pattern, "违禁词");
+        assert_eq!(
+            triggers[1].required_permission,
+            Some(PermissionLevel::Everyone)
+        );
+        assert!(triggers[1].block);
+
+        assert_eq!(triggers[2].trigger_type, TriggerType::File);
+        assert_eq!(triggers[2].pattern, "json");
     }
 }

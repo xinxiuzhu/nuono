@@ -1,4 +1,4 @@
-//! 两段式插件生命周期契约：静态描述 ([`PluginDescriptor`]) + 运行期挂载 ([`PluginFactory::mount`])。
+//! 两段式插件生命周期契约：静态描述 ([`PluginDescriptor`]) + 运行期挂载 ([`Plugin::mount`])。
 //!
 //! 将“静态元数据声明”与“持有 [`PluginContext`] 的运行期实例”彻底分离，
 //! 从类型系统层面消灭 `OnceLock<Database>` 与未初始化状态检查。
@@ -11,21 +11,116 @@ use serde_json::Value;
 
 use crate::agent::AgentTool;
 use crate::auth::CapabilityProvider;
-use crate::core::command::Command;
+use crate::config::ConfigSchema;
+use crate::core::command::{Command, PermissionLevel};
 use crate::core::config_schema::PluginConfigField;
-use crate::core::plugin_service::Plugins;
+use crate::core::plugin_service::{PluginArea, ServicePolicy};
 use crate::core::trigger::Trigger;
 use crate::core_seams::ServiceEntitlement;
 use crate::db::DatabaseTablePolicy;
+use crate::extract::CommandGroup;
 use crate::plugin::{
-    Event, Plugin, PluginAgentSkill, PluginContext, PluginEventFilter, PluginMessageListener,
-    PluginResponse, PluginRole, PluginSecretField, PluginWebPage, PluginWebRequest,
-    PluginWebResponse, PluginWebRoute,
+    Event, PluginAgentSkill, PluginContext, PluginEventFilter, PluginMessageListener,
+    PluginResponse, PluginRole, PluginSecretField, PluginWebPage, PluginWebRoute,
 };
 use crate::status::{PluginStatusMetric, PluginStatusRequest};
 use crate::storage_manifest::PluginStorageDeclaration;
-use crate::web::ErasedWebRouter;
+use crate::web::{ErasedWebRouter, PluginWebRouter};
 use crate::{AccountMergeParticipant, PluginExtensions, PluginMigrationForBackend};
+
+/// 宿主与部署级扩展声明构造器（面向框架内核或商业部署扩展，普通业务插件无需使用）。
+pub struct HostExtensionDescriptor {
+    pub(crate) plugin_role: PluginRole,
+    pub(crate) config_resources:
+        Vec<nuono_app::configuration_resources::ConfigurationResourceDefinition>,
+    pub(crate) config_version: i64,
+    pub(crate) config_migration: Option<Arc<dyn nuono_app::config_schema::ConfigurationMigration>>,
+    pub(crate) storage_declaration: Option<PluginStorageDeclaration>,
+    pub(crate) database_management: Vec<DatabaseTablePolicy>,
+    pub(crate) protects_services: bool,
+    pub(crate) capabilities: Option<Arc<dyn CapabilityProvider>>,
+    pub(crate) account_merge: Option<Arc<dyn AccountMergeParticipant>>,
+}
+
+impl std::fmt::Debug for HostExtensionDescriptor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostExtensionDescriptor")
+            .field("plugin_role", &self.plugin_role)
+            .field("config_version", &self.config_version)
+            .field("protects_services", &self.protects_services)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for HostExtensionDescriptor {
+    fn default() -> Self {
+        Self {
+            plugin_role: PluginRole::Feature,
+            config_resources: Vec::new(),
+            config_version: 1,
+            config_migration: None,
+            storage_declaration: None,
+            database_management: Vec::new(),
+            protects_services: false,
+            capabilities: None,
+            account_merge: None,
+        }
+    }
+}
+
+impl HostExtensionDescriptor {
+    pub fn plugin_role(mut self, role: PluginRole) -> Self {
+        self.plugin_role = role;
+        self
+    }
+
+    pub fn config_resources(
+        mut self,
+        resources: Vec<nuono_app::configuration_resources::ConfigurationResourceDefinition>,
+    ) -> Self {
+        self.config_resources = resources;
+        self
+    }
+
+    pub fn config_version(mut self, version: i64) -> Self {
+        self.config_version = version;
+        self
+    }
+
+    pub fn config_migration(
+        mut self,
+        migration: Arc<dyn nuono_app::config_schema::ConfigurationMigration>,
+    ) -> Self {
+        self.config_migration = Some(migration);
+        self
+    }
+
+    pub fn storage_declaration(mut self, declaration: PluginStorageDeclaration) -> Self {
+        self.storage_declaration = Some(declaration);
+        self
+    }
+
+    pub fn database_management(mut self, policies: Vec<DatabaseTablePolicy>) -> Self {
+        self.database_management = policies;
+        self
+    }
+
+    /// 静态声明本插件提供部署级服务权益策略（确保加载失败或尚未完成挂载时严格 fail-closed）。
+    pub fn protects_services(mut self, required: bool) -> Self {
+        self.protects_services = required;
+        self
+    }
+
+    pub fn capabilities(mut self, provider: Arc<dyn CapabilityProvider>) -> Self {
+        self.capabilities = Some(provider);
+        self
+    }
+
+    pub fn account_merge(mut self, participant: Arc<dyn AccountMergeParticipant>) -> Self {
+        self.account_merge = Some(participant);
+        self
+    }
+}
 
 /// 阶段 1：纯同步、无副作用的插件静态声明。
 ///
@@ -48,7 +143,7 @@ pub struct PluginDescriptor {
     pub storage_declaration: Option<PluginStorageDeclaration>,
     pub database_tables: Vec<String>,
     pub database_management: Vec<DatabaseTablePolicy>,
-    pub service_config: Option<Plugins>,
+    pub service_policy: Option<ServicePolicy>,
     pub event_filter: PluginEventFilter,
     pub message_listener: Option<PluginMessageListener>,
     pub web_pages: Vec<PluginWebPage>,
@@ -95,7 +190,7 @@ impl PluginDescriptor {
             storage_declaration: None,
             database_tables: Vec::new(),
             database_management: Vec::new(),
-            service_config: None,
+            service_policy: None,
             event_filter: PluginEventFilter::ALL,
             message_listener: None,
             web_pages: Vec::new(),
@@ -106,13 +201,55 @@ impl PluginDescriptor {
         }
     }
 
+    fn policy_mut(&mut self) -> &mut ServicePolicy {
+        let id = self.id.clone();
+        self.service_policy
+            .get_or_insert_with(|| ServicePolicy::new(id))
+    }
+
     pub fn display_name(mut self, display_name: impl Into<String>) -> Self {
         self.display_name = Some(display_name.into());
         self
     }
 
-    pub fn plugin_role(mut self, role: PluginRole) -> Self {
-        self.plugin_role = role;
+    /// 快捷设置插件命令入口前缀，无需手动构造 [`ServicePolicy`]。
+    pub fn prefix(mut self, prefixes: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.policy_mut().prefix = prefixes.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// 快捷设置插件允许响应的会话区域。
+    pub fn area(mut self, area: PluginArea) -> Self {
+        self.policy_mut().area = area;
+        self
+    }
+
+    /// 快捷设置调用本插件所需的最低聊天权限等级。
+    pub fn min_permission(mut self, level: PermissionLevel) -> Self {
+        self.policy_mut().min_permission = level;
+        self
+    }
+
+    /// 快捷设置自动消息监听默认开关。
+    pub fn auto_listen(mut self, enabled: bool) -> Self {
+        self.policy_mut().auto_listen_enabled = Some(enabled);
+        self
+    }
+
+    /// 显式提供完整的插件级服务路由策略。
+    pub fn service_policy(mut self, policy: ServicePolicy) -> Self {
+        self.service_policy = Some(policy);
+        self
+    }
+
+    /// 从 [`ConfigSchema`] 派生类型声明业务配置字段，等价于 `config_fields(T::get_schema())`。
+    pub fn config<T: ConfigSchema>(mut self) -> Self {
+        self.config_fields = T::get_schema();
+        self
+    }
+
+    pub fn config_fields(mut self, fields: Vec<PluginConfigField>) -> Self {
+        self.config_fields = fields;
         self
     }
 
@@ -132,32 +269,6 @@ impl PluginDescriptor {
         self
     }
 
-    pub fn config_fields(mut self, fields: Vec<PluginConfigField>) -> Self {
-        self.config_fields = fields;
-        self
-    }
-
-    pub fn config_resources(
-        mut self,
-        resources: Vec<nuono_app::configuration_resources::ConfigurationResourceDefinition>,
-    ) -> Self {
-        self.config_resources = resources;
-        self
-    }
-
-    pub fn config_version(mut self, version: i64) -> Self {
-        self.config_version = version;
-        self
-    }
-
-    pub fn config_migration(
-        mut self,
-        migration: Arc<dyn nuono_app::config_schema::ConfigurationMigration>,
-    ) -> Self {
-        self.config_migration = Some(migration);
-        self
-    }
-
     pub fn secret_fields(mut self, fields: Vec<PluginSecretField>) -> Self {
         self.secret_fields = fields;
         self
@@ -168,23 +279,8 @@ impl PluginDescriptor {
         self
     }
 
-    pub fn storage_declaration(mut self, declaration: PluginStorageDeclaration) -> Self {
-        self.storage_declaration = Some(declaration);
-        self
-    }
-
     pub fn database_tables(mut self, tables: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.database_tables = tables.into_iter().map(Into::into).collect();
-        self
-    }
-
-    pub fn database_management(mut self, policies: Vec<DatabaseTablePolicy>) -> Self {
-        self.database_management = policies;
-        self
-    }
-
-    pub fn service_config(mut self, config: Plugins) -> Self {
-        self.service_config = Some(config);
         self
     }
 
@@ -208,20 +304,70 @@ impl PluginDescriptor {
         self
     }
 
-    /// 静态声明本插件提供部署级服务权益策略（确保加载失败或尚未完成挂载时严格 fail-closed）。
-    pub fn protects_services(mut self, required: bool) -> Self {
-        self.protects_services = required;
+    /// 配置宿主与部署级扩展声明（角色、存储清单、表管理策略、权限能力、账号合并等）。
+    pub fn host_extensions(
+        mut self,
+        configure: impl FnOnce(HostExtensionDescriptor) -> HostExtensionDescriptor,
+    ) -> Self {
+        let current = HostExtensionDescriptor {
+            plugin_role: self.plugin_role,
+            config_resources: std::mem::take(&mut self.config_resources),
+            config_version: self.config_version,
+            config_migration: self.config_migration.take(),
+            storage_declaration: self.storage_declaration.take(),
+            database_management: std::mem::take(&mut self.database_management),
+            protects_services: self.protects_services,
+            capabilities: self.capabilities.take(),
+            account_merge: self.account_merge.take(),
+        };
+        let next = configure(current);
+        self.plugin_role = next.plugin_role;
+        self.config_resources = next.config_resources;
+        self.config_version = next.config_version;
+        self.config_migration = next.config_migration;
+        self.storage_declaration = next.storage_declaration;
+        self.database_management = next.database_management;
+        self.protects_services = next.protects_services;
+        self.capabilities = next.capabilities;
+        self.account_merge = next.account_merge;
         self
     }
 
-    pub fn capabilities(mut self, provider: Arc<dyn CapabilityProvider>) -> Self {
-        self.capabilities = Some(provider);
-        self
+    /// 返回面向界面展示的名称；未显式设置时回退为稳定 `id`。
+    pub fn effective_display_name(&self) -> &str {
+        self.display_name.as_deref().unwrap_or(&self.id)
     }
 
-    pub fn account_merge(mut self, participant: Arc<dyn AccountMergeParticipant>) -> Self {
-        self.account_merge = Some(participant);
-        self
+    /// 返回当前插件的服务策略，未显式配置时按插件 `id` 构造默认策略。
+    pub fn effective_service_policy(&self) -> ServicePolicy {
+        self.service_policy
+            .clone()
+            .unwrap_or_else(|| ServicePolicy::new(&self.id))
+    }
+
+    /// 返回当前插件的持久化存储清单声明；未显式声明时从 `migrations` 派生。
+    pub fn effective_storage_declaration(&self) -> nuono_error::Result<PluginStorageDeclaration> {
+        if let Some(declaration) = &self.storage_declaration {
+            return Ok(declaration.clone());
+        }
+        PluginStorageDeclaration::from_migrations(&self.id, self.migrations.clone())
+    }
+
+    /// 合并静态描述符与已挂载实例上的宿主扩展点声明。
+    pub fn effective_extensions(&self, mounted: Option<&MountedPlugin>) -> PluginExtensions {
+        let mut ext = PluginExtensions::new().with_service_policy_required(self.protects_services);
+        if let Some(capabilities) = &self.capabilities {
+            ext = ext.with_capabilities(capabilities.clone());
+        }
+        if let Some(mounted) = mounted {
+            if let Some(entitlement) = &mounted.service_entitlement {
+                ext = ext.with_service_entitlement(entitlement.clone());
+            }
+            if let Some(capabilities) = &mounted.capabilities {
+                ext = ext.with_capabilities(capabilities.clone());
+            }
+        }
+        ext
     }
 }
 
@@ -277,7 +423,7 @@ pub trait MountedLifecycle: Send + Sync {
     }
 }
 
-/// 阶段 2 产物：由 [`PluginFactory::mount`] 基于已就绪的 [`PluginContext`] 构造的运行期插件。
+/// 阶段 2 产物：由 [`Plugin::mount`] 基于已就绪的 [`PluginContext`] 构造的运行期插件。
 #[non_exhaustive]
 pub struct MountedPlugin {
     pub commands: Vec<Command>,
@@ -324,23 +470,46 @@ impl MountedPlugin {
         }
     }
 
-    pub fn with_commands(mut self, commands: Vec<Command>) -> Self {
-        self.commands = commands;
+    /// 挂载一个指令与触发器分组，可多次调用以累加不同功能模块。
+    pub fn with_group<S: Clone + Send + Sync + 'static>(mut self, group: CommandGroup<S>) -> Self {
+        let (commands, triggers) = group.build_parts();
+        self.commands.extend(commands);
+        self.triggers.extend(triggers);
         self
     }
 
-    pub fn with_triggers(mut self, triggers: Vec<Trigger>) -> Self {
-        self.triggers = triggers;
+    pub fn with_commands(mut self, commands: impl IntoIterator<Item = Command>) -> Self {
+        self.commands.extend(commands);
         self
     }
 
-    pub fn with_tools(mut self, tools: Vec<Arc<dyn AgentTool>>) -> Self {
-        self.tools = tools;
+    pub fn with_triggers(mut self, triggers: impl IntoIterator<Item = Trigger>) -> Self {
+        self.triggers.extend(triggers);
         self
     }
 
-    pub fn with_agent_skills(mut self, skills: Vec<PluginAgentSkill>) -> Self {
-        self.agent_skills = skills;
+    /// 挂载单个 Agent 工具（支持 [`crate::agent::TypedTool`] 或自定义 [`AgentTool`] 实现）。
+    pub fn with_tool(mut self, tool: impl AgentTool + 'static) -> Self {
+        self.tools.push(Arc::new(tool));
+        self
+    }
+
+    pub fn with_tools(mut self, tools: impl IntoIterator<Item = Arc<dyn AgentTool>>) -> Self {
+        self.tools.extend(tools);
+        self
+    }
+
+    pub fn with_agent_skills(mut self, skills: impl IntoIterator<Item = PluginAgentSkill>) -> Self {
+        self.agent_skills.extend(skills);
+        self
+    }
+
+    /// 挂载强类型插件 Web 路由器（自动擦除状态类型，无需手动调用 `.into_erased()`）。
+    pub fn with_web<S>(mut self, router: PluginWebRouter<S>) -> Self
+    where
+        S: Clone + Send + Sync + 'static,
+    {
+        self.web_router = Some(router.into_erased());
         self
     }
 
@@ -365,326 +534,16 @@ impl MountedPlugin {
     }
 }
 
-/// 两段式插件工厂 Trait。
+/// Nuono 唯一插件契约（两段式生命周期）。
 ///
-/// 1. [`Self::describe`] 纯同步声明插件静态元数据，宿主据此执行迁移并装配 [`PluginContext`]；
-/// 2. [`Self::mount`] 接收已就绪的完整 [`PluginContext`]，直接构造强类型状态、路由、指令和扩展，
-///    无需 `OnceLock` 或 `Option<Database>` 防御分支。
+/// 1. [`Self::describe`] 纯同步声明插件静态元数据、配置表单、密钥与迁移脚本，宿主据此执行迁移并装配 [`PluginContext`]；
+/// 2. [`Self::mount`] 接收已就绪的完整 [`PluginContext`]，直接构造强类型状态、指令组、Agent 工具、Web 路由和生命周期回调，
+///    无需 `OnceLock` 或未初始化状态检查。
 #[async_trait]
-pub trait PluginFactory: Send + Sync + 'static {
+pub trait Plugin: Send + Sync + 'static {
+    /// 阶段 1：纯同步声明插件静态元数据与声明式约束。
     fn describe(&self) -> PluginDescriptor;
+
+    /// 阶段 2：数据库迁移与宿主上下文就绪后挂载运行期能力。
     async fn mount(&self, ctx: PluginContext) -> Result<MountedPlugin>;
-}
-
-/// 将 [`PluginFactory`] 桥接到宿主 [`Plugin`] 契约的适配器。
-pub struct FactoryPlugin<F: PluginFactory> {
-    factory: F,
-    descriptor: PluginDescriptor,
-    mounted: Option<MountedPlugin>,
-}
-
-impl<F: PluginFactory> std::fmt::Debug for FactoryPlugin<F> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FactoryPlugin")
-            .field("descriptor", &self.descriptor)
-            .field("mounted", &self.mounted)
-            .finish_non_exhaustive()
-    }
-}
-
-impl<F: PluginFactory> FactoryPlugin<F> {
-    /// 构造适配器并缓存一次静态描述符。
-    pub fn new(factory: F) -> Self {
-        let descriptor = factory.describe();
-        Self {
-            factory,
-            descriptor,
-            mounted: None,
-        }
-    }
-}
-
-#[async_trait]
-impl<F: PluginFactory> Plugin for FactoryPlugin<F> {
-    fn name(&self) -> &str {
-        &self.descriptor.id
-    }
-
-    fn display_name(&self) -> &str {
-        self.descriptor
-            .display_name
-            .as_deref()
-            .unwrap_or(&self.descriptor.id)
-    }
-
-    fn version(&self) -> &str {
-        &self.descriptor.version
-    }
-
-    fn description(&self) -> &str {
-        &self.descriptor.description
-    }
-
-    fn plugin_role(&self) -> PluginRole {
-        self.descriptor.plugin_role
-    }
-
-    fn required_dependencies(&self) -> Vec<&'static str> {
-        self.descriptor.required_dependencies.clone()
-    }
-
-    fn optional_dependencies(&self) -> Vec<&'static str> {
-        self.descriptor.optional_dependencies.clone()
-    }
-
-    fn extensions(&self) -> PluginExtensions {
-        let mut ext =
-            PluginExtensions::new().with_service_policy_required(self.descriptor.protects_services);
-        if let Some(capabilities) = &self.descriptor.capabilities {
-            ext = ext.with_capabilities(capabilities.clone());
-        }
-        if let Some(mounted) = &self.mounted {
-            if let Some(entitlement) = &mounted.service_entitlement {
-                ext = ext.with_service_entitlement(entitlement.clone());
-            }
-            if let Some(capabilities) = &mounted.capabilities {
-                ext = ext.with_capabilities(capabilities.clone());
-            }
-        }
-        ext
-    }
-
-    fn account_merge(&self) -> Option<Arc<dyn AccountMergeParticipant>> {
-        self.descriptor.account_merge.clone()
-    }
-
-    fn migrations(&self) -> Vec<PluginMigrationForBackend> {
-        self.descriptor.migrations.clone()
-    }
-
-    fn storage_declaration(&self) -> nuono_error::Result<PluginStorageDeclaration> {
-        if let Some(declaration) = &self.descriptor.storage_declaration {
-            return Ok(declaration.clone());
-        }
-        PluginStorageDeclaration::from_migrations(
-            &self.descriptor.id,
-            self.descriptor.migrations.clone(),
-        )
-    }
-
-    fn database_tables(&self) -> Vec<String> {
-        self.descriptor.database_tables.clone()
-    }
-
-    fn database_management(&self) -> Vec<DatabaseTablePolicy> {
-        self.descriptor.database_management.clone()
-    }
-
-    fn config_fields(&self) -> Vec<PluginConfigField> {
-        self.descriptor.config_fields.clone()
-    }
-
-    fn config_resources(
-        &self,
-    ) -> Vec<nuono_app::configuration_resources::ConfigurationResourceDefinition> {
-        self.descriptor.config_resources.clone()
-    }
-
-    fn config_version(&self) -> i64 {
-        self.descriptor.config_version
-    }
-
-    fn config_migration(
-        &self,
-    ) -> Option<Arc<dyn nuono_app::config_schema::ConfigurationMigration>> {
-        self.descriptor.config_migration.clone()
-    }
-
-    fn secret_fields(&self) -> Vec<PluginSecretField> {
-        self.descriptor.secret_fields.clone()
-    }
-
-    fn service_config(&self) -> Plugins {
-        self.descriptor
-            .service_config
-            .clone()
-            .unwrap_or_else(|| Plugins::new(&self.descriptor.id))
-    }
-
-    fn event_filter(&self) -> PluginEventFilter {
-        self.descriptor.event_filter
-    }
-
-    fn message_listener(&self) -> Option<PluginMessageListener> {
-        self.descriptor.message_listener.clone()
-    }
-
-    fn web_pages(&self) -> Vec<PluginWebPage> {
-        self.descriptor.web_pages.clone()
-    }
-
-    fn web_routes(&self) -> Vec<PluginWebRoute> {
-        if let Some(router) = self
-            .mounted
-            .as_ref()
-            .and_then(|mounted| mounted.web_router.as_ref())
-        {
-            return router.routes();
-        }
-        self.descriptor.web_routes.clone()
-    }
-
-    fn commands(&self) -> Vec<Command> {
-        self.mounted
-            .as_ref()
-            .map(|mounted| mounted.commands.clone())
-            .unwrap_or_default()
-    }
-
-    fn triggers(&self) -> Vec<Trigger> {
-        self.mounted
-            .as_ref()
-            .map(|mounted| mounted.triggers.clone())
-            .unwrap_or_default()
-    }
-
-    fn tools(&self) -> Vec<Arc<dyn AgentTool>> {
-        self.mounted
-            .as_ref()
-            .map(|mounted| mounted.tools.clone())
-            .unwrap_or_default()
-    }
-
-    fn agent_skills(&self) -> Vec<PluginAgentSkill> {
-        self.mounted
-            .as_ref()
-            .map(|mounted| mounted.agent_skills.clone())
-            .unwrap_or_default()
-    }
-
-    async fn on_load(&mut self, ctx: &PluginContext) -> Result<()> {
-        let mounted = self.factory.mount(ctx.clone()).await?;
-        self.mounted = Some(mounted);
-        Ok(())
-    }
-
-    async fn on_enable(&mut self) -> Result<()> {
-        if let Some(lifecycle) = self
-            .mounted
-            .as_mut()
-            .and_then(|mounted| mounted.lifecycle.as_mut())
-        {
-            lifecycle.on_enable().await?;
-        }
-        Ok(())
-    }
-
-    async fn on_disable(&mut self) -> Result<()> {
-        if let Some(lifecycle) = self
-            .mounted
-            .as_mut()
-            .and_then(|mounted| mounted.lifecycle.as_mut())
-        {
-            lifecycle.on_disable().await?;
-        }
-        Ok(())
-    }
-
-    async fn on_unload(&mut self) -> Result<()> {
-        if let Some(mut mounted) = self.mounted.take()
-            && let Some(lifecycle) = mounted.lifecycle.as_mut()
-        {
-            lifecycle.on_unload().await?;
-        }
-        Ok(())
-    }
-
-    async fn on_config_changed(&mut self, config: &Value) -> Result<()> {
-        if let Some(lifecycle) = self
-            .mounted
-            .as_mut()
-            .and_then(|mounted| mounted.lifecycle.as_mut())
-        {
-            lifecycle.on_config_changed(config).await?;
-        }
-        Ok(())
-    }
-
-    async fn on_event(&self, event: &Event) -> Result<PluginResponse> {
-        if let Some(lifecycle) = self
-            .mounted
-            .as_ref()
-            .and_then(|mounted| mounted.lifecycle.as_ref())
-        {
-            return lifecycle.on_event(event).await;
-        }
-        Ok(PluginResponse::Continue)
-    }
-
-    async fn on_interaction(
-        &self,
-        event: &Event<'_>,
-        interaction: &crate::api::interaction::PluginInteraction,
-    ) -> Result<PluginResponse> {
-        if let Some(lifecycle) = self
-            .mounted
-            .as_ref()
-            .and_then(|mounted| mounted.lifecycle.as_ref())
-        {
-            return lifecycle.on_interaction(event, interaction).await;
-        }
-        Ok(PluginResponse::Continue)
-    }
-
-    async fn on_message_listen(&self, event: &Event) -> Result<PluginResponse> {
-        if let Some(lifecycle) = self
-            .mounted
-            .as_ref()
-            .and_then(|mounted| mounted.lifecycle.as_ref())
-        {
-            return lifecycle.on_message_listen(event).await;
-        }
-        Ok(PluginResponse::Continue)
-    }
-
-    async fn on_message(
-        &self,
-        event: &Event,
-        session_id: &str,
-        callback_id: &str,
-    ) -> Result<PluginResponse> {
-        if let Some(lifecycle) = self
-            .mounted
-            .as_ref()
-            .and_then(|mounted| mounted.lifecycle.as_ref())
-        {
-            return lifecycle.on_message(event, session_id, callback_id).await;
-        }
-        Ok(PluginResponse::Continue)
-    }
-
-    async fn status_metrics(
-        &self,
-        request: &PluginStatusRequest,
-    ) -> Result<Vec<PluginStatusMetric>> {
-        if let Some(lifecycle) = self
-            .mounted
-            .as_ref()
-            .and_then(|mounted| mounted.lifecycle.as_ref())
-        {
-            return lifecycle.status_metrics(request).await;
-        }
-        Ok(Vec::new())
-    }
-
-    async fn handle_web_request(&self, req: &PluginWebRequest) -> PluginWebResponse {
-        if let Some(router) = self
-            .mounted
-            .as_ref()
-            .and_then(|mounted| mounted.web_router.as_ref())
-        {
-            return router.handle(req).await;
-        }
-        PluginWebResponse::NotFound
-    }
 }

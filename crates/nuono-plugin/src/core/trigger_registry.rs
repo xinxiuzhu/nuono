@@ -7,7 +7,6 @@
 use crate::api::Bot;
 use crate::core::command::Command;
 use crate::core::trigger::{CommandOrigin, MatchData, Trigger, TriggerType};
-use crate::onebot::Message;
 use dashmap::DashMap;
 use std::sync::{Arc, RwLock as StdRwLock};
 use tokio::sync::RwLock;
@@ -69,13 +68,13 @@ impl TriggerRegistry {
         }
         let key = Self::command_key(
             command.plugin_name.as_deref(),
-            command.sv_name.as_deref(),
+            command.group.as_deref(),
             &command.name,
         );
         for mut trigger in command.to_triggers() {
             trigger.origin_command = Some(CommandOrigin {
                 plugin_name: command.plugin_name.clone(),
-                sv_name: command.sv_name.clone(),
+                group: command.group.clone(),
                 command_name: command.name.clone(),
             });
             self.register(trigger);
@@ -113,11 +112,11 @@ impl TriggerRegistry {
     pub fn toggle_command_scoped(
         &self,
         plugin_name: Option<&str>,
-        sv_name: Option<&str>,
+        group: Option<&str>,
         name: &str,
         enabled: bool,
     ) -> bool {
-        let key = Self::command_key(plugin_name, sv_name, name);
+        let key = Self::command_key(plugin_name, group, name);
         if let Some(mut cmd) = self.commands.get_mut(&key) {
             let cmd_val = Arc::get_mut(&mut *cmd);
             if let Some(c) = cmd_val {
@@ -138,26 +137,25 @@ impl TriggerRegistry {
                 continue;
             }
             if let Some(command) = Arc::get_mut(cmd) {
-                let scoped_key =
-                    Self::command_config_key(command.sv_name.as_deref(), &command.name);
+                let scoped_key = Self::command_config_key(command.group.as_deref(), &command.name);
                 command.enabled = !disabled.contains(command.name.as_str())
                     && !disabled.contains(scoped_key.as_str());
             }
         }
     }
 
-    pub fn command_config_key(sv_name: Option<&str>, name: &str) -> String {
-        match sv_name {
-            Some(sv) if !sv.is_empty() => format!("{sv}::{name}"),
+    pub fn command_config_key(group: Option<&str>, name: &str) -> String {
+        match group {
+            Some(group) if !group.is_empty() => format!("{group}::{name}"),
             _ => name.to_string(),
         }
     }
 
-    pub fn command_key(plugin_name: Option<&str>, sv_name: Option<&str>, name: &str) -> String {
+    pub fn command_key(plugin_name: Option<&str>, group: Option<&str>, name: &str) -> String {
         format!(
             "{}::{}::{}",
             plugin_name.unwrap_or(""),
-            sv_name.unwrap_or(""),
+            group.unwrap_or(""),
             name
         )
     }
@@ -247,11 +245,15 @@ impl TriggerRegistry {
         total_removed
     }
 
-    /// 按全局优先级调度一次消息。
+    /// 按全局优先级调度一次跨平台消息事件。
     ///
     /// 被禁用命令及其别名会在匹配前跳过。`Ok(true)` 表示某个已执行触发器设置了
     /// `block`；处理器失败只写日志，仍按该触发器的 `block` 决定是否继续。
-    pub async fn handle(&self, event: &Message, bot: &Bot) -> anyhow::Result<bool> {
+    pub async fn handle(
+        &self,
+        event: &crate::plugin::Event<'_>,
+        bot: &Bot,
+    ) -> anyhow::Result<bool> {
         let mut blocked = false;
         let mut handled = false;
 
@@ -261,6 +263,7 @@ impl TriggerRegistry {
         }
         all_triggers.sort_by_key(|t| t.priority);
 
+        let candidate_text = event.command_text();
         for trigger in all_triggers {
             if self.is_trigger_command_disabled(&trigger) {
                 continue;
@@ -281,32 +284,26 @@ impl TriggerRegistry {
                     blocked = true;
                     break;
                 }
-            } else {
-                if let Some(match_data) = trigger.matches(event) {
-                    handled = true;
-                    debug!(
-                        "触发器匹配: {:?} 模式: {}",
-                        trigger.trigger_type, trigger.pattern
-                    );
+            } else if let Some(match_data) = trigger.matches_event(event, candidate_text) {
+                handled = true;
+                debug!(
+                    "触发器匹配: {:?} 模式: {}",
+                    trigger.trigger_type, trigger.pattern
+                );
 
-                    if let Err(e) = trigger.handler.handle(bot, event, match_data).await {
-                        error!("触发器执行失败: {:?} - {}", trigger.pattern, e);
-                    }
+                if let Err(e) = trigger.handler.handle(bot, event, match_data).await {
+                    error!("触发器执行失败: {:?} - {}", trigger.pattern, e);
+                }
 
-                    if trigger.block {
-                        blocked = true;
-                        break;
-                    }
+                if trigger.block {
+                    blocked = true;
+                    break;
                 }
             }
         }
 
         if !handled {
-            let raw_text = match event {
-                Message::GroupMessage(gm) => &gm.raw_message,
-                Message::PrivateMessage(pm) => &pm.raw_message,
-            };
-            debug!("⚠️ 没有触发器匹配此消息: {}", raw_text);
+            debug!("没有触发器匹配此消息: {}", event.text());
         }
 
         Ok(blocked)
@@ -356,7 +353,7 @@ impl TriggerRegistry {
     pub fn is_trigger_command_disabled(&self, trigger: &Trigger) -> bool {
         let key = Self::command_key(
             trigger.plugin_name.as_deref(),
-            trigger.sv_name.as_deref(),
+            trigger.group.as_deref(),
             &trigger.pattern,
         );
         if let Some(cmd) = self.commands.get(&key) {
@@ -366,9 +363,9 @@ impl TriggerRegistry {
         self.commands.iter().any(|entry| {
             let cmd = entry.value();
             let same_plugin = cmd.plugin_name == trigger.plugin_name;
-            let same_sv = cmd.sv_name == trigger.sv_name;
+            let same_group = cmd.group == trigger.group;
             same_plugin
-                && same_sv
+                && same_group
                 && cmd.aliases.iter().any(|alias| alias == &trigger.pattern)
                 && !cmd.enabled
         })
@@ -476,19 +473,19 @@ impl Default for TriggerRegistryBuilder {
 mod tests {
     use super::*;
     use crate::api::Bot;
-    use crate::core::trigger::TriggerHandler;
-    use crate::onebot::Message;
+    use crate::core::command::CommandHandler;
+    use crate::plugin::Event;
     use async_trait::async_trait;
     use std::sync::Arc;
 
     struct TestHandler;
 
     #[async_trait]
-    impl TriggerHandler for TestHandler {
+    impl CommandHandler for TestHandler {
         async fn handle(
             &self,
             _bot: &Bot,
-            _event: &Message,
+            _event: &Event<'_>,
             _match_data: MatchData,
         ) -> anyhow::Result<()> {
             Ok(())
@@ -565,7 +562,7 @@ mod tests {
     async fn unregister_by_plugin_clears_commands_too() {
         let registry = TriggerRegistry::new();
         registry.set_registration_scope(Some("MyPlugin"));
-        registry.register_command(Command::from_message("cmd", Arc::new(TestHandler)));
+        registry.register_command(Command::new("cmd", Arc::new(TestHandler)));
         registry.set_registration_scope(None);
         assert_eq!(registry.get_all_commands().len(), 1);
 
@@ -580,7 +577,7 @@ mod tests {
     async fn clear_clears_commands_and_triggers() {
         let registry = TriggerRegistry::new();
         registry.set_registration_scope(Some("MyPlugin"));
-        registry.register_command(Command::from_message("cmd", Arc::new(TestHandler)));
+        registry.register_command(Command::new("cmd", Arc::new(TestHandler)));
         registry.set_registration_scope(None);
         registry.register(Trigger::new(
             TriggerType::Keyword,
@@ -644,11 +641,11 @@ mod tests {
         let registry = TriggerRegistry::new();
         registry.set_registration_scope(Some("dice"));
         registry.register_command(
-            Command::from_message("roll", Arc::new(TestHandler))
-                .with_alias("r")
-                .with_sv("legacy"),
+            Command::new("roll", Arc::new(TestHandler))
+                .alias("r")
+                .group("legacy"),
         );
-        registry.register_command(native_cmd("roll").with_alias("nr").with_sv("native"));
+        registry.register_command(native_cmd("roll").alias("nr").group("native"));
         registry.register(
             Trigger::new(
                 TriggerType::Command,
@@ -658,7 +655,7 @@ mod tests {
                 false,
                 Arc::new(TestHandler),
             )
-            .with_sv_name("legacy"),
+            .group("legacy"),
         );
 
         let triggers = registry.get_all_triggers();
@@ -675,7 +672,7 @@ mod tests {
         {
             let origin = trigger.origin_command.as_ref().unwrap();
             assert_eq!(origin.plugin_name.as_deref(), Some("dice"));
-            assert_eq!(origin.sv_name, trigger.sv_name);
+            assert_eq!(origin.group, trigger.group);
             assert_eq!(origin.command_name, "roll");
         }
         assert_eq!(
@@ -684,7 +681,7 @@ mod tests {
                 .filter(|trigger| trigger
                     .origin_command
                     .as_ref()
-                    .is_some_and(|origin| origin.sv_name.as_deref() == Some("legacy")))
+                    .is_some_and(|origin| origin.group.as_deref() == Some("legacy")))
                 .count(),
             2
         );
@@ -694,7 +691,7 @@ mod tests {
                 .filter(|trigger| trigger
                     .origin_command
                     .as_ref()
-                    .is_some_and(|origin| origin.sv_name.as_deref() == Some("native")))
+                    .is_some_and(|origin| origin.group.as_deref() == Some("native")))
                 .count(),
             2
         );
@@ -705,15 +702,15 @@ mod tests {
         let registry = TriggerRegistry::new();
         registry.register_command(
             native_cmd("roll")
-                .with_alias("r")
-                .with_plugin("dice")
-                .with_description("掷骰子"),
+                .alias("r")
+                .plugin("dice")
+                .description("掷骰子"),
         );
-        // 主命 pattern + alias 各投影一条 native 触发器。
+        // 主命 pattern + alias 各投影一条跨平台触发器。
         assert_eq!(registry.count_by_type(TriggerType::EventCommand), 2);
         let native_triggers = registry.get_triggers(TriggerType::EventCommand);
-        assert!(native_triggers.iter().all(|t| t.event_handler.is_some()));
-        // Dashboard 命令元数据必须对 native 命令可见（不能因为调度入口不同而不可见）。
+        assert_eq!(native_triggers.len(), 2);
+        // Dashboard 命令元数据必须对命令可见。
         let commands = registry.get_all_commands();
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].name, "roll");
@@ -723,13 +720,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn native_and_legacy_triggers_coexist_and_sort_by_priority() {
+    async fn command_and_rule_triggers_coexist_and_sort_by_priority() {
         let registry = TriggerRegistry::new();
         let mut native = native_cmd("n");
         native.priority = 5;
         registry.register_command(native);
 
-        let mut legacy = Trigger::new(
+        let mut rule = Trigger::new(
             TriggerType::Command,
             "l",
             "",
@@ -737,14 +734,16 @@ mod tests {
             false,
             Arc::new(TestHandler),
         );
-        legacy.priority = 1;
-        registry.register(legacy);
+        rule.priority = 1;
+        registry.register(rule);
 
-        // 注册表同时保留两种调度入口的触发器，优先顺序确定（数字小者优先）。
         assert_eq!(registry.count_by_type(TriggerType::EventCommand), 1);
         assert_eq!(registry.count_by_type(TriggerType::Command), 1);
         let all = registry.get_all_triggers();
-        assert!(all.iter().any(|t| t.is_event_command()));
+        assert!(
+            all.iter()
+                .any(|t| t.trigger_type == TriggerType::EventCommand)
+        );
         assert!(all.iter().any(|t| t.trigger_type == TriggerType::Command));
     }
 
@@ -752,7 +751,7 @@ mod tests {
     async fn unregister_by_plugin_clears_command_metadata() {
         let registry = TriggerRegistry::new();
         registry.set_registration_scope(Some("dice"));
-        registry.register_command(Command::from_message("legacy", Arc::new(TestHandler)));
+        registry.register_command(Command::new("legacy", Arc::new(TestHandler)));
         registry.register_command(native_cmd("roll"));
         registry.set_registration_scope(None);
         assert_eq!(registry.get_all_commands().len(), 2);

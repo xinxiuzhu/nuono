@@ -641,8 +641,12 @@ mod tests {
             fs::read_to_string(generated.root.join("src/lib.rs")).expect("read generated source");
         assert!(source.contains("use nuono_plugin::prelude::*;"));
         assert!(source.contains("struct MyPlugin"));
+        assert!(source.contains("display_name(\"发送问候\")"));
         assert!(source.contains("greeting_uses_the_runtime_config"));
         assert!(source.contains("register_plugin!(MyPlugin);"));
+        let default_config = fs::read_to_string(generated.root.join("src/default_config.rs"))
+            .expect("read generated default_config");
+        assert!(!default_config.contains("config.toml"));
         assert!(generated.root.join("README.md").is_file());
         assert!(!generated.root.join("rust-toolchain.toml").exists());
 

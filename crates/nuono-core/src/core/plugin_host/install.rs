@@ -123,7 +123,7 @@ impl PluginHost {
             self.secret_schemas
                 .write()
                 .await
-                .insert(name.to_owned(), secret_fields);
+                .insert(name.to_owned(), secret_fields.clone());
             let mut enabled = match self.db.is_plugin_enabled(name).await {
                 Ok(enabled) => enabled,
                 Err(error) => {
@@ -155,10 +155,28 @@ impl PluginHost {
             let config = match self.prepare_runtime_config(&declaration).await {
                 Ok(config) => config,
                 Err(error) => {
-                    warn!(plugin = %name, error = %error, "插件配置无效，未执行初始化");
+                    warn!(plugin = %name, error = %error, "插件配置无效，未执行初始化，已以停用待修复状态保留");
+                    epoch.cancel();
                     if let Err(cleanup) = self.cleanup_failed_activation(name, None).await {
                         fatal.push(cleanup);
+                        continue;
                     }
+                    // 保留只读元信息、表单字段、密钥声明和已停用的宿主占位，便于后台查看错误、单字段修复并一键启用。
+                    self.config_declarations
+                        .write()
+                        .await
+                        .insert(name.to_owned(), declaration.config_fields.clone());
+                    self.secret_schemas
+                        .write()
+                        .await
+                        .insert(name.to_owned(), secret_fields);
+                    let mut service_config = declaration.service_config.clone();
+                    service_config.enabled = false;
+                    self.register_plugin_config(service_config).await;
+                    let hosted = HostedPlugin::with_epoch(plugin, epoch);
+                    let mut plugins = self.plugins.write().await;
+                    plugins.push(hosted.clone());
+                    installed.push(hosted);
                     continue;
                 }
             };
@@ -271,8 +289,10 @@ impl PluginHost {
                         &declaration.storage,
                     )
                     .await?;
-                metrics.observe("on_load", plugin.on_load(ctx)).await?;
-                // 两段式 PluginFactory 在 on_load/mount(ctx) 后产出带运行期状态的扩展、命令与 Web 路由；
+                metrics
+                    .observe("on_load", plugin.mount(ctx.clone()))
+                    .await?;
+                // 两段式 Plugin 在 mount(ctx) 后产出带运行期状态的扩展、命令与 Web 路由；
                 // 此处按统一校验路径刷新快照并更新宿主扩展注册表。
                 let post_extensions = plugin.extensions();
                 post_extensions.validate()?;
@@ -283,12 +303,7 @@ impl PluginHost {
                     self.extensions
                         .prepare(&declaration.name, post_extensions, true);
                 }
-                if declaration.commands.is_empty() {
-                    let post_commands = plugin.commands();
-                    if !post_commands.is_empty() {
-                        declaration.commands = post_commands;
-                    }
-                }
+                declaration.commands = plugin.commands();
                 let post_routes = plugin.web_routes();
                 if !post_routes.is_empty() {
                     declaration.web_routes = super::loading::validated_plugin_web_routes(
@@ -376,7 +391,13 @@ impl PluginHost {
         //    整体包进 panic 边界；secret_fields 由 registry 持有（已验证快照），context 复用。
         let declaration: anyhow::Result<PluginDeclaration> = match prepared {
             Some(declaration) => Ok(declaration),
-            None => Self::call_with_catch(async { Ok(collect_declaration_sync(&plugin)?) }).await,
+            None => {
+                Self::call_with_catch(async {
+                    plugin.reset_descriptor();
+                    Ok(collect_declaration_sync(&plugin)?)
+                })
+                .await
+            }
         };
         let mut declaration = match declaration {
             Ok(d) => d,
@@ -400,11 +421,14 @@ impl PluginHost {
         let plugin_cfg = match self.prepare_runtime_config(&declaration).await {
             Ok(config) => config,
             Err(error) => {
-                let cleanup = self
-                    .cleanup_failed_activation(name, Some(&mut plugin))
-                    .await;
-                self.remove_hosted_plugin(&hosted).await;
-                return Err(activation_failed_error(name, error.to_string(), cleanup));
+                epoch.cancel();
+                self.set_plugin_registry_enabled(name, false).await;
+                if !self.extensions.holds_service_policy(name)
+                    && let Err(db_err) = self.db.set_plugin_enabled(name, false).await
+                {
+                    warn!(plugin = %name, error = %db_err, "配置无效导致启用取消，写回禁用状态失败");
+                }
+                return Err(error);
             }
         };
         let ctx = self

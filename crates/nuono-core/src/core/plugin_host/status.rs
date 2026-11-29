@@ -191,6 +191,7 @@ mod tests {
     use crate::plugin::Plugin;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    #[derive(Clone, Copy)]
     enum Behavior {
         Metrics,
         Empty,
@@ -206,23 +207,13 @@ mod tests {
         calls: Arc<AtomicUsize>,
     }
 
+    struct StatusLifecycle {
+        behavior: Behavior,
+        calls: Arc<AtomicUsize>,
+    }
+
     #[async_trait::async_trait]
-    impl Plugin for StatusPlugin {
-        fn name(&self) -> &str {
-            &self.name
-        }
-        fn display_name(&self) -> &str {
-            if matches!(self.behavior, Behavior::MetadataPanic) {
-                panic!("untrusted metadata");
-            }
-            "公开统计"
-        }
-        fn version(&self) -> &str {
-            "1"
-        }
-        fn description(&self) -> &str {
-            "status fixture"
-        }
+    impl nuono_plugin::MountedLifecycle for StatusLifecycle {
         async fn status_metrics(
             &self,
             _: &PluginStatusRequest,
@@ -239,19 +230,47 @@ mod tests {
         }
     }
 
+    #[async_trait::async_trait]
+    impl Plugin for StatusPlugin {
+        fn describe(&self) -> nuono_plugin::PluginDescriptor {
+            if matches!(self.behavior, Behavior::MetadataPanic) {
+                panic!("untrusted metadata");
+            }
+            nuono_plugin::PluginDescriptor::new(&self.name, "1", "status fixture")
+                .display_name("公开统计")
+        }
+
+        async fn mount(
+            &self,
+            _ctx: nuono_plugin::PluginContext,
+        ) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+            Ok(
+                nuono_plugin::MountedPlugin::new().with_lifecycle(StatusLifecycle {
+                    behavior: self.behavior,
+                    calls: self.calls.clone(),
+                }),
+            )
+        }
+    }
+
     fn plugin(
         name: &str,
         behavior: Behavior,
         calls: &Arc<AtomicUsize>,
     ) -> super::super::HostedPlugin {
-        LoadedPlugin {
-            plugin: Box::new(StatusPlugin {
+        let mounted = nuono_plugin::MountedPlugin::new().with_lifecycle(StatusLifecycle {
+            behavior,
+            calls: calls.clone(),
+        });
+        let loaded = LoadedPlugin::with_mounted(
+            StatusPlugin {
                 name: name.into(),
                 behavior,
                 calls: calls.clone(),
-            }),
-        }
-        .into()
+            },
+            mounted,
+        );
+        super::super::HostedPlugin::with_name_for_test(name, loaded)
     }
 
     fn budget() -> StatusBudget {

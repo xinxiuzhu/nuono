@@ -629,7 +629,7 @@ pub fn run(root: &Path, profile: &str) -> Result<()> {
         fs::write(
             directory.join("plugins").join(name).join("src/lib.rs"),
             format!(
-                "use nuono_plugin::prelude::*;\n#[derive(Default)]\n#[nuono_plugin(name=\"{name}\",version=\"0.0.1\")]\nstruct Probe;\nregister_plugin!(Probe);\n"
+                "use nuono_plugin::prelude::*;\n#[derive(Default)]\nstruct Probe;\n#[async_trait]\nimpl Plugin for Probe {{\n    fn describe(&self) -> PluginDescriptor {{ PluginDescriptor::new(\"{name}\", \"0.0.1\", \"startup probe\") }}\n    async fn mount(&self, _ctx: PluginContext) -> Result<MountedPlugin> {{ Ok(MountedPlugin::new()) }}\n}}\nregister_plugin!(Probe);\n"
             ),
         )?;
     }

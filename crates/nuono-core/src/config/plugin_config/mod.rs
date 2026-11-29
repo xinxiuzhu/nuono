@@ -5,18 +5,19 @@
 //! 校验面向管理输入，插件仍应在产生外部副作用前校验业务参数和权限。
 
 use super::plugin_files::{
-    PluginConfigHandle, PluginConfigMigrationSource, PluginConfigStatus, PluginFiles, validate_name,
+    PluginConfigFieldError, PluginConfigHandle, PluginConfigMigrationSource, PluginConfigStatus,
+    PluginFiles, validate_name,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::config::schema::{ConfigSchema, ConfigValue};
 #[cfg(test)]
 use crate::core::config_schema::ConfigFieldUi;
-use crate::core::plugin_service::Plugins;
+use crate::core::plugin_service::ServicePolicy;
 use crate::error::{NuonoError, Result};
 
 /// 管理表单的一致快照；值、声明与版本必须一起取得，不能分别读取后拼接。
@@ -71,6 +72,8 @@ pub struct PluginConfigManager {
     import_secret_declarations: RwLock<HashMap<String, Vec<crate::plugin::PluginSecretField>>>,
     // 未完成的历史迁移只保留校验输入，不向表单或普通配置读写发布候选声明。
     migration_candidates: Mutex<HashMap<String, ConfigSchema>>,
+    // 启动校验冲突的插件仅保留修复态 schema，供管理面板展示冲突、单字段重置与覆盖保存，不参与运行期派发。
+    failed_schemas: RwLock<HashMap<String, ConfigSchema>>,
     config_dir: PathBuf,
     database: Option<crate::db::Database>,
     files: PluginFiles,
@@ -86,6 +89,7 @@ impl PluginConfigManager {
             declared_versions: RwLock::new(HashMap::new()),
             import_secret_declarations: RwLock::new(HashMap::new()),
             migration_candidates: Mutex::new(HashMap::new()),
+            failed_schemas: RwLock::new(HashMap::new()),
             config_dir,
             database: None,
             files: PluginFiles::default(),
@@ -164,12 +168,6 @@ impl PluginConfigManager {
         self.config_dir.join(name)
     }
 
-    pub fn sv_config_path(&self, plugin_name: &str, sv_name: &str) -> PathBuf {
-        self.plugin_dir(plugin_name)
-            .join("sv")
-            .join(format!("{}.toml", sanitize_component(sv_name)))
-    }
-
     /// 注册当前配置声明；数据库模式要求先明确处理尚未导入的 TOML。
     pub async fn register(&self, name: &str, schema: ConfigSchema) -> Result<()> {
         self.register_with_service_config(name, schema, None).await
@@ -179,7 +177,7 @@ impl PluginConfigManager {
         &self,
         name: &str,
         schema: ConfigSchema,
-        service_config: Option<&Plugins>,
+        service_config: Option<&ServicePolicy>,
     ) -> Result<()> {
         self.register_with_migration(name, schema, service_config, 1, None)
             .await
@@ -189,7 +187,7 @@ impl PluginConfigManager {
         &self,
         name: &str,
         schema: ConfigSchema,
-        service_config: Option<&Plugins>,
+        service_config: Option<&ServicePolicy>,
         version: i64,
         migration: Option<&dyn nuono_app::config_schema::ConfigurationMigration>,
     ) -> Result<()> {
@@ -229,14 +227,21 @@ impl PluginConfigManager {
                 .get(name)
                 .cloned()
                 .unwrap_or_default();
-            db.upgrade_plugin_configuration(
-                name,
-                version,
-                &secret_fields(&schema),
-                |from, target, values, service| {
+            let mut captured_revision = None;
+            let mut captured_errors: Vec<PluginConfigFieldError> = Vec::new();
+            let upgrade_result = db
+                .upgrade_plugin_configuration(name, version, &secret_fields(&schema), |input| {
                     use nuono_app::config_schema::ConfigurationTarget;
-                    let converted = if from == version || values.is_empty() {
-                        values.clone()
+                    use nuono_storage::plugin_config_migration::{
+                        PluginConfigurationMigrationOutput, PluginOverrideMigrationEntry,
+                    };
+
+                    captured_revision = Some(input.revision.to_string());
+                    let same_version = input.from_version == version;
+                    let mut pruned_set = BTreeSet::new();
+
+                    let mut global_values = if same_version || input.global_values.is_empty() {
+                        input.global_values
                     } else {
                         migration
                             .ok_or_else(|| {
@@ -244,57 +249,110 @@ impl PluginConfigManager {
                                     "配置格式改变但插件未提供转换器".into(),
                                 )
                             })?
-                            .upgrade(from, version, target, values)
+                            .upgrade(
+                                input.from_version,
+                                version,
+                                ConfigurationTarget::Global,
+                                &input.global_values,
+                            )
                             .map_err(NuonoError::ConfigValidation)?
                     };
-                    for (key, raw) in converted.iter().chain(service) {
-                        let field = schema.get(key).ok_or_else(|| {
-                            NuonoError::ConfigValidation(format!("转换后配置字段 {key} 未声明"))
-                        })?;
-                        let permitted = match target {
-                            ConfigurationTarget::Global => true,
-                            ConfigurationTarget::User(_) => field.user_scoped(),
-                            ConfigurationTarget::Group(_) => field.group_scoped(),
+                    let mut global_service = input.global_service;
+                    for key in prune_obsolete_fields(
+                        &schema,
+                        &mut global_values,
+                        &mut global_service,
+                        same_version,
+                    ) {
+                        pruned_set.insert(key);
+                    }
+
+                    let mut next_overrides = Vec::with_capacity(input.overrides.len());
+                    for entry in input.overrides {
+                        let mut values = if same_version || entry.values.is_empty() {
+                            entry.values
+                        } else {
+                            migration
+                                .ok_or_else(|| {
+                                    NuonoError::ConfigValidation(
+                                        "配置格式改变但插件未提供转换器".into(),
+                                    )
+                                })?
+                                .upgrade(input.from_version, version, entry.target, &entry.values)
+                                .map_err(NuonoError::ConfigValidation)?
                         };
-                        if !permitted {
-                            return Err(NuonoError::ConfigValidation(format!(
-                                "转换后字段 {key} 不允许用于该对象"
-                            )));
+                        let mut service = entry.service;
+                        for key in
+                            prune_obsolete_fields(&schema, &mut values, &mut service, same_version)
+                        {
+                            pruned_set.insert(key);
                         }
-                        let value: ConfigValue = serde_json::from_value(raw.clone())?;
-                        validate_config_value(key, &value, field)
-                            .map_err(NuonoError::ConfigValidation)?;
+                        next_overrides.push(PluginOverrideMigrationEntry {
+                            id: entry.id,
+                            target: entry.target,
+                            enabled: entry.enabled,
+                            revision: entry.revision,
+                            values,
+                            service,
+                        });
                     }
-                    if target == ConfigurationTarget::Global {
-                        for resource in &resources {
-                            if let Some(raw) = converted.get(&resource.key) {
-                                resource.check(&serde_json::from_str(
-                                    raw.as_str().ok_or_else(|| {
-                                        NuonoError::ConfigValidation(
-                                            "结构配置必须使用JSON文本".into(),
-                                        )
-                                    })?,
-                                )?)?;
-                            }
-                        }
-                        database_values(
-                            &schema,
-                            &nuono_storage::plugins::PluginConfiguration {
-                                values: converted.clone(),
-                                service: service.clone(),
-                                revision: 1,
-                                config_version: version,
-                            },
-                        )?;
+
+                    let field_errors = collect_configuration_errors(
+                        &schema,
+                        &resources,
+                        &global_values,
+                        &global_service,
+                        &next_overrides,
+                    );
+                    if !field_errors.is_empty() {
+                        let summary = format_field_errors_summary(&field_errors);
+                        captured_errors = field_errors;
+                        return Err(NuonoError::ConfigValidation(summary));
                     }
-                    Ok(converted)
-                },
-            )
-            .await?;
-            self.versions.write().await.insert(name.into(), version);
-            self.load_database(name, &schema).await?;
-            self.schemas.write().await.insert(name.to_owned(), schema);
-            return Ok(());
+
+                    Ok(PluginConfigurationMigrationOutput {
+                        global_values,
+                        global_service,
+                        overrides: next_overrides,
+                        pruned_keys: pruned_set.into_iter().collect(),
+                    })
+                })
+                .await;
+
+            match upgrade_result {
+                Ok(outcome) => {
+                    if !outcome.pruned_keys.is_empty() {
+                        warn!(
+                            plugin = %name,
+                            pruned_keys = ?outcome.pruned_keys,
+                            "插件配置启动同步：已自动清理不再声明的旧配置字段"
+                        );
+                    }
+                    self.failed_schemas.write().await.remove(name);
+                    self.versions.write().await.insert(name.into(), version);
+                    self.load_database(name, &schema).await?;
+                    self.schemas.write().await.insert(name.to_owned(), schema);
+                    return Ok(());
+                }
+                Err(error) => {
+                    if captured_revision.is_none() {
+                        captured_revision = db
+                            .plugin_policy(name)
+                            .await
+                            .ok()
+                            .map(|policy| policy.revision.to_string());
+                    }
+                    self.record_failed_registration(
+                        name,
+                        schema,
+                        error.to_string(),
+                        captured_errors,
+                        captured_revision,
+                    )
+                    .await;
+                    return Err(error);
+                }
+            }
         }
 
         if let Err(error) = self.migrate_legacy_with_schema(name, None, &schema).await {
@@ -325,6 +383,37 @@ impl PluginConfigManager {
         schemas.get(name).cloned()
     }
 
+    /// 插件当前是否处于启动配置冲突的待修复态（尚未进入运行期有效配置）。
+    pub async fn is_in_config_recovery(&self, name: &str) -> bool {
+        self.failed_schemas.read().await.contains_key(name)
+    }
+
+    async fn schema_for_management(&self, name: &str) -> Option<ConfigSchema> {
+        if let Some(schema) = self.schemas.read().await.get(name).cloned() {
+            return Some(schema);
+        }
+        self.failed_schemas.read().await.get(name).cloned()
+    }
+
+    async fn record_failed_registration(
+        &self,
+        name: &str,
+        schema: ConfigSchema,
+        message: String,
+        field_errors: Vec<PluginConfigFieldError>,
+        revision: Option<String>,
+    ) {
+        if !self.schemas.read().await.contains_key(name) {
+            self.failed_schemas
+                .write()
+                .await
+                .insert(name.to_owned(), schema);
+        }
+        self.files
+            .record_validation_failure(name, message, field_errors, revision)
+            .await;
+    }
+
     pub async fn ensure_service_fields(&self, name: &str) -> Result<()> {
         validate_name(name)?;
         let _write = self.writes.lock().await;
@@ -340,7 +429,7 @@ impl PluginConfigManager {
 
     /// 表单仅由当前已注册的代码声明生成，用户文件不能定义表单或权限。
     pub async fn get_form_schema(&self, name: &str) -> Option<ConfigSchema> {
-        self.get_schema(name).await
+        self.schema_for_management(name).await
     }
 
     /// 读取当前配置值
@@ -360,17 +449,122 @@ impl PluginConfigManager {
             .collect())
     }
 
-    /// 返回同一轮读取的表单值和版本；坏文件仍展示最后有效值及对应错误状态。
+    /// 返回同一轮读取的表单值和版本；配置校验冲突时保留声明元数据、尽力而为的有效值及结构化错误明细。
     pub async fn management_snapshot(&self, name: &str) -> Result<PluginConfigManagementSnapshot> {
         validate_name(name)?;
         let _write = self.writes.lock().await;
-        let schema = self
-            .schemas
-            .read()
-            .await
-            .get(name)
-            .cloned()
-            .unwrap_or_default();
+        let schema = self.schema_for_management(name).await.unwrap_or_default();
+        let secret_keys: HashSet<String> = secret_fields(&schema).into_iter().collect();
+
+        if let Some(db) = self.database.as_ref()
+            && self.failed_schemas.read().await.contains_key(name)
+        {
+            let resources = self
+                .resources
+                .read()
+                .await
+                .get(name)
+                .cloned()
+                .unwrap_or_default();
+            let (values, mut overridden_keys) =
+                match db.plugin_configuration_with_overrides(name).await {
+                    Ok((saved, overrides)) => {
+                        let declared_version = self
+                            .declared_versions
+                            .read()
+                            .await
+                            .get(name)
+                            .copied()
+                            .unwrap_or(saved.config_version);
+                        if saved.config_version == declared_version {
+                            let mut inspect_values = saved.values.clone();
+                            let mut inspect_service = saved.service.clone();
+                            prune_obsolete_fields(
+                                &schema,
+                                &mut inspect_values,
+                                &mut inspect_service,
+                                true,
+                            );
+                            let mut inspect_overrides = overrides.clone();
+                            for entry in &mut inspect_overrides {
+                                prune_obsolete_fields(
+                                    &schema,
+                                    &mut entry.values,
+                                    &mut entry.service,
+                                    true,
+                                );
+                            }
+                            let field_errors = collect_configuration_errors(
+                                &schema,
+                                &resources,
+                                &inspect_values,
+                                &inspect_service,
+                                &inspect_overrides,
+                            );
+                            if !field_errors.is_empty() {
+                                let summary = format_field_errors_summary(&field_errors);
+                                self.files
+                                    .record_validation_failure(
+                                        name,
+                                        summary,
+                                        field_errors,
+                                        Some(saved.revision.to_string()),
+                                    )
+                                    .await;
+                            }
+                        } else {
+                            let current = self.status(name).await;
+                            self.files
+                                .record_validation_failure(
+                                    name,
+                                    current.error.unwrap_or_else(|| {
+                                        "配置格式版本与当前插件声明不一致".into()
+                                    }),
+                                    current.field_errors,
+                                    Some(saved.revision.to_string()),
+                                )
+                                .await;
+                        }
+                        let values = best_effort_values(&schema, &resources, &saved);
+                        let overridden_keys = saved
+                            .values
+                            .keys()
+                            .filter(|key| {
+                                schema.contains_key(*key)
+                                    && !is_service_field(key)
+                                    && !secret_keys.contains(*key)
+                            })
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        (values, overridden_keys)
+                    }
+                    Err(error) => {
+                        let fallback_revision = db
+                            .plugin_policy(name)
+                            .await
+                            .ok()
+                            .map(|policy| policy.revision.to_string());
+                        self.files
+                            .record_validation_failure(
+                                name,
+                                error.to_string(),
+                                Vec::new(),
+                                fallback_revision,
+                            )
+                            .await;
+                        (schema_to_defaults(&schema), Vec::new())
+                    }
+                };
+            overridden_keys.sort();
+            let status = self.status(name).await;
+            return Ok(PluginConfigManagementSnapshot {
+                schema,
+                values,
+                overridden_keys,
+                status,
+            });
+        }
+
         let values = match self.read_structured_locked(name).await {
             Ok(structured) => structured
                 .into_iter()
@@ -381,8 +575,6 @@ impl PluginConfigManager {
                 HashMap::new()
             }
         };
-        let secret_keys: std::collections::HashSet<String> =
-            secret_fields(&schema).into_iter().collect();
         let mut overridden_keys = if let Some(db) = self.database.as_ref() {
             match db.plugin_configuration(name).await {
                 Ok(saved) => saved
@@ -552,34 +744,52 @@ impl PluginConfigManager {
             .as_ref()
             .ok_or_else(|| NuonoError::NotImplemented("恢复继承需要数据库配置存储".into()))?;
         let schema = self
-            .schemas
-            .read()
+            .schema_for_management(name)
             .await
-            .get(name)
-            .cloned()
             .ok_or_else(|| NuonoError::ConfigLoad(format!("配置 '{name}' 未注册")))?;
-        let mut saved = db.plugin_configuration(name).await?;
+        let in_recovery = self.failed_schemas.read().await.contains_key(name);
+        let (mut saved, overrides) = db.plugin_configuration_with_overrides(name).await?;
         if expected != saved.revision.to_string() {
             return Err(NuonoError::ConfigValidation(
                 "插件配置版本冲突，请刷新后重试".into(),
             ));
         }
+        let resources = self
+            .resources
+            .read()
+            .await
+            .get(name)
+            .cloned()
+            .unwrap_or_default();
+        let mut reset_set = HashSet::with_capacity(fields.len());
         for field in fields {
             if !schema.contains_key(field) {
                 return Err(NuonoError::ConfigValidation(format!(
                     "未声明的插件配置字段 {field}"
                 )));
             }
+            reset_set.insert(field.clone());
             if let Ok(resource) = self.resource_definition(name, field).await {
-                let current = match saved.values.get(field) {
-                    Some(raw) => serde_json::from_str(raw.as_str().ok_or_else(|| {
-                        NuonoError::ConfigValidation("结构配置必须使用JSON文本".into())
-                    })?)?,
-                    None => resource.initial()?,
+                let current_revision = match saved.values.get(field) {
+                    Some(raw) => match raw
+                        .as_str()
+                        .and_then(|text| serde_json::from_str(text).ok())
+                        .filter(|parsed| resource.check(parsed).is_ok())
+                    {
+                        Some(current) => current.revision,
+                        None if in_recovery => 0,
+                        None => {
+                            let current = serde_json::from_str(raw.as_str().ok_or_else(|| {
+                                NuonoError::ConfigValidation("结构配置必须使用JSON文本".into())
+                            })?)?;
+                            resource.check(&current)?;
+                            current.revision
+                        }
+                    },
+                    None => resource.initial()?.revision,
                 };
-                resource.check(&current)?;
                 let next = resource
-                    .validated_write(name, current.revision, resource.default.clone())?
+                    .validated_write(name, current_revision, resource.default.clone())?
                     .next()?;
                 saved.values.insert(
                     field.clone(),
@@ -590,20 +800,38 @@ impl PluginConfigManager {
                 saved.service.remove(field);
             }
         }
-        let structured = database_values(&schema, &saved)?;
-        let runtime = structured
-            .iter()
-            .map(|(key, entry)| {
-                serde_json::to_value(entry.data_value()).map(|value| (key.clone(), value))
-            })
-            .collect::<std::result::Result<serde_json::Map<_, _>, _>>()?;
+        let declared_version = self
+            .declared_versions
+            .read()
+            .await
+            .get(name)
+            .copied()
+            .unwrap_or(saved.config_version);
+        let obsolete_overrides = if saved.config_version == declared_version {
+            prune_obsolete_fields(&schema, &mut saved.values, &mut saved.service, true);
+            obsolete_override_removals(&schema, &overrides)
+        } else {
+            Vec::new()
+        };
+        let override_removals = merge_override_removals(
+            obsolete_overrides,
+            invalid_override_removals(&schema, &resources, &overrides, &reset_set),
+        );
+        if !in_recovery {
+            database_values(&schema, &saved)?;
+        }
+        let storable_secrets = storable_secret_fields(&schema, &saved.values);
         let revision = db
-            .save_plugin_configuration_as(actor, name, &saved, &secret_fields(&schema))
-            .await?
-            .to_string();
-        self.files
-            .publish_database(name, structured, runtime.into(), revision)
-            .await;
+            .save_plugin_configuration_and_clean_overrides_as(
+                actor,
+                name,
+                &saved,
+                &storable_secrets,
+                &override_removals,
+            )
+            .await?;
+        self.reconcile_database_after_write(name, &schema, revision)
+            .await?;
         Ok(())
     }
 
@@ -727,13 +955,11 @@ impl PluginConfigManager {
         values: HashMap<String, ConfigValue>,
         expected: &str,
     ) -> Result<()> {
+        validate_name(name)?;
         let _write = self.writes.lock().await;
         let schema = self
-            .schemas
-            .read()
+            .schema_for_management(name)
             .await
-            .get(name)
-            .cloned()
             .ok_or_else(|| NuonoError::PluginNotFound(name.into()))?;
         self.save_database_patch_with_schema_as(Some(actor), name, values, Some(expected), &schema)
             .await?;
@@ -763,7 +989,8 @@ impl PluginConfigManager {
             .database
             .as_ref()
             .ok_or_else(|| NuonoError::ConfigLoad("未连接插件配置数据库".into()))?;
-        let mut saved = db.plugin_configuration(name).await?;
+        let in_recovery = self.failed_schemas.read().await.contains_key(name);
+        let (mut saved, overrides) = db.plugin_configuration_with_overrides(name).await?;
         if expected.is_some_and(|value| value != saved.revision.to_string()) {
             return Err(NuonoError::ConfigValidation(
                 "插件配置版本冲突，请刷新后重试".into(),
@@ -775,56 +1002,195 @@ impl PluginConfigManager {
                 NuonoError::ConfigValidation(format!("未声明的插件配置字段 {key}"))
             })?;
             validate_config_value(&key, &value, field).map_err(NuonoError::ConfigValidation)?;
-            if let Ok(resource) = self.resource_definition(name, &key).await {
+            let is_resource = if let Ok(resource) = self.resource_definition(name, &key).await {
                 let raw = serde_json::to_value(&value)?;
                 let submitted: nuono_app::configuration_resources::ConfigurationResource =
                     serde_json::from_str(raw.as_str().ok_or_else(|| {
                         NuonoError::ConfigValidation("结构配置必须使用JSON文本".into())
                     })?)?;
                 resource.check(&submitted)?;
-                let current = match saved.values.get(&key) {
-                    Some(raw) => serde_json::from_str(raw.as_str().ok_or_else(|| {
-                        NuonoError::ConfigValidation("结构配置必须使用JSON文本".into())
-                    })?)?,
-                    None => resource.initial()?,
+                let current_revision = match saved.values.get(&key) {
+                    Some(raw) => match raw
+                        .as_str()
+                        .and_then(|text| serde_json::from_str(text).ok())
+                        .filter(|parsed| resource.check(parsed).is_ok())
+                    {
+                        Some(current) => {
+                            if submitted.revision != current.revision {
+                                return Err(NuonoError::Conflict(
+                                    "配置资源已变化，请刷新后重试".into(),
+                                ));
+                            }
+                            current.revision
+                        }
+                        None if in_recovery => 0,
+                        None => {
+                            let current = serde_json::from_str(raw.as_str().ok_or_else(|| {
+                                NuonoError::ConfigValidation("结构配置必须使用JSON文本".into())
+                            })?)?;
+                            resource.check(&current)?;
+                            current.revision
+                        }
+                    },
+                    None => {
+                        let initial = resource.initial()?;
+                        if submitted.revision != initial.revision {
+                            return Err(NuonoError::Conflict(
+                                "配置资源已变化，请刷新后重试".into(),
+                            ));
+                        }
+                        initial.revision
+                    }
                 };
-                resource.check(&current)?;
-                if submitted.revision != current.revision {
-                    return Err(NuonoError::Conflict("配置资源已变化，请刷新后重试".into()));
-                }
                 let next = resource
-                    .validated_write(name, current.revision, submitted.value)?
+                    .validated_write(name, current_revision, submitted.value)?
                     .next()?;
                 value = serde_json::from_value(serde_json::Value::String(serde_json::to_string(
                     &next,
                 )?))?;
-            }
+                true
+            } else {
+                false
+            };
             let target = if service_fields.contains_key(&key) || key == "auto_listen_enabled" {
                 &mut saved.service
             } else {
                 &mut saved.values
             };
-            target.insert(key, serde_json::to_value(value)?);
+            // 数据库仅保存显式差异：与代码默认值一致的非资源字段直接移除，避免把默认快照固化到库里。
+            if !is_resource && matches_field_default(field, &value) {
+                target.remove(&key);
+            } else {
+                target.insert(key, serde_json::to_value(value)?);
+            }
         }
-        let structured = database_values(schema, &saved)?;
-        let runtime = structured
-            .iter()
-            .map(|(key, entry)| {
-                serde_json::to_value(entry.data_value()).map(|value| (key.clone(), value))
-            })
-            .collect::<std::result::Result<serde_json::Map<_, _>, _>>()?;
+        let declared_version = self
+            .declared_versions
+            .read()
+            .await
+            .get(name)
+            .copied()
+            .unwrap_or(saved.config_version);
+        let override_removals = if saved.config_version == declared_version {
+            prune_obsolete_fields(schema, &mut saved.values, &mut saved.service, true);
+            obsolete_override_removals(schema, &overrides)
+        } else {
+            Vec::new()
+        };
+        if !in_recovery {
+            database_values(schema, &saved)?;
+        }
+        let storable_secrets = storable_secret_fields(schema, &saved.values);
         let revision = db
-            .save_plugin_configuration_as(actor, name, &saved, &secret_fields(schema))
-            .await?
-            .to_string();
+            .save_plugin_configuration_and_clean_overrides_as(
+                actor,
+                name,
+                &saved,
+                &storable_secrets,
+                &override_removals,
+            )
+            .await?;
+        self.reconcile_database_after_write(name, schema, revision)
+            .await
+    }
+
+    async fn reconcile_database_after_write(
+        &self,
+        name: &str,
+        schema: &ConfigSchema,
+        revision: i64,
+    ) -> Result<nuono_plugin::PluginConfigSnapshot> {
+        let db = self
+            .database
+            .as_ref()
+            .ok_or_else(|| NuonoError::ConfigLoad("未连接插件配置数据库".into()))?;
+        let (saved, overrides) = db.plugin_configuration_with_overrides(name).await?;
+        let resources = self
+            .resources
+            .read()
+            .await
+            .get(name)
+            .cloned()
+            .unwrap_or_default();
+        let declared_version = self
+            .declared_versions
+            .read()
+            .await
+            .get(name)
+            .copied()
+            .unwrap_or(saved.config_version);
+        let field_errors = collect_configuration_errors(
+            schema,
+            &resources,
+            &saved.values,
+            &saved.service,
+            &overrides,
+        );
+        let revision_str = revision.to_string();
+        if field_errors.is_empty() && saved.config_version == declared_version {
+            let structured = database_values(schema, &saved)?;
+            let runtime = structured
+                .iter()
+                .map(|(key, entry)| {
+                    serde_json::to_value(entry.data_value()).map(|value| (key.clone(), value))
+                })
+                .collect::<std::result::Result<serde_json::Map<_, _>, _>>()?;
+            self.failed_schemas.write().await.remove(name);
+            self.versions
+                .write()
+                .await
+                .insert(name.into(), saved.config_version);
+            self.schemas
+                .write()
+                .await
+                .insert(name.to_owned(), schema.clone());
+            self.files
+                .publish_database(
+                    name,
+                    structured,
+                    runtime.clone().into(),
+                    revision_str.clone(),
+                )
+                .await;
+            return Ok(nuono_plugin::PluginConfigSnapshot {
+                values: runtime.into(),
+                revision: revision_str,
+            });
+        }
+        let summary = if !field_errors.is_empty() {
+            format_field_errors_summary(&field_errors)
+        } else {
+            "配置格式版本与当前插件声明不一致".to_owned()
+        };
+        if !self.schemas.read().await.contains_key(name) {
+            self.failed_schemas
+                .write()
+                .await
+                .insert(name.to_owned(), schema.clone());
+        }
         self.files
-            .publish_database(name, structured, runtime.clone().into(), revision.clone())
+            .record_validation_failure(name, summary, field_errors, Some(revision_str.clone()))
             .await;
+        let runtime = best_effort_values(schema, &resources, &saved)
+            .into_iter()
+            .map(|(key, value)| serde_json::to_value(value).map(|value| (key, value)))
+            .collect::<std::result::Result<serde_json::Map<_, _>, _>>()?;
         Ok(nuono_plugin::PluginConfigSnapshot {
             values: runtime.into(),
-            revision,
+            revision: revision_str,
         })
     }
+}
+
+/// 过滤出当前值合法（空缺或字符串）的密钥字段，避免多字段冲突分步修复时被另一个损坏的密钥阻塞。
+fn storable_secret_fields(
+    schema: &ConfigSchema,
+    values: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<String> {
+    secret_fields(schema)
+        .into_iter()
+        .filter(|key| values.get(key).is_none_or(serde_json::Value::is_string))
+        .collect()
 }
 
 mod import;
@@ -833,7 +1199,10 @@ mod schema_projection;
 
 pub(crate) use schema_projection::set_entry_data;
 use schema_projection::{
-    database_values, sanitize_component, schema_to_defaults, service_schema, toml_contains_datetime,
+    best_effort_values, collect_configuration_errors, database_values, format_field_errors_summary,
+    invalid_override_removals, matches_field_default, merge_override_removals,
+    obsolete_override_removals, prune_obsolete_fields, schema_to_defaults, service_schema,
+    toml_contains_datetime,
 };
 pub use schema_projection::{
     is_service_field, plugin_fields_to_schema, secret_fields, validate_config_value,

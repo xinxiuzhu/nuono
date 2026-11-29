@@ -272,22 +272,24 @@ let disabled = PluginConfigField::json_string_list(
 
 ## 指令分组与显示名称
 
-Dashboard 默认打开「使用设置」，命令前缀可按标签增删，与权限、范围和名单共用版本化保存。「插件配置」只显示业务参数；「指令」先按服务分组浏览，组内显示指令用法、别名和开关，原始正则在匹配详情中保留。
+Dashboard 默认打开「使用设置」，命令前缀可按标签增删，与权限、范围和名单共用版本化保存。「插件配置」只显示业务参数；「指令」在多分组插件下按功能分组浏览，当插件实际分组数 ≤ 1（例如仅有「未分组」或单个分组）时自动跳过分组总览卡片层直接展示指令列表，并支持按状态与权限等级筛选。组内显示指令用法、别名和开关，原始正则在匹配详情中保留。
 
-插件作者用已有的 `Command::with_sv("角色查询")` 声明分组。未声明的指令进入「未分组」，前端不按正则内容猜测业务归属。同一分组中的各条指令仍各自管理开关；别名属于原指令，不能作为另一条功能重复计数。分组名属于指令管理标识的一部分，发布后应保持稳定。
+插件作者在 `Plugin::mount` 中通过 `CommandGroup::named("角色查询")` 或 `CommandGroup::with_state(state).group("角色查询")` 声明分组（单条指令亦可通过 `Command::group("角色查询")` 显式覆写），并在 `CommandGroup` 上统一复用组级默认 `permission`、`priority`、`block`、`to_me`、`strip_prefix` 与 `guard`。未声明的指令进入「未分组」，前端不按正则内容猜测业务归属。同一分组中的各条指令仍各自管理开关；别名属于原指令，不能作为另一条功能重复计数。分组名属于指令管理标识的一部分，发布后应保持稳定。
 
-`Command::with_display_name("角色面板")` 可给正则等复杂匹配声明友好标题。它只影响展示和搜索，不改变 `name`、匹配模式、别名、优先级或已保存的开关键；未声明标题时界面仍可展示旧插件。
+`Command::display_name("角色面板")` 可给正则等复杂匹配声明友好标题。它只影响展示和搜索，不改变 `name`、匹配模式、别名、优先级或已保存的开关键。
 
 ```rust,ignore
-Command::new(r"^(?P<char>.+)面板$", handler)
-    .with_match_type(TriggerType::Regex)
-    .with_display_name("角色面板")
-    .with_sv("角色查询")
-    .with_description("查看角色面板与评分")
-    .with_usage("ww长离面板");
+let group = CommandGroup::named("角色查询")
+    .permission(PermissionLevel::Everyone)
+    .command_with(r"^(?P<char>.+)面板$", handle_card, |cmd| {
+        cmd.match_type(TriggerType::Regex)
+            .display_name("角色面板")
+            .description("查看角色面板与评分")
+            .usage("ww长离面板")
+    });
 ```
 
-使用宏时可直接写 `#[nuono_command(pattern = "帮助", display_name = "使用帮助", sv = "帮助与说明")]`，支持 Event 和 Message 两种处理器，也支持手动 `Handler::register()`。其他触发器宏可用 `sv` 归组；`display_name` 仅用于结构化指令，其他触发器宏会拒绝该参数，避免静默失效。无需额外依赖。
+非指令触发规则（如 `.keyword` / `.regex` / `.file`）同样在 `CommandGroup` 上声明并一致继承组级权限与守卫；面向全员的被动检测请单独建组，或在单条回调中显式覆写 `.permission(PermissionLevel::Everyone)`。
 
 ## 首发的个人与群配置
 

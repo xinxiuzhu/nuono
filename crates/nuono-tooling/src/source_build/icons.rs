@@ -17,7 +17,7 @@ impl EmbeddedIcon {
             write!(&mut literal, "\\x{byte:02x}").unwrap();
         }
         format!(
-            "nuono_server::register_plugin_icon(plugin.name(), {:?}, b\"{}\");",
+            "nuono_server::register_plugin_icon(&plugin_id, {:?}, b\"{}\");",
             self.content_type, literal
         )
     }

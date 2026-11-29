@@ -21,7 +21,9 @@ pub use database_settings::DatabaseConnectionSettings;
 pub use message_interactions::message_interactions_revision;
 pub mod plugin_config;
 mod plugin_files;
-pub use plugin_files::{PluginConfigHandle, PluginConfigMigrationSource, PluginConfigStatus};
+pub use plugin_files::{
+    PluginConfigFieldError, PluginConfigHandle, PluginConfigMigrationSource, PluginConfigStatus,
+};
 pub mod schema;
 
 use serde::{Deserialize, Serialize};

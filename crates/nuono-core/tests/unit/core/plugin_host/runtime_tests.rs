@@ -6,17 +6,12 @@ struct RuntimeToolPlugin;
 
 #[async_trait::async_trait]
 impl Plugin for RuntimeToolPlugin {
-    fn name(&self) -> &str {
-        "RuntimeTools"
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        nuono_plugin::PluginDescriptor::new("RuntimeTools", "1", "shared runtime tools fixture")
     }
-    fn version(&self) -> &str {
-        "1"
-    }
-    fn description(&self) -> &str {
-        "shared runtime tools fixture"
-    }
-    fn tools(&self) -> Vec<Arc<dyn AgentTool>> {
-        vec![Arc::new(EchoTool)]
+
+    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+        Ok(nuono_plugin::MountedPlugin::new().with_tool(EchoTool))
     }
 }
 
@@ -49,9 +44,10 @@ async fn event_and_approval_runtimes_follow_plugin_tool_registration_and_removal
     assert!(runtime.tool_registry().get(tool_name).is_none());
 
     // 在两个消费方都已创建后再注册工具，模拟运行期动态启用插件的场景。
-    let plugin = LoadedPlugin {
-        plugin: Box::new(RuntimeToolPlugin),
-    };
+    let plugin = LoadedPlugin::with_mounted(
+        RuntimeToolPlugin,
+        nuono_plugin::MountedPlugin::new().with_tool(EchoTool),
+    );
     h.host.register_scoped_plugin_tools(&plugin).await.unwrap();
     assert!(runtime.tool_registry().get(tool_name).is_some());
     let rebound = h.host.bind_runtime(h.db.clone(), config);

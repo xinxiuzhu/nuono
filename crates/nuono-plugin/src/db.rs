@@ -325,45 +325,12 @@ impl Database {
         self.run(async move { store.delete_secret(&key).await })
             .await
     }
-    pub async fn kv_get(&self, namespace: &str, key: &str) -> Result<Option<String>> {
-        let namespace = namespace.to_owned();
-        let key = key.to_owned();
-        let store = self.store.clone();
-        self.run(async move { store.kv_get(&namespace, &key).await })
-            .await
-    }
-    pub async fn kv_set(&self, namespace: &str, key: &str, value: &str) -> Result<()> {
-        let namespace = namespace.to_owned();
-        let key = key.to_owned();
-        let value = value.to_owned();
-        let store = self.store.clone();
-        self.run(async move { store.kv_set(&namespace, &key, &value).await })
-            .await
-    }
-    pub async fn kv_delete(&self, namespace: &str, key: &str) -> Result<bool> {
-        let namespace = namespace.to_owned();
-        let key = key.to_owned();
-        let store = self.store.clone();
-        self.run(async move { store.kv_delete(&namespace, &key).await })
-            .await
-    }
-    pub async fn kv_list(&self, namespace: &str) -> Result<Vec<(String, String)>> {
-        let namespace = namespace.to_owned();
-        let store = self.store.clone();
-        self.run(async move { store.kv_list(&namespace).await })
-            .await
-    }
-    pub async fn kv_clear(&self, namespace: &str) -> Result<u64> {
-        let namespace = namespace.to_owned();
-        let store = self.store.clone();
-        self.run(async move { store.kv_clear(&namespace).await })
-            .await
-    }
     pub(crate) async fn state_get(
         &self,
         collection: &PluginStateCollection,
         key: &str,
     ) -> Result<Option<PluginStateValue>> {
+        self.require_collection(collection)?;
         let (collection, key) = (collection.clone(), key.to_owned());
         let store = self.store.clone();
         self.run(async move { store.state_get(&collection, &key).await })
@@ -376,6 +343,7 @@ impl Database {
         value_version: i32,
         value_json: String,
     ) -> Result<()> {
+        self.require_collection(collection)?;
         let (collection, key) = (collection.clone(), key.to_owned());
         let store = self.store.clone();
         self.run(async move {
@@ -390,6 +358,7 @@ impl Database {
         collection: &PluginStateCollection,
         key: &str,
     ) -> Result<bool> {
+        self.require_collection(collection)?;
         let (collection, key) = (collection.clone(), key.to_owned());
         let store = self.store.clone();
         self.run(async move { store.state_delete(&collection, &key).await })
@@ -405,6 +374,7 @@ impl Database {
         after: Option<&str>,
         limit: u32,
     ) -> Result<Vec<(String, PluginStateValue)>> {
+        self.require_collection(collection)?;
         let (collection, after) = (collection.clone(), after.map(str::to_owned));
         let store = self.store.clone();
         self.run(async move { store.state_list(&collection, after.as_deref(), limit).await })
@@ -421,7 +391,7 @@ impl Database {
         self.run(async move { store.migrate(&namespace, &migrations).await })
             .await
     }
-    /// 显式迁移入口，供独立测试/导入工具使用。插件生命周期请用 `Plugin::migrations()` 声明。
+    /// 显式迁移入口，供独立测试/导入工具使用。插件生命周期请用 `PluginDescriptor::migrations` 声明。
     pub async fn run_plugin_migrations_for_backend(
         &self,
         namespace: &str,
@@ -525,6 +495,37 @@ fn extract_scalar<T: serde::de::DeserializeOwned>(
 impl PluginDataStore for Database {
     async fn is_administrator(&self, access: &crate::identity::IdentityAccess) -> Result<bool> {
         Database::is_administrator(self, access).await
+    }
+
+    async fn state_get(
+        &self,
+        collection: &PluginStateCollection,
+        key: &str,
+    ) -> Result<Option<PluginStateValue>> {
+        Database::state_get(self, collection, key).await
+    }
+
+    async fn state_set(
+        &self,
+        collection: &PluginStateCollection,
+        key: &str,
+        value_version: i32,
+        value_json: String,
+    ) -> Result<()> {
+        Database::state_set(self, collection, key, value_version, value_json).await
+    }
+
+    async fn state_delete(&self, collection: &PluginStateCollection, key: &str) -> Result<bool> {
+        Database::state_delete(self, collection, key).await
+    }
+
+    async fn state_list(
+        &self,
+        collection: &PluginStateCollection,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<(String, PluginStateValue)>> {
+        Database::state_list(self, collection, after, limit).await
     }
 
     async fn state_record(
@@ -653,21 +654,6 @@ impl PluginDataStore for Database {
     }
     async fn delete_secret(&self, key: &str) -> Result<()> {
         self.delete_secret(key).await
-    }
-    async fn kv_get(&self, namespace: &str, key: &str) -> Result<Option<String>> {
-        self.kv_get(namespace, key).await
-    }
-    async fn kv_set(&self, namespace: &str, key: &str, value: &str) -> Result<()> {
-        self.kv_set(namespace, key, value).await
-    }
-    async fn kv_delete(&self, namespace: &str, key: &str) -> Result<bool> {
-        self.kv_delete(namespace, key).await
-    }
-    async fn kv_list(&self, namespace: &str) -> Result<Vec<(String, String)>> {
-        self.kv_list(namespace).await
-    }
-    async fn kv_clear(&self, namespace: &str) -> Result<u64> {
-        self.kv_clear(namespace).await
     }
     async fn migrate(&self, namespace: &str, migrations: &[PluginMigration]) -> Result<()> {
         self.run_plugin_migrations(namespace, migrations).await

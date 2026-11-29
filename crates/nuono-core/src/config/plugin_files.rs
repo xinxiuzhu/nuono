@@ -12,6 +12,23 @@ use tokio::sync::Mutex;
 
 pub use nuono_plugin::config::PluginConfigHandle;
 
+/// 单项插件配置校验冲突的结构化诊断信息，供管理面板展示旧值、失败原因并引导单字段修复。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct PluginConfigFieldError {
+    /// 发生冲突的配置作用域：`global`、`user:<id>` 或 `group:<id>`。
+    pub scope: String,
+    /// 冲突的配置字段名。
+    pub field: String,
+    /// 冲突字段当前保存的旧值；密钥字段会被省略以防泄漏。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_value: Option<Value>,
+    /// 旧值是否因属于密钥字段而被脱敏隐藏。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub redacted: bool,
+    /// 校验失败的具体原因。
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct PluginConfigStatus {
     pub source: &'static str,
@@ -20,6 +37,9 @@ pub struct PluginConfigStatus {
     pub error: Option<String>,
     pub runtime_error: Option<String>,
     pub migration_conflict: bool,
+    /// 配置校验失败时的结构化字段冲突列表（含字段名、旧值与失败原因）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub field_errors: Vec<PluginConfigFieldError>,
 }
 #[derive(Clone, Copy, Debug, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -41,6 +61,8 @@ struct FileState {
 pub(super) struct PluginFiles {
     states: Mutex<HashMap<String, FileState>>,
     errors: Mutex<HashMap<String, String>>,
+    field_errors: Mutex<HashMap<String, Vec<PluginConfigFieldError>>>,
+    error_revisions: Mutex<HashMap<String, String>>,
 }
 
 pub(super) fn validate_name(name: &str) -> Result<()> {
@@ -130,7 +152,7 @@ fn validate_service_value(key: &str, value: &Value) -> Result<()> {
                 .as_array()
                 .is_some_and(|v| v.iter().all(Value::is_string))
         }
-        "allow_empty_prefix" | "disable_force_prefix" => value.is_boolean(),
+        "disable_force_prefix" => value.is_boolean(),
         _ => true,
     };
     if valid {
@@ -193,6 +215,8 @@ impl PluginFiles {
             );
         }
         self.errors.lock().await.remove(name);
+        self.field_errors.lock().await.remove(name);
+        self.error_revisions.lock().await.remove(name);
     }
     pub async fn load(
         &self,
@@ -251,6 +275,8 @@ impl PluginFiles {
                 );
             }
             self.errors.lock().await.remove(name);
+            self.field_errors.lock().await.remove(name);
+            self.error_revisions.lock().await.remove(name);
             Ok(structured)
         }
         .await;
@@ -294,17 +320,55 @@ impl PluginFiles {
         let states = self.states.lock().await;
         let state = states.get(name);
         let error = self.errors.lock().await.get(name).cloned();
+        let field_errors = self
+            .field_errors
+            .lock()
+            .await
+            .get(name)
+            .cloned()
+            .unwrap_or_default();
+        let revision = self
+            .error_revisions
+            .lock()
+            .await
+            .get(name)
+            .cloned()
+            .or_else(|| state.map(|s| s.revision.clone()));
         PluginConfigStatus {
             source: "file",
             path: path.display().to_string(),
-            revision: state.map(|s| s.revision.clone()),
+            revision,
             migration_conflict: error.as_ref().is_some_and(|e| e.contains("迁移冲突")),
             error,
             runtime_error: state.and_then(|s| s.runtime_error.clone()),
+            field_errors,
         }
     }
     pub async fn record_error(&self, name: &str, message: String) {
         self.errors.lock().await.insert(name.into(), message);
+    }
+    pub async fn record_validation_failure(
+        &self,
+        name: &str,
+        message: String,
+        field_errors: Vec<PluginConfigFieldError>,
+        revision: Option<String>,
+    ) {
+        self.errors.lock().await.insert(name.into(), message);
+        if field_errors.is_empty() {
+            self.field_errors.lock().await.remove(name);
+        } else {
+            self.field_errors
+                .lock()
+                .await
+                .insert(name.into(), field_errors);
+        }
+        if let Some(revision) = revision {
+            self.error_revisions
+                .lock()
+                .await
+                .insert(name.into(), revision);
+        }
     }
     pub async fn runtime_error(&self, name: &str, error: Option<String>) {
         if let Some(state) = self.states.lock().await.get_mut(name) {

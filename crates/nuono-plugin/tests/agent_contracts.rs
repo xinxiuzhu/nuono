@@ -1,7 +1,6 @@
-//! 验证 SDK 门面类型与应用层扩展接口定义、历史执行路径（包括 `#[nuono_tool]` 宏生成代码）之间的兼容性。
+//! 验证 SDK 门面类型、纯 Rust `TypedTool` 与应用层扩展接口定义之间的契约一致性。
 use nuono_app::agent::contracts;
-use nuono_plugin::{JsonSchema, ToolContext};
-use nuono_plugin::{NuonoResult, Value, agent, nuono_tool};
+use nuono_plugin::{JsonSchema, NuonoResult, ToolContext, ToolRiskLevel, TypedTool, Value, agent};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
@@ -41,7 +40,6 @@ struct SearchResult {
     limit: u32,
 }
 
-#[nuono_tool(name = "contract.search", description = "Search plugin data")]
 async fn search(ctx: ToolContext, input: SearchInput) -> NuonoResult<SearchResult> {
     TYPED_CALLS.fetch_add(1, Ordering::SeqCst);
     let count = input
@@ -56,11 +54,6 @@ async fn search(ctx: ToolContext, input: SearchInput) -> NuonoResult<SearchResul
     })
 }
 
-#[nuono_tool(
-    name = "contract.echo",
-    description = "Echo the tool context",
-    risk = "low"
-)]
 async fn contract_echo(
     ctx: contracts::AgentToolContext,
     input: RawArguments,
@@ -84,7 +77,13 @@ fn context() -> agent::AgentContext {
 #[tokio::test]
 async fn typed_tools_publish_full_schemas_and_reject_invalid_input_before_business_code() {
     let registry = agent::ToolRegistry::new();
-    registry.register(SearchTool).unwrap();
+    registry
+        .register(TypedTool::new(
+            "contract.search",
+            "Search plugin data",
+            search,
+        ))
+        .unwrap();
     let schema = &registry.chat_tools(agent::AutonomyLevel::LowRiskTools)[0].parameters_schema;
     assert!(schema["$defs"].is_object());
     assert!(schema["properties"]["filters"]["items"]["$ref"].is_string());
@@ -120,8 +119,10 @@ async fn typed_tools_publish_full_schemas_and_reject_invalid_input_before_busine
 }
 
 #[tokio::test]
-async fn macro_tools_share_contracts_with_sdk_and_legacy_registry_paths() {
-    let extension: Arc<dyn contracts::AgentTool> = Arc::new(ContractEchoTool);
+async fn typed_tools_share_contracts_with_sdk_and_registry_paths() {
+    let tool = TypedTool::new("contract.echo", "Echo the tool context", contract_echo)
+        .with_risk(ToolRiskLevel::LowRisk);
+    let extension: Arc<dyn contracts::AgentTool> = Arc::new(tool);
     let sdk_tool: Arc<dyn nuono_plugin::AgentTool> = extension;
     let legacy_tool: Arc<dyn agent::tool::AgentTool> = sdk_tool;
     let registry: agent::ToolRegistry = agent::tool::ToolRegistry::new();

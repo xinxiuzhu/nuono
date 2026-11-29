@@ -1,14 +1,5 @@
 use super::*;
 
-struct FailingMessageHandler;
-
-#[async_trait::async_trait]
-impl TriggerHandler for FailingMessageHandler {
-    async fn handle(&self, _: &crate::api::Bot, _: &Message, _: MatchData) -> anyhow::Result<()> {
-        anyhow::bail!("handler failure")
-    }
-}
-
 struct FailingNativeHandler;
 
 #[async_trait::async_trait]
@@ -29,23 +20,21 @@ fn bot(host: &PluginHost) -> crate::api::Bot {
     )
 }
 
-fn private_message(text: &str) -> (Value, Message) {
-    let value = serde_json::json!({
+fn private_message(text: &str) -> Value {
+    serde_json::json!({
         "time":1,"self_id":1,"post_type":"message","message_type":"private",
         "sub_type":"friend","message_id":2,"user_id":42,"raw_message":text,
         "message":[{"type":"text","data":{"text":text}}],"font":0,
         "sender":{"user_id":42,"nickname":"test","sex":"unknown","age":0}
-    });
-    let message = nuono_plugin::onebot::parse_message(&value.to_string()).unwrap();
-    (value, message)
+    })
 }
 
 #[tokio::test]
 async fn registered_command_alias_counts_once_and_error_still_blocks_later_rules() {
     let h = Harness::new("diagnostic-command").await;
     let commands = [
-        Command::from_message("ping", Arc::new(FailingMessageHandler)).with_alias("p"),
-        Command::from_message("never", Arc::new(NoopHandler)),
+        Command::new("ping", Arc::new(FailingNativeHandler)).alias("p"),
+        Command::new("never", Arc::new(NoopHandler)),
     ];
     {
         let plugins = h.host.plugins.read().await;
@@ -56,8 +45,13 @@ async fn registered_command_alias_counts_once_and_error_still_blocks_later_rules
             .unwrap();
     }
     let registry = h.host.trigger_registry();
-    let (_, message) = private_message("not matched");
-    assert!(!registry.handle(&message, &bot(&h.host)).await.unwrap());
+    let raw = private_message("not matched");
+    assert!(
+        !registry
+            .handle(&Event::new(&raw), &bot(&h.host))
+            .await
+            .unwrap()
+    );
     assert_eq!(h.host.plugin_diagnostics(&h.plugin).calls, 0);
     registry.register(diagnostics::observe_trigger(
         Trigger::new(
@@ -68,12 +62,17 @@ async fn registered_command_alias_counts_once_and_error_still_blocks_later_rules
             false,
             Arc::new(NoopHandler),
         )
-        .with_priority(10),
+        .priority(10),
         h.host.diagnostic_metrics(&h.plugin),
         None,
     ));
-    let (_, message) = private_message("p");
-    assert!(registry.handle(&message, &bot(&h.host)).await.unwrap());
+    let raw = private_message("p");
+    assert!(
+        registry
+            .handle(&Event::new(&raw), &bot(&h.host))
+            .await
+            .unwrap()
+    );
     let snapshot = h.host.plugin_diagnostics(&h.plugin);
     assert_eq!(snapshot.calls, 1);
     assert_eq!(snapshot.completed_calls, 1);
@@ -101,7 +100,7 @@ async fn native_command_real_event_handler_is_observed_without_placeholder_doubl
         h.host
             .register_scoped_plugin_triggers(
                 &loaded,
-                &[Command::new("native", Arc::new(FailingNativeHandler)).with_alias("n")],
+                &[Command::new("native", Arc::new(FailingNativeHandler)).alias("n")],
             )
             .await
             .unwrap();
@@ -112,11 +111,9 @@ async fn native_command_real_event_handler_is_observed_without_placeholder_doubl
         .into_iter()
         .find(|t| t.pattern == "n")
         .unwrap();
-    let (raw, _) = private_message("n");
+    let raw = private_message("n");
     let error = trigger
-        .event_handler
-        .as_ref()
-        .unwrap()
+        .handler
         .handle(&bot(&h.host), &Event::new(&raw), MatchData::default())
         .await
         .unwrap_err();
@@ -133,7 +130,7 @@ async fn event_and_wait_callbacks_only_count_after_enablement_and_keep_stop_sema
     let h = Harness::new("diagnostic-gates").await;
     assert!(h.ran_for(None).await);
     assert_eq!(h.host.plugin_diagnostics(&h.plugin).calls, 1);
-    let (raw, _) = private_message("reply");
+    let raw = private_message("reply");
     assert!(matches!(
         h.host
             .dispatch_to_plugin(&h.plugin, &raw, "session", "callback")
@@ -203,65 +200,75 @@ async fn scoped_media_tool_calls_the_media_delegate_and_records_once() {
 
 struct RulesPlugin(String);
 
-#[async_trait::async_trait]
-impl Plugin for RulesPlugin {
-    fn name(&self) -> &str {
-        &self.0
-    }
-    fn version(&self) -> &str {
-        "1"
-    }
-    fn description(&self) -> &str {
-        "Rules diagnostics test"
-    }
-    fn triggers(&self) -> Vec<Trigger> {
-        vec![
+impl RulesPlugin {
+    fn build_mounted(&self) -> nuono_plugin::MountedPlugin {
+        nuono_plugin::MountedPlugin::new().with_triggers(vec![
             Trigger::new(
                 TriggerType::Prefix,
                 "rule",
                 "",
                 true,
                 false,
-                Arc::new(FailingMessageHandler),
+                Arc::new(FailingNativeHandler),
             ),
-            Trigger::new_event(
+            Trigger::new(
                 TriggerType::Prefix,
                 "native-rule",
+                "",
                 false,
                 false,
                 Arc::new(FailingNativeHandler),
             ),
-        ]
+        ])
+    }
+}
+
+#[async_trait::async_trait]
+impl Plugin for RulesPlugin {
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        nuono_plugin::PluginDescriptor::new(&self.0, "1", "Rules diagnostics test")
+    }
+
+    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+        Ok(self.build_mounted())
     }
 }
 
 #[tokio::test]
 async fn host_registration_observes_message_and_event_rules_after_matching_only() {
     let h = Harness::new("diagnostic-rules").await;
-    let plugin = LoadedPlugin {
-        plugin: Box::new(RulesPlugin(h.plugin.clone())),
-    };
+    let rules = RulesPlugin(h.plugin.clone());
+    let mounted = rules.build_mounted();
+    let plugin = LoadedPlugin::with_mounted(rules, mounted);
     h.host
         .register_scoped_plugin_triggers(&plugin, &[])
         .await
         .unwrap();
     let registry = h.host.trigger_registry();
-    let (_, unmatched) = private_message("unmatched");
-    assert!(!registry.handle(&unmatched, &bot(&h.host)).await.unwrap());
+    let unmatched = private_message("unmatched");
+    assert!(
+        !registry
+            .handle(&Event::new(&unmatched), &bot(&h.host))
+            .await
+            .unwrap()
+    );
     assert_eq!(h.host.plugin_diagnostics(&h.plugin).calls, 0);
-    let (_, message) = private_message("rule args");
-    assert!(registry.handle(&message, &bot(&h.host)).await.unwrap());
+    let message = private_message("rule args");
+    assert!(
+        registry
+            .handle(&Event::new(&message), &bot(&h.host))
+            .await
+            .unwrap()
+    );
     let trigger = registry
         .get_all_triggers()
         .into_iter()
         .find(|t| t.pattern == "native-rule")
         .unwrap();
-    let (raw, _) = private_message("native-rule args");
+    let raw = private_message("native-rule args");
     assert!(
         trigger
-            .event_handler
-            .as_ref()
-            .unwrap()
+            .handler
             .handle(&bot(&h.host), &Event::new(&raw), MatchData::default())
             .await
             .is_err()
@@ -278,31 +285,41 @@ struct StatusWebPlugin {
     status: Arc<AtomicUsize>,
 }
 
+impl StatusWebPlugin {
+    fn build_mounted(&self) -> nuono_plugin::MountedPlugin {
+        let router =
+            nuono_plugin::PluginWebRouter::with_state(self.status.clone()).route(
+                "/status",
+                nuono_plugin::web::get(
+                    |nuono_plugin::web::State(status): nuono_plugin::web::State<
+                        Arc<AtomicUsize>,
+                    >| async move {
+                        let status = status.load(Ordering::SeqCst) as u16;
+                        if status == 503 {
+                            crate::plugin::PluginWebResponse::Http {
+                                status,
+                                headers: vec![],
+                                body: vec![],
+                            }
+                        } else {
+                            crate::plugin::PluginWebResponse::Status(status, "response".into())
+                        }
+                    },
+                )
+                .access(crate::plugin::PluginWebAccessPolicy::Public),
+            );
+        nuono_plugin::MountedPlugin::new().with_web(router)
+    }
+}
+
 #[async_trait::async_trait]
 impl Plugin for StatusWebPlugin {
-    fn name(&self) -> &str {
-        &self.name
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        nuono_plugin::PluginDescriptor::new(&self.name, "1", "Web diagnostics test")
     }
-    fn version(&self) -> &str {
-        "1"
-    }
-    fn description(&self) -> &str {
-        "Web diagnostics test"
-    }
-    async fn handle_web_request(
-        &self,
-        _: &crate::plugin::PluginWebRequest,
-    ) -> crate::plugin::PluginWebResponse {
-        let status = self.status.load(Ordering::SeqCst) as u16;
-        if status == 503 {
-            crate::plugin::PluginWebResponse::Http {
-                status,
-                headers: vec![],
-                body: vec![],
-            }
-        } else {
-            crate::plugin::PluginWebResponse::Status(status, "response".into())
-        }
+
+    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+        Ok(self.build_mounted())
     }
 }
 
@@ -310,13 +327,12 @@ impl Plugin for StatusWebPlugin {
 async fn web_5xx_is_failure_4xx_is_completed_and_unmatched_routes_are_not_counted() {
     let h = Harness::new("diagnostic-web").await;
     let status = Arc::new(AtomicUsize::new(500));
-    h.host.plugins.write().await[0] = LoadedPlugin {
-        plugin: Box::new(StatusWebPlugin {
-            name: h.plugin.clone(),
-            status: status.clone(),
-        }),
-    }
-    .into();
+    let web = StatusWebPlugin {
+        name: h.plugin.clone(),
+        status: status.clone(),
+    };
+    let mounted = web.build_mounted();
+    h.host.plugins.write().await[0] = LoadedPlugin::with_mounted(web, mounted).into();
     h.host
         .replace_plugin_web_declarations(
             &h.plugin,
@@ -369,9 +385,7 @@ async fn enable_disable_and_instance_recreation_keep_process_totals() {
     let enabled = h.host.plugin_diagnostics(&h.plugin);
     assert_eq!(enabled.calls, 3, "on_disable + on_load + on_enable");
     assert_eq!(enabled.failures, 0);
-    let candidate = LoadedPlugin {
-        plugin: Box::new(RulesPlugin(h.plugin.clone())),
-    };
+    let candidate = LoadedPlugin::new(RulesPlugin(h.plugin.clone()));
     h.host
         .reload_with_candidate(&h.plugin, candidate, true)
         .await
@@ -509,16 +523,13 @@ struct PolicyReadingPlugin {
 
 #[async_trait::async_trait]
 impl Plugin for PolicyReadingPlugin {
-    fn name(&self) -> &str {
-        &self.name
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        nuono_plugin::PluginDescriptor::new(&self.name, "1", "Persisted diagnostics policy fixture")
     }
-    fn version(&self) -> &str {
-        "1"
-    }
-    fn description(&self) -> &str {
-        "Persisted diagnostics policy fixture"
-    }
-    async fn on_load(&mut self, _: &crate::plugin::PluginContext) -> anyhow::Result<()> {
+    async fn mount(
+        &self,
+        _: crate::plugin::PluginContext,
+    ) -> anyhow::Result<nuono_plugin::MountedPlugin> {
         self.observed.store(
             self.host
                 .upgrade()
@@ -527,7 +538,7 @@ impl Plugin for PolicyReadingPlugin {
                 .slow_threshold_ms,
             Ordering::SeqCst,
         );
-        Ok(())
+        Ok(nuono_plugin::MountedPlugin::new())
     }
 }
 
@@ -554,12 +565,12 @@ async fn persisted_threshold_is_read_before_first_on_load_and_for_disabled_plugi
         (disabled.clone(), disabled_observed.clone()),
     ]
     .into_iter()
-    .map(|(name, observed)| LoadedPlugin {
-        plugin: Box::new(PolicyReadingPlugin {
+    .map(|(name, observed)| {
+        LoadedPlugin::new(PolicyReadingPlugin {
             name,
             host: Arc::downgrade(&h.host),
             observed,
-        }),
+        })
     })
     .collect();
     let plan = h.host.resolve_load_candidates(candidates).await.unwrap();

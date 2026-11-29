@@ -6,9 +6,7 @@
 //! `prefix` 作为匹配条件；`Message` 不检查文本，`File` 匹配文件名扩展名。匹配成功仅
 //! 产生 [`MatchData`]，执行顺序与阻断语义由 [`crate::core::TriggerRegistry`] 决定。
 
-use crate::api::Bot;
 use crate::onebot::{Message, MessageSegment};
-use async_trait::async_trait;
 use regex::Regex;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -104,7 +102,7 @@ impl Default for MatchData {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandOrigin {
     pub plugin_name: Option<String>,
-    pub sv_name: Option<String>,
+    pub group: Option<String>,
     pub command_name: String,
 }
 
@@ -125,23 +123,18 @@ pub struct Trigger {
     pub to_me: bool,
     /// 优先级（数字越小优先级越高）
     pub priority: i32,
-    /// 触发器处理器
-    pub handler: Arc<dyn TriggerHandler>,
-    /// 结构化命令权限（仅命令触发器使用）
+    /// 触发器处理器（跨平台统一事件回调）。
+    pub handler: Arc<dyn crate::core::command::CommandHandler>,
+    /// 最低聊天权限要求。
     pub required_permission: Option<crate::core::command::PermissionLevel>,
     /// 编译后的正则表达式（缓存）
     pub regex: Option<Regex>,
     /// 所属插件名称
     pub plugin_name: Option<String>,
-    /// 所属 SV 名称
-    pub sv_name: Option<String>,
+    /// 所属功能分组名称
+    pub group: Option<String>,
     /// 仅结构化指令注册时设置；直接注册的规则没有指令来源。
     pub origin_command: Option<CommandOrigin>,
-    /// Event 处理器；与文本匹配方式独立，可用于普通命令、前缀、正则等。
-    ///
-    /// 与 [`Self::handler`] 区分：接收 Event 的指令在调度期不经 OneBot 解析，直接用原始
-    /// runtime `Value` 构造 [`crate::plugin::Event`] 调用此 handler。
-    pub event_handler: Option<Arc<dyn crate::core::command::CommandHandler>>,
 }
 
 impl std::fmt::Debug for Trigger {
@@ -155,22 +148,21 @@ impl std::fmt::Debug for Trigger {
             .field("priority", &self.priority)
             .field("required_permission", &self.required_permission)
             .field("plugin_name", &self.plugin_name)
-            .field("sv_name", &self.sv_name)
+            .field("group", &self.group)
             .field("origin_command", &self.origin_command)
-            .field("has_event_handler", &self.event_handler.is_some())
             .finish_non_exhaustive()
     }
 }
 
 impl Trigger {
-    /// 创建新的触发器
+    /// 创建跨平台事件触发器。
     pub fn new(
         trigger_type: TriggerType,
         pattern: impl Into<String>,
         prefix: impl Into<String>,
         block: bool,
         to_me: bool,
-        handler: Arc<dyn TriggerHandler>,
+        handler: Arc<dyn crate::core::command::CommandHandler>,
     ) -> Self {
         let pattern_str = pattern.into();
         let regex = if trigger_type == TriggerType::Regex {
@@ -190,69 +182,51 @@ impl Trigger {
             required_permission: None,
             regex,
             plugin_name: None,
-            sv_name: None,
+            group: None,
             origin_command: None,
-            event_handler: None,
         }
     }
 
-    /// 设置优先级
-    pub fn with_priority(mut self, priority: i32) -> Self {
+    /// 设置优先级（数值越小越先执行）。
+    pub fn priority(mut self, priority: i32) -> Self {
         self.priority = priority;
         self
     }
 
-    /// 设置所属插件名称
-    pub fn with_plugin_name(mut self, name: impl Into<String>) -> Self {
+    /// 设置所属插件名称。
+    pub fn plugin_name(mut self, name: impl Into<String>) -> Self {
         self.plugin_name = Some(name.into());
         self
     }
 
     /// 设置触发器内前缀（仅内容触发器使用）。
-    pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
+    pub fn prefix(mut self, prefix: impl Into<String>) -> Self {
         self.prefix = prefix.into();
         self
     }
 
     /// 设置触发器最低权限要求。
-    pub fn with_permission(mut self, permission: crate::core::command::PermissionLevel) -> Self {
+    pub fn permission(mut self, permission: crate::core::command::PermissionLevel) -> Self {
         self.required_permission = Some(permission);
         self
     }
 
-    /// 创建指令触发器。
-    ///
-    /// 与 [`Self::new`] 的区别：命令的调度可直接从 [`crate::plugin::Event`] 读取平台原生
-    /// 字符串 ID / route / raw，不经 OneBot 数值投影。`handler` 字段仍保留一个 no-op
-    /// [`TriggerHandler`]（因为 [`Trigger`] 的字段布局要求它存在），真正的执行由
-    /// `event_handler` 承担；调度器按 `is_event_command()` 选择处理器。
-    pub fn new_event(
-        trigger_type: TriggerType,
-        pattern: impl Into<String>,
-        block: bool,
-        to_me: bool,
-        event_handler: Arc<dyn crate::core::command::CommandHandler>,
-    ) -> Self {
-        let mut trigger = Self::new(
-            trigger_type,
-            pattern,
-            "",
-            block,
-            to_me,
-            Arc::new(EventCommandTriggerHandler),
-        );
-        trigger.event_handler = Some(event_handler);
-        trigger
+    /// 设置命中后是否阻断后续低优先级规则。
+    pub fn block(mut self, block: bool) -> Self {
+        self.block = block;
+        self
     }
 
-    /// 是否直接调度 Event 处理器；正则、前缀等匹配方式不改变输入身份。
-    pub fn is_event_command(&self) -> bool {
-        self.event_handler.is_some()
+    /// 设置是否要求 @ 机器人（私聊不受限制）。
+    pub fn to_me(mut self, to_me: bool) -> Self {
+        self.to_me = to_me;
+        self
     }
 
-    /// 设置所属 SV 名称
-    pub fn with_sv_name(mut self, name: impl Into<String>) -> Self {
-        self.sv_name = Some(name.into());
+    /// 设置所属功能分组名称；空白字符串视为未分组。
+    pub fn group(mut self, name: impl Into<String>) -> Self {
+        let name = name.into();
+        self.group = (!name.trim().is_empty()).then_some(name);
         self
     }
 
@@ -614,130 +588,24 @@ impl Trigger {
     }
 }
 
-/// 触发器处理器 Trait
-#[async_trait]
-pub trait TriggerHandler: Send + Sync {
-    /// 处理触发的事件
-    ///
-    /// # Arguments
-    /// * `bot` - Bot 实例
-    /// * `event` - OneBot 消息（Message 枚举）
-    /// * `match_data` - 匹配数据
-    async fn handle(&self, bot: &Bot, event: &Message, match_data: MatchData)
-    -> anyhow::Result<()>;
-}
-
-/// 指令触发器的占位 [`TriggerHandler`]。
-///
-/// [`Trigger`] 字段布局要求 `handler` 恒非空。[`TriggerType::EventCommand`] 触发器的
-/// 调度由 [`Trigger::event_handler`] 承担，这个 no-op 只满足结构约束，不会被调度器调用。
-struct EventCommandTriggerHandler;
-
-#[async_trait]
-impl TriggerHandler for EventCommandTriggerHandler {
-    async fn handle(
-        &self,
-        _bot: &Bot,
-        _event: &Message,
-        _match_data: MatchData,
-    ) -> anyhow::Result<()> {
-        Ok(())
-    }
-}
-
-/// 便捷宏：创建前缀触发器
-#[macro_export]
-macro_rules! prefix_trigger {
-    ($pattern:expr, $handler:expr) => {
-        Trigger::new(
-            TriggerType::Prefix,
-            $pattern,
-            "",
-            false,
-            false,
-            Arc::new($handler),
-        )
-    };
-    ($pattern:expr, $handler:expr, block = $block:expr, to_me = $to_me:expr) => {
-        Trigger::new(
-            TriggerType::Prefix,
-            $pattern,
-            "",
-            $block,
-            $to_me,
-            Arc::new($handler),
-        )
-    };
-}
-
-/// 便捷宏：创建命令触发器
-#[macro_export]
-macro_rules! command_trigger {
-    ($pattern:expr, $handler:expr) => {
-        Trigger::new(
-            TriggerType::Command,
-            $pattern,
-            "",
-            false,
-            false,
-            Arc::new($handler),
-        )
-    };
-    ($pattern:expr, $handler:expr, block = $block:expr) => {
-        Trigger::new(
-            TriggerType::Command,
-            $pattern,
-            "",
-            $block,
-            false,
-            Arc::new($handler),
-        )
-    };
-}
-
-/// 便捷宏：创建正则触发器
-#[macro_export]
-macro_rules! regex_trigger {
-    ($pattern:expr, $handler:expr) => {
-        Trigger::new(
-            TriggerType::Regex,
-            $pattern,
-            "",
-            false,
-            false,
-            Arc::new($handler),
-        )
-    };
-    ($pattern:expr, $handler:expr, block = $block:expr) => {
-        Trigger::new(
-            TriggerType::Regex,
-            $pattern,
-            "",
-            $block,
-            false,
-            Arc::new($handler),
-        )
-    };
-}
-
-pub use command_trigger;
-pub use prefix_trigger;
-pub use regex_trigger;
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::Bot;
+    use crate::core::command::CommandHandler;
     use crate::onebot::{PrivateMessage, PrivateMessageSender, TextData};
+    use crate::plugin::Event;
+    use async_trait::async_trait;
     use std::sync::Arc;
 
     struct TestHandler;
 
     #[async_trait]
-    impl TriggerHandler for TestHandler {
+    impl CommandHandler for TestHandler {
         async fn handle(
             &self,
             _bot: &Bot,
-            _event: &Message,
+            _event: &Event<'_>,
             _match_data: MatchData,
         ) -> anyhow::Result<()> {
             Ok(())

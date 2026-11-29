@@ -9,51 +9,43 @@ struct BrandedPlugin {
 
 #[async_trait::async_trait]
 impl Plugin for BrandedPlugin {
-    fn name(&self) -> &str {
-        &self.name
+    fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        let mut descriptor =
+            nuono_plugin::PluginDescriptor::new(&self.name, "1.0.0", "Display name test plugin")
+                .display_name(self.display_name);
+        if self.invalid_declaration {
+            descriptor = descriptor.secret_fields(vec![crate::plugin::PluginSecretField::new(
+                "bad.key",
+                "无效密钥",
+                "触发声明校验失败",
+            )]);
+        }
+        descriptor
     }
 
-    fn display_name(&self) -> &str {
-        self.display_name
-    }
-
-    fn version(&self) -> &str {
-        "1.0.0"
-    }
-
-    fn description(&self) -> &str {
-        "Display name test plugin"
-    }
-
-    fn config_fields(&self) -> Vec<crate::core::PluginConfigField> {
-        assert!(!self.invalid_declaration, "invalid declaration");
-        vec![]
-    }
-
-    async fn on_load(&mut self, _ctx: &crate::plugin::PluginContext) -> anyhow::Result<()> {
+    async fn mount(
+        &self,
+        _ctx: crate::plugin::PluginContext,
+    ) -> anyhow::Result<nuono_plugin::MountedPlugin> {
         anyhow::ensure!(!self.fail_on_load, "load failed");
-        Ok(())
+        Ok(nuono_plugin::MountedPlugin::new())
     }
 }
 
 #[test]
 fn plugin_declaration_display_name_defaults_and_whitespace_fallback_preserve_identity() {
-    let legacy = LoadedPlugin {
-        plugin: Box::new(DeclarationCandidatePlugin::new("stable-id".into())),
-    };
+    let legacy = LoadedPlugin::new(DeclarationCandidatePlugin::new("stable-id".into()));
     assert_eq!(legacy.display_name(), "stable-id");
     let legacy = super::super::loading::collect_declaration_sync(&legacy).unwrap();
     assert_eq!(legacy.display_name, legacy.name);
 
     for (display_name, expected) in [(" \t\n", "stable-id"), (" DemoPlugin ", "DemoPlugin")] {
-        let plugin = LoadedPlugin {
-            plugin: Box::new(BrandedPlugin {
-                name: "stable-id".into(),
-                display_name,
-                fail_on_load: false,
-                invalid_declaration: false,
-            }),
-        };
+        let plugin = LoadedPlugin::new(BrandedPlugin {
+            name: "stable-id".into(),
+            display_name,
+            fail_on_load: false,
+            invalid_declaration: false,
+        });
         let declaration = super::super::loading::collect_declaration_sync(&plugin).unwrap();
         assert_eq!(declaration.name, "stable-id");
         assert_eq!(declaration.service_config.name, "stable-id");
@@ -77,14 +69,14 @@ async fn display_name_survives_disabled_failed_and_rejected_plugins_without_chan
         (rejected.clone(), false, true),
     ]
     .into_iter()
-    .map(|(name, fail_on_load, invalid_declaration)| LoadedPlugin {
-        plugin: Box::new(BrandedPlugin {
+    .map(|(name, fail_on_load, invalid_declaration)| {
+        LoadedPlugin::new(BrandedPlugin {
             name,
             // 展示名称相同绝不能导致两个不同插件的身份被合并。
             display_name: " DemoPlugin ",
             fail_on_load,
             invalid_declaration,
-        }),
+        })
     })
     .collect();
     host.init_with_plugins(plugins).await.unwrap();
@@ -173,19 +165,15 @@ async fn installed_directory_keeps_disabled_and_initial_load_failure() {
         .unwrap();
     db.set_plugin_enabled(&disabled, false).await.unwrap();
     host.init_with_plugins(vec![
-        LoadedPlugin {
-            plugin: Box::new(DeclarationCandidatePlugin::new(disabled.clone())),
-        },
-        LoadedPlugin {
-            plugin: Box::new(ActivationFailPlugin {
-                name: failed.clone(),
-                fail_on_load: true,
-                panic_on_load: false,
-                fail_on_enable: false,
-                panic_on_enable: false,
-                secret_fields: vec![],
-            }),
-        },
+        LoadedPlugin::new(DeclarationCandidatePlugin::new(disabled.clone())),
+        LoadedPlugin::new(ActivationFailPlugin {
+            name: failed.clone(),
+            fail_on_load: true,
+            panic_on_load: false,
+            fail_on_enable: false,
+            panic_on_enable: false,
+            secret_fields: vec![],
+        }),
     ])
     .await
     .unwrap();
@@ -218,12 +206,10 @@ async fn installed_directory_keeps_disabled_and_initial_load_failure() {
 async fn rejected_first_install_stays_visible_without_publishing_schema_or_database_row() {
     let (host, db, name) = host_for_activation_test().await;
     let plan = host
-        .resolve_load_candidates(vec![LoadedPlugin {
-            plugin: Box::new(DeclarationCandidatePlugin {
-                panic_config_fields: true,
-                ..DeclarationCandidatePlugin::new(name.clone())
-            }),
-        }])
+        .resolve_load_candidates(vec![LoadedPlugin::new(DeclarationCandidatePlugin {
+            panic_config_fields: true,
+            ..DeclarationCandidatePlugin::new(name.clone())
+        })])
         .await
         .unwrap();
     assert_eq!(plan.rejected.len(), 1);
@@ -255,16 +241,14 @@ async fn rejected_first_install_stays_visible_without_publishing_schema_or_datab
 async fn directly_injected_instance_remains_known_after_enable_failure() {
     let (host, db, name) = host_for_activation_test().await;
     host.plugins.write().await.push(
-        LoadedPlugin {
-            plugin: Box::new(ActivationFailPlugin {
-                name: name.clone(),
-                fail_on_load: true,
-                panic_on_load: false,
-                fail_on_enable: false,
-                panic_on_enable: false,
-                secret_fields: vec![],
-            }),
-        }
+        LoadedPlugin::new(ActivationFailPlugin {
+            name: name.clone(),
+            fail_on_load: true,
+            panic_on_load: false,
+            fail_on_enable: false,
+            panic_on_enable: false,
+            secret_fields: vec![],
+        })
         .into(),
     );
     db.sync_plugin(&name, "1.0.0", &serde_json::json!({}))

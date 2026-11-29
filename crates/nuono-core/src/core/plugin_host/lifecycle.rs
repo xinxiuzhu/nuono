@@ -70,13 +70,15 @@ impl PluginHost {
         let installed = self.install_load_plan(plan).await?;
         self.trigger_registry.print_stats();
         let skipped = discovered.saturating_sub(installed);
-        let disabled = self
-            .list_plugin_configs()
-            .await
+        let configs = self.list_plugin_configs().await;
+        let enabled = configs
+            .iter()
+            .filter(|plugin| names.contains(&plugin.name) && plugin.enabled)
+            .count();
+        let disabled = configs
             .iter()
             .filter(|plugin| names.contains(&plugin.name) && !plugin.enabled)
             .count();
-        let enabled = installed.saturating_sub(disabled);
         info!(target: "nuono::plugins", installed, skipped, enabled, disabled,
             "插件加载完成：{enabled} 个已加载，{disabled} 个未启用，{skipped} 个跳过（耗时 {:.2} 秒）",
             loading_started.elapsed().as_secs_f64());
@@ -318,7 +320,21 @@ impl PluginHost {
         }
         let enabled = patch.enabled;
         match enabled {
-            Some(true) => self.ensure_required_dependencies_enabled_for(name).await?,
+            Some(true) => {
+                if let Some(mgr) = self.config_manager.read().await.as_ref()
+                    && mgr.is_in_config_recovery(name).await
+                {
+                    let detail = mgr
+                        .status(name)
+                        .await
+                        .error
+                        .unwrap_or_else(|| "插件配置存在校验冲突".into());
+                    return Err(crate::error::NuonoError::ConfigValidation(format!(
+                        "无法启用插件 {name}，请先修复配置冲突：{detail}"
+                    )));
+                }
+                self.ensure_required_dependencies_enabled_for(name).await?;
+            }
             Some(false) => self.ensure_no_active_required_dependents(name).await?,
             None => {}
         }

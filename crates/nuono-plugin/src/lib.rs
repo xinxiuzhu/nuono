@@ -1,9 +1,10 @@
 //! Nuono 插件 SDK
 //!
-//! 插件作者依赖此 crate，实现 `Plugin` trait，将源码放入 `plugins/` 目录。
+//! 插件作者依赖此 crate，实现两段式 [`Plugin`] trait，将源码放入 `plugins/` 目录。
 //! `plugins/*` 是独立 Cargo workspace；它们不会被根 workspace 的默认检查自动覆盖。
 //!
-//! 插件作为普通 Rust 库与宿主统一编译、链接，通过 Rust 类型直接调用宿主能力。
+//! 插件作为普通 Rust 库与宿主统一编译、链接，通过纯 Rust 组合 API（[`CommandGroup`]、
+//! [`TypedTool`]、[`PluginWebRouter`]）与宿主能力交互。
 //!
 //! ## 快速示例
 //!
@@ -12,49 +13,38 @@
 //! use nuono_plugin::prelude::*;
 //!
 //! #[derive(Default)]
-//! struct MyState {
+//! struct MyPlugin;
+//!
+//! struct AppState {
 //!     count: usize,
 //! }
 //!
-//! // 快速开始用 struct 形态：生成 name/version/description 与装饰器收集器，
-//! // Arc<T> 字段自动成为状态注入候选。
-//! #[derive(Default)]
-//! #[nuono_plugin(name = "MyPlugin", version = "1.0.0", description = "一个示例插件")]
-//! struct MyPlugin {
-//!     state: Arc<MyState>,
-//! }
-//!
-//! // 第 4 个参数声明状态注入：按类型从插件 struct 的 Arc 字段领取
-//! #[nuono_command(pattern = "ping")]
-//! async fn ping(bot: &Bot, _msg: &Message, _data: MatchData, state: &MyState) -> Result<()> {
+//! async fn ping(bot: Bot, CmdState(state): CmdState<Arc<AppState>>) -> CommandResult {
 //!     bot.send(format!("pong! count={}", state.count)).await?;
 //!     Ok(())
 //! }
 //!
-//! // 需要生命周期/配置/事件定制时改用 impl 块形态：宏把缺失的方法合并进你的块，
-//! // 手写方法原样保留（Rust 不允许把一个 trait 实现拆到多个 impl 块）：
-//! //
-//! // #[nuono_plugin(name = "MyPlugin", state_fields = "state")]
-//! // #[async_trait]
-//! // impl Plugin for MyPlugin {
-//! //     fn event_filter(&self) -> PluginEventFilter {
-//! //         PluginEventFilter::MESSAGES // 只收消息事件
-//! //     }
-//! //
-//! //     async fn on_load(&mut self, ctx: &PluginContext) -> Result<()> {
-//! //         // 后台任务交给宿主管理（禁用/卸载前统一 abort）：
-//! //         // ctx.spawn("polling", async { /* 轮询逻辑 */ });
-//! //         Ok(())
-//! //     }
-//! // }
+//! #[async_trait]
+//! impl Plugin for MyPlugin {
+//!     fn describe(&self) -> PluginDescriptor {
+//!         PluginDescriptor::new("MyPlugin", "1.0.0", "一个示例插件")
+//!             .event_filter(PluginEventFilter::MESSAGES)
+//!     }
+//!
+//!     async fn mount(&self, _ctx: PluginContext) -> Result<MountedPlugin> {
+//!         let state = Arc::new(AppState { count: 1 });
+//!         Ok(MountedPlugin::new().with_group(
+//!             CommandGroup::with_state(state).command("ping", ping),
+//!         ))
+//!     }
+//! }
 //!
 //! register_plugin!(MyPlugin);
 //!
 //! # let plugin = nuono_create_plugin();
-//! # assert_eq!(plugin.name(), "MyPlugin");
-//! # let commands = plugin.commands();
-//! # assert_eq!(commands.len(), 1);
-//! # assert_eq!(commands[0].name, "ping");
+//! # let desc = plugin.describe();
+//! # assert_eq!(desc.id, "MyPlugin");
+//! # assert_eq!(desc.version, "1.0.0");
 //! ```
 
 #![forbid(unsafe_code)]
@@ -159,7 +149,6 @@ pub use localization::{Locale, LocaleContext, LocaleScope, LocaleService, Locale
 pub use media::ImageSource;
 pub use nuono_app::media::UserAvatarRequest;
 pub use nuono_app::media::{FileSendResponse, NativeFileSendRequest};
-pub use plugin::PluginRuntime;
 pub use render::{RenderLimits, RenderPool};
 pub use schedule::{Schedule, ScheduledTask};
 pub use subscriptions::{Subscription, Subscriptions};
@@ -175,14 +164,9 @@ pub use crate::core::config_schema::{
     ConfigFieldOptionsSource, ConfigFieldType, ConfigFieldUi, ConfigFieldVisibility,
 };
 pub use crate::core::framework_control::{FrameworkControl, FrameworkControlSignal};
-pub use crate::core::plugin_service::{PluginArea, Plugins, SV};
+pub use crate::core::plugin_service::{PluginArea, ServicePolicy};
 pub use crate::core::{HostLogLevel, HostLogRecord, RuntimeActionReceipt, RuntimeBotRoute};
-#[doc = include_str!("nuono_plugin_example.md")]
-pub use nuono_plugin_macros::nuono_plugin;
-pub use nuono_plugin_macros::{
-    ConfigSchema, nuono_command, nuono_file, nuono_fullmatch, nuono_keyword, nuono_message,
-    nuono_prefix, nuono_regex, nuono_suffix, nuono_tool,
-};
+pub use nuono_plugin_macros::ConfigSchema;
 
 /// 供宿主集成与结构化跨平台动作使用的统一领域模型。
 pub mod domain {
@@ -200,7 +184,7 @@ pub mod domain {
 pub use crate::agent::{
     AgentTool, AgentToolContext, AgentToolImage, AgentToolOutput, ToolContext, ToolExecution,
     ToolExecutionStatus, ToolParameter, ToolParameterType, ToolResource, ToolResourceMode,
-    ToolRiskLevel, ToolScheduling,
+    ToolRiskLevel, ToolScheduling, TypedTool,
 };
 pub use crate::api::bot::{MessageTarget, SendableMessage};
 pub use crate::api::routed::{RuntimeMessageTarget, RuntimeTargetKind};
@@ -212,23 +196,23 @@ pub use crate::core::config_schema::ConfigFieldOption;
 pub use crate::core::config_schema::PluginConfigField;
 pub use crate::core::event_bus::{Event as BusEvent, EventBus, EventType};
 pub use crate::core::trigger::Trigger;
-pub use crate::core::trigger::{MatchData, TriggerHandler, TriggerType};
+pub use crate::core::trigger::{MatchData, TriggerType};
 pub use crate::core::trigger_registry::TriggerRegistry;
 pub use crate::db::{
     Database, PluginDatabaseBackend, PluginMigration, PluginMigrationForBackend, PluginSqlValue,
 };
 pub use crate::extract::{
-    Args, CmdState, CommandContext, CommandGroup, CommandGuard, CommandRejection, EventSnapshot,
-    FromCommandContext, GroupId, IntoCommandOutcome, OptionalGroupId, ParsedArg, RawArgs, SenderId,
-    TypedCommandHandler, guard_fn,
+    Args, CmdState, CommandContext, CommandGroup, CommandGuard, CommandRejection, CommandResult,
+    EventSnapshot, FromCommandContext, GroupId, IntoCommandOutcome, OptionalGroupId, ParsedArg,
+    RawArgs, SenderId, TypedCommandHandler, guard_fn,
 };
 pub use crate::factory::{
-    FactoryPlugin, MountedLifecycle, MountedPlugin, PluginDescriptor, PluginFactory,
+    HostExtensionDescriptor, MountedLifecycle, MountedPlugin, Plugin, PluginDescriptor,
 };
 pub use crate::onebot::Message;
 pub use crate::plugin::plugin_secret_canonical_key;
 pub use crate::plugin::{
-    Event, Plugin, PluginActivationReason, PluginAgentSkill, PluginConfigHandle, PluginContext,
+    Event, PluginActivationReason, PluginAgentSkill, PluginConfigHandle, PluginContext,
     PluginEventFilter, PluginHttpClient, PluginMessageListener, PluginResponse, PluginRole,
     PluginSecretField, PluginSecretSchema, PluginSecretStore, PluginServiceError,
     PluginServiceHandler, PluginServiceRegistry, PluginServiceResult, PluginStateScope,
@@ -241,12 +225,9 @@ pub use crate::web::{
     OptionalWebUser, Path, PluginWebRouter, Query, RawQuery, State, WebBody, WebContext,
     WebHeaders, WebUser, api_error_response, delete, error_to_response, get, patch, post, put,
 };
-pub use nuono_error::{NuonoError, Result as NuonoResult};
-// 注意: Plugin trait 使用 anyhow::Result，不是 crate::error::Result；
-// 两者之间的 `?` 转换由 `impl From<anyhow::Error> for NuonoError` 打通。
 pub use anyhow::{Result, anyhow};
 pub use async_trait::async_trait;
-pub use inventory;
+pub use nuono_error::{NuonoError, Result as NuonoResult};
 pub mod identity {
     pub use nuono_app::plugin_identity::{CanonicalGroup, IdentityAccess, IdentityAccountState};
 }
@@ -271,240 +252,6 @@ pub const NUONO_PLUGIN_SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// 插件 HTTP 调用常用别名。
 pub type HttpClient = PluginHttpClient;
 
-#[doc(hidden)]
-pub mod __decorators {
-    use crate::{AgentTool, Command, CommandHandler, Trigger, TriggerHandler, TriggerType};
-    use std::sync::Arc;
-
-    /// 装饰器 handler 可注入的共享状态形态：插件 struct 的 `Arc<T>` 字段。
-    pub type SharedState = Arc<dyn std::any::Any + Send + Sync>;
-
-    pub struct DecoratedTrigger {
-        pub owner: &'static str,
-        pub trigger_type: TriggerType,
-        pub pattern: &'static str,
-        pub display_name: Option<&'static str>,
-        pub sv_name: Option<&'static str>,
-        pub aliases: &'static [&'static str],
-        pub description: &'static str,
-        pub usage: &'static str,
-        pub permission: crate::PermissionLevel,
-        pub prefix: &'static str,
-        pub priority: i32,
-        pub block: bool,
-        pub to_me: bool,
-        /// 有状态 handler 期望的状态类型；None 表示无状态。
-        pub state_type: Option<fn() -> std::any::TypeId>,
-        pub handler: fn(Option<SharedState>) -> Arc<dyn TriggerHandler>,
-    }
-
-    pub struct DecoratedCommand {
-        pub owner: &'static str,
-        pub pattern: &'static str,
-        pub display_name: Option<&'static str>,
-        pub sv_name: Option<&'static str>,
-        pub aliases: &'static [&'static str],
-        pub description: &'static str,
-        pub usage: &'static str,
-        pub permission: crate::PermissionLevel,
-        pub priority: i32,
-        pub block: bool,
-        pub to_me: bool,
-        pub state_type: Option<fn() -> std::any::TypeId>,
-        pub handler: fn(Option<SharedState>) -> Arc<dyn CommandHandler>,
-    }
-
-    pub struct DecoratedEventTrigger {
-        pub owner: &'static str,
-        pub trigger_type: TriggerType,
-        pub pattern: &'static str,
-        pub sv_name: Option<&'static str>,
-        pub prefix: &'static str,
-        pub priority: i32,
-        pub block: bool,
-        pub to_me: bool,
-        pub state_type: Option<fn() -> std::any::TypeId>,
-        pub handler: fn(Option<SharedState>) -> Arc<dyn CommandHandler>,
-    }
-
-    pub struct DecoratedTool {
-        pub owner: &'static str,
-        pub handler: fn() -> Arc<dyn AgentTool>,
-    }
-
-    impl std::fmt::Debug for DecoratedTrigger {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.debug_struct("DecoratedTrigger")
-                .field("owner", &self.owner)
-                .field("trigger_type", &self.trigger_type)
-                .field("pattern", &self.pattern)
-                .finish_non_exhaustive()
-        }
-    }
-
-    impl std::fmt::Debug for DecoratedCommand {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.debug_struct("DecoratedCommand")
-                .field("owner", &self.owner)
-                .field("pattern", &self.pattern)
-                .finish_non_exhaustive()
-        }
-    }
-
-    impl std::fmt::Debug for DecoratedEventTrigger {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.debug_struct("DecoratedEventTrigger")
-                .field("owner", &self.owner)
-                .field("trigger_type", &self.trigger_type)
-                .field("pattern", &self.pattern)
-                .finish_non_exhaustive()
-        }
-    }
-
-    impl std::fmt::Debug for DecoratedTool {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.debug_struct("DecoratedTool")
-                .field("owner", &self.owner)
-                .finish_non_exhaustive()
-        }
-    }
-
-    /// 按 TypeId 为装饰器项挑选状态；无状态项直接拿 None。
-    fn pick_state(item: &DecoratedTrigger, states: &[SharedState]) -> Option<SharedState> {
-        let want = item.state_type?();
-        states
-            .iter()
-            .find(|s| s.as_ref().type_id() == want)
-            .cloned()
-    }
-
-    /// 显式状态版：`#[nuono_plugin]` 生成的 `commands()` 把插件 struct 的全部
-    /// `Arc<T>` 字段传进来；手写 `impl Plugin` 时也可自己调用。
-    pub fn commands_with(states: &[SharedState], owner: &str) -> Vec<Command> {
-        let mut commands: Vec<Command> = inventory::iter::<DecoratedTrigger>
-            .into_iter()
-            .filter(|item| item.owner == owner)
-            .filter(|item| item.trigger_type == TriggerType::Command)
-            .map(|item| {
-                let mut command =
-                    Command::from_message(item.pattern, (item.handler)(pick_state(item, states)))
-                        .with_priority(item.priority)
-                        .with_block(item.block)
-                        .with_to_me(item.to_me)
-                        .with_description(item.description)
-                        .with_permission(item.permission);
-                command.aliases = item.aliases.iter().map(|a| a.to_string()).collect();
-                command.usage = item.usage.to_string();
-                command.display_name = item.display_name.map(str::to_string);
-                command.sv_name = item.sv_name.map(str::to_string);
-                command
-            })
-            .collect();
-        commands.extend(event_commands_with(states, owner));
-        commands
-    }
-
-    /// 显式状态版，见 [`commands_with`]。
-    pub fn triggers_with(states: &[SharedState], owner: &str) -> Vec<Trigger> {
-        let mut triggers: Vec<Trigger> = inventory::iter::<DecoratedTrigger>
-            .into_iter()
-            .filter(|item| item.owner == owner)
-            .filter(|item| item.trigger_type != TriggerType::Command)
-            .map(|item| {
-                let mut trigger = Trigger::new(
-                    item.trigger_type,
-                    item.pattern,
-                    item.prefix,
-                    item.block,
-                    item.to_me,
-                    (item.handler)(pick_state(item, states)),
-                )
-                .with_priority(item.priority);
-                trigger.sv_name = item.sv_name.map(str::to_string);
-                trigger
-            })
-            .collect();
-        triggers.extend(
-            inventory::iter::<DecoratedEventTrigger>
-                .into_iter()
-                .filter(|item| item.owner == owner)
-                .map(|item| {
-                    let state = item.state_type.and_then(|want| {
-                        let want = want();
-                        states
-                            .iter()
-                            .find(|s| s.as_ref().type_id() == want)
-                            .cloned()
-                    });
-                    let mut trigger = Trigger::new_event(
-                        item.trigger_type,
-                        item.pattern,
-                        item.block,
-                        item.to_me,
-                        (item.handler)(state),
-                    )
-                    .with_prefix(item.prefix)
-                    .with_priority(item.priority);
-                    trigger.sv_name = item.sv_name.map(str::to_string);
-                    trigger
-                }),
-        );
-        triggers
-    }
-
-    pub fn commands(owner: &str) -> Vec<Command> {
-        commands_with(&[], owner)
-    }
-
-    pub fn triggers(owner: &str) -> Vec<Trigger> {
-        triggers_with(&[], owner)
-    }
-
-    fn event_commands_with(states: &[SharedState], owner: &str) -> Vec<Command> {
-        inventory::iter::<DecoratedCommand>
-            .into_iter()
-            .filter(|item| item.owner == owner)
-            .map(|item| {
-                let mut command = Command::new(
-                    item.pattern,
-                    (item.handler)(pick_command_state(item, states)),
-                )
-                .with_aliases(item.aliases)
-                .with_description(item.description)
-                .with_usage(item.usage)
-                .with_permission(item.permission)
-                .with_priority(item.priority)
-                .with_block(item.block)
-                .with_to_me(item.to_me);
-                command.display_name = item.display_name.map(str::to_string);
-                command.sv_name = item.sv_name.map(str::to_string);
-                command
-            })
-            .collect()
-    }
-
-    fn pick_command_state(item: &DecoratedCommand, states: &[SharedState]) -> Option<SharedState> {
-        let want = item.state_type?();
-        states
-            .iter()
-            .find(|s| s.as_ref().type_id() == want)
-            .cloned()
-    }
-
-    pub fn tools(owner: &str) -> Vec<Arc<dyn AgentTool>> {
-        inventory::iter::<DecoratedTool>
-            .into_iter()
-            .filter(|item| item.owner == owner)
-            .map(|item| (item.handler)())
-            .collect()
-    }
-
-    inventory::collect!(DecoratedTrigger);
-    inventory::collect!(DecoratedEventTrigger);
-    inventory::collect!(DecoratedCommand);
-    inventory::collect!(DecoratedTool);
-}
-
 /// 插件作者主入口。
 ///
 /// 推荐插件里使用 `use nuono_plugin::prelude::*;`，避免直接依赖框架内部模块路径。
@@ -525,48 +272,35 @@ pub mod prelude {
         PluginServiceError, PluginServiceHandler, PluginServiceRegistry, PluginServiceResult,
         PluginSqlValue, PluginStateScope, PluginStateStore, PluginStateValue, PluginStatusMetric,
         PluginStatusRequest, PluginTaskScope, PluginWebAccessPolicy, PluginWebAsset, PluginWebPage,
-        PluginWebPagePlacement, PluginWebRequest, PluginWebResponse, PluginWebRoute, Plugins,
-        ReplyWaitMode, Result, RuntimeActionReceipt, RuntimeBotRoute, RuntimeMessageTarget,
-        RuntimeTargetKind, SV, SendableMessage, ToolContext, ToolExecution, ToolExecutionStatus,
+        PluginWebPagePlacement, PluginWebRequest, PluginWebResponse, PluginWebRoute, ReplyWaitMode,
+        Result, RuntimeActionReceipt, RuntimeBotRoute, RuntimeMessageTarget, RuntimeTargetKind,
+        SendableMessage, ServicePolicy, ToolContext, ToolExecution, ToolExecutionStatus,
         ToolParameter, ToolParameterType, ToolResource, ToolResourceMode, ToolRiskLevel,
-        ToolScheduling, Trigger, TriggerHandler, TriggerType, Value, anyhow, async_trait,
+        ToolScheduling, Trigger, TriggerType, TypedTool, Value, anyhow, async_trait,
         plugin_secret_canonical_key, register_plugin,
+    };
+    pub use crate::{
+        Args, CmdState, CommandContext, CommandGroup, CommandGuard, CommandRejection,
+        CommandResult, EventSnapshot, FromCommandContext, GroupId, HostExtensionDescriptor,
+        MountedLifecycle, MountedPlugin, OptionalGroupId, ParsedArg, PluginDescriptor,
+        PluginWebRouter, RawArgs, SenderId, guard_fn,
     };
     pub use crate::{AssetLimits, PluginAssets, RenderLimits, RenderPool};
     pub use crate::{Bot, Command, CommandHandler};
     pub use crate::{BrowserContent, BrowserPage, BrowserRequest, BrowserWaitUntil, PluginBrowser};
     pub use crate::{
-        CommandContext, CommandGroup, CommandRejection, FactoryPlugin, FromCommandContext,
-        MountedLifecycle, MountedPlugin, PluginDescriptor, PluginFactory, PluginWebRouter,
-        register_plugin_factory,
-    };
-    pub use crate::{
         ImageOutputFormat, ImageOutputSettings, ImageOutputSettingsSource, PluginImageOutput,
     };
     pub use crate::{Locale, LocaleContext, LocaleScope, LocaleService, LocaleSource};
-    pub use crate::{PluginRuntime, Schedule, ScheduledTask, Subscription, Subscriptions};
-    pub use crate::{nuono_command, nuono_file, nuono_fullmatch, nuono_keyword, nuono_message};
-    pub use crate::{nuono_plugin, nuono_prefix, nuono_regex, nuono_suffix, nuono_tool};
+    pub use crate::{Schedule, ScheduledTask, Subscription, Subscriptions};
 }
 
-/// 导出普通 Rust 插件工厂，由本地应用在统一构建时注册。
+/// 导出两段式 [`Plugin`] 插件入口，由本地应用在统一构建时注册。
 #[macro_export]
 macro_rules! register_plugin {
     ($plugin_type:ty) => {
         pub fn nuono_create_plugin() -> Box<dyn $crate::Plugin> {
             Box::new(<$plugin_type as Default>::default())
-        }
-    };
-}
-
-/// 导出两段式 [`PluginFactory`] 插件入口（静态描述 + `mount(ctx)` 运行期挂载）。
-#[macro_export]
-macro_rules! register_plugin_factory {
-    ($factory_type:ty) => {
-        pub fn nuono_create_plugin() -> Box<dyn $crate::Plugin> {
-            Box::new($crate::FactoryPlugin::new(
-                <$factory_type as Default>::default(),
-            ))
         }
     };
 }

@@ -237,6 +237,7 @@ impl Database {
         row.revision = Set(revision);
         row.updated_at_ms = Set(now);
         crate::plugins::save_configuration_on(&tx, row).await?;
+        purge_unused_plugin_secrets_on(&tx, plugin).await?;
         crate::db::append_audit_on(&tx,crate::db::AuditEvent{actor_user_id:actor,actor_plugin_id:if actor.is_none(){Some(plugin)}else{None},action:"plugin.config.update",result:"success",subject_user_id:None,group_id:None,operation_id:None,details:serde_json::json!({"plugin_id":plugin,"revision":revision.to_string(),"secret_fields":secret_fields})}).await?;
         tx.commit().await?;
         Ok(revision)

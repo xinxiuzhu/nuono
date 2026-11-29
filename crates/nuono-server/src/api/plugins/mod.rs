@@ -39,6 +39,9 @@ pub struct PluginListItem {
     pub icon_url: Option<String>,
     /// 当前宿主启动以来的实际插件调用统计，以及当前生效的慢调用阈值。
     pub diagnostics: PluginDiagnostics,
+    /// 若插件处于配置校验异常/待修复状态，返回简要错误摘要供列表标记。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_error: Option<String>,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -65,7 +68,7 @@ pub struct PluginDetail {
     pub service_config: PluginServiceConfig,
     /// 加载时声明的自动监听范围；没有声明的插件不显示监听开关。
     pub message_listener: Option<MessageListenerInfo>,
-    pub sv_list: Vec<ServiceView>,
+    pub groups: Vec<ServiceView>,
     pub config_fields: Vec<nuono_core::core::config_schema::PluginConfigField>,
     pub schema: nuono_core::config::ConfigSchema,
     pub values: HashMap<String, nuono_core::config::ConfigValue>,
@@ -80,7 +83,6 @@ pub struct PluginDetail {
     pub min_permission: PermissionLevel,
     pub area: String,
     pub disable_force_prefix: bool,
-    pub allow_empty_prefix: bool,
     pub black_list: Vec<String>,
     pub white_list: Vec<String>,
     pub trigger_summary: TriggerSummary,
@@ -106,7 +108,7 @@ pub struct CommandInfo {
     pub priority: i32,
     pub enabled: bool,
     pub plugin_name: Option<String>,
-    pub sv_name: Option<String>,
+    pub group: Option<String>,
     pub trigger_type: String,
     pub strip_prefix: bool,
 }
@@ -125,8 +127,6 @@ pub struct PluginServiceConfig {
     pub disable_force_prefix: bool,
     /// 插件自动监听的全局默认值；支持能力由详情的 message_listener 表示。
     pub auto_listen_enabled: bool,
-    /// 已停用，仅用于旧客户端兼容；不改变前缀路由，服务设置保存不再写入此字段。
-    pub allow_empty_prefix: bool,
     pub alias: Vec<String>,
 }
 
@@ -141,7 +141,6 @@ impl Default for PluginServiceConfig {
             force_prefix: Vec::new(),
             disable_force_prefix: false,
             auto_listen_enabled: false,
-            allow_empty_prefix: false,
             alias: Vec::new(),
         }
     }
@@ -355,7 +354,6 @@ async fn plugin_service_config(state: &AppState, name: &str) -> PluginServiceCon
             force_prefix: p.force_prefix.clone(),
             disable_force_prefix: p.disable_force_prefix,
             auto_listen_enabled: p.auto_listen_enabled.unwrap_or(false),
-            allow_empty_prefix: p.allow_empty_prefix,
             alias: p.alias.clone(),
         })
         .unwrap_or_default();
@@ -432,10 +430,10 @@ fn trigger_type_to_string(trigger_type: TriggerType) -> String {
     .to_string()
 }
 
-fn summarize_triggers(sv_list: &[ServiceView]) -> TriggerSummary {
+fn summarize_triggers(groups: &[ServiceView]) -> TriggerSummary {
     let mut summary = TriggerSummary::default();
-    for sv in sv_list {
-        for trigger in &sv.triggers {
+    for group in groups {
+        for trigger in &group.triggers {
             summary.total += 1;
             match trigger.trigger_type.as_str() {
                 "command" => summary.command += 1,
@@ -491,9 +489,6 @@ fn apply_saved_service_values(
     }
     if let Some(nuono_core::config::ConfigValue::Bool(v)) = values.get("disable_force_prefix") {
         service.disable_force_prefix = *v;
-    }
-    if let Some(nuono_core::config::ConfigValue::Bool(v)) = values.get("allow_empty_prefix") {
-        service.allow_empty_prefix = *v;
     }
     if auto_listen_supported
         && let Some(nuono_core::config::ConfigValue::Bool(v)) = values.get("auto_listen_enabled")

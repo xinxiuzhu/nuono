@@ -44,6 +44,7 @@ impl PluginConfigManager {
                 db.save_plugin_configuration(name, &saved).await?;
                 self.load_database(name, &schema).await?;
             }
+            self.failed_schemas.write().await.remove(name);
             self.schemas.write().await.insert(name.to_owned(), schema);
             self.migration_candidates.lock().await.remove(name);
             return Ok(());
@@ -251,11 +252,8 @@ impl PluginConfigManager {
         expected: Option<&str>,
     ) -> Result<nuono_plugin::PluginConfigSnapshot> {
         let schema = self
-            .schemas
-            .read()
+            .schema_for_management(name)
             .await
-            .get(name)
-            .cloned()
             .ok_or_else(|| NuonoError::ConfigLoad(format!("配置 '{name}' 未注册")))?;
         self.save_database_patch_with_schema(name, patch, expected, &schema)
             .await
