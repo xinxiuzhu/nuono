@@ -1,0 +1,450 @@
+use super::*;
+
+fn allow_any_remote(_: &str) -> bool {
+    true
+}
+
+async fn git_ok(dir: &Path, args: &[&str]) -> String {
+    git::run_git(dir, args)
+        .await
+        .unwrap_or_else(|error| panic!("git {args:?} in {} failed: {error}", dir.display()))
+}
+
+async fn init_bare_with_commit(
+    root: &Path,
+    name: &str,
+    files: &[(&str, &str)],
+) -> (PathBuf, PathBuf, String) {
+    let bare = root.join(format!("{name}-origin.git"));
+    fs::create_dir_all(&bare).unwrap();
+    git_ok(
+        &bare,
+        &["-c", "init.templateDir=", "init", "--bare", "-b", "main"],
+    )
+    .await;
+
+    let seed = root.join(format!("{name}-seed"));
+    fs::create_dir_all(&seed).unwrap();
+    git_ok(&seed, &["-c", "init.templateDir=", "init", "-b", "main"]).await;
+    for (relative, content) in files {
+        let path = seed.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, content).unwrap();
+    }
+    git_ok(&seed, &["add", "."]).await;
+    git_ok(
+        &seed,
+        &[
+            "-c",
+            "user.name=Nuono Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "initial",
+        ],
+    )
+    .await;
+    git_ok(&seed, &["remote", "add", "origin", &bare.to_string_lossy()]).await;
+    git_ok(&seed, &["push", "-u", "origin", "main"]).await;
+    let commit = git::current_commit(&seed).await.unwrap();
+    (bare, seed, commit)
+}
+
+async fn push_update(seed: &Path, files: &[(&str, &str)], message: &str) -> String {
+    for (relative, content) in files {
+        let path = seed.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, content).unwrap();
+    }
+    git_ok(seed, &["add", "."]).await;
+    git_ok(
+        seed,
+        &[
+            "-c",
+            "user.name=Nuono Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            message,
+        ],
+    )
+    .await;
+    git_ok(seed, &["push", "origin", "main"]).await;
+    git::current_commit(seed).await.unwrap()
+}
+
+fn plugin_manifest(name: &str, version: &str) -> String {
+    format!(
+        "[package]\nname = \"{name}\"\nversion = \"{version}\"\nedition = \"2024\"\n\n[workspace]\n\n[dependencies]\nnuono-plugin = \"0.0.3\"\n"
+    )
+}
+
+fn adapter_manifest(name: &str, version: &str) -> String {
+    format!(
+        "[package]\nname = \"{name}\"\nversion = \"{version}\"\nedition = \"2024\"\n\n[workspace]\n\n[package.metadata.nuono]\nkind = \"adapter\"\n\n[dependencies]\nnuono-adapter = \"0.0.3\"\n"
+    )
+}
+
+#[tokio::test]
+async fn framework_check_detects_up_to_date_fast_forward_ahead_diverged_dirty_and_detached() {
+    let temp = tempfile::tempdir().unwrap();
+    let (bare, seed, v1) = init_bare_with_commit(
+        temp.path(),
+        "nuono",
+        &[(
+            "Cargo.toml",
+            "[workspace]\n[workspace.package]\nversion = \"0.0.2\"\n",
+        )],
+    )
+    .await;
+
+    let work = temp.path().join("work");
+    git_ok(
+        temp.path(),
+        &["clone", &bare.to_string_lossy(), &work.to_string_lossy()],
+    )
+    .await;
+
+    // 生产校验器必须拒绝本地文件路径远端。
+    assert!(matches!(
+        check_framework_repo(&work, is_valid_repo_url).await,
+        FrameworkCheck::Skipped { ref reason, .. } if reason.contains("地址无效")
+    ));
+
+    // 与远端一致 -> UpToDate。
+    assert_eq!(
+        check_framework_repo(&work, allow_any_remote).await,
+        FrameworkCheck::UpToDate {
+            commit: v1.clone(),
+            version: Some("0.0.2".into()),
+        }
+    );
+
+    // 远端推送新提交 -> 可快进更新。
+    let v2 = push_update(
+        &seed,
+        &[(
+            "Cargo.toml",
+            "[workspace]\n[workspace.package]\nversion = \"0.0.3\"\n",
+        )],
+        "bump to 0.0.3",
+    )
+    .await;
+    assert_eq!(
+        check_framework_repo(&work, allow_any_remote).await,
+        FrameworkCheck::UpdateAvailable(FrameworkUpdate {
+            branch: "main".into(),
+            from: v1.clone(),
+            to: v2.clone(),
+            behind: 1,
+            from_version: Some("0.0.2".into()),
+        })
+    );
+
+    // 有未提交的跟踪文件修改 -> 安全跳过。
+    fs::write(work.join("Cargo.toml"), "# dirty\n").unwrap();
+    assert!(matches!(
+        check_framework_repo(&work, allow_any_remote).await,
+        FrameworkCheck::Skipped { ref reason, .. } if reason.contains("未提交")
+    ));
+    git_ok(&work, &["checkout", "--", "Cargo.toml"]).await;
+
+    // 游离 HEAD -> 安全跳过。
+    git_ok(&work, &["checkout", "--detach", &v1]).await;
+    assert!(matches!(
+        check_framework_repo(&work, allow_any_remote).await,
+        FrameworkCheck::Skipped { ref reason, .. } if reason.contains("detached")
+    ));
+    git_ok(&work, &["checkout", "main"]).await;
+
+    // 本地产生分叉提交 -> 安全跳过。
+    fs::write(work.join("local.txt"), "diverged\n").unwrap();
+    git_ok(&work, &["add", "local.txt"]).await;
+    git_ok(
+        &work,
+        &[
+            "-c",
+            "user.name=Nuono Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "local diverged",
+        ],
+    )
+    .await;
+    assert!(matches!(
+        check_framework_repo(&work, allow_any_remote).await,
+        FrameworkCheck::Skipped { ref reason, .. } if reason.contains("分叉")
+    ));
+
+    // 本地严格领先远端 -> LocalAhead（不报错误也不强行回退）。
+    git_ok(&work, &["reset", "--hard", &v2]).await;
+    fs::write(work.join("ahead.txt"), "ahead\n").unwrap();
+    git_ok(&work, &["add", "ahead.txt"]).await;
+    git_ok(
+        &work,
+        &[
+            "-c",
+            "user.name=Nuono Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "local ahead",
+        ],
+    )
+    .await;
+    let ahead_head = git::current_commit(&work).await.unwrap();
+    assert_eq!(
+        check_framework_repo(&work, allow_any_remote).await,
+        FrameworkCheck::LocalAhead {
+            commit: ahead_head,
+            version: Some("0.0.3".into()),
+            ahead: 1,
+        }
+    );
+}
+
+#[tokio::test]
+async fn apply_and_rollback_restores_framework_and_all_extensions_including_pins() {
+    let temp = tempfile::tempdir().unwrap();
+    let (fw_bare, fw_seed, fw_v1) = init_bare_with_commit(
+        temp.path(),
+        "fw",
+        &[(
+            "Cargo.toml",
+            "[workspace]\n[workspace.package]\nversion = \"0.0.2\"\n",
+        )],
+    )
+    .await;
+    let (plugin_bare, plugin_seed, plugin_v1) = init_bare_with_commit(
+        temp.path(),
+        "demo-plugin",
+        &[
+            ("Cargo.toml", &plugin_manifest("demo-plugin", "0.1.0")),
+            ("src/lib.rs", "pub fn v() -> u8 { 1 }\n"),
+        ],
+    )
+    .await;
+    let (adapter_bare, adapter_seed, adapter_v1) = init_bare_with_commit(
+        temp.path(),
+        "demo-adapter",
+        &[
+            ("Cargo.toml", &adapter_manifest("demo-adapter", "0.1.0")),
+            ("src/lib.rs", "pub fn v() -> u8 { 1 }\n"),
+        ],
+    )
+    .await;
+
+    let work = temp.path().join("workspace");
+    git_ok(
+        temp.path(),
+        &["clone", &fw_bare.to_string_lossy(), &work.to_string_lossy()],
+    )
+    .await;
+    fs::create_dir_all(work.join("plugins")).unwrap();
+    fs::create_dir_all(work.join("adapters")).unwrap();
+    let plugin_dir = work.join("plugins/demo");
+    let adapter_dir = work.join("adapters/qq");
+    git_ok(
+        temp.path(),
+        &[
+            "clone",
+            &plugin_bare.to_string_lossy(),
+            &plugin_dir.to_string_lossy(),
+        ],
+    )
+    .await;
+    git_ok(
+        temp.path(),
+        &[
+            "clone",
+            &adapter_bare.to_string_lossy(),
+            &adapter_dir.to_string_lossy(),
+        ],
+    )
+    .await;
+    // 模拟商店安装的适配器（detached HEAD + .nuono-pin）与链接安装的插件（留在 main 分支）。
+    git_ok(&adapter_dir, &["checkout", "--detach", &adapter_v1]).await;
+    fs::write(adapter_dir.join(".nuono-pin"), format!("{adapter_v1}\n")).unwrap();
+
+    let fw_v2 = push_update(
+        &fw_seed,
+        &[(
+            "Cargo.toml",
+            "[workspace]\n[workspace.package]\nversion = \"0.0.3\"\n",
+        )],
+        "fw 0.0.3",
+    )
+    .await;
+    let plugin_v2 = push_update(
+        &plugin_seed,
+        &[("Cargo.toml", &plugin_manifest("demo-plugin", "0.2.0"))],
+        "plugin 0.2.0",
+    )
+    .await;
+    let adapter_v2 = push_update(
+        &adapter_seed,
+        &[("Cargo.toml", &adapter_manifest("demo-adapter", "0.2.0"))],
+        "adapter 0.2.0",
+    )
+    .await;
+
+    let catalog = vec![StorePlugin {
+        kind: SourceKind::Adapter,
+        id: "qq".into(),
+        name: "QQ".into(),
+        version: "0.2.0".into(),
+        description: String::new(),
+        author: "nuono".into(),
+        repo_url: adapter_bare.to_string_lossy().into_owned(),
+        pinned_commit: Some(adapter_v2.clone()),
+        license: None,
+        installed: true,
+        installed_version: Some("0.1.0".into()),
+        installed_commit: Some(adapter_v1.clone()),
+        update_available: true,
+        running_version: None,
+        running_commit: None,
+        pending_restart: false,
+    }];
+
+    let fw_check = check_framework_repo(&work, allow_any_remote).await;
+    let fw_update = match fw_check {
+        FrameworkCheck::UpdateAvailable(update) => update,
+        other => panic!("expected framework update, got {other:?}"),
+    };
+    let ext_checks = check_installed_extensions(&work, &catalog, allow_any_remote).await;
+    assert_eq!(ext_checks.len(), 2);
+    let ext_updates: Vec<_> = ext_checks
+        .iter()
+        .filter_map(|item| match item {
+            ExtensionCheck::UpdateAvailable(update) => Some(update.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ext_updates.len(), 2);
+
+    let mut rollback = RollbackPlan::default();
+    apply_source_updates(&work, Some(&fw_update), &ext_updates, &mut rollback)
+        .await
+        .unwrap();
+
+    assert_eq!(git::current_commit(&work).await.unwrap(), fw_v2);
+    assert_eq!(git::current_commit(&plugin_dir).await.unwrap(), plugin_v2);
+    assert_eq!(git::current_commit(&adapter_dir).await.unwrap(), adapter_v2);
+    assert_eq!(
+        fs::read_to_string(adapter_dir.join(".nuono-pin")).unwrap(),
+        format!("{adapter_v2}\n")
+    );
+    assert_eq!(
+        fs::read_to_string(plugin_dir.join(".nuono-pin")).unwrap(),
+        format!("{plugin_v2}\n")
+    );
+
+    // 模拟编译失败后执行事务回滚：框架、插件分支、适配器游离提交与 `.nuono-pin` 均需完全还原。
+    rollback.restore(&work).await.unwrap();
+    assert_eq!(git::current_commit(&work).await.unwrap(), fw_v1);
+    assert_eq!(git::current_commit(&plugin_dir).await.unwrap(), plugin_v1);
+    assert_eq!(git::current_commit(&adapter_dir).await.unwrap(), adapter_v1);
+    assert_eq!(
+        fs::read_to_string(adapter_dir.join(".nuono-pin")).unwrap(),
+        format!("{adapter_v1}\n")
+    );
+    assert!(
+        !plugin_dir.join(".nuono-pin").exists(),
+        "原本没有 .nuono-pin 的扩展回滚后不应残留文件"
+    );
+}
+
+#[tokio::test]
+async fn store_policy_mismatch_and_invalid_manifest_prevent_unsafe_extension_update() {
+    let temp = tempfile::tempdir().unwrap();
+    let (adapter_bare, adapter_seed, adapter_v1) = init_bare_with_commit(
+        temp.path(),
+        "bad-adapter",
+        &[("Cargo.toml", &adapter_manifest("bad-adapter", "0.1.0"))],
+    )
+    .await;
+    let work = temp.path().join("workspace");
+    let adapter_dir = work.join("adapters/qq");
+    fs::create_dir_all(work.join("adapters")).unwrap();
+    git_ok(
+        temp.path(),
+        &[
+            "clone",
+            &adapter_bare.to_string_lossy(),
+            &adapter_dir.to_string_lossy(),
+        ],
+    )
+    .await;
+
+    let mismatch_catalog = vec![StorePlugin {
+        kind: SourceKind::Adapter,
+        id: "qq".into(),
+        name: "QQ".into(),
+        version: "0.2.0".into(),
+        description: String::new(),
+        author: "nuono".into(),
+        repo_url: "https://github.com/xinxiuzhu/nuono-adapter-qq.git".into(),
+        pinned_commit: Some("a".repeat(40)),
+        license: None,
+        installed: true,
+        installed_version: Some("0.1.0".into()),
+        installed_commit: Some(adapter_v1.clone()),
+        update_available: true,
+        running_version: None,
+        running_commit: None,
+        pending_restart: false,
+    }];
+    let checks = check_installed_extensions(&work, &mismatch_catalog, allow_any_remote).await;
+    assert!(matches!(
+        checks.as_slice(),
+        [ExtensionCheck::Skipped { reason, .. }] if reason.contains("仓库地址与商店发布记录不一致")
+    ));
+
+    // 远端把适配器清单位篡改为普通插件 -> 清单校验必须拦截并回滚。
+    let broken_v2 = push_update(
+        &adapter_seed,
+        &[("Cargo.toml", &plugin_manifest("not-an-adapter", "0.2.0"))],
+        "break kind",
+    )
+    .await;
+    let matching_catalog = vec![StorePlugin {
+        repo_url: adapter_bare.to_string_lossy().into_owned(),
+        pinned_commit: Some(broken_v2),
+        ..mismatch_catalog[0].clone()
+    }];
+    let checks = check_installed_extensions(&work, &matching_catalog, allow_any_remote).await;
+    let update = match checks.as_slice() {
+        [ExtensionCheck::UpdateAvailable(update)] => update.clone(),
+        other => panic!("expected update candidate, got {other:?}"),
+    };
+    let mut rollback = RollbackPlan::default();
+    let error = apply_source_updates(&work, None, &[update], &mut rollback)
+        .await
+        .unwrap_err();
+    assert!(error.contains("清单校验失败"));
+    rollback.restore(&work).await.unwrap();
+    assert_eq!(
+        git::current_commit(&work.join("adapters/qq"))
+            .await
+            .unwrap(),
+        adapter_v1
+    );
+}

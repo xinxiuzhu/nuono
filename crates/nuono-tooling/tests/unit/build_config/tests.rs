@@ -162,3 +162,114 @@ fn explicit_cargo_environment_takes_precedence_over_nuono_config() {
             .any(|(key, _)| key == "CARGO_INCREMENTAL")
     );
 }
+
+#[test]
+fn cargo_command_unpins_rustup_toolchain_and_keeps_custom_build_settings() {
+    let root = tempfile::tempdir().unwrap();
+    let cargo_home = root.path().join("cargo home");
+    let rustup_home = root.path().join("rustup home");
+    let cargo_name = format!("cargo{}", std::env::consts::EXE_SUFFIX);
+    let rustc_name = format!("rustc{}", std::env::consts::EXE_SUFFIX);
+    let rustdoc_name = format!("rustdoc{}", std::env::consts::EXE_SUFFIX);
+    let old_bin = rustup_home.join("toolchains/1.100.0-host/bin");
+    let proxy = cargo_home.join("bin").join(&cargo_name);
+    std::fs::create_dir_all(proxy.parent().unwrap()).unwrap();
+    std::fs::write(&proxy, "proxy").unwrap();
+    let mut environment = std::collections::BTreeMap::from([
+        ("CARGO_HOME", cargo_home.into_os_string()),
+        ("RUSTUP_HOME", rustup_home.into_os_string()),
+        // 即使外层传入简写通道名（例如 CI 的 `RUSTUP_TOOLCHAIN=1.100.0`），也必须从 `CARGO`
+        // 识别真实旧工具链 bin 目录并从 `PATH` 中剔除。
+        ("RUSTUP_TOOLCHAIN", OsString::from("1.100.0")),
+        ("CARGO", old_bin.join(&cargo_name).into_os_string()),
+        ("RUSTC", old_bin.join(&rustc_name).into_os_string()),
+        ("RUSTDOC", old_bin.join(&rustdoc_name).into_os_string()),
+        ("RUSTC_WRAPPER", OsString::from("/custom/sccache")),
+        ("CARGO_BUILD_JOBS", OsString::from("3")),
+        (
+            "PATH",
+            std::env::join_paths([old_bin.as_path(), Path::new("/usr/bin")]).unwrap(),
+        ),
+    ]);
+
+    for program in [
+        old_bin.join(&cargo_name).into_os_string(),
+        proxy.clone().into_os_string(),
+        OsString::from("cargo"),
+    ] {
+        let mut command =
+            cargo_command_for(program.as_os_str(), |key| environment.get(key).cloned()).unwrap();
+        let config_path = root.path().join("nuono.toml");
+        apply(&mut command, &config_path).unwrap();
+        assert_eq!(command.get_program(), proxy.as_os_str());
+        let changes: std::collections::BTreeMap<_, _> = command.get_envs().collect();
+        for key in ["CARGO", "RUSTUP_TOOLCHAIN", "RUSTC", "RUSTDOC"] {
+            assert_eq!(changes.get(OsStr::new(key)), Some(&None), "{key}");
+        }
+        assert_eq!(
+            changes.get(OsStr::new("PATH")),
+            Some(&Some(OsStr::new("/usr/bin")))
+        );
+        for key in ["RUSTC_WRAPPER", "CARGO_BUILD_JOBS"] {
+            assert!(!changes.contains_key(OsStr::new(key)), "{key}");
+        }
+    }
+
+    // 自定义 RUSTC / RUSTDOC（不在旧工具链目录内）必须保留。
+    environment.insert("RUSTC", OsString::from("/custom/rustc"));
+    environment.insert("RUSTDOC", OsString::from("/custom/rustdoc"));
+    let command =
+        cargo_command_for(OsStr::new("cargo"), |key| environment.get(key).cloned()).unwrap();
+    assert!(
+        command
+            .get_envs()
+            .all(|(key, _)| key != "RUSTC" && key != "RUSTDOC")
+    );
+
+    // 显式指定的非 rustup Cargo 路径不应被改写。
+    let custom = cargo_command_for(OsStr::new("/custom/cargo"), |key| {
+        environment.get(key).cloned()
+    })
+    .unwrap();
+    assert_eq!(custom.get_program(), "/custom/cargo");
+    assert_eq!(custom.get_envs().count(), 0);
+}
+
+#[test]
+fn cargo_command_supports_userprofile_home_and_keeps_non_rustup_cargo() {
+    let root = tempfile::tempdir().unwrap();
+    let cargo_name = format!("cargo{}", std::env::consts::EXE_SUFFIX);
+    let old_bin = root.path().join(".rustup/toolchains/old/bin");
+    let proxy = root.path().join(".cargo/bin").join(&cargo_name);
+    std::fs::create_dir_all(proxy.parent().unwrap()).unwrap();
+    std::fs::write(&proxy, "proxy").unwrap();
+
+    // 仅设置 USERPROFILE（模拟 Windows 环境）也能识别 rustup 代理并清除旧工具链锁定。
+    let windows_env = std::collections::BTreeMap::from([
+        ("USERPROFILE", root.path().as_os_str().to_os_string()),
+        ("CARGO", old_bin.join(&cargo_name).into_os_string()),
+        (
+            "PATH",
+            std::env::join_paths([old_bin.as_path(), Path::new("/tools")]).unwrap(),
+        ),
+    ]);
+    let command =
+        cargo_command_for(OsStr::new("cargo"), |key| windows_env.get(key).cloned()).unwrap();
+    assert_eq!(command.get_program(), proxy.as_os_str());
+    let changes: std::collections::BTreeMap<_, _> = command.get_envs().collect();
+    assert_eq!(changes.get(OsStr::new("CARGO")), Some(&None));
+    assert_eq!(changes.get(OsStr::new("RUSTUP_TOOLCHAIN")), Some(&None));
+    assert_eq!(
+        changes.get(OsStr::new("PATH")),
+        Some(&Some(OsStr::new("/tools")))
+    );
+
+    // 非 rustup 环境下仅有普通 CARGO 路径时原样返回 `cargo`。
+    let plain_env = std::collections::BTreeMap::from([
+        ("USERPROFILE", root.path().as_os_str().to_os_string()),
+        ("CARGO", OsString::from("/usr/bin/cargo")),
+    ]);
+    let plain = cargo_command_for(OsStr::new("cargo"), |key| plain_env.get(key).cloned()).unwrap();
+    assert_eq!(plain.get_program(), "cargo");
+    assert_eq!(plain.get_envs().count(), 0);
+}

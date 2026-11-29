@@ -301,6 +301,13 @@ fn localized_description(key: &str, locale: Locale) -> String {
             "Nuono サービスを安全に再起動",
             "Nuono 서비스를 안전하게 재시작",
         ),
+        "update_all" => localized(
+            locale,
+            "检查并更新 Nuono 框架与已安装扩展（插件与适配器）",
+            "Check and update Nuono and all installed extensions",
+            "Nuono 本体と導入済み拡張機能の更新を確認して適用",
+            "Nuono 본체와 설치된 확장 기능의 업데이트를 확인하고 적용",
+        ),
         _ => String::new(),
     }
 }

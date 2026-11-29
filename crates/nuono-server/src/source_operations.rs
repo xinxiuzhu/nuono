@@ -3,6 +3,7 @@
 //! 本模块单向依赖底层的 `source_build` 构建原语；`source_build` 不会反过来读取任务账本或回调本模块。
 pub(crate) mod git;
 pub(crate) mod jobs;
+pub(crate) mod update_all;
 use crate::source_build::SourceKind;
 use nuono_core::{
     config::ConfigManager,
@@ -12,6 +13,7 @@ use nuono_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{path::PathBuf, sync::Arc};
+pub(crate) use update_all::ServerUpdateAllService;
 
 /// 源码插件操作所需的宿主依赖上下文（与具体 HTTP 请求状态解耦）。
 #[derive(Clone)]

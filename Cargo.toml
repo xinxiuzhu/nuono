@@ -21,10 +21,10 @@ default-members = ["crates/nuono-tooling"]
 exclude = ["adapters/*", "xtask/fixtures/adapter-host"]
 
 [workspace.package]
-version = "0.0.2"
+version = "0.0.3"
 edition = "2024"
 authors = ["Nuono Team"]
-rust-version = "1.100.0"
+rust-version = "1.100.1"
 license = "GPL-3.0-only"
 repository = "https://github.com/xinxiuzhu/nuono"
 # workspace 内部 crate 均未发布到 crates.io，彼此用 path 依赖互相引用
@@ -32,6 +32,9 @@ publish = false
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.cargo]
+unused_dependencies = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

@@ -31,7 +31,7 @@ pub(crate) struct StoreJobs {
     running: Vec<SourcePlugin>,
 }
 
-fn directory(state: &OperationContext) -> PathBuf {
+pub(super) fn directory(state: &OperationContext) -> PathBuf {
     state.data.join(".plugin-jobs")
 }
 
@@ -115,7 +115,7 @@ pub(crate) fn tool_exists(tool: &str) -> bool {
         })
     })
 }
-fn supervised() -> bool {
+pub(super) fn supervised() -> bool {
     std::env::var("NUONO_SUPERVISED").is_ok_and(|v| v == "1")
 }
 pub(crate) fn source_root() -> OpResult<PathBuf> {
@@ -203,7 +203,7 @@ fn artifact_is_applied_by_binary(
     })
 }
 
-async fn reconcile_locked(state: &OperationContext) -> Result<(), String> {
+pub(super) async fn reconcile_locked(state: &OperationContext) -> Result<(), String> {
     let directory = directory(state);
     let root = source_root().ok();
     let lock_root = root.clone();

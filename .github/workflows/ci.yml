@@ -18,7 +18,7 @@ env:
   RUST_BACKTRACE: "1"
   CARGO_INCREMENTAL: "0"
   # 安装步骤和开发工具发起的 Cargo 子构建共用项目工具链版本。
-  RUSTUP_TOOLCHAIN: "1.100.0"
+  RUSTUP_TOOLCHAIN: "1.100.1"
 
 jobs:
   tooling:
@@ -75,7 +75,7 @@ jobs:
       - run: cargo fmt --all -- --check
 
   clippy:
-    name: Clippy (Rust 1.100.0)
+    name: Clippy (Rust 1.100.1)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -87,12 +87,12 @@ jobs:
         run: |
           rustc --version
           cargo --version
-          test "$(rustc --version | cut -d ' ' -f 2)" = "1.100.0"
+          test "$(rustc --version | cut -d ' ' -f 2)" = "1.100.1"
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
   test:
-    name: Test (PostgreSQL, Rust 1.100.0)
+    name: Test (PostgreSQL, Rust 1.100.1)
     runs-on: ubuntu-24.04
     services:
       postgres:
@@ -130,7 +130,7 @@ jobs:
         run: |
           rustc --version
           cargo --version
-          test "$(rustc --version | cut -d ' ' -f 2)" = "1.100.0"
+          test "$(rustc --version | cut -d ' ' -f 2)" = "1.100.1"
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --all-features --locked
       - name: Portable migration and post-transfer business acceptance
@@ -138,7 +138,7 @@ jobs:
       - run: cargo xtask plugin-templates
 
   test-sqlite:
-    name: Test (SQLite, Rust 1.100.0)
+    name: Test (SQLite, Rust 1.100.1)
     runs-on: ubuntu-24.04
     env:
       # 测试基建按该变量把 test_db 全量切到 SQLite（无需数据库服务），双后端都不跳过。
@@ -152,7 +152,7 @@ jobs:
         run: |
           rustc --version
           cargo --version
-          test "$(rustc --version | cut -d ' ' -f 2)" = "1.100.0"
+          test "$(rustc --version | cut -d ' ' -f 2)" = "1.100.1"
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --all-features --locked
       - run: cargo xtask plugin-templates
@@ -177,7 +177,7 @@ jobs:
         run: |
           rustc --version
           cargo --version
-          test "$(rustc --version | cut -d ' ' -f 2)" = "1.100.0"
+          test "$(rustc --version | cut -d ' ' -f 2)" = "1.100.1"
       - uses: Swatinem/rust-cache@v2
       - name: Check workspace
         run: cargo check --workspace --all-targets --all-features --locked
@@ -193,7 +193,7 @@ jobs:
         run: cargo check --workspace --all-targets --locked --target x86_64-pc-windows-gnu
 
   doc:
-    name: Rustdoc (Rust 1.100.0)
+    name: Rustdoc (Rust 1.100.1)
     runs-on: ubuntu-24.04
     env:
       RUSTDOCFLAGS: -D warnings
@@ -206,6 +206,6 @@ jobs:
         run: |
           rustc --version
           cargo --version
-          test "$(rustc --version | cut -d ' ' -f 2)" = "1.100.0"
+          test "$(rustc --version | cut -d ' ' -f 2)" = "1.100.1"
       - uses: Swatinem/rust-cache@v2
       - run: cargo doc --workspace --all-features --no-deps --locked

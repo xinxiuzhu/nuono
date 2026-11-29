@@ -8,6 +8,7 @@ mod auth;
 mod help;
 mod restart;
 mod status;
+mod update_all;
 
 use std::fmt;
 use std::str::FromStr;
@@ -23,11 +24,12 @@ use crate::error::{NuonoError, Result};
 
 /// 系统核心指令的稳定标识。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum CoreCommandId {
     Help,
     Status,
     Restart,
+    UpdateAll,
 }
 
 impl CoreCommandId {
@@ -36,6 +38,7 @@ impl CoreCommandId {
             Self::Help => "help",
             Self::Status => "status",
             Self::Restart => "restart",
+            Self::UpdateAll => "update_all",
         }
     }
 }
@@ -85,11 +88,11 @@ impl FromStr for CoreCommandPermission {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct CoreCommandDefinition {
     pub id: CoreCommandId,
-    /// 对外稳定的唯一标识（`help` / `status` / `restart`）。
+    /// 对外稳定的唯一标识（`help` / `status` / `restart` / `update_all`）。
     pub key: &'static str,
-    /// 默认中文子指令名（`帮助` / `状态` / `重启`）。
+    /// 默认中文子指令名（`帮助` / `状态` / `重启` / `全部更新`）。
     pub name: &'static str,
-    /// 默认英文子指令名（`help` / `status` / `restart`）。
+    /// 默认英文子指令名（`help` / `status` / `restart` / `update-all`）。
     pub english: &'static str,
     /// 控制台与帮助面板展示名称。
     pub display_name: &'static str,
@@ -121,7 +124,7 @@ pub struct MatchedCoreCommand<'a> {
     pub via_prefix: bool,
 }
 
-const DEFINITIONS: [CoreCommandDefinition; 3] = [
+const DEFINITIONS: [CoreCommandDefinition; 4] = [
     CoreCommandDefinition {
         id: CoreCommandId::Help,
         key: "help",
@@ -153,6 +156,18 @@ const DEFINITIONS: [CoreCommandDefinition; 3] = [
         english: "restart",
         display_name: "重启服务",
         description: "安全重启 Nuono 服务进程",
+        arg_hint: None,
+        default_permission: CoreCommandPermission::BotAdmin,
+        min_permission: CoreCommandPermission::BotAdmin,
+        accepts_args: false,
+    },
+    CoreCommandDefinition {
+        id: CoreCommandId::UpdateAll,
+        key: "update_all",
+        name: "全部更新",
+        english: "update-all",
+        display_name: "全部更新",
+        description: "检查并更新 Nuono 框架与已安装扩展（插件与适配器）",
         arg_hint: None,
         default_permission: CoreCommandPermission::BotAdmin,
         min_permission: CoreCommandPermission::BotAdmin,
@@ -395,11 +410,49 @@ impl PreparedRestart {
     }
 }
 
+/// 供后台全量更新任务向触发该指令的聊天会话异步回报进度与结果。
+pub struct UpdateProgressReporter {
+    ctx: RuntimeEventContext<'static>,
+}
+
+impl fmt::Debug for UpdateProgressReporter {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("UpdateProgressReporter(..)")
+    }
+}
+
+impl UpdateProgressReporter {
+    pub(super) fn from_context(ctx: &RuntimeEventContext<'_>) -> Self {
+        Self {
+            ctx: ctx.reply_context(),
+        }
+    }
+
+    pub fn locale(&self) -> Locale {
+        self.ctx.locale.locale
+    }
+
+    pub async fn send(&self, text: impl Into<String>) -> bool {
+        self.ctx.send_reply_text(text.into(), "CoreCommands").await
+    }
+}
+
+/// 框架与扩展的全量更新编排由 server 实现，核心指令层仅负责权限校验、触发与消息回报。
+#[async_trait::async_trait]
+pub trait UpdateAllService: Send + Sync {
+    async fn start_update_all(
+        &self,
+        reporter: UpdateProgressReporter,
+        restart_reply: Option<RestartReplyTarget>,
+    ) -> std::result::Result<String, String>;
+}
+
 pub struct CoreCommands {
     config: Arc<ConfigManager>,
     permission_manager: Arc<PermissionManager>,
     system_monitor: Arc<SystemMonitor>,
     restart_service: RwLock<Option<Arc<dyn RestartService>>>,
+    update_all_service: RwLock<Option<Arc<dyn UpdateAllService>>>,
     command_updates: tokio::sync::Mutex<()>,
     action_router: Option<Arc<crate::core::RuntimeActionRouter>>,
     status_source: Option<status::StatusSource>,
@@ -426,6 +479,7 @@ impl CoreCommands {
             permission_manager,
             system_monitor,
             restart_service: RwLock::new(None),
+            update_all_service: RwLock::new(None),
             command_updates: tokio::sync::Mutex::new(()),
         }
     }
@@ -448,6 +502,13 @@ impl CoreCommands {
     pub fn set_restart_service(&self, service: Arc<dyn RestartService>) {
         *self
             .restart_service
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(service);
+    }
+
+    pub fn set_update_all_service(&self, service: Arc<dyn UpdateAllService>) {
+        *self
+            .update_all_service
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(service);
     }
@@ -648,6 +709,14 @@ impl CoreCommands {
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .clone();
                 restart::handle(service.as_deref(), ctx).await?;
+            }
+            CoreCommandId::UpdateAll => {
+                let service = self
+                    .update_all_service
+                    .read()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone();
+                update_all::handle(service.as_deref(), ctx).await?;
             }
         }
         Ok(())

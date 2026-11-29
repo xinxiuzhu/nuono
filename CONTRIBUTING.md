@@ -9,13 +9,13 @@
 ## 本地开发准备
 
 ### 1. 基础环境
-- **Rust 1.100.0**：由项目根目录的 `rust-toolchain.toml` 固定，建议使用 [rustup](https://rustup.rs/) 安装。
+- **Rust 1.100.1**：由项目根目录的 `rust-toolchain.toml` 固定，建议使用 [rustup](https://rustup.rs/) 安装。
 - Linux 裸机构建基础依赖：`build-essential pkg-config libssl-dev ca-certificates curl`。
 
 用以下命令确认工具链就绪：
 ```bash
-rustup toolchain install 1.100.0 --profile minimal --component clippy --component rustfmt
-cargo --version  # 应输出 1.100.0 对应版本
+rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt
+cargo --version  # 应输出 1.100.1 对应版本
 ```
 
 ### 2. 本地运行后端

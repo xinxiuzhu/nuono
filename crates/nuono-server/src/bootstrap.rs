@@ -291,6 +291,18 @@ pub(crate) async fn async_main(cli: Cli) -> anyhow::Result<i32> {
         adapter_manager.clone(),
         manager.event_kernel.clone(),
     ));
+    manager.core_commands.set_update_all_service(Arc::new(
+        crate::source_operations::ServerUpdateAllService::new(
+            crate::source_operations::OperationContext {
+                data: paths.data.clone(),
+                config: cfg_arc.clone(),
+                db: db.clone(),
+                plugin_host: manager.plugin_host.clone(),
+                framework_control: manager.framework_control.clone(),
+                bot_instances: bot_instances.clone(),
+            },
+        ),
+    ));
 
     let readiness = Arc::new(AtomicBool::new(false));
     let business_startup = crate::business_startup::BusinessStartup::new();

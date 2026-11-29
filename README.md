@@ -9,7 +9,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-GPL--3.0-blue.svg"></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey.svg">
-  <img alt="Rust" src="https://img.shields.io/badge/rust-1.100.0%2B-orange.svg">
+  <img alt="Rust" src="https://img.shields.io/badge/rust-1.100.1%2B-orange.svg">
 </p>
 
 ---
@@ -23,7 +23,7 @@
 
 ## 快速开始
 
-环境要求：**Rust 1.100.0+**
+环境要求：**Rust 1.100.1+**
 
 ```bash
 git clone https://github.com/xinxiuzhu/nuono.git

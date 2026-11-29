@@ -641,3 +641,108 @@ async fn status_image_failure_falls_back_to_text_and_keeps_message_consumed() {
     assert_eq!(ctx.reply_attempts.load(Ordering::Relaxed), 2);
     assert_eq!(ctx.reply_ok.load(Ordering::Relaxed), 1);
 }
+
+#[tokio::test]
+async fn update_all_requires_bot_admin_matches_triggers_and_reports_progress() {
+    #[derive(Default)]
+    struct TestUpdateAll {
+        calls: AtomicUsize,
+        fail: AtomicBool,
+        follow_up: Mutex<Option<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl UpdateAllService for TestUpdateAll {
+        async fn start_update_all(
+            &self,
+            reporter: UpdateProgressReporter,
+            _restart_reply: Option<RestartReplyTarget>,
+        ) -> std::result::Result<String, String> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            if self.fail.load(Ordering::Relaxed) {
+                return Err("已有源码构建正在运行".into());
+            }
+            let follow_up = self.follow_up.lock().unwrap().clone();
+            if let Some(text) = follow_up {
+                reporter.send(text).await;
+            }
+            Ok("正在检查 Nuono 框架与已安装扩展的更新，请稍候…".into())
+        }
+    }
+
+    let fixture = Fixture::new();
+    let cfg = CoreCommandsConfig::default();
+    for trigger in [
+        "nuono全部更新",
+        "nuono 全部更新",
+        "/nuono全部更新",
+        "nuono update-all",
+    ] {
+        let matched = match_command(trigger, &cfg).expect(trigger);
+        assert_eq!(matched.resolved.definition.id, CoreCommandId::UpdateAll);
+    }
+    assert!(match_command("nuono全部更新 现在", &cfg).is_none());
+
+    // 权限下限不可低于 BotAdmin。
+    let lowered = CoreCommandsConfig {
+        prefix: "nuono".into(),
+        policies: vec![CoreCommandPolicy {
+            id: "update_all".into(),
+            enabled: true,
+            permission: Some(CoreCommandPermission::GroupAdmin),
+            aliases: vec![],
+        }],
+    };
+    assert!(lowered.validate().is_err());
+
+    // 非管理员被拦截且不触发服务。
+    let mut member = fixture.context("member", "nuono全部更新");
+    fixture.commands.handle(&mut member).await.unwrap();
+    assert!(member.blocked);
+    assert_eq!(
+        fixture.replies.last_text(),
+        "该指令仅限机器人管理员及以上使用。"
+    );
+
+    // 未挂载更新服务时给出明确提示。
+    let mut unavailable = fixture.context("master", "nuono全部更新");
+    fixture.commands.handle(&mut unavailable).await.unwrap();
+    assert_eq!(
+        fixture.replies.last_text(),
+        "当前运行方式暂不支持在线全部更新。"
+    );
+
+    // 挂载服务后，管理员触发成功并支持异步进度回报。
+    let service = Arc::new(TestUpdateAll::default());
+    *service.follow_up.lock().unwrap() = Some("检查完成：均已是最新版本。".into());
+    fixture.commands.set_update_all_service(service.clone());
+
+    let mut admin = fixture.context("superuser", "nuono 全部更新");
+    fixture.commands.handle(&mut admin).await.unwrap();
+    assert_eq!(service.calls.load(Ordering::Relaxed), 1);
+    let messages: Vec<String> = fixture
+        .replies
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["params"]["message"].as_str().map(str::to_owned))
+        .collect();
+    assert!(
+        messages
+            .iter()
+            .any(|text| text.contains("正在检查 Nuono 框架"))
+    );
+    assert!(messages.iter().any(|text| text.contains("均已是最新版本")));
+
+    // 服务前置校验失败时返回清晰报错。
+    service.fail.store(true, Ordering::Relaxed);
+    let mut conflict = fixture.context("master", "nuono update-all");
+    assert!(fixture.commands.handle(&mut conflict).await.is_err());
+    assert!(fixture.replies.last_text().contains("已有源码构建正在运行"));
+
+    // 帮助输出包含「全部更新」。
+    let mut help = fixture.context("member", "nuono 帮助");
+    fixture.commands.handle(&mut help).await.unwrap();
+    assert!(fixture.replies.last_text().contains("nuono 全部更新"));
+}

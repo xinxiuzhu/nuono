@@ -103,7 +103,7 @@ pub fn new(name: &str) -> Result<i32> {
 name = "{name}"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.100.0"
+rust-version = "1.100.1"
 license = "GPL-3.0-only"
 publish = false
 [workspace]

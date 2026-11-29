@@ -2,6 +2,7 @@ use super::*;
 use std::{
     fs,
     io::Write,
+    path::Path,
     process::{Child, Stdio},
     time::{Duration, Instant},
 };
@@ -370,66 +371,6 @@ fn cargo_recipe_keeps_paths_arguments_profile_and_target_without_shell_parsing()
         ]
     );
     assert_eq!(restart.get_current_dir(), Some(recipe.directory.as_path()));
-}
-
-#[test]
-fn restart_cargo_refreshes_rustup_selection_and_keeps_custom_build_settings() {
-    let root = tempfile::tempdir().unwrap();
-    let cargo_home = root.path().join("cargo home");
-    let rustup_home = root.path().join("rustup home");
-    let old_bin = rustup_home.join("toolchains/old/bin");
-    let proxy = cargo_home.join("bin/cargo");
-    fs::create_dir_all(proxy.parent().unwrap()).unwrap();
-    fs::write(&proxy, "proxy").unwrap();
-    let mut environment = std::collections::BTreeMap::from([
-        ("CARGO_HOME", cargo_home.into_os_string()),
-        ("RUSTUP_HOME", rustup_home.into_os_string()),
-        ("RUSTUP_TOOLCHAIN", "old".into()),
-        ("CARGO", old_bin.join("cargo").into_os_string()),
-        ("RUSTC", old_bin.join("rustc").into_os_string()),
-        ("RUSTDOC", old_bin.join("rustdoc").into_os_string()),
-        ("RUSTC_WRAPPER", "/custom/sccache".into()),
-        ("CARGO_BUILD_JOBS", "3".into()),
-        (
-            "PATH",
-            std::env::join_paths([old_bin.as_path(), Path::new("/usr/bin")]).unwrap(),
-        ),
-    ]);
-    // 无论是从 `cargo run` 继承的具体工具链 cargo 路径，还是 rustup 代理入口，
-    // 在仓库的 `rust-toolchain.toml` 更新后都必须重新选择新工具链。
-    for program in [old_bin.join("cargo"), proxy.clone(), "cargo".into()] {
-        let command =
-            restart_cargo(program.as_os_str(), |key| environment.get(key).cloned()).unwrap();
-        assert_eq!(command.get_program(), proxy.as_os_str());
-        let changes: std::collections::BTreeMap<_, _> = command.get_envs().collect();
-        for key in ["CARGO", "RUSTUP_TOOLCHAIN", "RUSTC", "RUSTDOC"] {
-            assert_eq!(changes.get(OsStr::new(key)), Some(&None), "{key}");
-        }
-        assert_eq!(
-            changes.get(OsStr::new("PATH")),
-            Some(&Some(OsStr::new("/usr/bin")))
-        );
-        for key in ["RUSTC_WRAPPER", "CARGO_BUILD_JOBS"] {
-            assert!(!changes.contains_key(OsStr::new(key)), "{key}");
-        }
-    }
-    environment.insert("RUSTC", "/custom/rustc".into());
-    environment.insert("RUSTDOC", "/custom/rustdoc".into());
-    let command = restart_cargo(old_bin.join("cargo").as_os_str(), |key| {
-        environment.get(key).cloned()
-    })
-    .unwrap();
-    assert!(
-        command
-            .get_envs()
-            .all(|(key, _)| key != "RUSTC" && key != "RUSTDOC")
-    );
-    let custom = restart_cargo(OsStr::new("/custom/cargo"), |key| {
-        environment.get(key).cloned()
-    })
-    .unwrap();
-    assert_eq!(custom.get_program(), "/custom/cargo");
-    assert_eq!(custom.get_envs().count(), 0);
 }
 
 #[test]

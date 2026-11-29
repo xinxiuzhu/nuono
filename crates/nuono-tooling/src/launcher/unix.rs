@@ -2,8 +2,8 @@ use super::{STOP_REQUESTED, restart_exit_code};
 use anyhow::{Context, Result};
 use rustix::process::{Pid, Signal, kill_process_group};
 use std::{
-    ffi::{OsStr, OsString},
-    path::{Path, PathBuf},
+    ffi::OsString,
+    path::PathBuf,
     process::{Command, ExitStatus},
     sync::{atomic::Ordering, mpsc},
     thread::JoinHandle,
@@ -73,7 +73,8 @@ impl Recipe {
                 },
                 false,
             ) => {
-                let mut command = restart_cargo(program, |key| std::env::var_os(key))?;
+                let mut command =
+                    crate::build_config::cargo_command_for(program, |key| std::env::var_os(key))?;
                 command
                     .arg("run")
                     .arg("--manifest-path")
@@ -100,58 +101,6 @@ impl Recipe {
             .env_remove("NUONO_STARTUP_ELAPSED_MS");
         Ok(command)
     }
-}
-
-fn restart_cargo(
-    program: &OsStr,
-    environment: impl Fn(&str) -> Option<OsString>,
-) -> Result<Command> {
-    let home = environment("HOME").map(PathBuf::from);
-    let cargo_home = environment("CARGO_HOME")
-        .map(PathBuf::from)
-        .or_else(|| home.as_ref().map(|home| home.join(".cargo")));
-    let rustup_home = environment("RUSTUP_HOME")
-        .map(PathBuf::from)
-        .or_else(|| home.as_ref().map(|home| home.join(".rustup")));
-    let proxy = cargo_home.map(|home| home.join("bin/cargo"));
-    let toolchains = rustup_home.map(|home| home.join("toolchains"));
-    let inherited_toolchain = environment("RUSTUP_TOOLCHAIN");
-    let direct_bin = Path::new(program).parent().filter(|bin| {
-        bin.file_name() == Some(OsStr::new("bin"))
-            && toolchains
-                .as_deref()
-                .is_some_and(|toolchains| bin.parent().and_then(Path::parent) == Some(toolchains))
-    });
-    let uses_rustup = direct_bin.is_some()
-        || proxy.as_deref() == Some(Path::new(program))
-        || (program == "cargo" && inherited_toolchain.is_some());
-    if !uses_rustup {
-        return Ok(Command::new(program));
-    }
-
-    // Cargo 启动子进程时会把具体工具链下的 cargo 路径和 `RUSTUP_TOOLCHAIN` 导出到环境变量中。
-    // 重启时清除这些旧的工具链锁定并重新走 rustup 代理入口，确保常驻守护进程在仓库 `rust-toolchain.toml` 更新后能切换到新工具链。
-    let proxy = proxy.filter(|path| path.is_file());
-    let mut command = Command::new(proxy.as_deref().unwrap_or_else(|| Path::new("cargo")));
-    command.env_remove("CARGO").env_remove("RUSTUP_TOOLCHAIN");
-    let old_bin = direct_bin
-        .map(Path::to_path_buf)
-        .or_else(|| Some(toolchains?.join(inherited_toolchain?).join("bin")));
-    if let Some(old_bin) = old_bin {
-        for key in ["RUSTC", "RUSTDOC"] {
-            if environment(key).is_some_and(|value| Path::new(&value).parent() == Some(&old_bin)) {
-                command.env_remove(key);
-            }
-        }
-        if let Some(path) = environment("PATH") {
-            let paths = std::env::split_paths(&path).filter(|entry| entry != &old_bin);
-            command.env(
-                "PATH",
-                std::env::join_paths(paths).context("重建 Cargo 搜索路径失败")?,
-            );
-        }
-    }
-    Ok(command)
 }
 
 pub fn supervise_if_needed() -> Result<Option<i32>> {

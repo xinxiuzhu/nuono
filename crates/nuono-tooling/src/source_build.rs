@@ -903,7 +903,7 @@ pub fn build_candidate_prepared_locked(
     )?;
     cargo_build::sync_lockfile(root, &project)?;
     let cargo_profile = if profile == "debug" { "dev" } else { profile };
-    let mut command = Command::new("cargo");
+    let mut command = crate::build_config::cargo_command()?;
     let incremental = crate::build_config::apply(&mut command, config_path)?;
     let jobs =
         std::env::var("CARGO_BUILD_JOBS").unwrap_or_else(|_| "自动（Cargo 配置或可用 CPU）".into());
@@ -975,6 +975,24 @@ pub fn complete_job_candidate(
     );
     let binary = artifacts::finish_job_publication(&lock.target, publication)?;
     Ok(binary)
+}
+
+/// 准备并完成系统级全量更新构建的候选产物发布（与单插件任务同样支持运行中入口锁定的延迟发布）。
+pub fn publish_system_candidate(
+    root: &Path,
+    artifact: &BuildArtifact,
+    lock: &ApplicationBuildLock,
+) -> Result<PathBuf> {
+    ensure!(
+        same_sources(&current_sources(root)?, &artifact.sources),
+        "扩展源码与构建候选版本不一致，已停止发布"
+    );
+    let publication = artifacts::prepare_publication(&lock.target, artifact, None)?;
+    ensure!(
+        same_sources(&current_sources(root)?, &publication.artifact.sources),
+        "发布期间扩展源码已变化，未发布程序"
+    );
+    artifacts::finish_job_publication(&lock.target, &publication)
 }
 
 pub fn launch(binary: &Path) -> Result<()> {

@@ -164,7 +164,7 @@ fn audit_local_dependencies(
     project: &Path,
     selected: &[(String, PathBuf)],
 ) -> Result<()> {
-    let mut command = Command::new("cargo");
+    let mut command = crate::build_config::cargo_command()?;
     crate::build_config::clear_parent_package_environment(
         &mut command,
         std::env::vars_os().map(|(key, _)| key),
