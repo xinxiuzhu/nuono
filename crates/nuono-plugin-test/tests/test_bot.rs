@@ -1,5 +1,6 @@
 //! TestBot 自身的回路测试：捕获发送、上下文路由、事件构造 helper。
 
+use nuono_plugin::CommandHandler;
 use nuono_plugin::prelude::*;
 use nuono_plugin_test::{TestBot, event, group_event, notice_event, private_event};
 
@@ -7,7 +8,7 @@ struct PingHandler;
 
 #[async_trait]
 impl CommandHandler for PingHandler {
-    async fn handle(&self, bot: &Bot, _event: &Event<'_>, _data: MatchData) -> Result<()> {
+    async fn handle(&self, bot: &Bot, _event: &Event<'_>, _data: MatchData) -> anyhow::Result<()> {
         bot.send("pong!").await?;
         Ok(())
     }

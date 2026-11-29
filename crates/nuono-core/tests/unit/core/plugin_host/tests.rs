@@ -365,7 +365,7 @@ struct CommandTextLifecycle {
 
 #[async_trait::async_trait]
 impl nuono_plugin::MountedLifecycle for CommandTextLifecycle {
-    async fn on_event(&self, event: &Event) -> anyhow::Result<PluginResponse> {
+    async fn on_event(&self, event: &Event) -> nuono_plugin::NuonoResult<PluginResponse> {
         self.received.lock().unwrap().push(serde_json::json!({
             "text": event.text(),
             "command_text": event.command_text(),
@@ -390,7 +390,10 @@ impl Plugin for CommandTextPlugin {
         nuono_plugin::PluginDescriptor::new(&self.name, "1.0.0", "记录宿主路由的原消息及命令正文")
     }
 
-    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        _ctx: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         Ok(self.build_mounted())
     }
 }
@@ -503,7 +506,7 @@ struct CountingLifecycle {
 
 #[async_trait::async_trait]
 impl nuono_plugin::MountedLifecycle for CountingLifecycle {
-    async fn on_event(&self, _event: &Event) -> anyhow::Result<PluginResponse> {
+    async fn on_event(&self, _event: &Event) -> nuono_plugin::NuonoResult<PluginResponse> {
         self.events.fetch_add(1, Ordering::SeqCst);
         Ok(PluginResponse::Stop)
     }
@@ -512,7 +515,7 @@ impl nuono_plugin::MountedLifecycle for CountingLifecycle {
         _event: &Event,
         _session_id: &str,
         _callback_id: &str,
-    ) -> anyhow::Result<PluginResponse> {
+    ) -> nuono_plugin::NuonoResult<PluginResponse> {
         self.messages.fetch_add(1, Ordering::SeqCst);
         Ok(PluginResponse::Stop)
     }
@@ -557,7 +560,10 @@ impl Plugin for CountingPlugin {
             .secret_fields(self.secret_fields.clone())
     }
 
-    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        _ctx: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         Ok(self.build_mounted())
     }
 }
@@ -1065,7 +1071,10 @@ impl Plugin for StatefulSecretPlugin {
             .secret_fields(self.fields.clone())
     }
 
-    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        _ctx: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         Ok(nuono_plugin::MountedPlugin::new())
     }
 }
@@ -1272,8 +1281,8 @@ struct FailingUnloadLifecycle;
 
 #[async_trait::async_trait]
 impl nuono_plugin::MountedLifecycle for FailingUnloadLifecycle {
-    async fn on_unload(&mut self) -> anyhow::Result<()> {
-        anyhow::bail!("unload boom");
+    async fn on_unload(&mut self) -> nuono_plugin::NuonoResult<()> {
+        Err(nuono_plugin::NuonoError::Internal("unload boom".into()))
     }
 }
 
@@ -1284,7 +1293,10 @@ impl Plugin for FailingUnloadPlugin {
             .secret_fields(self.fields.clone())
     }
 
-    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        _ctx: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         Ok(nuono_plugin::MountedPlugin::new().with_lifecycle(FailingUnloadLifecycle))
     }
 }
@@ -1421,7 +1433,10 @@ impl Plugin for DeclarationCandidatePlugin {
             )])
     }
 
-    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        _ctx: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         Ok(nuono_plugin::MountedPlugin::new())
     }
 }
@@ -1647,9 +1662,9 @@ struct ActivationFailLifecycle {
 
 #[async_trait::async_trait]
 impl nuono_plugin::MountedLifecycle for ActivationFailLifecycle {
-    async fn on_enable(&mut self) -> anyhow::Result<()> {
+    async fn on_enable(&mut self) -> nuono_plugin::NuonoResult<()> {
         if self.fail_on_enable {
-            anyhow::bail!("on_enable 失败");
+            return Err(nuono_plugin::NuonoError::Internal("on_enable 失败".into()));
         }
         if self.panic_on_enable {
             panic!("on_enable panic");
@@ -1665,9 +1680,12 @@ impl Plugin for ActivationFailPlugin {
             .secret_fields(self.secret_fields.clone())
     }
 
-    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        _ctx: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         if self.fail_on_load {
-            anyhow::bail!("on_load 失败");
+            return Err(nuono_plugin::NuonoError::Internal("on_load 失败".into()));
         }
         if self.panic_on_load {
             panic!("on_load panic");
@@ -1715,7 +1733,10 @@ impl Plugin for CountingCommandsPlugin {
         nuono_plugin::PluginDescriptor::new(&self.name, "1.0.0", "command 声明快照测试插件")
     }
 
-    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        _ctx: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         let call = self.declarations.fetch_add(1, Ordering::SeqCst) + 1;
         Ok(
             nuono_plugin::MountedPlugin::new().with_commands(vec![Command::new(
@@ -1878,7 +1899,10 @@ impl Plugin for TriggerPlugin {
             .secret_fields(self.secret_fields.clone())
     }
 
-    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        _ctx: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         if self.panic_on_triggers {
             panic!("triggers panic");
         }
@@ -1993,7 +2017,10 @@ impl Plugin for CommandThenToolsPanicPlugin {
         nuono_plugin::PluginDescriptor::new(&self.name, "1.0.0", "command 注册后 tools panic 插件")
     }
 
-    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        _ctx: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         Ok(nuono_plugin::MountedPlugin::new()
             .with_commands(vec![Command::new("cmd", Arc::new(NoopHandler))])
             .with_tool(PanickingTool))
@@ -2058,7 +2085,10 @@ impl Plugin for ConfigDeclPanicPlugin {
             .service_policy(ServicePolicy::new(&self.name))
     }
 
-    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        _ctx: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         Ok(nuono_plugin::MountedPlugin::new())
     }
 }
@@ -2113,9 +2143,9 @@ struct FailDisableLifecycle {
 
 #[async_trait::async_trait]
 impl nuono_plugin::MountedLifecycle for FailDisableLifecycle {
-    async fn on_disable(&mut self) -> anyhow::Result<()> {
+    async fn on_disable(&mut self) -> nuono_plugin::NuonoResult<()> {
         if self.fail_on_disable {
-            anyhow::bail!("disable boom");
+            return Err(nuono_plugin::NuonoError::Internal("disable boom".into()));
         }
         Ok(())
     }
@@ -2127,7 +2157,10 @@ impl Plugin for FailDisableCommandPlugin {
         nuono_plugin::PluginDescriptor::new(&self.name, "1.0.0", "disable 失败测试插件")
     }
 
-    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        _ctx: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         Ok(nuono_plugin::MountedPlugin::new()
             .with_commands(vec![Command::new("cmd", Arc::new(NoopHandler))])
             .with_lifecycle(FailDisableLifecycle {
@@ -2240,14 +2273,14 @@ struct UnloadSpawnLifecycle {
 
 #[async_trait::async_trait]
 impl nuono_plugin::MountedLifecycle for UnloadSpawnLifecycle {
-    async fn on_unload(&mut self) -> anyhow::Result<()> {
+    async fn on_unload(&mut self) -> nuono_plugin::NuonoResult<()> {
         self.tasks.spawn("late", async {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
             }
         });
         if self.fail_on_unload {
-            anyhow::bail!("unload boom");
+            return Err(nuono_plugin::NuonoError::Internal("unload boom".into()));
         }
         Ok(())
     }
@@ -2259,7 +2292,10 @@ impl Plugin for UnloadSpawnPlugin {
         nuono_plugin::PluginDescriptor::new(&self.name, "1.0.0", "on_unload 里再 spawn 的测试插件")
     }
 
-    async fn mount(&self, ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        ctx: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         let tasks = ctx.tasks().clone();
         *self.tasks.lock().unwrap() = Some(tasks.clone());
         Ok(nuono_plugin::MountedPlugin::new()
@@ -2335,7 +2371,10 @@ impl Plugin for PanickingSecretPlugin {
         panic!("secret_fields boom");
     }
 
-    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        _ctx: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         Ok(nuono_plugin::MountedPlugin::new())
     }
 }
@@ -2498,7 +2537,10 @@ impl Plugin for DisabledConfigurationPlugin {
             )])
     }
 
-    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        _ctx: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         self.loads.fetch_add(1, Ordering::SeqCst);
         Ok(nuono_plugin::MountedPlugin::new())
     }
@@ -2734,11 +2776,13 @@ struct LiveConfigLifecycle {
 }
 #[async_trait::async_trait]
 impl nuono_plugin::MountedLifecycle for LiveConfigLifecycle {
-    async fn on_config_changed(&mut self, config: &Value) -> anyhow::Result<()> {
+    async fn on_config_changed(&mut self, config: &Value) -> nuono_plugin::NuonoResult<()> {
         self.changes.fetch_add(1, Ordering::SeqCst);
         let value = config["count"].as_u64().unwrap();
         if value == 13 {
-            anyhow::bail!("business rejected count");
+            return Err(nuono_plugin::NuonoError::ConfigValidation(
+                "business rejected count".into(),
+            ));
         }
         self.accepted.store(value as usize, Ordering::SeqCst);
         Ok(())
@@ -2752,7 +2796,10 @@ impl Plugin for LiveConfigPlugin {
                 "count", "Count", "", 3,
             )])
     }
-    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        _ctx: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         self.loads.fetch_add(1, Ordering::SeqCst);
         Ok(
             nuono_plugin::MountedPlugin::new().with_lifecycle(LiveConfigLifecycle {
@@ -3263,14 +3310,17 @@ impl Plugin for DatabasePolicyFixture {
             .database_tables(vec![table.clone()])
             .migrations(Self::sample_migrations(&self.name))
             .host_extensions(|ext| {
-                ext.database_management(vec![nuono_plugin::db::DatabaseTablePolicy::read(
+                ext.database_management(vec![nuono_plugin::host_ext::DatabaseTablePolicy::read(
                     table,
-                    vec![nuono_plugin::db::DatabaseColumnPolicy::read("id")],
+                    vec![nuono_plugin::host_ext::DatabaseColumnPolicy::read("id")],
                 )])
             })
     }
 
-    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        _ctx: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         Ok(nuono_plugin::MountedPlugin::new())
     }
 }
@@ -3288,11 +3338,12 @@ async fn database_declarations_include_disabled_plugins_and_isolate_policy_panic
         .await
         .unwrap();
     // 为 broken 登记已持久化表归属，并注入一个在读取描述时 panic 的实例，验证隔离不拖垮结构检查。
-    let broken_storage = nuono_plugin::storage_manifest::PluginStorageDeclaration::from_migrations(
-        &broken,
-        DatabasePolicyFixture::sample_migrations(&broken),
-    )
-    .unwrap();
+    let broken_storage =
+        nuono_plugin::host_ext::storage_manifest::PluginStorageDeclaration::from_migrations(
+            &broken,
+            DatabasePolicyFixture::sample_migrations(&broken),
+        )
+        .unwrap();
     h.db.sync_plugin(&broken, "1.0.0", &serde_json::json!({}))
         .await
         .unwrap();

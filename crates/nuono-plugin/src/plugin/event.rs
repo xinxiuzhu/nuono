@@ -9,13 +9,13 @@ use serde_json::Value;
 /// # 示例
 ///
 /// ```rust
-/// use nuono_plugin::{async_trait, Event, MountedLifecycle, PluginResponse, Result};
+/// use nuono_plugin::prelude::*;
 ///
 /// struct PingLifecycle;
 ///
 /// #[async_trait]
 /// impl MountedLifecycle for PingLifecycle {
-///     async fn on_event(&self, event: &Event) -> Result<PluginResponse> {
+///     async fn on_event(&self, event: &Event) -> NuonoResult<PluginResponse> {
 ///         match event.command_text() {
 ///             "ping" => Ok(event.reply_text("pong!")),
 ///             "help" => Ok(event.reply_text("帮助信息...")),

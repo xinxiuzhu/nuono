@@ -32,8 +32,12 @@ struct ServicePolicyLifecycle {
 
 #[async_trait::async_trait]
 impl nuono_plugin::MountedLifecycle for ServicePolicyLifecycle {
-    async fn on_disable(&mut self) -> anyhow::Result<()> {
-        anyhow::ensure!(!self.fail_disable, "policy fixture cleanup failed");
+    async fn on_disable(&mut self) -> nuono_plugin::NuonoResult<()> {
+        if self.fail_disable {
+            return Err(nuono_plugin::NuonoError::Internal(
+                "policy fixture cleanup failed".into(),
+            ));
+        }
         Ok(())
     }
 }
@@ -61,12 +65,19 @@ impl Plugin for ServicePolicyPlugin {
             ])
             .host_extensions(|ext| ext.protects_services(true).capabilities(Arc::new(Policy)))
     }
-    async fn mount(&self, _: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        _: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         assert!(
             !nuono_app::entitlement::is_group_active(7).await,
             "activation is closed before callbacks"
         );
-        anyhow::ensure!(!self.fail_load, "policy fixture load failed");
+        if self.fail_load {
+            return Err(nuono_plugin::NuonoError::Internal(
+                "policy fixture load failed".into(),
+            ));
+        }
         Ok(nuono_plugin::MountedPlugin::new()
             .with_service_entitlement(Arc::new(Policy))
             .with_lifecycle(ServicePolicyLifecycle {
@@ -206,8 +217,9 @@ async fn two_phase_factory_plugin_mounts_entitlement_and_web_router_cleanly() {
     }
 
     use nuono_plugin::{
-        MountedPlugin, Plugin, PluginDescriptor, PluginWebAccessPolicy, PluginWebRouter,
-        core_seams::{EntitlementDecision, GroupEntitlementQuery},
+        MountedPlugin, NuonoResult, Plugin, PluginDescriptor, PluginWebAccessPolicy,
+        PluginWebRouter,
+        host_ext::core_seams::{EntitlementDecision, GroupEntitlementQuery},
         web::{ApiJson, get},
     };
 
@@ -236,7 +248,7 @@ async fn two_phase_factory_plugin_mounts_entitlement_and_web_router_cleanly() {
                 .host_extensions(|ext| ext.protects_services(true))
         }
 
-        async fn mount(&self, ctx: PluginContext) -> anyhow::Result<MountedPlugin> {
+        async fn mount(&self, ctx: PluginContext) -> NuonoResult<MountedPlugin> {
             // 确认在 mount(ctx) 尚未执行完毕期间，权限校验默认采取拒绝策略（fail-closed）。
             assert!(!nuono_app::entitlement::is_group_active(42).await);
             let _ = ctx.db().backend();

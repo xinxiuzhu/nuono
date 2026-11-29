@@ -39,32 +39,34 @@ impl PluginStatusMetric {
 ///
 /// 返回空列表属于合法情况（此时状态卡会隐藏该插件对应行）。指标名称必须唯一；
 /// 纯空白字符串、包含控制字符或超出字符长度上限的指标会被整体拒绝。
-pub fn validate_status_metrics(metrics: &[PluginStatusMetric]) -> crate::Result<()> {
-    anyhow::ensure!(
-        metrics.len() <= MAX_PLUGIN_STATUS_METRICS,
-        "status metrics exceed the maximum of {MAX_PLUGIN_STATUS_METRICS}"
-    );
+pub fn validate_status_metrics(metrics: &[PluginStatusMetric]) -> crate::NuonoResult<()> {
+    if metrics.len() > MAX_PLUGIN_STATUS_METRICS {
+        return Err(crate::NuonoError::Validation(format!(
+            "状态指标数量不能超过 {MAX_PLUGIN_STATUS_METRICS} 项"
+        )));
+    }
     let mut labels = std::collections::HashSet::new();
     for metric in metrics {
         validate_text(&metric.label, MAX_PLUGIN_STATUS_LABEL_CHARS, "label")?;
         validate_text(&metric.value, MAX_PLUGIN_STATUS_VALUE_CHARS, "value")?;
-        anyhow::ensure!(
-            labels.insert(metric.label.trim()),
-            "status metric labels must be unique"
-        );
+        if !labels.insert(metric.label.trim()) {
+            return Err(crate::NuonoError::Validation("状态指标名称不能重复".into()));
+        }
     }
     Ok(())
 }
 
-fn validate_text(value: &str, limit: usize, field: &str) -> crate::Result<()> {
+fn validate_text(value: &str, limit: usize, field: &str) -> crate::NuonoResult<()> {
     // 先按最大 UTF-8 字节数（limit * 4）做快速边界检查，防止超长恶意字符串耗费过多遍历开销。
-    anyhow::ensure!(
-        value.len() <= limit * 4
-            && !value.trim().is_empty()
-            && value.chars().count() <= limit
-            && !value.chars().any(char::is_control),
-        "status metric {field} is blank, contains controls or exceeds {limit} characters"
-    );
+    if !(value.len() <= limit * 4
+        && !value.trim().is_empty()
+        && value.chars().count() <= limit
+        && !value.chars().any(char::is_control))
+    {
+        return Err(crate::NuonoError::Validation(format!(
+            "状态指标字段 {field} 不能为空、不能包含控制字符且不得超过 {limit} 个字符"
+        )));
+    }
     Ok(())
 }
 

@@ -20,6 +20,10 @@ impl ConfigSchema for Settings {
             PluginConfigField::number("limit", "Limit", "", 3),
         ]
     }
+    fn decode_value(value: Value) -> NuonoResult<Self> {
+        crate::serde_json::from_value(value)
+            .map_err(|e| NuonoError::ConfigValidation(format!("配置解析失败: {e}")))
+    }
 }
 
 #[test]
@@ -68,13 +72,12 @@ fn invalid_publications_do_not_fall_back_to_cached_values() {
 #[test]
 fn concurrent_readers_decode_once_and_get_keeps_decoding_owned_values() {
     static DECODES: AtomicUsize = AtomicUsize::new(0);
-    #[derive(Deserialize)]
     struct Counted;
     impl ConfigSchema for Counted {
         fn get_schema() -> Vec<PluginConfigField> {
             vec![]
         }
-        fn decode_value(_: Value) -> Result<Self> {
+        fn decode_value(_: Value) -> NuonoResult<Self> {
             DECODES.fetch_add(1, Ordering::SeqCst);
             Ok(Self)
         }
@@ -109,14 +112,17 @@ fn cached_values_do_not_change_owned_get_or_its_send_sync_contract() {
     assert_eq!(shared.greeting, "pong");
     assert_eq!(live.get().unwrap().greeting, "pong");
 
-    #[derive(Deserialize)]
     struct LocalOnly {
-        #[serde(skip)]
         _local: std::rc::Rc<()>,
     }
     impl ConfigSchema for LocalOnly {
         fn get_schema() -> Vec<PluginConfigField> {
             vec![]
+        }
+        fn decode_value(_: Value) -> NuonoResult<Self> {
+            Ok(Self {
+                _local: std::rc::Rc::new(()),
+            })
         }
     }
     fn assert_send_sync<T: Send + Sync>() {}
@@ -154,13 +160,12 @@ fn replaced_configuration_destructors_run_outside_the_reader_lock() {
         std::sync::OnceLock::new();
     static DROPS: AtomicUsize = AtomicUsize::new(0);
     static LOCKED_DROPS: AtomicUsize = AtomicUsize::new(0);
-    #[derive(Deserialize)]
     struct Probe;
     impl ConfigSchema for Probe {
         fn get_schema() -> Vec<PluginConfigField> {
             vec![]
         }
-        fn decode_value(_: Value) -> Result<Self> {
+        fn decode_value(_: Value) -> NuonoResult<Self> {
             Ok(Self)
         }
     }

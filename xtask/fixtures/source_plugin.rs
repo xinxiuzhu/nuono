@@ -1,10 +1,13 @@
 //! 生产环境插件 SDK 集成测试桩；仅用于测试，不会随框架默认安装。
 use std::sync::Arc;
 
+use nuono_plugin::agent::{AgentTool, AgentToolContext};
 use nuono_plugin::core::event_bus::{Event as BusEvent, EventHandler, EventResult, EventType};
+use nuono_plugin::db::{PluginMigrationForBackend, PluginSqlValue};
+use nuono_plugin::plugin::{PluginSecretField, PluginWebAccessPolicy};
 use nuono_plugin::prelude::*;
 use nuono_plugin::serde_json::json;
-use nuono_plugin::web::{Json, OptionalWebUser, WebBody, WebHeaders, post};
+use nuono_plugin::web::{Json, OptionalWebUser, PluginWebRouter, WebBody, WebHeaders, post};
 
 #[derive(Default)]
 struct Probe;
@@ -25,7 +28,7 @@ impl EventHandler for BusHandler {
         vec![EventType::PluginEvent("probe".into())]
     }
 
-    async fn handle(&self, _: &BusEvent) -> Result<EventResult> {
+    async fn handle(&self, _: &BusEvent) -> anyhow::Result<EventResult> {
         self.0.global_state()?.set("bus", 1, "yes").await?;
         Ok(EventResult::Continue)
     }
@@ -81,7 +84,7 @@ struct ProbeLifecycle {
 
 #[async_trait]
 impl MountedLifecycle for ProbeLifecycle {
-    async fn on_enable(&mut self) -> Result<()> {
+    async fn on_enable(&mut self) -> NuonoResult<()> {
         let mut signals = self.ctx.framework_control().subscribe();
         let control = self.ctx.clone();
         self.ctx.spawn("control", async move {
@@ -111,7 +114,7 @@ impl MountedLifecycle for ProbeLifecycle {
         Ok(())
     }
 
-    async fn on_event(&self, event: &Event) -> Result<PluginResponse> {
+    async fn on_event(&self, event: &Event) -> NuonoResult<PluginResponse> {
         if event["panic"] == true {
             panic!("intentional native callback panic");
         }
@@ -130,13 +133,13 @@ impl MountedLifecycle for ProbeLifecycle {
         ))
     }
 
-    async fn on_message(&self, event: &Event, _: &str, _: &str) -> Result<PluginResponse> {
+    async fn on_message(&self, event: &Event, _: &str, _: &str) -> NuonoResult<PluginResponse> {
         Ok(event.reply_text("wait-reply"))
     }
 
-    async fn on_config_changed(&mut self, config: &Value) -> Result<()> {
+    async fn on_config_changed(&mut self, config: &Value) -> NuonoResult<()> {
         if config["reject"] == true {
-            anyhow::bail!("rejected config");
+            return Err(NuonoError::ConfigValidation("rejected config".into()));
         }
         Ok(())
     }
@@ -162,7 +165,7 @@ impl Plugin for Probe {
             }])
     }
 
-    async fn mount(&self, ctx: PluginContext) -> Result<MountedPlugin> {
+    async fn mount(&self, ctx: PluginContext) -> NuonoResult<MountedPlugin> {
         ctx.global_state()?.set("loaded", 1, "yes").await?;
         ctx.db()
             .execute(
@@ -170,18 +173,18 @@ impl Plugin for Probe {
                 vec![PluginSqlValue::Text(r#"{"value":"sql-probe"}"#.into())],
             )
             .await?;
-        anyhow::ensure!(
-            !ctx.db()
-                .query_json("SELECT value AS data FROM sdk_probe_values", vec![])
-                .await?
-                .is_empty(),
-            "SQL lost"
-        );
+        if ctx
+            .db()
+            .query_json("SELECT value AS data FROM sdk_probe_values", vec![])
+            .await?
+            .is_empty()
+        {
+            return Err(NuonoError::Internal("SQL lost".into()));
+        }
         ctx.secrets().set("token", "secret").await?;
-        anyhow::ensure!(
-            ctx.secrets().get("token").await?.as_deref() == Some("secret"),
-            "secret lost"
-        );
+        if ctx.secrets().get("token").await?.as_deref() != Some("secret") {
+            return Err(NuonoError::Internal("secret lost".into()));
+        }
         let _ = ctx
             .permission_manager()
             .try_evaluate(&json!({"user_id":456,"self_id":123,"message_type":"private"}))
@@ -194,10 +197,9 @@ impl Plugin for Probe {
             Some("group:001"),
         );
         let _ = ctx.command_stats().get_summary("discord", "bot:001");
-        anyhow::ensure!(
-            !ctx.cooldown_tracker().is_user_on_cooldown("user:001", 1),
-            "initial cooldown"
-        );
+        if ctx.cooldown_tracker().is_user_on_cooldown("user:001", 1) {
+            return Err(NuonoError::Internal("initial cooldown".into()));
+        }
         ctx.cooldown_tracker().reset_user("user:001");
         ctx.event_bus().subscribe(Arc::new(BusHandler(ctx.clone())));
         if ctx.config()["hang_load"] == true {

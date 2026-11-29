@@ -89,7 +89,10 @@ impl Plugin for TestPlugin {
         .host_extensions(|ext| ext.plugin_role(self.role))
     }
 
-    async fn mount(&self, ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        ctx: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         self.load_order
             .lock()
             .expect("锁已中毒")

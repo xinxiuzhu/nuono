@@ -20,9 +20,11 @@ struct ContractLifecycle {
 
 #[async_trait::async_trait]
 impl nuono_plugin::MountedLifecycle for ContractLifecycle {
-    async fn on_enable(&mut self) -> anyhow::Result<()> {
+    async fn on_enable(&mut self) -> nuono_plugin::NuonoResult<()> {
         self.steps.lock().unwrap().push(("enable", self.reason));
-        anyhow::ensure!(!self.fail_enable, "enable rejected");
+        if self.fail_enable {
+            return Err(nuono_plugin::NuonoError::Internal("enable rejected".into()));
+        }
         Ok(())
     }
 }
@@ -52,7 +54,7 @@ impl ContractPlugin {
 #[async_trait::async_trait]
 impl Plugin for ContractPlugin {
     fn describe(&self) -> nuono_plugin::PluginDescriptor {
-        use nuono_plugin::storage_manifest::{
+        use nuono_plugin::host_ext::storage_manifest::{
             PluginStorageDeclaration, PluginStorageVersion, PortableManifest,
         };
         self.declarations.fetch_add(1, Ordering::SeqCst);
@@ -80,7 +82,10 @@ impl Plugin for ContractPlugin {
             .host_extensions(|ext| ext.storage_declaration(storage))
     }
 
-    async fn mount(&self, ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        ctx: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         // 建表语句故意不加 IF NOT EXISTS 或冲突忽略：一旦迁移被重复执行就会直接报错。
         assert_eq!(
             ctx.db()

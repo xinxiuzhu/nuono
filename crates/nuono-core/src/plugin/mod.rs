@@ -74,7 +74,7 @@ impl LoadedPlugin {
         self.descriptor().optional_dependencies.clone()
     }
 
-    pub fn extensions(&self) -> nuono_plugin::PluginExtensions {
+    pub fn extensions(&self) -> nuono_plugin::host_ext::PluginExtensions {
         self.descriptor()
             .effective_extensions(self.mounted.as_ref())
     }
@@ -87,11 +87,12 @@ impl LoadedPlugin {
 
     pub fn storage_declaration(
         &self,
-    ) -> nuono_error::Result<nuono_plugin::storage_manifest::PluginStorageDeclaration> {
+    ) -> nuono_error::Result<nuono_plugin::host_ext::storage_manifest::PluginStorageDeclaration>
+    {
         self.descriptor().effective_storage_declaration()
     }
 
-    pub fn database_management(&self) -> Vec<nuono_plugin::db::DatabaseTablePolicy> {
+    pub fn database_management(&self) -> Vec<nuono_plugin::host_ext::DatabaseTablePolicy> {
         self.descriptor().database_management.clone()
     }
 
@@ -228,7 +229,7 @@ impl LoadedPlugin {
             .as_ref()
             .and_then(|mounted| mounted.lifecycle.as_ref())
         {
-            return lifecycle.on_event(event).await;
+            return Ok(lifecycle.on_event(event).await?);
         }
         Ok(PluginResponse::Continue)
     }
@@ -243,7 +244,7 @@ impl LoadedPlugin {
             .as_ref()
             .and_then(|mounted| mounted.lifecycle.as_ref())
         {
-            return lifecycle.on_interaction(event, interaction).await;
+            return Ok(lifecycle.on_interaction(event, interaction).await?);
         }
         Ok(PluginResponse::Continue)
     }
@@ -254,7 +255,7 @@ impl LoadedPlugin {
             .as_ref()
             .and_then(|mounted| mounted.lifecycle.as_ref())
         {
-            return lifecycle.on_message_listen(event).await;
+            return Ok(lifecycle.on_message_listen(event).await?);
         }
         Ok(PluginResponse::Continue)
     }
@@ -270,7 +271,7 @@ impl LoadedPlugin {
             .as_ref()
             .and_then(|mounted| mounted.lifecycle.as_ref())
         {
-            return lifecycle.on_message(event, session_id, callback_id).await;
+            return Ok(lifecycle.on_message(event, session_id, callback_id).await?);
         }
         Ok(PluginResponse::Continue)
     }
@@ -284,7 +285,7 @@ impl LoadedPlugin {
             .as_ref()
             .and_then(|mounted| mounted.lifecycle.as_ref())
         {
-            return lifecycle.status_metrics(request).await;
+            return Ok(lifecycle.status_metrics(request).await?);
         }
         Ok(Vec::new())
     }

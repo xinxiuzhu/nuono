@@ -164,7 +164,9 @@ pub fn templates(root: &Path) -> Result<()> {
         fs::create_dir_all(plugin.join("tests"))?;
         fs::write(
             plugin.join("tests/lifecycle_contracts.rs"),
-            r#"use nuono_plugin::prelude::*;
+            r#"use nuono_plugin::db::PluginMigrationForBackend;
+use nuono_plugin::plugin::PluginActivationReason;
+use nuono_plugin::prelude::*;
 
 #[derive(Default)]
 struct LifecyclePlugin;
@@ -175,7 +177,7 @@ struct LifecycleHooks {
 
 #[async_trait]
 impl MountedLifecycle for LifecycleHooks {
-    async fn on_enable(&mut self) -> Result<()> {
+    async fn on_enable(&mut self) -> NuonoResult<()> {
         let reason: PluginActivationReason = self.ctx.activation_reason();
         let _ = reason;
         Ok(())
@@ -196,7 +198,7 @@ impl Plugin for LifecyclePlugin {
         ])
     }
 
-    async fn mount(&self, ctx: PluginContext) -> Result<MountedPlugin> {
+    async fn mount(&self, ctx: PluginContext) -> NuonoResult<MountedPlugin> {
         Ok(MountedPlugin::new().with_lifecycle(LifecycleHooks { ctx }))
     }
 }

@@ -39,8 +39,9 @@ fn advanced_declarations_accept_rust_expressions_and_flags() {
     assert!(expanded.contains("PluginConfigField :: select"));
     assert!(expanded.contains("PluginConfigField :: json_string_list"));
     assert!(expanded.contains("normalize_json_string_lists"));
-    assert!(expanded.contains("decode_json_string_lists"));
+    assert!(expanded.contains("decode_json_string_list"));
     assert!(expanded.contains("with_visible_when"));
+    assert!(!expanded.contains("serde_json :: from_value"));
     syn::parse2::<syn::File>(expand(&input).unwrap()).unwrap();
 }
 
@@ -93,7 +94,7 @@ fn invalid_visibility_conditions_report_the_declaration_error() {
 }
 
 #[test]
-fn plain_fields_keep_default_decoding_and_integer_width_limits() {
+fn plain_fields_generate_direct_decoding_and_integer_width_limits() {
     let input = syn::parse_str::<ItemStruct>(
         r#"
         struct Config { #[config(default = 4, min = 1, max = 30)] value: u8, names: Vec<String> }
@@ -104,5 +105,8 @@ fn plain_fields_keep_default_decoding_and_integer_width_limits() {
     assert!(expanded.contains("u8 > :: MIN"));
     assert!(expanded.contains("u8 > :: MAX"));
     assert!(!expanded.contains("normalize_json_string_lists"));
-    assert!(!expanded.contains("decode_value"));
+    assert!(expanded.contains("fn decode_value"));
+    assert!(expanded.contains("decode_int :: < u8 >"));
+    assert!(expanded.contains("decode_string_list"));
+    assert!(!expanded.contains("serde_json :: from_value"));
 }

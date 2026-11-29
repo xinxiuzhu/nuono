@@ -26,7 +26,7 @@ impl Plugin for Hello {
         PluginDescriptor::new("simple-commands", "0.1.0", "精简指令示例")
     }
 
-    async fn mount(&self, _ctx: PluginContext) -> Result<MountedPlugin> {
+    async fn mount(&self, _ctx: PluginContext) -> NuonoResult<MountedPlugin> {
         Ok(MountedPlugin::new().with_group(
             CommandGroup::new()
                 .command("问候", greeting)

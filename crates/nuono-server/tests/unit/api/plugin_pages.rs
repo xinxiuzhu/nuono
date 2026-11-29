@@ -102,7 +102,7 @@ impl nuono_plugin::Plugin for PageFixture {
     async fn mount(
         &self,
         _ctx: nuono_plugin::PluginContext,
-    ) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         Ok(nuono_plugin::MountedPlugin::new())
     }
 }

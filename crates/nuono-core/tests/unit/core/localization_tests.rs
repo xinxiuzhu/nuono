@@ -34,7 +34,7 @@ struct LocaleLifecycle {
 
 #[async_trait::async_trait]
 impl MountedLifecycle for LocaleLifecycle {
-    async fn on_event(&self, event: &PluginEvent) -> anyhow::Result<PluginResponse> {
+    async fn on_event(&self, event: &PluginEvent) -> nuono_plugin::NuonoResult<PluginResponse> {
         capture(&self.captures, "event", event);
         if event.command_text() == "wait" {
             return Ok(PluginResponse::WaitReply {
@@ -59,7 +59,7 @@ impl MountedLifecycle for LocaleLifecycle {
         event: &PluginEvent,
         _: &str,
         _: &str,
-    ) -> anyhow::Result<PluginResponse> {
+    ) -> nuono_plugin::NuonoResult<PluginResponse> {
         capture(&self.captures, "wait", event);
         Ok(PluginResponse::Continue)
     }
@@ -70,7 +70,7 @@ impl Plugin for LocaleProbe {
     fn describe(&self) -> PluginDescriptor {
         PluginDescriptor::new(&self.name, "1.0.0", "locale pipeline fixture").prefix(["loc"])
     }
-    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<MountedPlugin> {
+    async fn mount(&self, _ctx: PluginContext) -> nuono_plugin::NuonoResult<MountedPlugin> {
         Ok(MountedPlugin::new()
             .with_commands([Command::new(
                 "ping",

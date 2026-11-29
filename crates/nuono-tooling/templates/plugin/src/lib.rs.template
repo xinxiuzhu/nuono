@@ -22,7 +22,7 @@ impl Plugin for MyPlugin {
 
     // 此处准备本地状态并挂载指令、工具或 Web 路由；外连、轮询等持续后台业务
     // 应在 `MountedLifecycle::on_enable` 中登记，框架会待管理服务就绪后放行。
-    async fn mount(&self, ctx: PluginContext) -> Result<MountedPlugin> {
+    async fn mount(&self, ctx: PluginContext) -> NuonoResult<MountedPlugin> {
         let config = ctx.live_config::<Config>()?;
         // 需要按功能拆分组时，可构造多个 `CommandGroup::with_state(state).group("分组名")`。
         let commands = CommandGroup::with_state(config).command_with("问候", greet, |c| {

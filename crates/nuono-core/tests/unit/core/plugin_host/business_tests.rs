@@ -40,7 +40,7 @@ impl Probe {
 
 #[async_trait::async_trait]
 impl nuono_plugin::MountedLifecycle for ProbeLifecycle {
-    async fn on_enable(&mut self) -> anyhow::Result<()> {
+    async fn on_enable(&mut self) -> nuono_plugin::NuonoResult<()> {
         self.calls.enabled.fetch_add(1, Ordering::SeqCst);
         let calls = self.calls.clone();
         self.scope.spawn("enabled-worker", async move {
@@ -50,7 +50,11 @@ impl nuono_plugin::MountedLifecycle for ProbeLifecycle {
             entered.notify_one();
             release.notified().await;
         }
-        anyhow::ensure!(!self.fail_enable, "probe external service unavailable");
+        if self.fail_enable {
+            return Err(nuono_plugin::NuonoError::Internal(
+                "probe external service unavailable".into(),
+            ));
+        }
         Ok(())
     }
 }
@@ -61,7 +65,10 @@ impl Plugin for Probe {
         nuono_plugin::PluginDescriptor::new(&self.name, "1.0.0", "business start probe")
     }
 
-    async fn mount(&self, ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        ctx: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         self.calls.loaded.fetch_add(1, Ordering::SeqCst);
         let scope = ctx.tasks().clone();
         let calls = self.calls.clone();

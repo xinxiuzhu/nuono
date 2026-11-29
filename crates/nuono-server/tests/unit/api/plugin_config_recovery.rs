@@ -77,7 +77,7 @@ struct RecoveryLifecycle {
 
 #[async_trait::async_trait]
 impl nuono_plugin::MountedLifecycle for RecoveryLifecycle {
-    async fn on_enable(&mut self) -> anyhow::Result<()> {
+    async fn on_enable(&mut self) -> nuono_plugin::NuonoResult<()> {
         self.probe.record("on_enable");
         Ok(())
     }
@@ -116,7 +116,7 @@ impl Plugin for RecoveryFixturePlugin {
     async fn mount(
         &self,
         ctx: nuono_core::plugin::PluginContext,
-    ) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         self.probe.record("on_load");
         let probe = self.probe.clone();
         ctx.spawn("recovery-bg-task", async move {

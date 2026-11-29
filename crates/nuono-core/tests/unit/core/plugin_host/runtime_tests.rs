@@ -10,7 +10,10 @@ impl Plugin for RuntimeToolPlugin {
         nuono_plugin::PluginDescriptor::new("RuntimeTools", "1", "shared runtime tools fixture")
     }
 
-    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        _ctx: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         Ok(nuono_plugin::MountedPlugin::new().with_tool(EchoTool))
     }
 }

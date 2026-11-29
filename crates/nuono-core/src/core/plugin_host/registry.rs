@@ -364,7 +364,7 @@ impl PluginHost {
         Vec<(
             String,
             Vec<String>,
-            Vec<nuono_plugin::db::DatabaseTablePolicy>,
+            Vec<nuono_plugin::host_ext::DatabaseTablePolicy>,
         )>,
     > {
         let plugins = self.plugins.read().await.clone();

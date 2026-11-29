@@ -18,12 +18,12 @@ struct ChangingListenerLifecycle {
 
 #[async_trait::async_trait]
 impl nuono_plugin::MountedLifecycle for ChangingListenerLifecycle {
-    async fn on_event(&self, _: &Event) -> anyhow::Result<PluginResponse> {
+    async fn on_event(&self, _: &Event) -> nuono_plugin::NuonoResult<PluginResponse> {
         self.commands.fetch_add(1, Ordering::SeqCst);
         Ok(PluginResponse::Continue)
     }
 
-    async fn on_message_listen(&self, _: &Event) -> anyhow::Result<PluginResponse> {
+    async fn on_message_listen(&self, _: &Event) -> nuono_plugin::NuonoResult<PluginResponse> {
         self.listens.fetch_add(1, Ordering::SeqCst);
         Ok(PluginResponse::Continue)
     }
@@ -55,7 +55,10 @@ impl Plugin for ChangingListener {
         descriptor
     }
 
-    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        _ctx: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         Ok(
             nuono_plugin::MountedPlugin::new().with_lifecycle(ChangingListenerLifecycle {
                 listens: self.listens.clone(),

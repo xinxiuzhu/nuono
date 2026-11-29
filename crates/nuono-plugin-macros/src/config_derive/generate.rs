@@ -17,30 +17,65 @@ pub(super) fn expand(
         .filter(|(_, attributes, _)| attributes.json_string_list())
         .map(|(field, _, _)| field_key(field))
         .collect::<Vec<_>>();
-    let encoding_hooks = if encoded_keys.is_empty() {
+    let normalize_hook = if encoded_keys.is_empty() {
         TokenStream::new()
     } else {
         quote! {
-            fn normalize_value(mut value: ::nuono_plugin::Value) -> ::nuono_plugin::Result<::nuono_plugin::Value> {
+            fn normalize_value(mut value: ::nuono_plugin::Value) -> ::nuono_plugin::NuonoResult<::nuono_plugin::Value> {
                 ::nuono_plugin::config::normalize_json_string_lists(&mut value, &[#(#encoded_keys),*])?;
                 Ok(value)
             }
-            fn decode_value(mut value: ::nuono_plugin::Value) -> ::nuono_plugin::Result<Self> {
-                ::nuono_plugin::config::decode_json_string_lists(&mut value, &[#(#encoded_keys),*])?;
-                ::nuono_plugin::serde_json::from_value(value)
-                    .map_err(|_| ::nuono_plugin::anyhow!("配置解析失败：字段类型不匹配"))
-            }
+        }
+    };
+    let decode_body = if declarations.is_empty() {
+        quote! {
+            let _ = ::nuono_plugin::config::decode_object(&value)?;
+            Ok(Self {})
+        }
+    } else {
+        let field_decoders = declarations.iter().map(|(field, attributes, kind)| {
+            let ident = field.ident.as_ref().expect("ConfigSchema 仅支持具名字段");
+            let key = field_key(field);
+            let ty = &field.ty;
+            let expr = match kind {
+                FieldKind::String => {
+                    quote!(::nuono_plugin::config::decode_string(object, #key)?)
+                }
+                FieldKind::Boolean => {
+                    quote!(::nuono_plugin::config::decode_bool(object, #key)?)
+                }
+                FieldKind::Integer => {
+                    quote!(::nuono_plugin::config::decode_int::<#ty>(object, #key)?)
+                }
+                FieldKind::Float => {
+                    quote!(::nuono_plugin::config::decode_float::<#ty>(object, #key)?)
+                }
+                FieldKind::StringList if attributes.json_string_list() => {
+                    quote!(::nuono_plugin::config::decode_json_string_list(object, #key)?)
+                }
+                FieldKind::StringList => {
+                    quote!(::nuono_plugin::config::decode_string_list(object, #key)?)
+                }
+            };
+            quote!(#ident: #expr)
+        });
+        quote! {
+            let object = ::nuono_plugin::config::decode_object(&value)?;
+            Ok(Self { #(#field_decoders),* })
         }
     };
     quote! {
         impl ::nuono_plugin::ConfigSchema for #name {
             fn get_schema() -> Vec<::nuono_plugin::PluginConfigField> { vec![#(#schemas),*] }
-            #encoding_hooks
+            #normalize_hook
+            fn decode_value(value: ::nuono_plugin::Value) -> ::nuono_plugin::NuonoResult<Self> {
+                #decode_body
+            }
         }
         impl #name {
             pub fn get_schema() -> Vec<::nuono_plugin::PluginConfigField> { <Self as ::nuono_plugin::ConfigSchema>::get_schema() }
             pub fn default_value() -> ::nuono_plugin::Value { <Self as ::nuono_plugin::ConfigSchema>::default_value() }
-            pub fn from_value(value: &::nuono_plugin::Value) -> ::nuono_plugin::Result<Self> { <Self as ::nuono_plugin::ConfigSchema>::from_value(value) }
+            pub fn from_value(value: &::nuono_plugin::Value) -> ::nuono_plugin::NuonoResult<Self> { <Self as ::nuono_plugin::ConfigSchema>::from_value(value) }
         }
     }
 }

@@ -90,11 +90,11 @@ struct IsolatedLifecycle {
 
 #[async_trait::async_trait]
 impl nuono_plugin::MountedLifecycle for IsolatedLifecycle {
-    async fn on_enable(&mut self) -> anyhow::Result<()> {
+    async fn on_enable(&mut self) -> nuono_plugin::NuonoResult<()> {
         self.probe.enable_calls.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
-    async fn on_event(&self, _: &Event) -> anyhow::Result<PluginResponse> {
+    async fn on_event(&self, _: &Event) -> nuono_plugin::NuonoResult<PluginResponse> {
         self.probe.events.fetch_add(1, Ordering::SeqCst);
         if self.hang_event {
             let _dropped = DropCount(self.probe.clone(), false);
@@ -103,7 +103,7 @@ impl nuono_plugin::MountedLifecycle for IsolatedLifecycle {
         }
         Ok(PluginResponse::Stop)
     }
-    async fn on_config_changed(&mut self, config: &Value) -> anyhow::Result<()> {
+    async fn on_config_changed(&mut self, config: &Value) -> nuono_plugin::NuonoResult<()> {
         self.probe.config_calls.fetch_add(1, Ordering::SeqCst);
         if self.hang_config {
             self.probe.entered.notify_one();
@@ -114,7 +114,7 @@ impl nuono_plugin::MountedLifecycle for IsolatedLifecycle {
             .store(config["count"].as_u64().unwrap() as usize, Ordering::SeqCst);
         Ok(())
     }
-    async fn on_disable(&mut self) -> anyhow::Result<()> {
+    async fn on_disable(&mut self) -> nuono_plugin::NuonoResult<()> {
         self.probe.disable_observed.store(
             self.probe.cancelled.load(Ordering::SeqCst),
             Ordering::SeqCst,
@@ -135,7 +135,10 @@ impl Plugin for IsolatedPlugin {
                 "count", "Count", "", 3,
             )])
     }
-    async fn mount(&self, ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        ctx: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         self.probe.load_calls.fetch_add(1, Ordering::SeqCst);
         ctx.event_bus()
             .subscribe(Arc::new(BusProbe(self.probe.clone())));

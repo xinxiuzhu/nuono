@@ -26,8 +26,10 @@ impl Plugin for BrandedPlugin {
     async fn mount(
         &self,
         _ctx: crate::plugin::PluginContext,
-    ) -> anyhow::Result<nuono_plugin::MountedPlugin> {
-        anyhow::ensure!(!self.fail_on_load, "load failed");
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
+        if self.fail_on_load {
+            return Err(nuono_plugin::NuonoError::Internal("load failed".into()));
+        }
         Ok(nuono_plugin::MountedPlugin::new())
     }
 }

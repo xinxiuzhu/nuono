@@ -1,7 +1,8 @@
 //! 插件配置的受管持久化写入接口（由宿主统一负责落盘、Schema 校验与乐观并发控制）。
 use std::sync::Arc;
 
-use crate::{Result, Value};
+use crate::Value;
+use anyhow::Result;
 
 /// 已校验配置文件的最新生效值及其对应的并发控制版本号（`revision`）。
 #[derive(Debug, Clone, PartialEq)]
@@ -28,7 +29,7 @@ pub trait PluginConfigUpdatePort: Send + Sync + 'static {
 
 /// 绑定到当前插件作用域的可克隆配置写入句柄（通过 `ctx.config_updates()` 获取）。
 ///
-/// 保存操作会同时更新磁盘配置文件与内存实时配置句柄。注意：`Plugin::on_config_changed` 回调
+/// 保存操作会同时更新磁盘配置文件与内存实时配置句柄。注意：`MountedLifecycle::on_config_changed` 回调
 /// 会在当前插件处理函数释放锁之后，由宿主的配置监听器异步触发；因此 `update_patch` 返回成功并不代表插件派生的连接或缓存已经完成刷新。
 /// 若在未注入宿主端口的测试环境中调用，默认句柄会明确返回 `NotImplemented` 错误，而不会在内存中假装保存成功。
 #[derive(Clone, Default)]

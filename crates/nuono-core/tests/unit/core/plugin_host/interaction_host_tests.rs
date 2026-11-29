@@ -63,7 +63,7 @@ impl InteractionLifecycle {
 
 #[async_trait::async_trait]
 impl nuono_plugin::MountedLifecycle for InteractionLifecycle {
-    async fn on_event(&self, event: &Event) -> anyhow::Result<PluginResponse> {
+    async fn on_event(&self, event: &Event) -> nuono_plugin::NuonoResult<PluginResponse> {
         self.calls
             .lock()
             .unwrap()
@@ -87,7 +87,7 @@ impl nuono_plugin::MountedLifecycle for InteractionLifecycle {
         event: &Event,
         _: &str,
         callback_id: &str,
-    ) -> anyhow::Result<PluginResponse> {
+    ) -> nuono_plugin::NuonoResult<PluginResponse> {
         self.calls
             .lock()
             .unwrap()
@@ -108,7 +108,7 @@ impl nuono_plugin::MountedLifecycle for InteractionLifecycle {
         &self,
         event: &Event<'_>,
         interaction: &PluginInteraction,
-    ) -> anyhow::Result<PluginResponse> {
+    ) -> nuono_plugin::NuonoResult<PluginResponse> {
         assert_eq!(event.post_type(), "interaction");
         assert_eq!(interaction.callback_id, "stored");
         assert_eq!(interaction.data["stored"], true);
@@ -155,7 +155,10 @@ impl Plugin for InteractionPlugin {
         )
     }
 
-    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        _ctx: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         Ok(self.build_mounted())
     }
 }

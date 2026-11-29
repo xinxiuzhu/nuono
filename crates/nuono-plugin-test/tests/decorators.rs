@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use nuono_plugin::prelude::*;
 use nuono_plugin::serde_json::json;
 use nuono_plugin_test::{TestBot, TestHost, group_event};
-use serde::{Deserialize, Serialize};
 
 #[derive(Default)]
 struct CounterState {
@@ -35,7 +34,7 @@ impl Plugin for ComposablePlugin {
             .event_filter(PluginEventFilter::MESSAGES)
     }
 
-    async fn mount(&self, _ctx: PluginContext) -> Result<MountedPlugin> {
+    async fn mount(&self, _ctx: PluginContext) -> NuonoResult<MountedPlugin> {
         let group = CommandGroup::with_state(self.state.clone())
             .command_with("bump", bump, |c| c.priority(4).block(false))
             .command("noop", noop);
@@ -43,8 +42,7 @@ impl Plugin for ComposablePlugin {
     }
 }
 
-#[derive(Debug, Default, Serialize, Deserialize, ConfigSchema)]
-#[serde(default)]
+#[derive(Debug, Default, ConfigSchema)]
 struct DemoConfig {
     /// 城市名
     #[config(default = "北京")]

@@ -26,8 +26,9 @@ mod config_derive;
 /// 默认值按 Rust 类型检查；未知、重复或类型不匹配的属性和不支持的 serde 字段映射明确报错。
 ///
 /// 同时实现 SDK 的 `ConfigSchema` trait，供 `LiveConfig<T>` 自动解析实时快照。
-/// `from_value` 要求结构体同时派生 `Deserialize`，对象中的缺省字段使用声明的默认值；
-/// 非对象输入和字段类型错误会返回错误。
+/// `decode_value` / `from_value` 由派生宏直接按字段解码，无需同时派生 `serde::Deserialize`
+/// 或编写 `#[serde(crate = "nuono_plugin::serde")]`；对象中的缺省字段使用声明的默认值，
+/// 非对象输入和字段类型错误会返回明确错误。
 #[proc_macro_derive(ConfigSchema, attributes(config))]
 pub fn derive_config_schema(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as syn::ItemStruct);

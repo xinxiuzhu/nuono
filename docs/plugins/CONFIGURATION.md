@@ -4,17 +4,16 @@
 
 ## 配置声明契约
 
-`Plugin::config_fields()` 是唯一业务配置入口。每个表单字段必须通过 SDK 的 `PluginConfigField` 声明；宿主从字段的 `default` 提取默认值，不再提供独立的 `Plugin::config_default()` 或 `Plugin::config_schema()`。没有可配置项的插件可使用默认空列表。
+`PluginDescriptor::config::<Config>()` / `PluginDescriptor::config_fields(...)` 是唯一业务配置入口。每个表单字段必须通过 SDK 的 `PluginConfigField` 声明；宿主从字段的 `default` 提取默认值，不再提供独立的 `config_default()` 或 `config_schema()`。没有可配置项的插件可使用默认空列表。
 
-`cargo plugin new` 生成 `src/default_config.rs`，它是组织源码的约定，不是框架扫描的特殊文件。可以改名为 `config.rs` 或把声明放在 `lib.rs`，但必须通过 Rust 模块引用并由 `config_fields()` 返回。开发者修改声明需要重新构建应用；首发用户运行值由宿主在数据库保存，不要求修改源码。
+`cargo plugin new` 生成 `src/default_config.rs`，它是组织源码的约定，不是框架扫描的特殊文件。可以改名为 `config.rs` 或把声明放在 `lib.rs`，但必须通过 Rust 模块引用并在 `Plugin::describe()` 中注册。开发者修改声明需要重新构建应用；首发用户运行值由宿主在数据库保存，不要求修改源码。
 
-简单配置使用结构体：
+简单配置使用结构体（无需派生 `serde::Deserialize` 或手写 `#[serde(crate = ...)]`）：
 
 ```rust
-use nuono_plugin::{ConfigSchema, serde::Deserialize};
+use nuono_plugin::ConfigSchema;
 
-#[derive(Deserialize, ConfigSchema)]
-#[serde(crate = "nuono_plugin::serde")]
+#[derive(Debug, ConfigSchema)]
 pub struct Config {
     /// 欢迎语
     #[config(default = "你好")]
@@ -24,8 +23,8 @@ pub struct Config {
     pub offset: i64,
 }
 
-// 在 Plugin 实现中只需注册：
-// fn config_fields(&self) -> Vec<PluginConfigField> { Config::get_schema() }
+// 在 Plugin::describe() 中只需注册：
+// PluginDescriptor::new("my-plugin", "0.1.0", "示例").config::<Config>()
 ```
 
 derive 支持 `String`、`bool`、标准整数（值须落在 i64 范围）、`f32/f64` 和 `Vec<String>`。默认值表达式按 Rust 类型检查，支持负数和 `vec![...]`；缺省时使用该类型零值。整数范围同时受 Rust 字段宽度约束（例如 u8 为 0–255），显式边界不会放宽类型范围。未知属性、重复属性、不支持的属性组合和会改变字段映射的 serde 属性会编译报错；动态选项及其他运行时表达式仍由 SDK 校验。
@@ -33,10 +32,9 @@ derive 支持 `String`、`bool`、标准整数（值须落在 i64 范围）、`f
 分组、密码框、下拉选项和条件显示也可以直接写在 `default_config.rs` 中。`#[config(...)]` 是字段属性，不写在结构体上：
 
 ```rust
-use nuono_plugin::{ConfigSchema, serde::Deserialize};
+use nuono_plugin::ConfigSchema;
 
-#[derive(Deserialize, ConfigSchema)]
-#[serde(crate = "nuono_plugin::serde")]
+#[derive(Debug, ConfigSchema)]
 pub struct Config {
     #[config(default = false, label = "下载媒体", section = "下载",
         widget = "switch")]

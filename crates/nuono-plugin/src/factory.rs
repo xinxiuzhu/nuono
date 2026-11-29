@@ -5,28 +5,29 @@
 
 use std::sync::Arc;
 
-use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::Value;
 
+use crate::NuonoResult;
+
+use crate::PluginMigrationForBackend;
 use crate::agent::AgentTool;
-use crate::auth::CapabilityProvider;
 use crate::config::ConfigSchema;
 use crate::core::command::{Command, PermissionLevel};
 use crate::core::config_schema::PluginConfigField;
 use crate::core::plugin_service::{PluginArea, ServicePolicy};
 use crate::core::trigger::Trigger;
-use crate::core_seams::ServiceEntitlement;
-use crate::db::DatabaseTablePolicy;
 use crate::extract::CommandGroup;
+use crate::host_ext::auth::CapabilityProvider;
+use crate::host_ext::core_seams::ServiceEntitlement;
+use crate::host_ext::storage_manifest::PluginStorageDeclaration;
+use crate::host_ext::{AccountMergeParticipant, DatabaseTablePolicy, PluginExtensions, PluginRole};
 use crate::plugin::{
     Event, PluginAgentSkill, PluginContext, PluginEventFilter, PluginMessageListener,
-    PluginResponse, PluginRole, PluginSecretField, PluginWebPage, PluginWebRoute,
+    PluginResponse, PluginSecretField, PluginWebPage, PluginWebRoute,
 };
 use crate::status::{PluginStatusMetric, PluginStatusRequest};
-use crate::storage_manifest::PluginStorageDeclaration;
 use crate::web::{ErasedWebRouter, PluginWebRouter};
-use crate::{AccountMergeParticipant, PluginExtensions, PluginMigrationForBackend};
 
 /// 宿主与部署级扩展声明构造器（面向框架内核或商业部署扩展，普通业务插件无需使用）。
 pub struct HostExtensionDescriptor {
@@ -374,23 +375,23 @@ impl PluginDescriptor {
 /// 挂载后插件的可选生命周期与事件回调契约。
 #[async_trait]
 pub trait MountedLifecycle: Send + Sync {
-    async fn on_enable(&mut self) -> Result<()> {
+    async fn on_enable(&mut self) -> NuonoResult<()> {
         Ok(())
     }
 
-    async fn on_disable(&mut self) -> Result<()> {
+    async fn on_disable(&mut self) -> NuonoResult<()> {
         Ok(())
     }
 
-    async fn on_unload(&mut self) -> Result<()> {
+    async fn on_unload(&mut self) -> NuonoResult<()> {
         Ok(())
     }
 
-    async fn on_config_changed(&mut self, _config: &Value) -> Result<()> {
+    async fn on_config_changed(&mut self, _config: &Value) -> NuonoResult<()> {
         Ok(())
     }
 
-    async fn on_event(&self, _event: &Event) -> Result<PluginResponse> {
+    async fn on_event(&self, _event: &Event) -> NuonoResult<PluginResponse> {
         Ok(PluginResponse::Continue)
     }
 
@@ -398,11 +399,11 @@ pub trait MountedLifecycle: Send + Sync {
         &self,
         _event: &Event<'_>,
         _interaction: &crate::api::interaction::PluginInteraction,
-    ) -> Result<PluginResponse> {
+    ) -> NuonoResult<PluginResponse> {
         Ok(PluginResponse::Continue)
     }
 
-    async fn on_message_listen(&self, _event: &Event) -> Result<PluginResponse> {
+    async fn on_message_listen(&self, _event: &Event) -> NuonoResult<PluginResponse> {
         Ok(PluginResponse::Continue)
     }
 
@@ -411,14 +412,14 @@ pub trait MountedLifecycle: Send + Sync {
         _event: &Event,
         _session_id: &str,
         _callback_id: &str,
-    ) -> Result<PluginResponse> {
+    ) -> NuonoResult<PluginResponse> {
         Ok(PluginResponse::Continue)
     }
 
     async fn status_metrics(
         &self,
         _request: &PluginStatusRequest,
-    ) -> Result<Vec<PluginStatusMetric>> {
+    ) -> NuonoResult<Vec<PluginStatusMetric>> {
         Ok(Vec::new())
     }
 }
@@ -545,5 +546,5 @@ pub trait Plugin: Send + Sync + 'static {
     fn describe(&self) -> PluginDescriptor;
 
     /// 阶段 2：数据库迁移与宿主上下文就绪后挂载运行期能力。
-    async fn mount(&self, ctx: PluginContext) -> Result<MountedPlugin>;
+    async fn mount(&self, ctx: PluginContext) -> NuonoResult<MountedPlugin>;
 }

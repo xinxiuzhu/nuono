@@ -33,7 +33,7 @@ impl Plugin for RoleFixturePlugin {
     async fn mount(
         &self,
         ctx: nuono_core::plugin::PluginContext,
-    ) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         if self.role.is_service() {
             ctx.register_service(Arc::new(DummyUpstreamHandler));
         }

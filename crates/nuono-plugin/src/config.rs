@@ -1,8 +1,7 @@
 //! 供插件 handler 使用的类型化配置辅助。
 
-use crate::{PluginConfigField, PluginContext, Result, Value};
+use crate::{NuonoError, NuonoResult, PluginConfigField, PluginContext, Value};
 pub use nuono_app::config_schema::{ConfigurationMigration, ConfigurationTarget};
-use serde::de::DeserializeOwned;
 use std::{
     any::Any,
     marker::PhantomData,
@@ -12,17 +11,22 @@ use std::{
 mod updates;
 pub use updates::{PluginConfigSnapshot, PluginConfigUpdatePort, PluginConfigUpdates};
 
-mod encoded_lists;
+mod decode;
 #[doc(hidden)]
-pub use encoded_lists::{decode_json_string_lists, normalize_json_string_lists};
+pub use decode::{
+    DecodeConfigFloat, decode_bool, decode_float, decode_int, decode_json_string_list,
+    decode_object, decode_string, decode_string_list, normalize_json_string_lists,
+};
 
 /// 配置字段、默认值与解码，通常由 `#[derive(ConfigSchema)]` 生成。
 ///
-/// derive 同时保留固有的 `get_schema`、`default_value` 与 `from_value` 方法。
+/// derive 同时保留固有的 `get_schema`、`default_value` 与 `from_value` 方法，
+/// 并直接按字段类型生成 `decode_value`，无需再派生 `serde::Deserialize` 或手写
+/// `#[serde(crate = ...)]`。
 /// 派生字段默认以从 0 起的声明位置作为 UI 顺序；
 /// 显式 `#[config(order = ...)]` 会覆盖该字段位置。schema
 /// 向量本身仍保留声明顺序，即使存在覆盖也是如此。
-pub trait ConfigSchema: DeserializeOwned {
+pub trait ConfigSchema: Sized {
     fn get_schema() -> Vec<PluginConfigField>;
     fn default_value() -> Value {
         crate::config_validation::config_defaults(&Self::get_schema())
@@ -30,23 +34,22 @@ pub trait ConfigSchema: DeserializeOwned {
     /// 把可接受输入规整为存储 schema 声明的类型。
     ///
     /// 带显式编码列表的 derive 在字段校验前调用它。
-    /// 默认实现兼容既有 schema 与手写实现。
-    fn normalize_value(value: Value) -> Result<Value> {
+    /// 默认实现保持输入不变。
+    fn normalize_value(value: Value) -> NuonoResult<Value> {
         Ok(value)
     }
     /// 把已校验的存储值解码为配置的 Rust 字段类型。
     ///
-    /// 默认使用普通 Serde 解码。derive 只适配带
-    /// 显式编码的字段；纯字符串保持原意。
-    fn decode_value(value: Value) -> Result<Self> {
-        crate::serde_json::from_value(value).map_err(|e| crate::anyhow!("配置解析失败: {e}"))
-    }
-    fn from_value(value: &Value) -> Result<Self> {
+    /// 使用 `#[derive(ConfigSchema)]` 时会自动生成按字段类型的直接解码实现；
+    /// 手写实现可按需直接读取 JSON 对象或委托给 `serde_json::from_value`。
+    fn decode_value(value: Value) -> NuonoResult<Self>;
+    fn from_value(value: &Value) -> NuonoResult<Self> {
         let fields = Self::get_schema();
-        crate::config_validation::validate_config_fields(&fields).map_err(anyhow::Error::msg)?;
+        crate::config_validation::validate_config_fields(&fields)
+            .map_err(NuonoError::ConfigValidation)?;
         let incoming = value
             .as_object()
-            .ok_or_else(|| crate::anyhow!("配置必须是 JSON 对象"))?;
+            .ok_or_else(|| NuonoError::ConfigValidation("配置必须是 JSON 对象".into()))?;
         let mut merged = crate::config_validation::config_defaults(&fields);
         for (key, value) in incoming {
             merged[key] = value.clone();
@@ -58,7 +61,7 @@ pub trait ConfigSchema: DeserializeOwned {
                 &merged[&field.key],
                 field,
             )
-            .map_err(anyhow::Error::msg)?;
+            .map_err(NuonoError::ConfigValidation)?;
         }
         Self::decode_value(merged)
     }
@@ -66,16 +69,15 @@ pub trait ConfigSchema: DeserializeOwned {
 
 /// 从宿主最新的有效快照读取类型化配置。
 ///
-/// 存入 `Arc` 字段供命令状态注入。在 `on_load` 期间调用 [`Self::bind`]；
-/// 每次 [`Self::get`] 解码一份一致快照。绑定前使用
-/// 配置类型声明的默认值。派生客户端仍需实现 `on_config_changed`。
-/// [`Self::snapshot`] 还会在宿主发布新快照前共享一份已解码值。
+/// 在 [`crate::Plugin::mount`] 中推荐直接调用 `ctx.live_config::<MyConfig>()`
+/// 构造并绑定宿主句柄；也可存入 `Arc` 状态供指令提取器读取。
+/// 每次 [`Self::get`] 解码一份一致快照；[`Self::snapshot`] 会在宿主发布新快照前
+/// 复用共享的 `Arc<T>`。绑定前使用配置类型声明的默认值。
 ///
 /// ```
-/// use nuono_plugin::{ConfigSchema, LiveConfig, serde::Deserialize};
+/// use nuono_plugin::prelude::*;
 ///
-/// #[derive(Deserialize, ConfigSchema)]
-/// #[serde(crate = "nuono_plugin::serde")]
+/// #[derive(Debug, ConfigSchema)]
 /// struct MyConfig {
 ///     #[config(default = "pong")]
 ///     greeting: String,
@@ -144,13 +146,13 @@ impl<T: ConfigSchema> Default for LiveConfig<T> {
 
 impl<T: ConfigSchema> LiveConfig<T> {
     /// 校验并绑定宿主句柄，不复制其当前配置。
-    pub fn bind(&self, ctx: &PluginContext) -> Result<()> {
+    pub fn bind(&self, ctx: &PluginContext) -> NuonoResult<()> {
         self.bind_handle(ctx.config_handle.clone())
     }
 
     /// 绑定共享句柄，便于测试或已有配置句柄的插件。
     /// 候选配置无效时保留原句柄。
-    pub fn bind_handle(&self, handle: PluginConfigHandle) -> Result<()> {
+    pub fn bind_handle(&self, handle: PluginConfigHandle) -> NuonoResult<()> {
         T::from_value(handle.snapshot().as_ref())?;
         let previous = {
             let mut state = self.state.write().expect("锁已中毒");
@@ -168,7 +170,7 @@ impl<T: ConfigSchema> LiveConfig<T> {
     }
 
     /// 解码一份当前快照；解析错误返回给 handler。
-    pub fn get(&self) -> Result<T> {
+    pub fn get(&self) -> NuonoResult<T> {
         let snapshot = self.state.read().expect("锁已中毒").handle.snapshot();
         T::from_value(snapshot.as_ref())
     }
@@ -182,7 +184,7 @@ impl<T: ConfigSchema> LiveConfig<T> {
     ///
     /// 当 schema/默认值/解码只依赖已发布配置时使用。
     /// 会查阅变化中外部状态的自定义实现应继续使用 get()。
-    pub fn snapshot(&self) -> Result<Arc<T>>
+    pub fn snapshot(&self) -> NuonoResult<Arc<T>>
     where
         T: Send + Sync + 'static,
     {

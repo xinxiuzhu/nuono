@@ -217,7 +217,7 @@ mod tests {
         async fn status_metrics(
             &self,
             _: &PluginStatusRequest,
-        ) -> anyhow::Result<Vec<PluginStatusMetric>> {
+        ) -> nuono_plugin::NuonoResult<Vec<PluginStatusMetric>> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             match self.behavior {
                 Behavior::Metrics => Ok(vec![PluginStatusMetric::new("账号总量", "123")]),
@@ -243,7 +243,7 @@ mod tests {
         async fn mount(
             &self,
             _ctx: nuono_plugin::PluginContext,
-        ) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+        ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
             Ok(
                 nuono_plugin::MountedPlugin::new().with_lifecycle(StatusLifecycle {
                     behavior: self.behavior,

@@ -229,7 +229,10 @@ impl Plugin for RulesPlugin {
         nuono_plugin::PluginDescriptor::new(&self.0, "1", "Rules diagnostics test")
     }
 
-    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        _ctx: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         Ok(self.build_mounted())
     }
 }
@@ -318,7 +321,10 @@ impl Plugin for StatusWebPlugin {
         nuono_plugin::PluginDescriptor::new(&self.name, "1", "Web diagnostics test")
     }
 
-    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        _ctx: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         Ok(self.build_mounted())
     }
 }
@@ -529,7 +535,7 @@ impl Plugin for PolicyReadingPlugin {
     async fn mount(
         &self,
         _: crate::plugin::PluginContext,
-    ) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         self.observed.store(
             self.host
                 .upgrade()

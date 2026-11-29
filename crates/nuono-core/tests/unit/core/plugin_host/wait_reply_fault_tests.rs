@@ -45,7 +45,12 @@ struct WaitingLifecycle {
 
 #[async_trait::async_trait]
 impl nuono_plugin::MountedLifecycle for WaitingLifecycle {
-    async fn on_message(&self, _: &Event, _: &str, _: &str) -> anyhow::Result<PluginResponse> {
+    async fn on_message(
+        &self,
+        _: &Event,
+        _: &str,
+        _: &str,
+    ) -> nuono_plugin::NuonoResult<PluginResponse> {
         let _resources = DropCount(self.probe.clone());
         self.probe.entered.notify_one();
         match self.probe.callback {
@@ -83,7 +88,10 @@ impl Plugin for WaitingPlugin {
         nuono_plugin::PluginDescriptor::new(&self.name, "1", "WaitReply fault fixture")
     }
 
-    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        _ctx: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         Ok(self.build_mounted())
     }
 }

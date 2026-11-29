@@ -1,9 +1,9 @@
+use nuono_plugin::config::PluginConfigHandle;
 use nuono_plugin::prelude::*;
 use nuono_plugin::serde_json::json;
-use serde::Deserialize;
 use std::path::PathBuf;
 
-#[derive(Debug, Deserialize, ConfigSchema)]
+#[derive(Debug, ConfigSchema)]
 struct Settings {
     #[config(default = "pong")]
     greeting: String,

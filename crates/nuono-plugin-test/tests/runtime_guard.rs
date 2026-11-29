@@ -10,11 +10,12 @@ struct RuntimeLifecycle;
 
 #[async_trait]
 impl MountedLifecycle for RuntimeLifecycle {
-    async fn on_event(&self, _: &Event) -> Result<PluginResponse> {
+    async fn on_event(&self, _: &Event) -> NuonoResult<PluginResponse> {
         tokio::spawn(async {
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         })
-        .await?;
+        .await
+        .map_err(|e| NuonoError::Internal(e.to_string()))?;
         Ok(PluginResponse::Continue)
     }
 }
@@ -25,7 +26,7 @@ impl Plugin for RuntimeProbe {
         PluginDescriptor::new("runtime-probe", "0.1.0", "host runtime probe")
     }
 
-    async fn mount(&self, _ctx: PluginContext) -> Result<MountedPlugin> {
+    async fn mount(&self, _ctx: PluginContext) -> NuonoResult<MountedPlugin> {
         Ok(MountedPlugin::new().with_lifecycle(RuntimeLifecycle))
     }
 }

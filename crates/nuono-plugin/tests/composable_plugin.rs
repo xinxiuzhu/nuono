@@ -37,7 +37,7 @@ impl Plugin for DemoPlugin {
             .event_filter(PluginEventFilter::MESSAGES)
     }
 
-    async fn mount(&self, _ctx: PluginContext) -> Result<MountedPlugin> {
+    async fn mount(&self, _ctx: PluginContext) -> NuonoResult<MountedPlugin> {
         let state = Arc::new(AppState { label: "ok".into() });
         let moderation = CommandGroup::with_state(state.clone())
             .group("群务管理")

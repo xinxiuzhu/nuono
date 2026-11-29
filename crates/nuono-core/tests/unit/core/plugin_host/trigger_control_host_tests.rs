@@ -68,7 +68,7 @@ struct AdmissionLifecycle {
 
 #[async_trait::async_trait]
 impl nuono_plugin::MountedLifecycle for AdmissionLifecycle {
-    async fn on_event(&self, event: &Event) -> anyhow::Result<PluginResponse> {
+    async fn on_event(&self, event: &Event) -> nuono_plugin::NuonoResult<PluginResponse> {
         if event.post_type() != "message" {
             self.calls.lock().unwrap().push("notice".into());
             return Ok(PluginResponse::Continue);
@@ -87,11 +87,16 @@ impl nuono_plugin::MountedLifecycle for AdmissionLifecycle {
         }
         Ok(PluginResponse::Continue)
     }
-    async fn on_message_listen(&self, _: &Event) -> anyhow::Result<PluginResponse> {
+    async fn on_message_listen(&self, _: &Event) -> nuono_plugin::NuonoResult<PluginResponse> {
         self.calls.lock().unwrap().push("listener".into());
         Ok(PluginResponse::Continue)
     }
-    async fn on_message(&self, _: &Event, _: &str, _: &str) -> anyhow::Result<PluginResponse> {
+    async fn on_message(
+        &self,
+        _: &Event,
+        _: &str,
+        _: &str,
+    ) -> nuono_plugin::NuonoResult<PluginResponse> {
         self.calls.lock().unwrap().push("wait-callback".into());
         Ok(PluginResponse::Stop)
     }
@@ -153,7 +158,10 @@ impl Plugin for AdmissionPlugin {
         descriptor
     }
 
-    async fn mount(&self, _ctx: PluginContext) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    async fn mount(
+        &self,
+        _ctx: PluginContext,
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         Ok(self.build_mounted())
     }
 }

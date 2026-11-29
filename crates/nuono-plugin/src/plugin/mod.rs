@@ -138,7 +138,7 @@ pub fn plugin_secret_canonical_key(
 
 /// 插件作用域的 secret 存取器。
 ///
-/// `get` / `set` / `delete` 访问通过 [`Plugin::secret_fields`] 声明的字段；
+/// `get` / `set` / `delete` 访问通过 [`crate::PluginDescriptor::secret_fields`] 声明的字段；
 /// `get_private` / `set_private` / `delete_private` 保存插件内部凭据，不公开到配置表单。
 /// 内部把字段 key 规范化为 `plugin.<plugin_name>.<key>` 落到 [`Database`]，插件无需也不应
 /// 传完整 canonical key。空值写入沿用删除语义（见 [`Database::set_secret`]）。
@@ -161,7 +161,7 @@ impl std::fmt::Debug for PluginSecretStore {
 impl PluginSecretStore {
     /// 构造插件作用域的 secret 存取器。
     ///
-    /// 只能由宿主用**已验证**的 snapshot（经 [`Plugin::secret_fields`] 提取并校验后）构造，
+    /// 只能由宿主用**已验证**的 snapshot（经 [`crate::PluginDescriptor::secret_fields`] 提取并校验后）构造，
     /// 构造入口供宿主适配器使用；普通插件通过 [`PluginContext::secrets`] 获得实例。
     /// 传入未验证字段是宿主内部的编程错误，debug 构建下直接 panic 以尽早暴露。
     pub fn new(
@@ -613,12 +613,12 @@ impl PluginContext {
     }
 
     /// 按声明的类型读取当前配置，每次调用取得同一份完整快照。
-    pub fn typed_config<T: crate::ConfigSchema>(&self) -> Result<T> {
+    pub fn typed_config<T: crate::ConfigSchema>(&self) -> crate::NuonoResult<T> {
         T::from_value(self.current_config().as_ref())
     }
 
     /// 创建并绑定到当前宿主句柄的热更新配置对象，省去手动 `default() + bind(ctx)` 样板。
-    pub fn live_config<T: crate::ConfigSchema>(&self) -> Result<crate::LiveConfig<T>> {
+    pub fn live_config<T: crate::ConfigSchema>(&self) -> crate::NuonoResult<crate::LiveConfig<T>> {
         let config = crate::LiveConfig::<T>::default();
         config.bind(self)?;
         Ok(config)
@@ -1137,22 +1137,22 @@ pub struct PluginWebUser {
 }
 
 impl PluginWebUser {
-    /// 将持久化角色字符串解析为强类型 [`crate::auth::Role`]。
-    pub fn role_enum(&self) -> crate::auth::Role {
-        crate::auth::Role::from_db_value(&self.role)
+    /// 将持久化角色字符串解析为强类型 [`crate::host_ext::auth::Role`]。
+    pub fn role_enum(&self) -> crate::host_ext::auth::Role {
+        crate::host_ext::auth::Role::from_db_value(&self.role)
     }
 
     /// 当前用户角色是否具备指定框架内置能力或插件扩展能力。
     ///
     /// 未知或非法的角色字符串一律返回 `false`，避免隐式降级绕过权限检查。
     pub fn has_capability(&self, capability: &str) -> bool {
-        let Some(role) = crate::auth::Role::parse(&self.role) else {
+        let Some(role) = crate::host_ext::auth::Role::parse(&self.role) else {
             return false;
         };
         role.capabilities()
             .iter()
             .any(|cap| cap.as_str() == capability)
-            || crate::auth::has_extension_capability(role, capability)
+            || crate::host_ext::auth::has_extension_capability(role, capability)
     }
 
     /// 要求当前用户具备指定框架内置能力或插件扩展能力，否则返回 [`crate::NuonoError::PermissionDenied`]。
@@ -1315,7 +1315,7 @@ impl PluginEventFilter {
     pub const REQUESTS: Self = Self(0b0100);
     /// 元事件（lifecycle、heartbeat）。
     pub const META_EVENTS: Self = Self(0b1000);
-    /// 全部事件，即 [`Plugin::event_filter`] 的默认值。
+    /// 全部事件，即 [`crate::PluginDescriptor::event_filter`] 的默认值。
     pub const ALL: Self = Self(0b1111);
 
     /// 该类别的事件是否会被派发给插件。未知 `post_type` 只被 [`Self::ALL`] 接收。

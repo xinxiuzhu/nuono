@@ -1,9 +1,8 @@
-use nuono_plugin::{ConfigSchema, serde::Deserialize};
+use nuono_plugin::ConfigSchema;
 
 // 默认值、表单与校验从这份声明生成；运行期以数据库保存的显式配置差异优先。
 // 文件名可改，但需在 lib.rs 引用模块并通过 `PluginDescriptor::config::<Config>()` 注册。
-#[derive(Debug, Deserialize, ConfigSchema)]
-#[serde(crate = "nuono_plugin::serde")]
+#[derive(Debug, ConfigSchema)]
 pub struct Config {
     /// 问候语
     #[config(default = "你好呀！")]

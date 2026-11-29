@@ -49,7 +49,7 @@ impl Plugin for HelperPlugin {
         PluginDescriptor::new("HelperPlugin", "0.1.0", "helper test")
     }
 
-    async fn mount(&self, _ctx: PluginContext) -> Result<MountedPlugin> {
+    async fn mount(&self, _ctx: PluginContext) -> NuonoResult<MountedPlugin> {
         let state = Arc::new(State);
         let group = CommandGroup::with_state(state)
             .command("helper-classic", classic)

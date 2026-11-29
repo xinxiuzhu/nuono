@@ -28,12 +28,12 @@
 //!         PluginDescriptor::new("PingPlugin", "0.1.0", "测试插件")
 //!     }
 //!
-//!     async fn mount(&self, _ctx: PluginContext) -> Result<MountedPlugin> {
+//!     async fn mount(&self, _ctx: PluginContext) -> NuonoResult<MountedPlugin> {
 //!         Ok(MountedPlugin::new().with_group(CommandGroup::new().command("ping", ping)))
 //!     }
 //! }
 //!
-//! async fn ping_replies_pong() -> Result<()> {
+//! async fn ping_replies_pong() -> std::result::Result<(), Box<dyn std::error::Error>> {
 //!     let host = TestHost::new()?;
 //!     let ctx = host.context("PingPlugin", json!({}))?;
 //!     let mounted = PingPlugin.mount(ctx).await?;
@@ -44,7 +44,7 @@
 //!     test.assert_sent_texts(&["pong"]);
 //!     Ok(())
 //! }
-//! # fn main() -> Result<()> {
+//! # fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 //! #     tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(ping_replies_pong())
 //! # }
 //! ```

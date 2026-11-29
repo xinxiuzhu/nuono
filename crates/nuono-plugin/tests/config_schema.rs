@@ -1,7 +1,6 @@
 use nuono_plugin::{ConfigFieldOption, ConfigFieldType, ConfigFieldUi, PluginConfigField};
 
-#[derive(nuono_plugin::serde::Deserialize, nuono_plugin::ConfigSchema)]
-#[serde(crate = "nuono_plugin::serde")]
+#[derive(nuono_plugin::ConfigSchema)]
 struct DerivedConfig {
     #[config(default = 0.125)]
     factor: f64,
@@ -24,8 +23,7 @@ fn derive_preserves_float_and_native_string_list_types() {
     assert_eq!(config.names, ["alpha", "beta"]);
 }
 
-#[derive(nuono_plugin::serde::Deserialize, nuono_plugin::ConfigSchema)]
-#[serde(crate = "nuono_plugin::serde")]
+#[derive(nuono_plugin::ConfigSchema)]
 struct OrderedConfig {
     #[config(section = "通用配置")]
     zulu: bool,
@@ -131,8 +129,7 @@ fn custom_options_metadata_is_explicit_and_round_trips() {
     assert!(default.get("allow_custom").is_none());
 }
 
-#[derive(nuono_plugin::serde::Deserialize, nuono_plugin::ConfigSchema)]
-#[serde(crate = "nuono_plugin::serde")]
+#[derive(nuono_plugin::ConfigSchema)]
 struct BoundedConfig {
     /// 温度偏移
     #[config(default = -3, min = -10, max = 10)]
@@ -208,8 +205,7 @@ fn nested_templates_and_actual_items_have_distinct_required_checks() {
     assert!(validate_config_fields(&[invalid]).is_err());
 }
 
-#[derive(nuono_plugin::serde::Deserialize, nuono_plugin::ConfigSchema)]
-#[serde(crate = "nuono_plugin::serde")]
+#[derive(nuono_plugin::ConfigSchema)]
 struct SmallIntegerConfig {
     #[config(default = 1, min = -100, max = 1000)]
     count: u8,
@@ -230,8 +226,7 @@ fn derive_schema_respects_rust_integer_width_even_with_wider_requested_bounds() 
     );
 }
 
-#[derive(Debug, nuono_plugin::serde::Deserialize, nuono_plugin::ConfigSchema)]
-#[serde(crate = "nuono_plugin::serde")]
+#[derive(Debug, nuono_plugin::ConfigSchema)]
 struct FormConfig {
     /// 是否下载视频
     #[config(
@@ -442,6 +437,10 @@ impl nuono_plugin::ConfigSchema for HandwrittenConfig {
             PluginConfigField::string_list("list", "List", "", vec!["default".into()]),
         ]
     }
+    fn decode_value(value: nuono_plugin::Value) -> nuono_plugin::NuonoResult<Self> {
+        nuono_plugin::serde_json::from_value(value)
+            .map_err(|e| nuono_plugin::NuonoError::ConfigValidation(format!("配置解析失败: {e}")))
+    }
 }
 
 #[test]
@@ -492,8 +491,7 @@ fn borrowed_string_options() -> std::slice::Iter<'static, String> {
     OPTIONS.iter()
 }
 
-#[derive(nuono_plugin::serde::Deserialize, nuono_plugin::ConfigSchema)]
-#[serde(crate = "nuono_plugin::serde")]
+#[derive(nuono_plugin::ConfigSchema)]
 struct BorrowedOptionsConfig {
     #[config(default = "a", widget = "select", options = BORROWED_OPTIONS)]
     slice: String,
@@ -537,4 +535,53 @@ fn derive_accepts_constant_option_slices_and_borrowed_option_iterators() {
     assert_eq!(config.fields, "b");
     assert_eq!(config.strings, ["b"]);
     assert!(BorrowedOptionsConfig::from_value(&json!({ "strings": ["unknown"] })).is_err());
+}
+
+#[derive(Debug, nuono_plugin::ConfigSchema)]
+struct EmptyConfig {}
+
+#[derive(Debug, nuono_plugin::ConfigSchema)]
+struct PrimitiveCoverageConfig {
+    #[config(default = "standard")]
+    r#type: String,
+    #[config(default = true)]
+    enabled: bool,
+    #[config(default = -4)]
+    delta: i8,
+    #[config(default = 42)]
+    count: usize,
+    #[config(default = 1.5)]
+    ratio: f32,
+}
+
+#[test]
+fn derive_decodes_all_supported_primitives_raw_idents_and_empty_structs_without_serde() {
+    use nuono_plugin::serde_json::json;
+
+    assert!(EmptyConfig::from_value(&json!({})).is_ok());
+    assert!(EmptyConfig::from_value(&json!(123)).is_err());
+
+    let defaults = PrimitiveCoverageConfig::from_value(&json!({})).unwrap();
+    assert_eq!(defaults.r#type, "standard");
+    assert!(defaults.enabled);
+    assert_eq!(defaults.delta, -4);
+    assert_eq!(defaults.count, 42);
+    assert!((defaults.ratio - 1.5).abs() < f32::EPSILON);
+
+    let updated = PrimitiveCoverageConfig::from_value(&json!({
+        "type": "custom",
+        "enabled": false,
+        "delta": 127,
+        "count": 100,
+        "ratio": 2
+    }))
+    .unwrap();
+    assert_eq!(updated.r#type, "custom");
+    assert!(!updated.enabled);
+    assert_eq!(updated.delta, 127);
+    assert_eq!(updated.count, 100);
+    assert!((updated.ratio - 2.0).abs() < f32::EPSILON);
+
+    // 整数宽度溢出必须返回配置校验错误。
+    assert!(PrimitiveCoverageConfig::from_value(&json!({ "delta": 200 })).is_err());
 }

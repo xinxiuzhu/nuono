@@ -60,7 +60,7 @@ struct WaitLifecycle {
 }
 #[async_trait::async_trait]
 impl nuono_plugin::MountedLifecycle for WaitLifecycle {
-    async fn on_event(&self, event: &Event) -> anyhow::Result<PluginResponse> {
+    async fn on_event(&self, event: &Event) -> nuono_plugin::NuonoResult<PluginResponse> {
         if event.command_text() == "async" {
             return Ok(PluginResponse::WaitReply {
                 reply_message: json!({"action":"send_msg", "params":{"message":"async prompt"}}),
@@ -73,7 +73,12 @@ impl nuono_plugin::MountedLifecycle for WaitLifecycle {
         }
         Ok(PluginResponse::Continue)
     }
-    async fn on_message(&self, _: &Event, _: &str, _: &str) -> anyhow::Result<PluginResponse> {
+    async fn on_message(
+        &self,
+        _: &Event,
+        _: &str,
+        _: &str,
+    ) -> nuono_plugin::NuonoResult<PluginResponse> {
         self.handler.seen.lock().unwrap().push("async reply".into());
         Ok(PluginResponse::Continue)
     }
@@ -87,7 +92,7 @@ impl Plugin for WaitPlugin {
     async fn mount(
         &self,
         _ctx: nuono_plugin::PluginContext,
-    ) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         Ok(nuono_plugin::MountedPlugin::new()
             .with_commands([
                 Command::new("wait", self.handler.clone()),

@@ -19,7 +19,7 @@ struct ListenerLifecycle {
 
 #[async_trait::async_trait]
 impl nuono_plugin::MountedLifecycle for ListenerLifecycle {
-    async fn on_event(&self, event: &Event) -> anyhow::Result<PluginResponse> {
+    async fn on_event(&self, event: &Event) -> nuono_plugin::NuonoResult<PluginResponse> {
         self.received.lock().unwrap().push((
             "command".into(),
             event.command_text().into(),
@@ -27,7 +27,7 @@ impl nuono_plugin::MountedLifecycle for ListenerLifecycle {
         ));
         Ok(PluginResponse::Stop)
     }
-    async fn on_message_listen(&self, event: &Event) -> anyhow::Result<PluginResponse> {
+    async fn on_message_listen(&self, event: &Event) -> nuono_plugin::NuonoResult<PluginResponse> {
         assert_eq!(event.command_prefix(), "");
         assert_eq!(event.command_text(), event.text());
         self.received.lock().unwrap().push((
@@ -47,7 +47,9 @@ impl nuono_plugin::MountedLifecycle for ListenerLifecycle {
                 plugin_name: self.name.clone(),
                 event_context: serde_json::json!({}),
             }),
-            4 => anyhow::bail!("listener fixture failure"),
+            4 => Err(nuono_plugin::NuonoError::Internal(
+                "listener fixture failure".into(),
+            )),
             _ => panic!("listener fixture panic"),
         }
     }
@@ -74,7 +76,7 @@ impl Plugin for ListenerPlugin {
     async fn mount(
         &self,
         _ctx: nuono_plugin::PluginContext,
-    ) -> anyhow::Result<nuono_plugin::MountedPlugin> {
+    ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         Ok(
             nuono_plugin::MountedPlugin::new().with_lifecycle(ListenerLifecycle {
                 name: self.name.clone(),

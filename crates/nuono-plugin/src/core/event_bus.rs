@@ -319,7 +319,7 @@ mod startup_tests {
         let parent = Arc::new(EventBus::new());
         let scope = Arc::new(
             crate::PluginTaskScope::new("prepared-events")
-                .with_business_gate(crate::BusinessGate::paused()),
+                .with_business_gate(crate::host_ext::BusinessGate::paused()),
         );
         let bus = EventBus::for_plugin(parent.clone(), &scope);
         let calls = Arc::new(AtomicUsize::new(0));
