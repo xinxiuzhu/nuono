@@ -1,8 +1,13 @@
 //! 数据库连接池初始化（支持 PostgreSQL 与 SQLite 双后端，全局共享单个 SeaORM 连接池）。
 //! 框架表结构创建与迁移历史统一由 `nuono_schema_migrations` 迁移台账表记录。
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 use std::time::Duration;
 
-use sea_orm::{ConnectOptions, DatabaseConnection, DbBackend, DbErr, RuntimeErr};
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+use sea_orm::ConnectOptions;
+use sea_orm::{DatabaseConnection, DbBackend};
+#[cfg(feature = "sqlite")]
+use sea_orm::{DbErr, RuntimeErr};
 
 use crate::config::DatabaseConfig;
 use crate::error::{NuonoError, Result};
@@ -19,6 +24,7 @@ pub(crate) fn is_sqlite_url(url: &str) -> bool {
     lower.starts_with("sqlite:") || lower == ":memory:"
 }
 
+#[cfg(feature = "sqlite")]
 fn url_has_param(url: &str, key: &str) -> bool {
     let Some((_, query)) = url.split_once('?') else {
         return false;
@@ -30,6 +36,7 @@ fn url_has_param(url: &str, key: &str) -> bool {
     })
 }
 
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 fn connection_options(url: &str, max_connections: u32) -> ConnectOptions {
     let mut options = ConnectOptions::new(url);
     options
@@ -40,6 +47,7 @@ fn connection_options(url: &str, max_connections: u32) -> ConnectOptions {
     options
 }
 
+#[cfg(feature = "sqlite")]
 fn sqlite_connection_is_locked(error: &DbErr) -> bool {
     let DbErr::Conn(RuntimeErr::SqlxError(error)) = error else {
         return false;
@@ -55,12 +63,14 @@ fn sqlite_connection_is_locked(error: &DbErr) -> bool {
         .is_some_and(|code| sqlite_is_lock_code(&code))
 }
 
+#[cfg(feature = "sqlite")]
 fn sqlite_is_lock_code(code: &str) -> bool {
     // SQLite 错误码可能带有高位扩展结果码，低 8 位（0xff）才是主错误码（5=SQLITE_BUSY, 6=SQLITE_LOCKED）。
     code.parse::<u32>()
         .is_ok_and(|code| matches!(code & 0xff, 5 | 6))
 }
 
+#[cfg(feature = "sqlite")]
 async fn retry_sqlite_connection<C, F>(
     mut connect: C,
     budget: Duration,
@@ -111,6 +121,7 @@ pub(crate) async fn connect_and_migrate(cfg: &DatabaseConfig) -> Result<DbHandle
     Ok(handles)
 }
 
+#[cfg(feature = "postgres")]
 async fn connect_postgres(cfg: &DatabaseConfig) -> Result<DbHandles> {
     let mut options = connection_options(&cfg.url, cfg.max_connections);
     // 连接池中的每个物理 PostgreSQL 会话都持有一把共享维护锁（pg_try_advisory_lock_shared），
@@ -144,6 +155,14 @@ async fn connect_postgres(cfg: &DatabaseConfig) -> Result<DbHandles> {
     })
 }
 
+#[cfg(not(feature = "postgres"))]
+async fn connect_postgres(_cfg: &DatabaseConfig) -> Result<DbHandles> {
+    Err(NuonoError::NotImplemented(
+        "当前构建未启用 nuono-storage 的 postgres 特性".into(),
+    ))
+}
+
+#[cfg(feature = "sqlite")]
 async fn connect_sqlite(cfg: &DatabaseConfig) -> Result<DbHandles> {
     let filename = super::sqlite_database_path(&cfg.url)?;
     let in_memory = filename.is_none();
@@ -216,8 +235,15 @@ async fn connect_sqlite(cfg: &DatabaseConfig) -> Result<DbHandles> {
     })
 }
 
+#[cfg(not(feature = "sqlite"))]
+async fn connect_sqlite(_cfg: &DatabaseConfig) -> Result<DbHandles> {
+    Err(NuonoError::NotImplemented(
+        "当前构建未启用 nuono-storage 的 sqlite 特性".into(),
+    ))
+}
+
 /// 仅对本次新建的父目录用 0700：已存在的目录可能是部署者共享的位置，不静默 chmod。
-#[cfg(unix)]
+#[cfg(all(feature = "sqlite", unix))]
 fn create_private_parent(parent: &std::path::Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     let mut builder = std::fs::DirBuilder::new();
@@ -225,12 +251,12 @@ fn create_private_parent(parent: &std::path::Path) -> std::io::Result<()> {
     builder.create(parent)
 }
 
-#[cfg(not(unix))]
+#[cfg(all(feature = "sqlite", not(unix)))]
 fn create_private_parent(parent: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(parent)
 }
 
-#[cfg(unix)]
+#[cfg(all(feature = "sqlite", unix))]
 fn restrict_sqlite_file_permissions(filename: &std::path::Path) {
     use std::os::unix::fs::PermissionsExt;
     match std::fs::set_permissions(filename, std::fs::Permissions::from_mode(0o600)) {
@@ -244,16 +270,18 @@ fn restrict_sqlite_file_permissions(filename: &std::path::Path) {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(all(feature = "sqlite", not(unix)))]
 fn restrict_sqlite_file_permissions(_filename: &std::path::Path) {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "sqlite")]
     use crate::db::Database;
+    #[cfg(feature = "sqlite")]
     use std::path::Path;
 
-    #[cfg(unix)]
+    #[cfg(all(feature = "sqlite", unix))]
     #[tokio::test]
     async fn sqlite_library_file_and_new_parent_are_private() {
         use std::os::unix::fs::PermissionsExt;
@@ -285,6 +313,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    #[cfg(feature = "sqlite")]
     #[test]
     fn sqlite_lock_codes_include_extensions_and_exclude_other_errors() {
         for code in ["5", "6", "261", "262", "517", "773"] {
@@ -304,6 +333,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn sqlite_connect_retry_returns_non_lock_error_without_retrying() {
         let mut attempts = 0;
@@ -322,6 +352,7 @@ mod tests {
         assert_eq!(error, expected);
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn sqlite_connect_retry_budget_includes_pending_connection_time() {
         let mut attempts = 0;
@@ -354,6 +385,7 @@ mod tests {
         assert!(is_sqlite_url("sqlite:///tmp/nuono.db?mode=rwc"));
     }
 
+    #[cfg(feature = "sqlite")]
     #[test]
     fn sqlite_url_param_detection() {
         assert!(url_has_param("sqlite://a.db?mode=rwc", "mode"));
@@ -363,6 +395,7 @@ mod tests {
         assert!(url_has_param("sqlite://a.db?journal=WAL", "journal"));
     }
 
+    #[cfg(feature = "sqlite")]
     #[test]
     fn sqlite_parse_respects_path_and_params() {
         assert_eq!(
@@ -389,6 +422,7 @@ mod tests {
 
     /// 两个不同绝对路径的文件库必须互相隔离，且同一文件库的多连接池内
     /// 每个连接都能看到迁移出的 schema（回归：连接串解析错会写到默认库）。
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn sqlite_file_databases_are_isolated_and_shared_within_pool() {
         let dir =
@@ -464,6 +498,7 @@ mod tests {
         // 临时目录清理（非测试标记库，shutdown 不会删，需手动）
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[cfg(all(feature = "postgres", feature = "sqlite"))]
     #[tokio::test]
     async fn migration_ledgers_are_independent_and_reconnect_does_not_rerun_sql() {
         let mut db = crate::test_support::test_db(2).await;
@@ -555,6 +590,7 @@ mod tests {
             crate::test_support::drop_test_db(&test_name).await;
         }
     }
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn sqlite_lock_lives_with_cloned_orm_pool() {
         let dir = std::env::temp_dir().join(format!("nuono-pool-lock-{}", uuid::Uuid::new_v4()));

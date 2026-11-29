@@ -8,6 +8,11 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = ["postgres", "sqlite"]
+postgres = ["sea-orm/sqlx-postgres", "sea-orm/runtime-tokio-native-tls"]
+sqlite = ["sea-orm/sqlx-sqlite", "sea-orm/runtime-tokio"]
+
 [dependencies]
 nuono-domain = { workspace = true }
 nuono-app = { workspace = true }
@@ -19,7 +24,7 @@ serde_json = { workspace = true }
 chrono = { workspace = true }
 async-trait = { workspace = true }
 tracing = { workspace = true }
-sea-orm = { workspace = true, features = ["sqlx-postgres", "sqlx-sqlite", "runtime-tokio-native-tls"] }
+sea-orm = { workspace = true }
 fs2 = { workspace = true }
 uuid = { workspace = true }
 url = { workspace = true }

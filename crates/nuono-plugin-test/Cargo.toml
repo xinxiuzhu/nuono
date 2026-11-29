@@ -10,10 +10,12 @@ publish.workspace = true
 
 [dependencies]
 nuono-plugin = { workspace = true }
+nuono-storage = { workspace = true, default-features = false, features = ["sqlite"] }
 anyhow.workspace = true
 async-trait.workspace = true
 serde_json.workspace = true
 tempfile = "3"
+tracing.workspace = true
 
 [dev-dependencies]
 nuono-core = { workspace = true }

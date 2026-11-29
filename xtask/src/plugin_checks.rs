@@ -323,7 +323,7 @@ async fn typed_tools_execute_through_shared_sdk_and_agent_contracts() {
         fs::write(
             plugin.join("tests/browser_api.rs"),
             r#"use std::time::Duration;
-use nuono_plugin::{PluginContext, Result};
+use nuono_plugin::{NuonoResult, PluginContext};
 use nuono_plugin::browser::{
     BrowserContent, BrowserPage, BrowserRequest, BrowserWaitUntil, PluginBrowser,
     initialize, is_available,
@@ -333,8 +333,8 @@ pub fn browser_from_context(context: &PluginContext) -> PluginBrowser {
     context.browser()
 }
 
-pub async fn fetch_page(browser: &PluginBrowser, request: BrowserRequest) -> Result<BrowserPage> {
-    browser.fetch(request).await
+pub async fn fetch_page(browser: &PluginBrowser, request: BrowserRequest) -> NuonoResult<BrowserPage> {
+    browser.fetch(request).await.map_err(Into::into)
 }
 
 #[test]

@@ -1,41 +1,86 @@
-//! 仅实现共享状态的内存宿主，复用 SDK 的真实状态入口。
-use std::collections::BTreeMap;
+//! 插件测试宿主：同时提供轻量内存模式（`TestHost::new`）与真实 SQLite 内存库模式（`TestHost::with_sqlite`）。
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
+use nuono_plugin::config_validation::{
+    config_defaults, validate_config_field_value, validate_config_fields,
+};
 use nuono_plugin::db::{
     Database, PluginDataStore, PluginDatabaseBackend, PluginMigration, PluginMigrationForBackend,
     PluginSqlValue, PluginStateCollection, PluginStateScope, PluginStateValue,
 };
 use nuono_plugin::permission::{PermissionManager, PermissionSettings, PermissionStore};
-use nuono_plugin::{NuonoError, NuonoResult, PluginContext, PluginHttpClient};
+use nuono_plugin::{
+    NuonoError, NuonoResult, Plugin, PluginContext, PluginHttpClient, PluginSecretField,
+    PluginSecretStore, TriggerRegistry, plugin_secret_canonical_key,
+};
 use serde_json::Value;
 
-/// 为 `on_load` 和 `ctx.state(...)` 提供独立的内存测试环境。
+use crate::MountedTestPlugin;
+
+enum HostBackend {
+    Memory(MemoryState),
+    Sqlite(nuono_storage::Database),
+}
+
+impl std::fmt::Debug for HostBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Memory(_) => f.write_str("Memory"),
+            Self::Sqlite(_) => f.write_str("Sqlite"),
+        }
+    }
+}
+
+/// 插件本地测试宿主，隔离保存状态、服务注册表、临时数据目录及可选的 SQLite 内存数据库。
 ///
-/// 同一个宿主生成的上下文共享状态，不同宿主完全隔离；插件重建后仍可读取前次写入。
-/// 只实现共享状态，不模拟 SQL、事务、迁移、密钥、权限策略或平台接入。
-/// 不支持的存储操作明确报错，避免把未验证的行为当作成功。
-/// `data_dir` 是自动回收的临时目录，测试中须让本对象比上下文活得更久。
+/// - [`TestHost::new`] 仅提供纯内存共享状态，微秒级启动，适合不涉及 SQL、迁移、事务与密钥的纯逻辑测试；
+/// - [`TestHost::with_sqlite`] 启动真实 SQLite 内存数据库并自动完成框架表迁移，完整支持
+///   `migrations`、SeaORM / 原生 SQL、事务、`state`、`secrets` 与 `subscriptions`；
+/// - [`TestHost::mount`] 完整执行 `describe()` -> 配置默认值合并与校验 -> 迁移 -> `mount(ctx)` ->
+///   `on_enable()` -> 构建指令与触发器路由表，返回可直接派发事件的 [`MountedTestPlugin`]。
 ///
-/// 不会自动调用插件生命周期；测试自行调用 `plugin.on_load(&context).await`。
-/// HTTP 句柄是 SDK 的真实客户端；本工具不拦截插件主动发起的外部请求。
+/// `data_dir` 是自动回收的临时目录，测试中须让本对象比挂载结果或上下文活得更久。
+/// HTTP 句柄是 SDK 的真实客户端，不会拦截插件主动发起的外部请求。
 #[derive(Debug)]
 pub struct TestHost {
-    store: MemoryState,
+    backend: HostBackend,
     services: nuono_plugin::PluginServiceRegistry,
     directory: tempfile::TempDir,
 }
 
 impl TestHost {
-    /// 创建独立状态与临时数据目录，不连接数据库或启动服务。
+    /// 创建纯内存模式的轻量测试宿主，不连接数据库或启动外部服务。
     ///
     /// # Errors
     /// 临时目录无法创建时返回错误。
     pub fn new() -> std::io::Result<Self> {
         Ok(Self {
-            store: MemoryState::default(),
+            backend: HostBackend::Memory(MemoryState::default()),
             services: nuono_plugin::PluginServiceRegistry::new(),
             directory: tempfile::tempdir()?,
+        })
+    }
+
+    /// 创建由真实 SQLite 内存库驱动的测试宿主，自动执行全部框架基础表迁移。
+    ///
+    /// 适用于需要验证 `migrations`、原生 SQL / SeaORM 实体、事务、`secrets` 与 `subscriptions`
+    /// 的完整插件单测，不依赖外部数据库进程。
+    ///
+    /// # Errors
+    /// SQLite 内存库初始化、框架迁移或临时目录创建失败时返回错误。
+    pub async fn with_sqlite() -> NuonoResult<Self> {
+        let cfg = nuono_storage::config::DatabaseConfig {
+            url: "sqlite::memory:".into(),
+            max_connections: 1,
+        };
+        let db = nuono_storage::Database::from_config(&cfg).await?;
+        let directory = tempfile::tempdir()
+            .map_err(|err| NuonoError::Internal(format!("创建测试临时目录失败: {err}")))?;
+        Ok(Self {
+            backend: HostBackend::Sqlite(db),
+            services: nuono_plugin::PluginServiceRegistry::new(),
+            directory,
         })
     }
 
@@ -45,16 +90,138 @@ impl TestHost {
         &self.services
     }
 
+    /// 预置指定插件的声明式密钥（仅 SQLite 模式支持），便于在 [`Self::mount`] 前准备好启动期依赖的密钥。
+    ///
+    /// # Errors
+    /// 内存模式宿主、非法插件名/密钥名或数据库写入失败时返回错误。
+    pub async fn set_secret(
+        &self,
+        plugin_id: &str,
+        field_key: &str,
+        value: &str,
+    ) -> NuonoResult<()> {
+        let canonical = plugin_secret_canonical_key(plugin_id, field_key)?;
+        match &self.backend {
+            HostBackend::Memory(_) => Err(unsupported()),
+            HostBackend::Sqlite(db) => {
+                db.sync_plugin(plugin_id, "0.0.0-test", &Value::Object(Default::default()))
+                    .await?;
+                db.set_secret(&canonical, value).await
+            }
+        }
+    }
+
     /// 创建一个激活中的插件上下文，配置覆盖通过参数提供。
     ///
-    /// 此方法不校验插件声明；`LiveConfig::bind` 会执行类型与字段校验。
+    /// 此方法不执行 `describe()` 校验或数据库迁移；如需完整宿主挂载流程，请使用 [`Self::mount`]。
+    /// 在 SQLite 模式下直接通过此方法获取上下文并写入状态/密钥前，需确保插件已先经 [`Self::mount`] 登记。
     /// 如启动受管任务，测试结束前须调用 `context.tasks().shutdown().await`。
     ///
     /// # Errors
     /// 插件名不符合共享状态命名约定时返回错误。
     pub fn context(&self, plugin_name: &str, config: Value) -> NuonoResult<PluginContext> {
         PluginStateCollection::new(plugin_name, "test", PluginStateScope::global())?;
-        let db = Database::new(self.store.clone());
+        self.build_context(plugin_name, config, Vec::new())
+    }
+
+    /// 按真实宿主流程完整挂载一个两段式插件，返回可直接路由分发事件的 [`MountedTestPlugin`]。
+    ///
+    /// 执行顺序与真实宿主保持一致：
+    /// 1. 调用 `plugin.describe()` 获取静态元数据；
+    /// 2. 校验 `config_fields` 与 `secret_fields`，将传入 `config` 与默认值合并并校验每个声明字段；
+    /// 3. 在 SQLite 模式下同步插件登记记录并执行 `migrations` / 存储清单迁移（内存模式若声明迁移会明确报错）；
+    /// 4. 构造带完整密钥白名单与配置的 [`PluginContext`]，调用 `plugin.mount(ctx).await`；
+    /// 5. 若挂载了生命周期回调，调用 `on_enable().await`；
+    /// 6. 将全部指令与触发器注册到 [`TriggerRegistry`] 并绑定默认 [`nuono_plugin::ServicePolicy`]。
+    ///
+    /// # Errors
+    /// 插件 ID 非法、配置或密钥声明校验失败、迁移失败、`mount` 或 `on_enable` 返回错误时失败。
+    pub async fn mount(
+        &self,
+        plugin: &impl Plugin,
+        config: Value,
+    ) -> NuonoResult<MountedTestPlugin> {
+        let descriptor = plugin.describe();
+        PluginStateCollection::new(&descriptor.id, "test", PluginStateScope::global())?;
+
+        let merged_config = resolve_and_validate_config(&descriptor.config_fields, config)?;
+        validate_secret_fields(&descriptor.id, &descriptor.secret_fields)?;
+
+        let has_storage =
+            !descriptor.migrations.is_empty() || descriptor.storage_declaration.is_some();
+        match &self.backend {
+            HostBackend::Memory(_) => {
+                if has_storage {
+                    return Err(NuonoError::DatabaseQuery(
+                        "内存模式 TestHost::new() 不支持数据库迁移；请改用 TestHost::with_sqlite().await"
+                            .into(),
+                    ));
+                }
+            }
+            HostBackend::Sqlite(db) => {
+                db.sync_plugin(&descriptor.id, &descriptor.version, &merged_config)
+                    .await?;
+                if has_storage {
+                    let declaration = descriptor.effective_storage_declaration()?;
+                    db.register_plugin_storage(&descriptor.id, &descriptor.version, &declaration)
+                        .await?;
+                }
+            }
+        }
+
+        let ctx = self.build_context(
+            &descriptor.id,
+            merged_config,
+            descriptor.secret_fields.clone(),
+        )?;
+        let mut mounted = plugin.mount(ctx.clone()).await?;
+        if let Some(lifecycle) = mounted.lifecycle.as_mut() {
+            lifecycle.on_enable().await?;
+        }
+
+        let registry = TriggerRegistry::new();
+        registry.set_registration_scope(Some(&descriptor.id));
+        for command in mounted.commands.iter().cloned() {
+            registry.register_command(command);
+        }
+        for trigger in mounted.triggers.iter().cloned() {
+            registry.register(trigger);
+        }
+        registry.set_registration_scope(None);
+
+        let policy = descriptor.effective_service_policy();
+        Ok(MountedTestPlugin::new(
+            descriptor, mounted, ctx, policy, registry,
+        ))
+    }
+
+    /// 优雅关闭测试宿主底层资源（SQLite 模式下会关闭数据库连接池与后台写入器）。
+    ///
+    /// # Errors
+    /// 数据库连接关闭失败时返回错误。
+    pub async fn shutdown(self) -> NuonoResult<()> {
+        match self.backend {
+            HostBackend::Memory(_) => Ok(()),
+            HostBackend::Sqlite(db) => db.shutdown().await,
+        }
+    }
+
+    fn build_context(
+        &self,
+        plugin_name: &str,
+        config: Value,
+        secret_fields: Vec<PluginSecretField>,
+    ) -> NuonoResult<PluginContext> {
+        let (db, secrets) = match &self.backend {
+            HostBackend::Memory(store) => (
+                Database::for_plugin(store.clone(), plugin_name),
+                PluginSecretStore::new(store.clone(), plugin_name, secret_fields),
+            ),
+            HostBackend::Sqlite(db) => (
+                Database::for_plugin(db.clone(), plugin_name),
+                PluginSecretStore::new(db.clone(), plugin_name, secret_fields),
+            ),
+        };
         let http = PluginHttpClient::new();
         let data_dir = self.directory.path().join(plugin_name);
         Ok(PluginContext::from_parts(
@@ -65,11 +232,7 @@ impl TestHost {
                 config: config.clone(),
                 config_handle: nuono_plugin::PluginConfigHandle::new(config),
                 config_updates: Default::default(),
-                secrets: nuono_plugin::PluginSecretStore::new(
-                    self.store.clone(),
-                    plugin_name,
-                    vec![],
-                ),
+                secrets,
                 assets: nuono_plugin::PluginAssets::new(data_dir.join("assets"), http.clone()),
                 data_dir,
                 bot: None,
@@ -88,6 +251,45 @@ impl TestHost {
             },
         ))
     }
+}
+
+fn resolve_and_validate_config(
+    fields: &[nuono_plugin::PluginConfigField],
+    override_config: Value,
+) -> NuonoResult<Value> {
+    let overrides = override_config
+        .as_object()
+        .ok_or_else(|| NuonoError::ConfigValidation("插件配置必须是 JSON 对象".into()))?;
+    if fields.is_empty() {
+        return Ok(override_config);
+    }
+    validate_config_fields(fields).map_err(NuonoError::ConfigValidation)?;
+    let mut merged = config_defaults(fields);
+    if let Some(target) = merged.as_object_mut() {
+        for (key, value) in overrides {
+            target.insert(key.clone(), value.clone());
+        }
+    }
+    for field in fields {
+        let value = merged.get(&field.key).unwrap_or(&field.default);
+        validate_config_field_value(&field.key, value, field)
+            .map_err(NuonoError::ConfigValidation)?;
+    }
+    Ok(merged)
+}
+
+fn validate_secret_fields(plugin_id: &str, fields: &[PluginSecretField]) -> NuonoResult<()> {
+    let mut seen = BTreeSet::new();
+    for field in fields {
+        plugin_secret_canonical_key(plugin_id, &field.key)?;
+        if !seen.insert(field.key.as_str()) {
+            return Err(NuonoError::Validation(format!(
+                "插件声明了重复的 secret 字段: {}",
+                field.key
+            )));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -119,12 +321,15 @@ impl StateAddress {
 struct MemoryState(Arc<Mutex<BTreeMap<StateAddress, PluginStateValue>>>);
 
 fn unsupported() -> NuonoError {
-    NuonoError::DatabaseQuery("TestHost only supports ctx.state; use database integration tests for SQL, transactions, migrations, KV or secrets".into())
+    NuonoError::DatabaseQuery(
+        "内存模式 TestHost::new() 仅支持共享状态；SQL、事务、迁移与密钥请改用 TestHost::with_sqlite().await"
+            .into(),
+    )
 }
 
 fn validate_key(key: &str) -> NuonoResult<()> {
     if key.is_empty() || key.len() > 200 || key.trim() != key || key.chars().any(char::is_control) {
-        return Err(NuonoError::InvalidInput("invalid plugin state key".into()));
+        return Err(NuonoError::InvalidInput("插件状态键名不合法".into()));
     }
     Ok(())
 }
@@ -160,7 +365,7 @@ impl PluginDataStore for MemoryState {
         validate_key(key)?;
         if value_version <= 0 || value_json.len() > 64 * 1024 {
             return Err(NuonoError::InvalidInput(
-                "state requires a positive version and at most 64 KiB of JSON".into(),
+                "插件状态版本必须为正整数且单条 JSON 不超过 64 KiB".into(),
             ));
         }
         let value = serde_json::from_str(&value_json)?;
@@ -199,7 +404,7 @@ impl PluginDataStore for MemoryState {
         }
         if !(1..=100).contains(&limit) {
             return Err(NuonoError::InvalidInput(
-                "state page limit must be 1..=100".into(),
+                "插件状态每页条数须为 1..=100".into(),
             ));
         }
         Ok(self
@@ -250,7 +455,7 @@ struct UnavailablePermissions;
 #[async_trait::async_trait]
 impl PermissionStore for UnavailablePermissions {
     async fn permission_settings(&self) -> Result<PermissionSettings, String> {
-        Err("TestHost does not simulate host permission policy".into())
+        Err("测试宿主不模拟宿主全局权限表，请在 dispatch 时显式传入 ActorPermission".into())
     }
 }
 
@@ -261,9 +466,7 @@ impl nuono_plugin::agent::account::AccountConversationPort for UnavailableConver
         &self,
         _account_id: i64,
     ) -> NuonoResult<Vec<nuono_plugin::agent::account::AccountMessage>> {
-        Err(NuonoError::Validation(
-            "TestHost does not provide AI conversations".into(),
-        ))
+        Err(NuonoError::Validation("测试宿主不提供 AI 对话存储".into()))
     }
 
     async fn reply(
@@ -272,8 +475,6 @@ impl nuono_plugin::agent::account::AccountConversationPort for UnavailableConver
         _text: &str,
         _system_prompt: &str,
     ) -> NuonoResult<String> {
-        Err(NuonoError::Validation(
-            "TestHost does not provide AI conversations".into(),
-        ))
+        Err(NuonoError::Validation("测试宿主不提供 AI 对话存储".into()))
     }
 }

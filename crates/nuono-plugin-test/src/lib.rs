@@ -12,6 +12,7 @@
 //! ```rust,standalone_crate
 //! use nuono_plugin::prelude::*;
 //! use nuono_plugin::serde_json::json;
+//! use nuono_plugin::ActorPermission;
 //! use nuono_plugin_test::{TestBot, TestHost, group_event};
 //!
 //! #[derive(Default)]
@@ -25,7 +26,7 @@
 //! #[async_trait]
 //! impl Plugin for PingPlugin {
 //!     fn describe(&self) -> PluginDescriptor {
-//!         PluginDescriptor::new("PingPlugin", "0.1.0", "测试插件")
+//!         PluginDescriptor::new("PingPlugin", "0.1.0", "测试插件").prefix(["/"])
 //!     }
 //!
 //!     async fn mount(&self, _ctx: PluginContext) -> NuonoResult<MountedPlugin> {
@@ -35,12 +36,13 @@
 //!
 //! async fn ping_replies_pong() -> std::result::Result<(), Box<dyn std::error::Error>> {
 //!     let host = TestHost::new()?;
-//!     let ctx = host.context("PingPlugin", json!({}))?;
-//!     let mounted = PingPlugin.mount(ctx).await?;
+//!     let mounted = host.mount(&PingPlugin, json!({})).await?;
 //!     let test = TestBot::new().in_group(12345);
-//!     test.call_command(&mounted, "ping", &group_event(12345, 1, "ping"))
+//!     let outcome = mounted
+//!         .dispatch(&test, &group_event(12345, 1, "/ping"), ActorPermission::everyone())
 //!         .await?;
 //!
+//!     assert!(outcome.matched && outcome.is_ok());
 //!     test.assert_sent_texts(&["pong"]);
 //!     Ok(())
 //! }
@@ -51,8 +53,12 @@
 //!
 //! `TestBot` 是接了捕获 sink 的真实 [`Bot`]：`bot.send(...)` 等全部出站 action 被
 //! 记录，查询型 action（如 `get_group_list`）从预置应答脚本里依次弹出。
+//! 需要测试数据库迁移、原生 SQL / SeaORM、事务、`secrets` 或 `subscriptions` 时，
+//! 使用 [`TestHost::with_sqlite`] 启动真实 SQLite 内存库。
 
+mod dispatch;
 mod host;
+pub use dispatch::{DispatchOutcome, MountedTestPlugin};
 pub use host::TestHost;
 
 use std::collections::VecDeque;

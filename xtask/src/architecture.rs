@@ -92,8 +92,8 @@ fn prohibit_chain(
         ));
     }
     // 宿主开启的可选错误转换依赖在闭包遍历时会被忽略，
-    // 但如果可达的业务 crate 显式启用了 `database` feature，则依然要拦截报错。
-    if forbidden.contains("nuono-storage") || forbidden.contains("sqlx") {
+    // 但若当前 crate 禁止依赖存储层（nuono-storage），任何可达的业务 crate 显式启用 `database` feature 都必须拦截报错。
+    if forbidden.contains("nuono-storage") {
         for owner in reachable.iter().copied().filter(|owner| *owner != name) {
             if let Some(package) = workspace.get(owner) {
                 for dependency in &package.dependencies {
@@ -402,9 +402,43 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
         "nuono-ai-provider",
     ]);
     plugin_forbidden.extend(&adapters);
-    for name in ["nuono-plugin", "nuono-plugin-test"] {
-        prohibit(workspace, name, &plugin_forbidden, errors);
-        prohibit_chain(workspace, name, &plugin_forbidden, errors);
+    // 生产态插件 SDK 严格禁止依赖存储层与数据库驱动；
+    // 仅供单测使用的 nuono-plugin-test 允许引入仅启用 sqlite 特性的 nuono-storage，避免测试编译拉入 PostgreSQL 驱动。
+    prohibit(workspace, "nuono-plugin", &plugin_forbidden, errors);
+    prohibit_chain(workspace, "nuono-plugin", &plugin_forbidden, errors);
+
+    let mut plugin_test_forbidden = plugin_forbidden.clone();
+    plugin_test_forbidden.remove("nuono-storage");
+    prohibit(
+        workspace,
+        "nuono-plugin-test",
+        &plugin_test_forbidden,
+        errors,
+    );
+    prohibit_chain(
+        workspace,
+        "nuono-plugin-test",
+        &plugin_test_forbidden,
+        errors,
+    );
+    for dep in &workspace["nuono-plugin-test"].dependencies {
+        if dep.kind.as_deref() == Some("dev") || dep.name != "nuono-storage" {
+            continue;
+        }
+        let non_sqlite: Vec<_> = dep
+            .features
+            .iter()
+            .filter(|feature| feature.as_str() != "sqlite")
+            .collect();
+        if dep.uses_default_features
+            || !non_sqlite.is_empty()
+            || !dep.features.iter().any(|feature| feature == "sqlite")
+        {
+            errors.push(format!(
+                "nuono-plugin-test: nuono-storage must disable default features and enable only sqlite (uses_default_features={}, features={:?})",
+                dep.uses_default_features, dep.features
+            ));
+        }
     }
     prohibit(
         workspace,
@@ -746,6 +780,18 @@ mod tests {
             );
         }
         workspace
+            .get_mut("nuono-storage")
+            .unwrap()
+            .dependencies
+            .push(
+                serde_json::from_value(serde_json::json!({
+                    "name": "nuono-error",
+                    "kind": null,
+                    "features": ["database"]
+                }))
+                .unwrap(),
+            );
+        workspace
     }
 
     fn add_dependency(workspace: &mut Workspace, owner: &str, dependency: serde_json::Value) {
@@ -799,6 +845,49 @@ mod tests {
             serde_json::json!({"name": "nuono-ai-provider", "kind": null}),
         );
         rejects(&bad_sdk, "nuono-plugin", "nuono-ai-provider");
+
+        let mut bad_sdk_storage = valid_workspace();
+        add_dependency(
+            &mut bad_sdk_storage,
+            "nuono-plugin",
+            serde_json::json!({"name": "nuono-storage", "kind": null, "uses_default_features": false, "features": ["sqlite"]}),
+        );
+        rejects(&bad_sdk_storage, "nuono-plugin", "nuono-storage");
+
+        let mut good_test_sqlite = valid_workspace();
+        add_dependency(
+            &mut good_test_sqlite,
+            "nuono-plugin-test",
+            serde_json::json!({"name": "nuono-storage", "kind": null, "uses_default_features": false, "features": ["sqlite"]}),
+        );
+        assert!(
+            dependency_errors(&good_test_sqlite).is_empty(),
+            "nuono-plugin-test 仅启用 sqlite 特性依赖 nuono-storage 应当放行"
+        );
+
+        let mut bad_test_default_storage = valid_workspace();
+        add_dependency(
+            &mut bad_test_default_storage,
+            "nuono-plugin-test",
+            serde_json::json!({"name": "nuono-storage", "kind": null, "uses_default_features": true, "features": []}),
+        );
+        rejects(
+            &bad_test_default_storage,
+            "nuono-plugin-test",
+            "nuono-storage",
+        );
+
+        let mut bad_test_postgres_storage = valid_workspace();
+        add_dependency(
+            &mut bad_test_postgres_storage,
+            "nuono-plugin-test",
+            serde_json::json!({"name": "nuono-storage", "kind": null, "uses_default_features": false, "features": ["sqlite", "postgres"]}),
+        );
+        rejects(
+            &bad_test_postgres_storage,
+            "nuono-plugin-test",
+            "nuono-storage",
+        );
     }
 
     #[test]
