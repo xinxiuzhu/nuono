@@ -715,10 +715,10 @@ pub fn run(root: &Path, profile: &str) -> Result<()> {
     );
     let source = directory.join("plugins/startup-one/src/lib.rs");
     let before = fs::read_to_string(&source)?;
-    let after = before.replace("\"0.1.0\"", "\"0.1.1\"");
+    let after = before.replace("\"0.0.1\"", "\"0.0.2\"");
     ensure!(
         after != before,
-        "plugin template version literal did not match in {}",
+        "plugin probe version literal did not match in {}",
         source.display()
     );
     fs::write(&source, after)?;
