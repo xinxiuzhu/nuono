@@ -6,7 +6,10 @@ use nuono_app::{
 };
 use sea_orm::{ConnectionTrait, DbBackend};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
 fn patch(settings: Value) -> RuntimeConfigPatch {
     RuntimeConfigPatch {
@@ -39,23 +42,32 @@ async fn settings(db: &Database) -> Value {
         .unwrap()
         .unwrap()
 }
-async fn reject(db: &Database, table: &str, event: &str, condition: &str) {
+static REJECTION_SEQ: AtomicU64 = AtomicU64::new(1);
+
+// 多连接 SQLite 连接池中，一条连接删除触发器后，另一条空闲连接里的元数据缓存
+// 在下一次执行前尚未刷新；如果立刻复用同名触发器，建触发器语句会在解析阶段误报已存在。
+// 为每次故障注入分配独立名称，避免跨连接缓存撞名。
+async fn reject(db: &Database, table: &str, event: &str, condition: &str) -> u64 {
+    let id = REJECTION_SEQ.fetch_add(1, Ordering::Relaxed);
     let sql = if db.backend() == DbBackend::Postgres {
         format!(
-            "CREATE FUNCTION fail_model_atomic() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF {condition} THEN RAISE EXCEPTION 'injected write failure'; END IF; RETURN NEW; END; $$; CREATE TRIGGER reject_model_atomic BEFORE {event} ON {table} FOR EACH ROW EXECUTE FUNCTION fail_model_atomic()"
+            "CREATE FUNCTION fail_model_atomic_{id}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF {condition} THEN RAISE EXCEPTION 'injected write failure'; END IF; RETURN NEW; END; $$; CREATE TRIGGER reject_model_atomic_{id} BEFORE {event} ON {table} FOR EACH ROW EXECUTE FUNCTION fail_model_atomic_{id}()"
         )
     } else {
         format!(
-            "CREATE TRIGGER reject_model_atomic BEFORE {event} ON {table} WHEN {condition} BEGIN SELECT RAISE(ABORT, 'injected write failure'); END"
+            "CREATE TRIGGER reject_model_atomic_{id} BEFORE {event} ON {table} WHEN {condition} BEGIN SELECT RAISE(ABORT, 'injected write failure'); END"
         )
     };
     db.orm().execute_unprepared(&sql).await.unwrap();
+    id
 }
-async fn remove_rejection(db: &Database, table: &str) {
+async fn remove_rejection(db: &Database, table: &str, id: u64) {
     let sql = if db.backend() == DbBackend::Postgres {
-        format!("DROP TRIGGER reject_model_atomic ON {table}; DROP FUNCTION fail_model_atomic()")
+        format!(
+            "DROP TRIGGER reject_model_atomic_{id} ON {table}; DROP FUNCTION fail_model_atomic_{id}()"
+        )
     } else {
-        "DROP TRIGGER reject_model_atomic".into()
+        format!("DROP TRIGGER reject_model_atomic_{id}")
     };
     db.orm().execute_unprepared(&sql).await.unwrap();
 }
@@ -64,11 +76,11 @@ async fn remove_rejection(db: &Database, table: &str) {
 async fn failed_default_insert_and_update_preserve_the_previous_default() {
     let db = test_support::test_db(4).await;
     let old = db.create_ai_model(input("old", true)).await.unwrap();
-    reject(&db, "nuono_ai_models", "INSERT", "NEW.name = 'reject'").await;
+    let first_rejection = reject(&db, "nuono_ai_models", "INSERT", "NEW.name = 'reject'").await;
     assert!(db.create_ai_model(input("reject", true)).await.is_err());
     assert_eq!(db.get_default_ai_model().await.unwrap().unwrap().id, old.id);
     assert_eq!(db.list_ai_models().await.unwrap().len(), 1);
-    remove_rejection(&db, "nuono_ai_models").await;
+    remove_rejection(&db, "nuono_ai_models", first_rejection).await;
     let target = db.create_ai_model(input("target", false)).await.unwrap();
     reject(
         &db,
@@ -151,7 +163,7 @@ async fn delete_and_rebind_commit_together_and_failed_settings_write_rolls_back_
         .unwrap();
     let before = settings(&db).await;
     let memory = manager.snapshot().await;
-    reject(
+    let rejection = reject(
         &db,
         "nuono_global_configs",
         "UPDATE",
@@ -168,7 +180,7 @@ async fn delete_and_rebind_commit_together_and_failed_settings_write_rolls_back_
     assert_eq!(db.get_ai_model(old.id).await.unwrap().unwrap(), old);
     assert_eq!(settings(&db).await, before);
     assert!(Arc::ptr_eq(&memory, &manager.snapshot().await));
-    remove_rejection(&db, "nuono_global_configs").await;
+    remove_rejection(&db, "nuono_global_configs", rejection).await;
     manager
         .change_ai_model(ModelChange::Delete { id: old.id }, rebind())
         .await
