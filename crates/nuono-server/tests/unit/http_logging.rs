@@ -8,6 +8,9 @@ use std::{
 use tower::ServiceExt;
 use tracing::{Dispatch, Level, instrument::WithSubscriber};
 
+/// 串行化本文件内按不同日志级别切换 `tracing` 订阅器的测试，避免并行修改全局 callsite interest 缓存导致偶发丢日志。
+static LOG_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[derive(Clone, Default)]
 struct LogWriter(Arc<Mutex<Vec<u8>>>);
 
@@ -49,6 +52,7 @@ impl LogWriter {
 
 #[tokio::test]
 async fn repeated_business_waits_stay_quiet_but_unmarked_503_is_an_error() {
+    let _guard = LOG_TEST_LOCK.lock().await;
     let fixture = Fixture::prepared(false).await;
     let app = crate::http_server::router(fixture.state.clone());
     let log = LogWriter::default();
@@ -124,11 +128,13 @@ async fn repeated_business_waits_stay_quiet_but_unmarked_503_is_an_error() {
 
 #[tokio::test]
 async fn debug_wait_log_has_method_path_reason_and_no_query_credentials() {
+    let _guard = LOG_TEST_LOCK.lock().await;
     let fixture = Fixture::prepared(false).await;
     let app = crate::http_server::router(fixture.state.clone());
     let log = LogWriter::default();
-    let response = app
-        .oneshot(
+    let response = async {
+        tracing::callsite::rebuild_interest_cache();
+        app.oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/ingress/missing/instance?access_token=private-query-secret")
@@ -136,9 +142,11 @@ async fn debug_wait_log_has_method_path_reason_and_no_query_credentials() {
                 .body(Body::empty())
                 .unwrap(),
         )
-        .with_subscriber(log.subscriber(Level::DEBUG))
         .await
-        .unwrap();
+    }
+    .with_subscriber(log.subscriber(Level::DEBUG))
+    .await
+    .unwrap();
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     let events = log.contents();
     assert_eq!(events.lines().count(), 1, "{events}");
@@ -204,8 +212,9 @@ async fn headers_and_text_cannot_hide_failures_and_wait_marker_only_applies_to_5
     fixture.close().await;
 }
 
-#[test]
-fn transport_failures_keep_request_context_without_media_tokens() {
+#[tokio::test]
+async fn transport_failures_keep_request_context_without_media_tokens() {
+    let _guard = LOG_TEST_LOCK.lock().await;
     let request = Request::builder()
         .uri("/media/private-signed-token?token=private-query-token")
         .body(())

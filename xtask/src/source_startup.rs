@@ -714,10 +714,14 @@ pub fn run(root: &Path, profile: &str) -> Result<()> {
         "unchanged application was republished or created another candidate:\n{warm}"
     );
     let source = directory.join("plugins/startup-one/src/lib.rs");
-    fs::write(
-        &source,
-        fs::read_to_string(&source)?.replace("version=\"0.0.1\"", "version=\"0.0.2\""),
-    )?;
+    let before = fs::read_to_string(&source)?;
+    let after = before.replace("\"0.1.0\"", "\"0.1.1\"");
+    ensure!(
+        after != before,
+        "plugin template version literal did not match in {}",
+        source.display()
+    );
+    fs::write(&source, after)?;
     println!("Checking rebuild after a plugin source change...");
     let changed = start(&binary, directory, &target, &config, true)?;
     ensure!(
