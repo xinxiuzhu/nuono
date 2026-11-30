@@ -263,7 +263,7 @@ where
             return;
         }
 
-        let mut visitor = LogVisitor::default();
+        let mut visitor = LogVisitor::for_level(event.metadata().level());
         event.record(&mut visitor);
         visitor.fallback_message(event.metadata());
 
@@ -278,13 +278,40 @@ where
     }
 }
 
-#[derive(Default)]
 struct LogVisitor {
     message: String,
     bot_id: Option<String>,
     has_message: bool,
     fields: BTreeMap<String, serde_json::Value>,
     truncated: bool,
+    hide_private: bool,
+}
+
+impl Default for LogVisitor {
+    fn default() -> Self {
+        Self {
+            message: String::new(),
+            bot_id: None,
+            has_message: false,
+            fields: BTreeMap::new(),
+            truncated: false,
+            hide_private: true,
+        }
+    }
+}
+
+impl LogVisitor {
+    pub(super) fn for_level(level: &tracing::Level) -> Self {
+        Self {
+            hide_private: !allows_private_preview(level),
+            ..Self::default()
+        }
+    }
+}
+
+/// 仅 `WARN` / `ERROR` 级别允许展示脱敏后的私聊正文；`INFO` 及以下级别一律隐藏私聊正文。
+pub(crate) fn allows_private_preview(level: &tracing::Level) -> bool {
+    matches!(*level, tracing::Level::WARN | tracing::Level::ERROR)
 }
 
 fn truncate_utf8(value: &str, max_bytes: usize) -> (String, bool) {
@@ -299,8 +326,20 @@ fn truncate_utf8(value: &str, max_bytes: usize) -> (String, bool) {
 }
 
 pub(crate) fn redact_text(value: &str) -> String {
+    redact_text_with_private_policy(value, true)
+}
+
+pub(crate) fn redact_text_for_level(value: &str, level: &tracing::Level) -> String {
+    redact_text_with_private_policy(value, !allows_private_preview(level))
+}
+
+fn redact_text_with_private_policy(value: &str, hide_private: bool) -> String {
     let value = ANSI_RE.replace_all(value, "");
-    let value = PRIVATE_MESSAGE_RE.replace_all(&value, "[私人消息正文已隐藏]");
+    let value = if hide_private {
+        PRIVATE_MESSAGE_RE.replace_all(&value, "[私人消息正文已隐藏]")
+    } else {
+        value
+    };
     // Debug 格式可能把任意字段内的 JSON 再次转义，无法可靠地分辨值边界。
     // 这类文本含敏感字段时整体隐藏，避免只遮住第一个单词而泄漏剩余凭据。
     if (value.contains("\\\"") || value.contains("\\'")) && SENSITIVE_FIELD_RE.is_match(&value) {
@@ -320,7 +359,16 @@ pub(crate) fn redact_text(value: &str) -> String {
         .into_owned()
 }
 
+#[cfg(test)]
 fn sanitize_value(name: &str, value: serde_json::Value) -> (serde_json::Value, bool) {
+    sanitize_value_with_private_policy(name, value, true)
+}
+
+fn sanitize_value_with_private_policy(
+    name: &str,
+    value: serde_json::Value,
+    hide_private: bool,
+) -> (serde_json::Value, bool) {
     if matches!(
         name,
         "tokens" | "prompt_tokens" | "completion_tokens" | "total_tokens"
@@ -333,7 +381,7 @@ fn sanitize_value(name: &str, value: serde_json::Value) -> (serde_json::Value, b
     }
     match value {
         serde_json::Value::String(value) => {
-            let redacted = redact_text(&value);
+            let redacted = redact_text_with_private_policy(&value, hide_private);
             let (value, truncated) = truncate_utf8(&redacted, LOG_FIELD_MAX_BYTES);
             (serde_json::Value::String(value), truncated)
         }
@@ -341,7 +389,8 @@ fn sanitize_value(name: &str, value: serde_json::Value) -> (serde_json::Value, b
             let mut output = serde_json::Map::new();
             let mut truncated = values.len() > LOG_FIELD_MAX_COUNT;
             for (key, value) in values.into_iter().take(LOG_FIELD_MAX_COUNT) {
-                let (value, value_truncated) = sanitize_value(&key, value);
+                let (value, value_truncated) =
+                    sanitize_value_with_private_policy(&key, value, hide_private);
                 truncated |= value_truncated;
                 output.insert(key, value);
             }
@@ -354,7 +403,8 @@ fn sanitize_value(name: &str, value: serde_json::Value) -> (serde_json::Value, b
                 .take(LOG_FIELD_MAX_COUNT)
                 .enumerate()
                 .map(|(index, value)| {
-                    let (value, value_truncated) = sanitize_value(&index.to_string(), value);
+                    let (value, value_truncated) =
+                        sanitize_value_with_private_policy(&index.to_string(), value, hide_private);
                     truncated |= value_truncated;
                     value
                 })
@@ -365,7 +415,28 @@ fn sanitize_value(name: &str, value: serde_json::Value) -> (serde_json::Value, b
     }
 }
 
+/// 仅检查文本日志头部的级别标记（首词或时间戳后的次词），防止消息正文里手打 `ERROR` 绕过隐藏策略。
+fn text_line_allows_private_preview(line: &str) -> bool {
+    let mut tokens = line.split_whitespace();
+    let Some(first) = tokens.next() else {
+        return false;
+    };
+    let is_warn_or_error = |token: &str| {
+        let bare = token.trim_matches(|ch| matches!(ch, '[' | ']' | ':'));
+        bare.eq_ignore_ascii_case("WARN")
+            || bare.eq_ignore_ascii_case("WARNING")
+            || bare.eq_ignore_ascii_case("ERROR")
+    };
+    if is_warn_or_error(first) {
+        return true;
+    }
+    let looks_like_timestamp = first.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        && (first.contains(':') || first.contains('-'));
+    looks_like_timestamp && tokens.next().is_some_and(is_warn_or_error)
+}
+
 /// 文件查看与实时日志共用字段、文本脱敏规则。残缺 JSON 不作为纯文本回显。
+/// `INFO` 及以下级别隐藏私聊正文，`WARN` / `ERROR` 保留脱敏后的私聊正文以便排障。
 pub fn sanitize_file_line(line: &str) -> (String, bool) {
     let line = ANSI_RE.replace_all(line, "");
     let trimmed = line.trim();
@@ -373,6 +444,14 @@ pub fn sanitize_file_line(line: &str) -> (String, bool) {
         let Ok(mut value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
             return ("[日志 JSON 不完整或无效，内容已隐藏]".to_string(), true);
         };
+        let hide_private = !value
+            .get("level")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|level| {
+                level.eq_ignore_ascii_case("WARN")
+                    || level.eq_ignore_ascii_case("WARNING")
+                    || level.eq_ignore_ascii_case("ERROR")
+            });
         fn unpack_fields(value: &mut serde_json::Value) {
             match value {
                 serde_json::Value::Object(fields) => {
@@ -392,10 +471,11 @@ pub fn sanitize_file_line(line: &str) -> (String, bool) {
             }
         }
         unpack_fields(&mut value);
-        let (value, truncated) = sanitize_value("", value);
+        let (value, truncated) = sanitize_value_with_private_policy("", value, hide_private);
         (value.to_string(), truncated)
     } else {
-        (redact_text(&line), false)
+        let hide_private = !text_line_allows_private_preview(&line);
+        (redact_text_with_private_policy(&line, hide_private), false)
     }
 }
 
@@ -445,7 +525,8 @@ impl LogVisitor {
                 return;
             }
             if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw) {
-                let (parsed, truncated) = sanitize_value(field.name(), parsed);
+                let (parsed, truncated) =
+                    sanitize_value_with_private_policy(field.name(), parsed, self.hide_private);
                 self.truncated |= truncated;
                 self.insert_field("fields", parsed);
                 return;
@@ -465,14 +546,14 @@ impl LogVisitor {
             self.truncated = true;
             return;
         }
-        let (value, truncated) = sanitize_value(name, value);
+        let (value, truncated) = sanitize_value_with_private_policy(name, value, self.hide_private);
         self.truncated |= truncated;
         self.fields.insert(name.to_string(), value);
     }
 
     fn into_event(mut self, meta: &tracing::Metadata<'_>) -> RuntimeLogEvent {
         self.inherit_plugin_context();
-        let message = redact_text(&self.message);
+        let message = redact_text_for_level(&self.message, meta.level());
         let (message, message_truncated) = truncate_utf8(&message, LOG_MESSAGE_MAX_BYTES);
         self.truncated |= message_truncated;
 
@@ -934,7 +1015,7 @@ mod tests {
             event: &tracing::Event<'_>,
             _ctx: tracing_subscriber::layer::Context<'_, S>,
         ) {
-            let mut visitor = LogVisitor::default();
+            let mut visitor = LogVisitor::for_level(event.metadata().level());
             event.record(&mut visitor);
             visitor.fallback_message(event.metadata());
             *self.0.lock().unwrap() = Some(visitor.into_event(event.metadata()));

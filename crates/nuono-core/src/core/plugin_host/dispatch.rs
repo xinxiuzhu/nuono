@@ -384,7 +384,15 @@ impl PluginHost {
                 }
                 Ok(PluginResponse::Continue) | Ok(_) => {}
                 Err(e) => {
-                    warn!(plugin = %plugin.name(), callback, error = %e, "插件回调失败 (已捕获)");
+                    let message_preview =
+                        crate::core::message_log::diagnostic_event_preview(event, 200);
+                    warn!(
+                        plugin = %plugin.name(),
+                        callback,
+                        message_preview = message_preview.as_deref(),
+                        error = %e,
+                        "插件回调失败 (已捕获)"
+                    );
                 }
             }
         }

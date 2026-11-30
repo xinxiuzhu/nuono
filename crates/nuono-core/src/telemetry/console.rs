@@ -1,5 +1,5 @@
 //! 面向开发者的可读控制台日志格式化器；文件日志与 WebSocket 广播仍保持各自原有格式。
-use super::{LOG_MESSAGE_MAX_BYTES, LogVisitor, redact_text, truncate_utf8};
+use super::{LOG_MESSAGE_MAX_BYTES, LogVisitor, redact_text, redact_text_for_level, truncate_utf8};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{
@@ -339,10 +339,13 @@ where
         event: &Event<'_>,
     ) -> std::fmt::Result {
         let meta = event.metadata();
-        let mut visitor = LogVisitor::default();
+        let mut visitor = LogVisitor::for_level(meta.level());
         event.record(&mut visitor);
         visitor.fallback_message(meta);
-        let (message, _) = truncate_utf8(&redact_text(&visitor.message), LOG_MESSAGE_MAX_BYTES);
+        let (message, _) = truncate_utf8(
+            &redact_text_for_level(&visitor.message, meta.level()),
+            LOG_MESSAGE_MAX_BYTES,
+        );
         let flow = FlowSummary::from_event(meta, &visitor, &message);
         let flow_source = flow.as_ref().and_then(FlowSummary::source);
         let plugin = ["plugin", "plugin_name", "plugin_target"]
@@ -567,7 +570,7 @@ mod tests {
 
     impl<S: Subscriber> tracing_subscriber::Layer<S> for RuntimeCapture {
         fn on_event(&self, event: &Event<'_>, _ctx: tracing_subscriber::layer::Context<'_, S>) {
-            let mut visitor = LogVisitor::default();
+            let mut visitor = LogVisitor::for_level(event.metadata().level());
             event.record(&mut visitor);
             visitor.fallback_message(event.metadata());
             self.0
@@ -898,6 +901,71 @@ mod tests {
                     .contains("不会输出的私人正文")
             );
         }
+    }
+
+    #[test]
+    fn private_send_is_hidden_at_info_and_redacted_preview_is_shown_at_warn() {
+        use crate::core::message_log::{log_send_outcome, outbound_summary};
+        use nuono_plugin::core::action_log::SendState;
+        use serde_json::json;
+
+        let summary = outbound_summary(
+            "onebot_v11",
+            &json!({
+                "action": "send_private_msg",
+                "params": {
+                    "user_id": 17,
+                    "message": "私聊报错复现 https://secret.test/a password=secret-token"
+                }
+            }),
+            400,
+        )
+        .unwrap();
+
+        let console = Capture::default();
+        let console_writer = console.clone();
+        let runtime = RuntimeCapture::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .event_format(ConsoleFormat::default())
+                    .with_ansi(false)
+                    .with_writer(move || console_writer.clone()),
+            )
+            .with(runtime.clone());
+
+        tracing::subscriber::with_default(subscriber, || {
+            log_send_outcome("42", &summary, SendState::Submitted, None, None);
+            log_send_outcome(
+                "42",
+                &summary,
+                SendState::Failed,
+                Some("DemoPlugin"),
+                Some("network timeout"),
+            );
+        });
+
+        let text = console.text();
+        let rows: Vec<_> = text.lines().map(|line| &line[15..]).collect();
+        assert_eq!(rows.len(), 2);
+        // INFO 不展示私聊正文
+        assert!(rows[0].contains("[INFO]"));
+        assert!(rows[0].contains("[私人消息正文已隐藏]"));
+        assert!(!rows[0].contains("私聊报错复现"));
+        // WARN 展示脱敏后的私聊正文，凭据与链接仍被脱敏
+        assert!(rows[1].contains("[WARN]"));
+        assert!(rows[1].contains("OneBot v11 · 私聊(17)：私聊报错复现"));
+        assert!(rows[1].contains("[REDACTED]"));
+        assert!(rows[1].contains("[链接]"));
+        assert!(!rows[1].contains("secret-token"));
+        assert!(!rows[1].contains("secret.test"));
+
+        let runtime = runtime.0.lock().unwrap();
+        assert_eq!(runtime.len(), 2);
+        assert!(runtime[0].message.contains("[私人消息正文已隐藏]"));
+        assert!(!runtime[0].message.contains("私聊报错复现"));
+        assert!(runtime[1].message.contains("私聊报错复现"));
+        assert!(!runtime[1].message.contains("secret-token"));
     }
 
     #[test]

@@ -165,7 +165,14 @@ impl<'a> nuono_app::pipeline::StageExecutor<RuntimeEventContext<'a>> for EventKe
             RuntimeEventStage::EventPublish => self.event_publish_runtime_stage.handle(ctx).await,
         };
         result.map_err(|error| {
-            warn!(bot_id = %ctx.bot_id, error = %error, stage = %stage, "runtime stage 执行失败");
+            let message_preview = super::message_log::diagnostic_event_preview(&ctx.event, 200);
+            warn!(
+                bot_id = %ctx.bot_id,
+                error = %error,
+                stage = %stage,
+                message_preview = message_preview.as_deref(),
+                "runtime stage 执行失败"
+            );
             nuono_app::pipeline::StageFailure::new(error.kind())
         })
     }

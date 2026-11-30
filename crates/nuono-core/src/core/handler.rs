@@ -507,12 +507,15 @@ impl EventHandler {
                     );
                 }
                 Err(e) => {
+                    let message_preview =
+                        super::message_log::diagnostic_event_preview(&event_value, 200);
                     error!(
                         bot_id = %bot_id,
                         plugin = result.trigger.plugin_name.as_deref().unwrap_or(""),
                         trigger_type = ?result.trigger.trigger_type,
                         trigger = %result.trigger.pattern,
                         propagation_stopped = result.trigger.block,
+                        message_preview = message_preview.as_deref(),
                         error = %e,
                         "触发器处理失败；仍按 block 配置决定后续传播"
                     );

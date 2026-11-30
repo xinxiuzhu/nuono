@@ -1,7 +1,7 @@
 //! 面向运维日志的聊天消息单行摘要。
 //!
-//! 群和频道输出有限内容预览；私聊及无法确认场景的发送只输出元数据。
-//! 命令排障使用声明命令、执行阶段和回执，不依赖私人消息正文。
+//! 群和频道输出有限内容预览；私聊及无法确认场景在 INFO 级别隐藏正文，
+//! 在 WARN / ERROR 告警与故障排障日志中输出脱敏后的正文预览。
 
 use std::sync::Arc;
 
@@ -22,10 +22,7 @@ use crate::error::Result;
 const DEFAULT_PREVIEW_CHARS: usize = 400;
 const PRIVATE_CONTENT: &str = "[私人消息正文已隐藏]";
 
-fn diagnostic_preview(scene: &str, raw: &str, max_chars: usize) -> (String, bool) {
-    if !matches!(scene, "group" | "channel") {
-        return (PRIVATE_CONTENT.into(), false);
-    }
+fn sanitized_preview(raw: &str, max_chars: usize) -> (String, bool) {
     let (preview, truncated) = truncate_preview(raw, max_chars);
     if preview.is_empty() {
         ("[空消息]".into(), truncated)
@@ -34,9 +31,18 @@ fn diagnostic_preview(scene: &str, raw: &str, max_chars: usize) -> (String, bool
     }
 }
 
+fn diagnostic_preview(scene: &str, raw: &str, max_chars: usize) -> (String, bool) {
+    if !matches!(scene, "group" | "channel") {
+        return (PRIVATE_CONTENT.into(), false);
+    }
+    sanitized_preview(raw, max_chars)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MessageLogSummary {
     pub line: String,
+    /// 私聊等非公开场景在 WARN / ERROR 日志中使用的脱敏正文摘要；公开场景与 `line` 一致为 `None`。
+    pub diagnostic_line: Option<String>,
     pub platform: String,
     pub scene: String,
     pub conversation_id: String,
@@ -46,6 +52,31 @@ pub(crate) struct MessageLogSummary {
     pub truncated: bool,
     pub at_bot: bool,
     pub request_id: Option<String>,
+}
+
+impl MessageLogSummary {
+    /// 按日志级别选择输出文本：`WARN` / `ERROR` 展示脱敏正文，`INFO` 保持私聊隐藏。
+    pub(crate) fn line_for_level(&self, warning_or_error: bool) -> &str {
+        if warning_or_error {
+            self.diagnostic_line.as_deref().unwrap_or(&self.line)
+        } else {
+            &self.line
+        }
+    }
+}
+
+/// 供 `WARN` / `ERROR` 故障日志附带的脱敏消息预览（仅消息事件有值，凭据/链接/路径/Base64 均已脱敏）。
+pub(crate) fn diagnostic_event_preview(event: &Value, max_chars: usize) -> Option<String> {
+    if event.get("post_type").and_then(Value::as_str) != Some("message") {
+        return None;
+    }
+    let bot_ids = inbound_bot_ids(event);
+    let raw_preview = message_preview(
+        event.get("message").unwrap_or(&Value::Null),
+        event.get("raw_message").and_then(Value::as_str),
+        &bot_ids,
+    );
+    Some(sanitized_preview(&raw_preview, max_chars).0)
 }
 
 pub(crate) fn event_bot_id(event: &Value, fallback: i64) -> String {
@@ -103,9 +134,14 @@ pub(crate) fn inbound_summary(event: &Value, max_chars: usize) -> Option<Message
     let (preview, truncated) = diagnostic_preview(&scene, &raw_preview, max_chars);
     let line =
         format!("[接收][{platform}] {scene_label}({conversation_id}) <= {sender}: {preview}");
+    let diagnostic_line = (!matches!(scene.as_str(), "group" | "channel")).then(|| {
+        let (diag_preview, _) = sanitized_preview(&raw_preview, max_chars);
+        format!("[接收][{platform}] {scene_label}({conversation_id}) <= {sender}: {diag_preview}")
+    });
 
     Some(MessageLogSummary {
         line,
+        diagnostic_line,
         platform,
         scene,
         conversation_id,
@@ -185,9 +221,14 @@ pub(crate) fn outbound_summary(
     let content_length = raw_preview.chars().count();
     let (preview, truncated) = diagnostic_preview(&scene, &raw_preview, max_chars);
     let line = format!("[发送][{platform}] {scene_label}({conversation_id}) => {preview}");
+    let diagnostic_line = (!matches!(scene.as_str(), "group" | "channel")).then(|| {
+        let (diag_preview, _) = sanitized_preview(&raw_preview, max_chars);
+        format!("[发送][{platform}] {scene_label}({conversation_id}) => {diag_preview}")
+    });
 
     Some(MessageLogSummary {
         line,
+        diagnostic_line,
         platform,
         scene,
         conversation_id,
@@ -255,16 +296,25 @@ pub(crate) fn oversized_outbound_summary(
     };
     let conversation_id =
         scan_first_string_field(frame, target_keys).unwrap_or_else(|| "未知目标".to_string());
-    let preview = if matches!(scene, "group" | "channel") {
-        scan_segment_kind(frame).unwrap_or_else(|| "[消息]".to_string())
+    let scanned_preview = scan_segment_kind(frame).unwrap_or_else(|| "[消息]".to_string());
+    let is_public_scene = matches!(scene, "group" | "channel");
+    let preview = if is_public_scene {
+        scanned_preview.clone()
     } else {
         PRIVATE_CONTENT.into()
     };
     let platform = normalize_platform(platform);
+    let limit = max_chars.max(DEFAULT_PREVIEW_CHARS);
     let line = format!("[发送][{platform}] {scene_label}({conversation_id}) => {preview}");
-    let (line, truncated) = truncate_preview(&line, max_chars.max(DEFAULT_PREVIEW_CHARS));
+    let (line, truncated) = truncate_preview(&line, limit);
+    let diagnostic_line = (!is_public_scene).then(|| {
+        let raw =
+            format!("[发送][{platform}] {scene_label}({conversation_id}) => {scanned_preview}");
+        truncate_preview(&raw, limit).0
+    });
     Some(MessageLogSummary {
         line,
+        diagnostic_line,
         platform,
         scene: scene.to_string(),
         conversation_id,
@@ -368,7 +418,7 @@ pub(crate) fn log_send_outcome(
     error: Option<&str>,
 ) {
     macro_rules! emit {
-        ($level:expr) => { tracing::event!(
+        ($level:expr, $line:expr) => { tracing::event!(
         target: "message_flow",
         $level,
         bot_id = %bot_id,
@@ -384,14 +434,14 @@ pub(crate) fn log_send_outcome(
         content_length = summary.content_length,
         truncated = summary.truncated,
         "{}",
-        summary.line
+        $line
         ) };
     }
     match state {
         SendState::Failed | SendState::Timeout | SendState::Unconfirmed | SendState::Cancelled => {
-            emit!(tracing::Level::WARN)
+            emit!(tracing::Level::WARN, summary.line_for_level(true))
         }
-        _ => emit!(tracing::Level::INFO),
+        _ => emit!(tracing::Level::INFO, summary.line_for_level(false)),
     }
 }
 
