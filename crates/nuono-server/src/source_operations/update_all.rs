@@ -652,7 +652,7 @@ async fn check_extension_repo(
 
     // 商店已收录并锁定版本的扩展始终遵守商店策略，防止绕过商店固定 commit。
     if let Some(store) = store_entry {
-        if origin != store.repo_url {
+        if origin != store.repo_url && !super::same_store_repo(&origin, &store.repo_url) {
             return skip("仓库地址与商店发布记录不一致".into());
         }
         if let Some(pinned) = store.pinned_commit.as_deref() {

@@ -1,7 +1,8 @@
 //! 持久化源码插件操作任务（安装、更新、版本切换、卸载）与中断恢复；后台构建任务独立运行，不绑定 HTTP 请求生命周期。
 use super::{
-    OperationContext, find_store_plugin, git, installed_commit, is_valid_plugin_id,
-    is_valid_repo_url, select_repo,
+    InstallCandidate, OperationContext, find_installed_conflict, find_published_store_plugin,
+    find_published_store_plugin_by_repo, find_store_plugin, git, installed_commit,
+    is_valid_plugin_id, is_valid_repo_url, same_store_repo, scan_installed_sources, select_repo,
 };
 use crate::operation_error::{OperationError as OpError, Result as OpResult};
 use crate::source_build::{self, SourceKind, SourcePlugin};
@@ -456,9 +457,44 @@ pub(crate) async fn submit_link_install(
             "仓库地址无效，请使用无密码的 HTTPS 或 SSH Git 地址",
         ));
     }
-    let id =
-        resolve_link_install_id(&repo_url, requested_id.as_deref()).map_err(OpError::invalid)?;
-    submit(state, id, "install", Some(repo_url), None, None).await
+    let custom_id = requested_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let (id, explicit_id) = if let Some(custom) = custom_id {
+        if !is_valid_plugin_id(custom) {
+            return Err(OpError::invalid(
+                "扩展 ID 只能包含字母、数字、连字符和下划线，且不能使用保留名称",
+            ));
+        }
+        (custom.to_string(), true)
+    } else {
+        let config = state.config.snapshot().await;
+        if let Some(store_plugin) =
+            find_published_store_plugin_by_repo(&repo_url, &config.plugin_store).await
+        {
+            if !same_store_repo(&repo_url, &store_plugin.repo_url) {
+                return Err(OpError::conflict("商店安装不允许覆盖清单中的仓库地址"));
+            }
+            (
+                super::source_key(store_plugin.kind, &store_plugin.id),
+                false,
+            )
+        } else {
+            let derived = resolve_link_install_id(&repo_url, None).map_err(OpError::invalid)?;
+            (derived, false)
+        }
+    };
+    submit_with_id_mode(
+        state,
+        id,
+        "install",
+        Some(repo_url),
+        None,
+        None,
+        explicit_id,
+    )
+    .await
 }
 
 pub(crate) async fn submit(
@@ -468,6 +504,27 @@ pub(crate) async fn submit(
     repo_url: Option<String>,
     target_commit: Option<String>,
     expected_source_commit: Option<String>,
+) -> OpResult<StoreJob> {
+    submit_with_id_mode(
+        state,
+        id,
+        operation,
+        repo_url,
+        target_commit,
+        expected_source_commit,
+        true,
+    )
+    .await
+}
+
+async fn submit_with_id_mode(
+    state: OperationContext,
+    id: String,
+    operation: &str,
+    repo_url: Option<String>,
+    target_commit: Option<String>,
+    expected_source_commit: Option<String>,
+    explicit_id: bool,
 ) -> OpResult<StoreJob> {
     let (kind, id) = super::parse_source_key(&id).map_err(OpError::invalid)?;
     if !is_valid_plugin_id(&id) {
@@ -515,9 +572,45 @@ pub(crate) async fn submit(
         return Err(OpError::conflict("已有插件任务仍在运行，请等待该任务结束"));
     }
     let target = root.join(kind.directory()).join(&id);
-    // 通过链接安装时，扩展类型要等下载到仓库清单后才能确定；目录冲突留给 run_job 按实际类型检查。
-    if operation == "install" && repo_url.is_none() && target.exists() {
-        return Err(OpError::conflict("扩展目录已存在；已安装的扩展请使用更新"));
+    if operation == "install" {
+        let scan_root = root.clone();
+        let installed = tokio::task::spawn_blocking(move || scan_installed_sources(&scan_root))
+            .await
+            .map_err(|error| OpError::from(error.to_string()))?;
+        if repo_url.is_none() {
+            let config = state.config.snapshot().await;
+            let store_repo = find_published_store_plugin(kind, &id, None, &config.plugin_store)
+                .await
+                .ok()
+                .flatten()
+                .map(|plugin| plugin.repo_url);
+            if let Some(conflict) = find_installed_conflict(
+                &installed,
+                &InstallCandidate {
+                    kind: Some(kind),
+                    id: Some(&id),
+                    repo_url: store_repo.as_deref(),
+                    package: None,
+                    declared_id: None,
+                },
+            ) {
+                return Err(OpError::conflict(conflict));
+            }
+            if target.exists() {
+                return Err(OpError::conflict("扩展目录已存在；已安装的扩展请使用更新"));
+            }
+        } else if let Some(conflict) = find_installed_conflict(
+            &installed,
+            &InstallCandidate {
+                kind: None,
+                id: None,
+                repo_url: repo_url.as_deref(),
+                package: None,
+                declared_id: None,
+            },
+        ) {
+            return Err(OpError::conflict(conflict));
+        }
     }
     if operation != "install" && !target.join("Cargo.toml").is_file() {
         return Err(OpError::missing(
@@ -602,7 +695,7 @@ pub(crate) async fn submit(
                     return;
                 }
             };
-        let result = run_job(&state, &root, &mut job, build_lock.clone()).await;
+        let result = run_job(&state, &root, &mut job, build_lock.clone(), explicit_id).await;
         if let Err(error) = result {
             let recovery = recover_source_locked(&root, &job, &build_lock).await;
             if job.operation == "uninstall"
@@ -663,6 +756,7 @@ async fn run_job(
     root: &FsPath,
     job: &mut StoreJob,
     build_lock: Arc<source_build::ApplicationBuildLock>,
+    explicit_id: bool,
 ) -> Result<(), String> {
     let directory = directory(state);
     let mut target = root.join(job.kind.directory()).join(&job.plugin_id);
@@ -721,8 +815,10 @@ async fn run_job(
                 // 避免适配器绕过商店策略，也避免与同名插件发生误拦截。
                 (requested_repo.to_string(), None)
             } else {
-                let plugin = find_store_plugin(
-                    &super::source_key(job.kind, &job.plugin_id),
+                let plugin = find_published_store_plugin(
+                    job.kind,
+                    &job.plugin_id,
+                    None,
                     &config.plugin_store,
                 )
                 .await?;
@@ -737,21 +833,38 @@ async fn run_job(
                 vec![
                     "clone".into(),
                     "--".into(),
-                    repo,
+                    repo.clone(),
                     staged.to_string_lossy().into(),
                 ],
                 output.clone(),
             )
             .await?;
-            // 链接安装的类型由仓库清单决定：适配器清单切到 adapters/ 暂存目录并同步任务记录。
-            let staged = adopt_declared_kind(root, &directory, job, &staged)?;
+            let preferred_store_id = if job.repo_url.is_some() && !explicit_id {
+                find_published_store_plugin_by_repo(&repo, &config.plugin_store)
+                    .await
+                    .map(|plugin| (plugin.kind, plugin.id))
+            } else {
+                None
+            };
+            // 链接安装的类型与默认目录 ID 由仓库清单和商店规范条目共同决定，
+            // 确保与商店安装落入同一目录，避免同一软件以不同目录名重复存在。
+            let staged = adopt_manifest_identity(
+                root,
+                &directory,
+                job,
+                &staged,
+                explicit_id,
+                preferred_store_id.as_ref().map(|(k, id)| (*k, id.as_str())),
+            )?;
             target = root.join(job.kind.directory()).join(&job.plugin_id);
             if let Err(error) = staging::seal(&directory, job, &staged) {
                 tracing::warn!(%error, "暂存源码封存失败，将保留目录");
             }
             let pinned_commit = if job.repo_url.is_some() {
-                let plugin = find_store_plugin(
-                    &super::source_key(job.kind, &job.plugin_id),
+                let plugin = find_published_store_plugin(
+                    job.kind,
+                    &job.plugin_id,
+                    job.repo_url.as_deref(),
                     &config.plugin_store,
                 )
                 .await?;
@@ -766,6 +879,30 @@ async fn run_job(
                     output.clone(),
                 )
                 .await?;
+            }
+            let staged_manifest: toml::Value = toml::from_str(
+                &fs::read_to_string(staged.join("Cargo.toml")).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+            let staged_package = staged_manifest
+                .get("package")
+                .and_then(|pkg| pkg.get("name"))
+                .and_then(toml::Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty());
+            let staged_declared_id = source_build::manifest_declared_id(&staged_manifest);
+            let installed = scan_installed_sources(root);
+            if let Some(conflict) = find_installed_conflict(
+                &installed,
+                &InstallCandidate {
+                    kind: Some(job.kind),
+                    id: Some(&job.plugin_id),
+                    repo_url: Some(&repo),
+                    package: staged_package,
+                    declared_id: staged_declared_id.as_deref(),
+                },
+            ) {
+                return Err(conflict);
             }
             if target.exists() {
                 return Err("扩展目录已存在；已安装的扩展请使用更新".into());
@@ -787,7 +924,7 @@ async fn run_job(
                 let plugin = plugin.as_ref().ok_or(
                     "该插件没有商店发布记录，请在终端更新来源，或配置提供该插件的商店目录",
                 )?;
-                if origin != plugin.repo_url {
+                if !same_store_repo(&origin, &plugin.repo_url) {
                     return Err("已安装插件的仓库与商店发布记录不同，已停止更新".into());
                 }
                 plugin
@@ -942,45 +1079,98 @@ fn enforce_link_install_store_policy(
     Ok(store_plugin.and_then(|plugin| plugin.pinned_commit.clone()))
 }
 
-/// 链接安装按仓库清单决定类型：清单声明为适配器时把暂存源码移入 `adapters/`
-/// 并改写任务记录。显式 `adapter:` 任务和商店安装不参与推断，插件不会被降级。
-fn adopt_declared_kind(
+/// 从仓库 `Cargo.toml` 提取规范扩展 ID，规则与商店目录构建工具保持一致：
+/// 优先使用 `[package.metadata.nuono].id`，否则回退到小写的 `package.name`。
+fn manifest_canonical_id(manifest: &toml::Value) -> Option<String> {
+    if let Some(declared) = source_build::manifest_declared_id(manifest)
+        && is_valid_plugin_id(&declared)
+    {
+        return Some(declared);
+    }
+    manifest
+        .get("package")
+        .and_then(|package| package.get("name"))
+        .and_then(toml::Value::as_str)
+        .map(|name| name.trim().to_ascii_lowercase())
+        .filter(|id| is_valid_plugin_id(id))
+}
+
+/// 链接安装按仓库清单决定类型与默认目录 ID：
+/// - 若清单声明类型与初始任务类型不同，则移动暂存目录到对应类型目录并同步任务记录；
+/// - 若用户未显式填写自定义 ID，则按「商店规范 ID > `metadata.nuono.id` > `package.name`」对齐目录 ID。
+///
+/// 商店安装不参与推断。
+fn adopt_manifest_identity(
     root: &FsPath,
     directory: &FsPath,
     job: &mut StoreJob,
     staged: &FsPath,
+    explicit_id: bool,
+    preferred_store_id: Option<(SourceKind, &str)>,
 ) -> Result<PathBuf, String> {
-    if job.kind != SourceKind::Plugin || job.repo_url.is_none() {
+    if job.repo_url.is_none() {
         return Ok(staged.to_path_buf());
     }
     let manifest: toml::Value = toml::from_str(
         &fs::read_to_string(staged.join("Cargo.toml")).map_err(|error| error.to_string())?,
     )
     .map_err(|error| error.to_string())?;
-    if source_build::manifest_kind(&manifest).map_err(|error| error.to_string())?
-        != SourceKind::Adapter
+    let declared_kind =
+        source_build::manifest_kind(&manifest).map_err(|error| error.to_string())?;
+    let next_id = if explicit_id {
+        job.plugin_id.clone()
+    } else if let Some((store_kind, store_id)) = preferred_store_id
+        && store_kind == declared_kind
+        && is_valid_plugin_id(store_id)
     {
+        store_id.to_string()
+    } else {
+        manifest_canonical_id(&manifest).unwrap_or_else(|| job.plugin_id.clone())
+    };
+    let kind_changed = declared_kind != job.kind;
+    let id_changed = next_id != job.plugin_id;
+    if !kind_changed && !id_changed {
         return Ok(staged.to_path_buf());
     }
-    let staged_name = job
-        .staged_name
-        .as_deref()
-        .ok_or("安装任务缺少暂存目录")?
-        .to_string();
-    let parent = root.join(SourceKind::Adapter.directory());
-    fs::create_dir_all(&parent).map_err(|error| error.to_string())?;
-    let moved = parent.join(staged_name);
-    fs::rename(staged, &moved).map_err(|error| error.to_string())?;
-    job.kind = SourceKind::Adapter;
+
+    let previous_kind = job.kind;
+    let previous_id = job.plugin_id.clone();
+    let moved = if kind_changed {
+        let staged_name = job
+            .staged_name
+            .as_deref()
+            .ok_or("安装任务缺少暂存目录")?
+            .to_string();
+        let parent = root.join(declared_kind.directory());
+        fs::create_dir_all(&parent).map_err(|error| error.to_string())?;
+        let destination = parent.join(staged_name);
+        fs::rename(staged, &destination).map_err(|error| error.to_string())?;
+        destination
+    } else {
+        staged.to_path_buf()
+    };
+
+    job.kind = declared_kind;
+    job.plugin_id = next_id;
     if let Err(error) = persist(directory, job) {
-        // 任务记录写不进去时把源码移回原处，避免记录与实际目录类型不一致。
-        let _ = fs::rename(&moved, staged);
-        job.kind = SourceKind::Plugin;
+        // 任务记录写不进去时把源码与任务身份恢复原状，避免记录与实际目录不一致。
+        if kind_changed {
+            let _ = fs::rename(&moved, staged);
+        }
+        job.kind = previous_kind;
+        job.plugin_id = previous_id;
         return Err(error);
     }
-    log_output(directory.to_path_buf(), job.id.clone())(
-        "仓库清单声明为平台适配器，已切换到 adapters/ 目录安装",
-    );
+    if kind_changed {
+        log_output(directory.to_path_buf(), job.id.clone())(&format!(
+            "仓库清单声明为{}，已切换到 {}/ 目录安装",
+            match declared_kind {
+                SourceKind::Adapter => "平台适配器",
+                SourceKind::Plugin => "业务插件",
+            },
+            declared_kind.directory()
+        ));
+    }
     Ok(moved)
 }
 
@@ -1165,9 +1355,11 @@ mod tests {
         job.staged_name = Some(".nuono-install-fixture".into());
         let staged = staged_install(root.path(), &job, ADAPTER_MANIFEST);
 
-        let moved = adopt_declared_kind(root.path(), &jobs, &mut job, &staged).unwrap();
+        let moved =
+            adopt_manifest_identity(root.path(), &jobs, &mut job, &staged, true, None).unwrap();
 
         assert_eq!(job.kind, SourceKind::Adapter);
+        assert_eq!(job.plugin_id, "demo");
         assert_eq!(moved, root.path().join("adapters/.nuono-install-fixture"));
         assert!(moved.join("Cargo.toml").is_file());
         assert!(!staged.exists());
@@ -1180,6 +1372,63 @@ mod tests {
     }
 
     #[test]
+    fn link_install_aligns_default_id_with_store_or_manifest() {
+        let root = tempfile::tempdir().unwrap();
+        let jobs = root.path().join("data/.plugin-jobs");
+
+        // 未填自定义 ID 时，默认对齐 Cargo.toml 的 package.name，与商店目录保持同一目录名。
+        let mut memes = job("install");
+        memes.plugin_id = "memes-api".into();
+        memes.repo_url = Some("https://github.com/MoonShadow1976/nuono-plugin-memes-api".into());
+        memes.staged_name = Some(".nuono-install-memes".into());
+        let staged = staged_install(
+            root.path(),
+            &memes,
+            "[package]\nname = \"nuono-plugin-memes-api\"\nversion = \"0.3.0\"\n\n[workspace]\n",
+        );
+        adopt_manifest_identity(root.path(), &jobs, &mut memes, &staged, false, None).unwrap();
+        assert_eq!(memes.kind, SourceKind::Plugin);
+        assert_eq!(memes.plugin_id, "nuono-plugin-memes-api");
+        assert_eq!(
+            read_job(&jobs, &memes.id).unwrap().plugin_id,
+            "nuono-plugin-memes-api"
+        );
+
+        // 适配器在 [package.metadata.nuono] 声明了规范 ID 时，自动对齐该 ID（如 qq -> qq_official）。
+        let mut qq = job("install");
+        qq.plugin_id = "qq".into();
+        qq.repo_url = Some("https://github.com/xinxiuzhu/nuono-adapter-qq.git".into());
+        qq.staged_name = Some(".nuono-install-qq".into());
+        let staged = staged_install(
+            root.path(),
+            &qq,
+            "[package]\nname = \"nuono-adapter-qq\"\nversion = \"0.1.0\"\n\n[workspace]\n\n[package.metadata.nuono]\nkind = \"adapter\"\nid = \"qq_official\"\n",
+        );
+        let moved =
+            adopt_manifest_identity(root.path(), &jobs, &mut qq, &staged, false, None).unwrap();
+        assert_eq!(qq.kind, SourceKind::Adapter);
+        assert_eq!(qq.plugin_id, "qq_official");
+        assert_eq!(moved, root.path().join("adapters/.nuono-install-qq"));
+
+        // 商店目录若显式覆盖了 ID，优先对齐商店规范 ID。
+        let mut overridden = job("install");
+        overridden.plugin_id = "demo".into();
+        overridden.repo_url = Some("https://github.com/example/demo.git".into());
+        overridden.staged_name = Some(".nuono-install-store-id".into());
+        let staged = staged_install(root.path(), &overridden, PLUGIN_MANIFEST);
+        adopt_manifest_identity(
+            root.path(),
+            &jobs,
+            &mut overridden,
+            &staged,
+            false,
+            Some((SourceKind::Plugin, "store-canonical-demo")),
+        )
+        .unwrap();
+        assert_eq!(overridden.plugin_id, "store-canonical-demo");
+    }
+
+    #[test]
     fn link_install_keeps_plugin_and_store_installs_never_switch() {
         let root = tempfile::tempdir().unwrap();
         let jobs = root.path().join("data/.plugin-jobs");
@@ -1187,18 +1436,22 @@ mod tests {
         link.repo_url = Some("https://example.invalid/demo.git".into());
         link.staged_name = Some(".nuono-install-plugin".into());
         let staged = staged_install(root.path(), &link, PLUGIN_MANIFEST);
-        let kept = adopt_declared_kind(root.path(), &jobs, &mut link, &staged).unwrap();
+        let kept =
+            adopt_manifest_identity(root.path(), &jobs, &mut link, &staged, false, None).unwrap();
         assert_eq!(kept, staged);
         assert_eq!(link.kind, SourceKind::Plugin);
+        assert_eq!(link.plugin_id, "demo");
         assert!(!jobs.join(format!("{}.json", link.id)).exists());
 
-        // 商店安装没有仓库地址，类型以商店清单为准，不根据源码清单改类型。
+        // 商店安装没有仓库地址，类型与 ID 以商店清单为准，不根据源码清单改写。
         let mut store = job("install");
         store.staged_name = Some(".nuono-install-store".into());
         let staged = staged_install(root.path(), &store, ADAPTER_MANIFEST);
-        let kept = adopt_declared_kind(root.path(), &jobs, &mut store, &staged).unwrap();
+        let kept =
+            adopt_manifest_identity(root.path(), &jobs, &mut store, &staged, false, None).unwrap();
         assert_eq!(kept, staged);
         assert_eq!(store.kind, SourceKind::Plugin);
+        assert_eq!(store.plugin_id, "demo");
         assert!(!root.path().join("adapters/.nuono-install-store").exists());
     }
 
@@ -1261,7 +1514,7 @@ mod tests {
         job.staged_name = Some(".nuono-install-adapter-policy".into());
         let staged = staged_install(root.path(), &job, ADAPTER_MANIFEST);
 
-        adopt_declared_kind(root.path(), &jobs, &mut job, &staged).unwrap();
+        adopt_manifest_identity(root.path(), &jobs, &mut job, &staged, true, None).unwrap();
         assert_eq!(
             super::super::source_key(job.kind, &job.plugin_id),
             "adapter:qq"
@@ -1287,7 +1540,7 @@ mod tests {
         };
         assert!(enforce_link_install_store_policy(&job, Some(&official_adapter)).is_err());
 
-        job.repo_url = Some(official_adapter.repo_url.clone());
+        job.repo_url = Some("https://github.com/xinxiuzhu/nuono-adapter-qq".into());
         assert_eq!(
             enforce_link_install_store_policy(&job, Some(&official_adapter)).unwrap(),
             official_adapter.pinned_commit
@@ -1306,8 +1559,11 @@ mod tests {
         job.staged_name = Some(".nuono-install-fixture".into());
         let staged = staged_install(root.path(), &job, ADAPTER_MANIFEST);
 
-        assert!(adopt_declared_kind(root.path(), &jobs, &mut job, &staged).is_err());
+        assert!(
+            adopt_manifest_identity(root.path(), &jobs, &mut job, &staged, false, None).is_err()
+        );
         assert_eq!(job.kind, SourceKind::Plugin);
+        assert_eq!(job.plugin_id, "demo");
         assert!(staged.join("Cargo.toml").is_file());
         assert!(!root.path().join("adapters/.nuono-install-fixture").exists());
     }

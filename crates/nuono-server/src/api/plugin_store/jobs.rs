@@ -30,7 +30,7 @@ async fn list_jobs(
         Err(error) => ApiResponse::from_err(&error.0),
     }
 }
-#[utoipa::path(post, path="/store/install", operation_id="plugin_store_install_from_repo", tag="plugin_store", description="从 Git 仓库链接安装扩展。类型由仓库 Cargo.toml 自动识别（适配器自动装入 adapters/）；扩展 ID 为选填，留空时自动从仓库地址推导（如 nuono-adapter-qq → qq）。", request_body=LinkInstallBody, responses((status=200, body=ApiResponse<crate::source_schemas::StoreJobSchema>)))]
+#[utoipa::path(post, path="/store/install", operation_id="plugin_store_install_from_repo", tag="plugin_store", description="从 Git 仓库链接安装扩展。类型由仓库 Cargo.toml 自动识别（适配器自动装入 adapters/）；扩展 ID 为选填，留空时优先对齐商店规范 ID 或 Cargo.toml 清单 ID，避免同一扩展重复安装。", request_body=LinkInstallBody, responses((status=200, body=ApiResponse<crate::source_schemas::StoreJobSchema>)))]
 async fn install_from_repo(
     State(state): State<AppState>,
     Json(body): Json<LinkInstallBody>,

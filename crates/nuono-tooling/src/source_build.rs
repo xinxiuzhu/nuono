@@ -487,13 +487,51 @@ pub fn validate_adapter_manifest(manifest: &toml::Value) -> Result<()> {
     Ok(())
 }
 
+/// 按 Cargo/Rust crate 规范归一化包名，忽略大小写以及连字符与下划线差异。
+#[must_use]
+pub fn canonical_package_name(name: &str) -> String {
+    name.trim().to_ascii_lowercase().replace('-', "_")
+}
+
+/// 读取 `Cargo.toml` 中 `[package.metadata.nuono].id` 声明的规范扩展 ID。
+#[must_use]
+pub fn manifest_declared_id(manifest: &toml::Value) -> Option<String> {
+    manifest
+        .get("package")
+        .and_then(|package| package.get("metadata"))
+        .and_then(|metadata| metadata.get("nuono"))
+        .and_then(|nuono| nuono.get("id"))
+        .and_then(toml::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+fn ensure_unique_packages(sources: &[(String, PathBuf)]) -> Result<()> {
+    let mut seen = std::collections::HashMap::<String, &Path>::new();
+    for (package, path) in sources {
+        let key = canonical_package_name(package);
+        if let Some(existing) = seen.insert(key, path.as_path()) {
+            anyhow::bail!(
+                "检测到重复的源码扩展包 `{package}`：{} 与 {} 不能同时存在，请移除重复目录后重试",
+                existing.display(),
+                path.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 pub fn plugins(root: &Path) -> Result<Vec<(String, PathBuf)>> {
-    discover_sources(root, SourceKind::Plugin)
+    let sources = discover_sources(root, SourceKind::Plugin)?;
+    ensure_unique_packages(&sources)?;
+    Ok(sources)
 }
 
 pub fn extensions(root: &Path) -> Result<Vec<(String, PathBuf)>> {
     let mut sources = plugins(root)?;
     sources.extend(discover_sources(root, SourceKind::Adapter)?);
+    ensure_unique_packages(&sources)?;
     Ok(sources)
 }
 
@@ -1370,6 +1408,30 @@ mod tests {
         fs::create_dir_all(&adapter).unwrap();
         fs::write(adapter.join("Cargo.toml"), "[workspace]\n[package]\nname='fixture-adapter'\nversion='0.1.0'\n[package.metadata.nuono]\nkind='adapter'\n[dependencies]\nnuono-adapter={path='/fixture/sdk'}\n").unwrap();
         assert!(extensions(directory.path()).is_err());
+    }
+
+    #[test]
+    fn duplicate_extension_packages_across_directories_are_rejected() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("plugins/memes-api");
+        let second = directory.path().join("plugins/nuono-plugin-memes-api");
+        fs::create_dir_all(&first).unwrap();
+        fs::create_dir_all(&second).unwrap();
+        fs::write(
+            first.join("Cargo.toml"),
+            "[workspace]\n[package]\nname='nuono-plugin-memes-api'\nversion='0.3.0'\n[dependencies]\nnuono-plugin={path='/fixture/sdk'}\n",
+        )
+        .unwrap();
+        fs::write(
+            second.join("Cargo.toml"),
+            "[workspace]\n[package]\nname='Nuono_Plugin_Memes_Api'\nversion='0.3.0'\n[dependencies]\nnuono-plugin={path='/fixture/sdk'}\n",
+        )
+        .unwrap();
+        let error = extensions(directory.path()).unwrap_err().to_string();
+        assert!(
+            error.contains("重复的源码扩展包"),
+            "unexpected error: {error}"
+        );
     }
 
     #[test]

@@ -177,7 +177,7 @@ pub(crate) fn target_policy(
         return Err("仓库地址或目标版本无效".into());
     }
     let plugin = plugin.filter(|p| !p.repo_url.is_empty());
-    if plugin.is_some_and(|p| p.repo_url != repo) {
+    if plugin.is_some_and(|p| !super::same_store_repo(repo, &p.repo_url)) {
         return Err("已安装插件的仓库与商店发布记录不同，已停止操作".into());
     }
     Ok(())
@@ -434,19 +434,19 @@ pub(crate) async fn history_view(
         Some("插件有未提交的本地修改，请先备份或提交修改".into())
     } else {
         let cfg = state.config.snapshot().await;
-        match (
-            origin(&target).await,
-            local_published_plugin(id, &cfg.plugin_store).await,
-        ) {
-            (Err(error), _) | (_, Err(error)) => Some(error),
-            (Ok(repo), Ok(plugin)) => {
-                let candidate = plugin
-                    .as_ref()
-                    .and_then(|p| p.pinned_commit.as_deref())
-                    .or(view.source_commit.as_deref())
-                    .unwrap_or_default();
-                target_policy(plugin.as_ref(), &repo, candidate).err()
-            }
+        match origin(&target).await {
+            Err(error) => Some(error),
+            Ok(repo) => match local_published_plugin(id, Some(&repo), &cfg.plugin_store).await {
+                Err(error) => Some(error),
+                Ok(plugin) => {
+                    let candidate = plugin
+                        .as_ref()
+                        .and_then(|p| p.pinned_commit.as_deref())
+                        .or(view.source_commit.as_deref())
+                        .unwrap_or_default();
+                    target_policy(plugin.as_ref(), &repo, candidate).err()
+                }
+            },
         }
     };
     view.can_switch = limitation.is_none();
@@ -456,17 +456,25 @@ pub(crate) async fn history_view(
 
 async fn local_published_plugin(
     id: &str,
+    repo: Option<&str>,
     cfg: &nuono_core::config::PluginStoreConfig,
 ) -> Result<Option<StorePlugin>, String> {
     let root = store_root()?;
     let cached = crate::plugin_catalog::cached_plugins(&root, cfg.effective_index_url())
         .await?
         .ok_or("商店发布记录尚未缓存，请先刷新商店目录")?;
-    let remote = cached
-        .into_iter()
-        .find(|p| super::source_key(p.kind, &p.id) == id)
-        .map(StorePlugin::from);
     let (kind, raw_id) = super::parse_source_key(id)?;
+    let remote = cached
+        .iter()
+        .find(|p| p.kind == kind && p.id.eq_ignore_ascii_case(&raw_id))
+        .or_else(|| {
+            let repo = repo?;
+            cached
+                .iter()
+                .find(|p| p.kind == kind && super::same_repo_identity(&p.repo, repo))
+        })
+        .cloned()
+        .map(StorePlugin::from);
     let local = if kind == source_build::SourceKind::Plugin {
         read_store_plugin(&root.join("plugins_store").join(&raw_id), &raw_id)?
     } else {
@@ -496,7 +504,7 @@ pub(crate) async fn refresh_git(state: &OperationContext, id: &str) -> OpResult<
         if find_store_plugin(id, &cfg.plugin_store)
             .await?
             .filter(|p| !p.repo_url.is_empty())
-            .is_some_and(|p| p.repo_url != repo)
+            .is_some_and(|p| !super::same_store_repo(&repo, &p.repo_url))
         {
             return Err(OpError::conflict(
                 "已安装插件的仓库与商店发布记录不同，已停止刷新",

@@ -82,6 +82,188 @@ fn is_valid_repo_url(url: &str) -> bool {
     })
 }
 
+/// 将不同协议和书写形式的 Git 仓库地址归一化为 `host[:port]/owner/repo` 标识，用于识别同一仓库。
+pub(crate) fn canonical_repo_key(url: &str) -> Option<String> {
+    let url = url.trim();
+    if !is_valid_repo_url(url) {
+        return None;
+    }
+    let parsed;
+    let (host, port, raw_path) = if let Some(address) = url.strip_prefix("git@") {
+        let (host, path) = address.split_once(':')?;
+        (host, None, path)
+    } else {
+        parsed = url::Url::parse(url).ok()?;
+        (parsed.host_str()?, parsed.port(), parsed.path())
+    };
+    let host = host.trim();
+    let trimmed = raw_path.trim_matches('/');
+    let without_git =
+        if trimmed.len() >= 4 && trimmed[trimmed.len() - 4..].eq_ignore_ascii_case(".git") {
+            &trimmed[..trimmed.len() - 4]
+        } else {
+            trimmed
+        };
+    let path = without_git.trim_end_matches('/');
+    if host.is_empty() || path.is_empty() {
+        return None;
+    }
+    Some(match port {
+        Some(port) => format!(
+            "{}:{port}/{}",
+            host.to_ascii_lowercase(),
+            path.to_ascii_lowercase()
+        ),
+        None => format!(
+            "{}/{}",
+            host.to_ascii_lowercase(),
+            path.to_ascii_lowercase()
+        ),
+    })
+}
+
+/// 判断两个 Git 仓库地址是否指向同一个远端仓库（忽略协议、大小写、末尾 `/` 与 `.git` 差异）。
+pub(crate) fn same_repo_identity(left: &str, right: &str) -> bool {
+    canonical_repo_key(left)
+        .zip(canonical_repo_key(right))
+        .is_some_and(|(a, b)| a == b)
+}
+
+/// 校验安装或更新使用的仓库地址是否与商店登记仓库一致，同时禁止降级为明文 HTTP。
+pub(crate) fn same_store_repo(actual: &str, store_repo: &str) -> bool {
+    let actual = actual.trim();
+    if actual.len() >= 7 && actual[..7].eq_ignore_ascii_case("http://") {
+        return false;
+    }
+    same_repo_identity(actual, store_repo)
+}
+
+/// 已安装源码扩展的本地身份摘要，用于安装查重与商店目录合并。
+#[derive(Debug, Clone)]
+pub(crate) struct InstalledSource {
+    pub kind: SourceKind,
+    pub id: String,
+    pub path: PathBuf,
+    pub package: String,
+    pub declared_id: Option<String>,
+    pub origin: Option<String>,
+}
+
+/// 待安装候选扩展的身份信息，用于在下载前和克隆后校验是否与现有安装冲突。
+#[derive(Debug, Default)]
+pub(crate) struct InstallCandidate<'a> {
+    pub kind: Option<SourceKind>,
+    pub id: Option<&'a str>,
+    pub repo_url: Option<&'a str>,
+    pub package: Option<&'a str>,
+    pub declared_id: Option<&'a str>,
+}
+
+/// 扫描本地 `plugins/` 与 `adapters/` 中全部已安装源码扩展的身份信息。
+pub(crate) fn scan_installed_sources(root: &std::path::Path) -> Vec<InstalledSource> {
+    let mut result = Vec::new();
+    for kind in [SourceKind::Plugin, SourceKind::Adapter] {
+        let Ok(entries) = std::fs::read_dir(root.join(kind.directory())) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let id = entry.file_name().to_string_lossy().to_string();
+            let path = entry.path();
+            if !is_valid_plugin_id(&id) || !path.join("Cargo.toml").is_file() {
+                continue;
+            }
+            let Ok(content) = std::fs::read_to_string(path.join("Cargo.toml")) else {
+                continue;
+            };
+            let Ok(manifest) = toml::from_str::<toml::Value>(&content) else {
+                continue;
+            };
+            let Some(package) = manifest
+                .get("package")
+                .and_then(|pkg| pkg.get("name"))
+                .and_then(toml::Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            let declared_id = crate::source_build::manifest_declared_id(&manifest);
+            let origin = installed_origin(&path);
+            result.push(InstalledSource {
+                kind,
+                id,
+                path,
+                package,
+                declared_id,
+                origin,
+            });
+        }
+    }
+    result.sort_by(|left, right| (left.kind, &left.id).cmp(&(right.kind, &right.id)));
+    result
+}
+
+/// 检查待安装扩展是否与本地已安装扩展冲突（按目录 ID、Git 仓库地址、Cargo 包名和声明 ID 查重）。
+pub(crate) fn find_installed_conflict(
+    installed: &[InstalledSource],
+    candidate: &InstallCandidate<'_>,
+) -> Option<String> {
+    if let (Some(kind), Some(id)) = (candidate.kind, candidate.id)
+        && let Some(existing) = installed
+            .iter()
+            .find(|item| item.kind == kind && item.id.eq_ignore_ascii_case(id))
+    {
+        return Some(format!(
+            "扩展目录 {}/{} 已存在；已安装的扩展请使用更新",
+            existing.kind.directory(),
+            existing.id
+        ));
+    }
+    if let Some(repo_url) = candidate.repo_url
+        && let Some(existing) = installed.iter().find(|item| {
+            item.origin
+                .as_deref()
+                .is_some_and(|origin| same_repo_identity(origin, repo_url))
+        })
+    {
+        return Some(format!(
+            "同一 Git 仓库的扩展已安装（目录：{}/{}），不能重复安装；如需更新或切换版本，请直接操作已安装条目",
+            existing.kind.directory(),
+            existing.id
+        ));
+    }
+    if let Some(package) = candidate.package {
+        let canonical = crate::source_build::canonical_package_name(package);
+        if let Some(existing) = installed
+            .iter()
+            .find(|item| crate::source_build::canonical_package_name(&item.package) == canonical)
+        {
+            return Some(format!(
+                "同包名扩展 `{package}` 已安装（目录：{}/{}），同一软件不能重复安装；如需更换来源，请先卸载已安装版本",
+                existing.kind.directory(),
+                existing.id
+            ));
+        }
+    }
+    if let (Some(kind), Some(declared_id)) = (candidate.kind, candidate.declared_id)
+        && let Some(existing) = installed.iter().find(|item| {
+            item.kind == kind
+                && item
+                    .declared_id
+                    .as_deref()
+                    .is_some_and(|existing_id| existing_id.eq_ignore_ascii_case(declared_id))
+        })
+    {
+        return Some(format!(
+            "同标识扩展 `{declared_id}` 已安装（目录：{}/{}），同一软件不能重复安装；如需更换来源，请先卸载已安装版本",
+            existing.kind.directory(),
+            existing.id
+        ));
+    }
+    None
+}
+
 /// 从仓库地址推断扩展 ID，供不填写 ID 的链接安装使用。
 ///
 /// 取地址最后一段路径，去掉 `.git` 后缀与 `nuono-plugin-` / `nuono-adapter-` 前缀，
@@ -235,6 +417,178 @@ fn installed_commit(target: &std::path::Path) -> Option<String> {
     is_valid_commit(&commit).then_some(commit)
 }
 
+/// 读取已安装源码目录的 `origin` 远端地址（仅在独立 `.git` 存在且地址合法时返回）。
+fn installed_origin(target: &std::path::Path) -> Option<String> {
+    if !target.join(".git").exists() {
+        return None;
+    }
+    let mut command = std::process::Command::new("git");
+    git::configure_command(&mut command);
+    let out = command
+        .args([
+            "-C",
+            &target.to_string_lossy(),
+            "remote",
+            "get-url",
+            "origin",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    is_valid_repo_url(&url).then_some(url)
+}
+
+fn append_local_store_plugins(
+    root: &std::path::Path,
+    plugins: &mut Vec<StorePlugin>,
+) -> crate::operation_error::Result<()> {
+    let directory = root.join("plugins_store");
+    if !directory.is_dir() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(directory).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        if !entry
+            .file_type()
+            .map_err(|error| error.to_string())?
+            .is_dir()
+        {
+            continue;
+        }
+        let id = entry.file_name().to_string_lossy().to_string();
+        if !is_valid_plugin_id(&id) {
+            return Err(crate::operation_error::OperationError::conflict(format!(
+                "商店插件 ID 无效: {id}"
+            )));
+        }
+        if let Some(plugin) = read_store_plugin(&entry.path(), &id)? {
+            if plugins.iter().any(|existing| {
+                existing.kind == plugin.kind && existing.id.eq_ignore_ascii_case(&id)
+            }) {
+                return Err(crate::operation_error::OperationError::conflict(format!(
+                    "本地与远端商店插件 ID 冲突: {id}"
+                )));
+            }
+            plugins.push(plugin);
+        }
+    }
+    Ok(())
+}
+
+/// 加载远端与本地 `plugins_store/` 中的原始已发布商店条目（不按本地安装目录改写 ID）。
+pub(crate) async fn published_store_plugins(
+    cfg: &nuono_core::config::PluginStoreConfig,
+    force: bool,
+) -> crate::operation_error::Result<(Vec<StorePlugin>, bool, Option<String>)> {
+    let root = store_root()?;
+    let snapshot =
+        crate::plugin_catalog::load_remote(&root, cfg.effective_index_url(), force).await?;
+    let mut plugins: Vec<StorePlugin> = snapshot
+        .plugins
+        .into_iter()
+        .map(StorePlugin::from)
+        .collect();
+    let stale = snapshot.stale;
+    let warning = snapshot.warning;
+    let plugins = tokio::task::spawn_blocking(move || {
+        append_local_store_plugins(&root, &mut plugins)?;
+        Ok::<_, crate::operation_error::OperationError>(plugins)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    Ok((plugins, stale, warning))
+}
+
+/// 将商店发布条目、本地已安装源码目录与运行中清单合并为统一视图。
+///
+/// 本地目录优先按 `(kind, id)` 绑定；若通过链接或自定义目录名安装了同一仓库，则按归一化仓库地址合并到对应商店卡片，
+/// 避免同一软件在商店中同时出现“源码已安装”与“未安装”两条记录。
+fn merge_installed_into_catalog(
+    root: &std::path::Path,
+    mut plugins: Vec<StorePlugin>,
+    installed: &[InstalledSource],
+    running: &[crate::source_build::SourcePlugin],
+    source_available: bool,
+) -> Vec<StorePlugin> {
+    use std::collections::HashSet;
+
+    let published_ids: HashSet<(SourceKind, String)> = plugins
+        .iter()
+        .map(|plugin| (plugin.kind, plugin.id.to_ascii_lowercase()))
+        .collect();
+    let mut matched_dirs = HashSet::<(SourceKind, String)>::new();
+    let mut bound_indices = vec![false; plugins.len()];
+
+    // 第一轮：优先按目录 ID（忽略大小写）精确绑定，保证规范目录名始终优先对应商店卡片。
+    for (index, plugin) in plugins.iter_mut().enumerate() {
+        if let Some(local) = installed.iter().find(|item| {
+            item.kind == plugin.kind
+                && item.id.eq_ignore_ascii_case(&plugin.id)
+                && !matched_dirs.contains(&(item.kind, item.id.to_ascii_lowercase()))
+        }) {
+            matched_dirs.insert((local.kind, local.id.to_ascii_lowercase()));
+            plugin.id = local.id.clone();
+            bound_indices[index] = true;
+        }
+    }
+
+    // 第二轮：将尚未绑定的商店条目与同仓库的本地安装目录合并，避免同一软件在商店重复出现。
+    for (index, plugin) in plugins.iter_mut().enumerate() {
+        if bound_indices[index] || plugin.repo_url.is_empty() {
+            continue;
+        }
+        if let Some(local) = installed.iter().find(|item| {
+            let key = (item.kind, item.id.to_ascii_lowercase());
+            item.kind == plugin.kind
+                && !matched_dirs.contains(&key)
+                && !published_ids.contains(&key)
+                && item
+                    .origin
+                    .as_deref()
+                    .is_some_and(|origin| same_repo_identity(origin, &plugin.repo_url))
+        }) {
+            matched_dirs.insert((local.kind, local.id.to_ascii_lowercase()));
+            plugin.id = local.id.clone();
+        }
+    }
+
+    for local in installed {
+        if matched_dirs.contains(&(local.kind, local.id.to_ascii_lowercase())) {
+            continue;
+        }
+        if let Some(mut item) = source_catalog_item(&local.path, &local.id) {
+            item.kind = local.kind;
+            plugins.push(item);
+        }
+    }
+
+    for item in running {
+        if !plugins
+            .iter()
+            .any(|p| p.kind == item.kind && p.id.eq_ignore_ascii_case(&item.id))
+        {
+            let mut plugin = empty_catalog_item(&item.id);
+            plugin.kind = item.kind;
+            plugin.name = item.runtime_name.clone().unwrap_or(item.package.clone());
+            plugin.version = item.version.clone();
+            plugins.push(plugin);
+        }
+    }
+
+    plugins.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
+    for plugin in &mut plugins {
+        let target = root.join(plugin.kind.directory()).join(&plugin.id);
+        let compiled = running
+            .iter()
+            .find(|p| p.kind == plugin.kind && p.id == plugin.id);
+        mark_catalog_state(plugin, &target, compiled, source_available);
+    }
+    plugins
+}
+
 /// 合并已发布、已安装和正在运行的插件元数据。
 pub(crate) async fn store_catalog(
     cfg: &nuono_core::config::PluginStoreConfig,
@@ -242,95 +596,20 @@ pub(crate) async fn store_catalog(
 ) -> crate::operation_error::Result<StoreCatalog> {
     let root = store_root()?;
     let source_available = jobs::source_root().is_ok();
-    let mut view = StoreCatalog {
-        plugins: Vec::new(),
-        index_url: cfg.index_url.clone(),
-        stale: false,
-        warning: None,
-    };
-    let snapshot =
-        crate::plugin_catalog::load_remote(&root, cfg.effective_index_url(), force).await?;
-    view.plugins = snapshot
-        .plugins
-        .into_iter()
-        .map(StorePlugin::from)
-        .collect();
-    view.stale = snapshot.stale;
-    view.warning = snapshot.warning;
-    tokio::task::spawn_blocking(move || {
-        let directory = root.join("plugins_store");
-        if directory.is_dir() {
-            for entry in std::fs::read_dir(directory).map_err(|error| error.to_string())? {
-                let entry = entry.map_err(|error| error.to_string())?;
-                if !entry
-                    .file_type()
-                    .map_err(|error| error.to_string())?
-                    .is_dir()
-                {
-                    continue;
-                }
-                let id = entry.file_name().to_string_lossy().to_string();
-                if !is_valid_plugin_id(&id) {
-                    return Err(crate::operation_error::OperationError::conflict(format!(
-                        "商店插件 ID 无效: {id}"
-                    )));
-                }
-                if let Some(plugin) = read_store_plugin(&entry.path(), &id)? {
-                    if view.plugins.iter().any(|existing| {
-                        existing.kind == plugin.kind && existing.id.eq_ignore_ascii_case(&id)
-                    }) {
-                        return Err(crate::operation_error::OperationError::conflict(format!(
-                            "本地与远端商店插件 ID 冲突: {id}"
-                        )));
-                    }
-                    view.plugins.push(plugin);
-                }
-            }
-        }
-        for kind in [SourceKind::Plugin, SourceKind::Adapter] {
-            if let Ok(entries) = std::fs::read_dir(root.join(kind.directory())) {
-                for entry in entries.flatten() {
-                    let id = entry.file_name().to_string_lossy().to_string();
-                    if is_valid_plugin_id(&id)
-                        && !view.plugins.iter().any(|p| p.kind == kind && p.id == id)
-                        && let Some(mut item) = source_catalog_item(&entry.path(), &id)
-                    {
-                        item.kind = kind;
-                        view.plugins.push(item);
-                    }
-                }
-            }
-        }
+    let (published, stale, warning) = published_store_plugins(cfg, force).await?;
+    let plugins = tokio::task::spawn_blocking(move || {
+        let installed = scan_installed_sources(&root);
         let running = crate::source_build::running_manifest();
-        for running in &running {
-            if !view
-                .plugins
-                .iter()
-                .any(|p| p.kind == running.kind && p.id == running.id)
-            {
-                let mut plugin = empty_catalog_item(&running.id);
-                plugin.kind = running.kind;
-                plugin.name = running
-                    .runtime_name
-                    .clone()
-                    .unwrap_or(running.package.clone());
-                plugin.version = running.version.clone();
-                view.plugins.push(plugin);
-            }
-        }
-        view.plugins
-            .sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
-        for plugin in &mut view.plugins {
-            let target = root.join(plugin.kind.directory()).join(&plugin.id);
-            let compiled = running
-                .iter()
-                .find(|p| p.kind == plugin.kind && p.id == plugin.id);
-            mark_catalog_state(plugin, &target, compiled, source_available);
-        }
-        Ok(view)
+        merge_installed_into_catalog(&root, published, &installed, &running, source_available)
     })
     .await
-    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())?;
+    Ok(StoreCatalog {
+        plugins,
+        index_url: cfg.index_url.clone(),
+        stale,
+        warning,
+    })
 }
 
 fn mark_catalog_state(
@@ -392,6 +671,16 @@ fn source_catalog_item(path: &std::path::Path, id: &str) -> Option<StorePlugin> 
         .and_then(toml::Value::as_str)
         .unwrap_or("本机已安装的源码插件")
         .into();
+    if let Some(author) = value["package"]
+        .get("authors")
+        .and_then(toml::Value::as_array)
+        .and_then(|items| items.first())
+        .and_then(toml::Value::as_str)
+        .map(|raw| raw.split('<').next().unwrap_or(raw).trim())
+        .filter(|author| !author.is_empty())
+    {
+        plugin.author = author.into();
+    }
     plugin.license = value["package"]
         .get("license")
         .and_then(toml::Value::as_str)
@@ -479,7 +768,7 @@ fn read_store_plugin(dir: &std::path::Path, id: &str) -> Result<Option<StorePlug
 
 fn select_repo(body_repo: Option<&str>, plugin: Option<&StorePlugin>) -> Result<String, String> {
     match (body_repo, plugin) {
-        (Some(requested), Some(plugin)) if requested != plugin.repo_url => {
+        (Some(requested), Some(plugin)) if !same_store_repo(requested, &plugin.repo_url) => {
             Err("商店安装不允许覆盖清单中的仓库地址".into())
         }
         (_, Some(plugin)) => Ok(plugin.repo_url.clone()),
@@ -564,7 +853,7 @@ where
     Ok(())
 }
 
-/// 按扩展标识在商店目录中查找对应条目。
+/// 按扩展标识在商店目录中查找对应条目（含已按仓库合并到商店卡片的本地安装）。
 async fn find_store_plugin(
     id: &str,
     cfg: &nuono_core::config::PluginStoreConfig,
@@ -575,6 +864,41 @@ async fn find_store_plugin(
         .plugins
         .into_iter()
         .find(|plugin| plugin.kind == kind && plugin.id == id))
+}
+
+/// 在原始已发布商店目录中查找对应条目：先按 `(kind, id)` 精确匹配，若提供了仓库地址则回退按归一化仓库地址匹配。
+pub(crate) async fn find_published_store_plugin(
+    kind: SourceKind,
+    id: &str,
+    repo_url: Option<&str>,
+    cfg: &nuono_core::config::PluginStoreConfig,
+) -> Result<Option<StorePlugin>, String> {
+    let (plugins, _, _) = published_store_plugins(cfg, false)
+        .await
+        .map_err(|error| error.to_string())?;
+    if let Some(found) = plugins
+        .iter()
+        .find(|plugin| plugin.kind == kind && plugin.id.eq_ignore_ascii_case(id))
+    {
+        return Ok(Some(found.clone()));
+    }
+    if let Some(repo_url) = repo_url {
+        return Ok(plugins
+            .into_iter()
+            .find(|plugin| plugin.kind == kind && same_repo_identity(&plugin.repo_url, repo_url)));
+    }
+    Ok(None)
+}
+
+/// 尽力在已发布商店目录中按归一化仓库地址反查规范条目（目录不可用时不阻断离线/私有仓库链接安装）。
+pub(crate) async fn find_published_store_plugin_by_repo(
+    repo_url: &str,
+    cfg: &nuono_core::config::PluginStoreConfig,
+) -> Option<StorePlugin> {
+    let (plugins, _, _) = published_store_plugins(cfg, false).await.ok()?;
+    plugins
+        .into_iter()
+        .find(|plugin| same_repo_identity(&plugin.repo_url, repo_url))
 }
 
 /// 提取近期需要管理员关注的源码插件操作异常摘要（刻意省略冗长的编译器原始输出）。
@@ -727,11 +1051,166 @@ mod tests {
     fn store_source_cannot_be_replaced_by_install_body() {
         let plugin = sample_store_plugin();
         assert!(select_repo(Some("https://evil.example/demo.git"), Some(&plugin)).is_err());
+        assert!(select_repo(Some("http://example.com/demo.git"), Some(&plugin)).is_err());
         assert_eq!(select_repo(None, Some(&plugin)).unwrap(), plugin.repo_url);
         assert_eq!(
             select_repo(Some(&plugin.repo_url), Some(&plugin)).unwrap(),
             plugin.repo_url
         );
+        assert_eq!(
+            select_repo(Some("https://EXAMPLE.COM/demo/"), Some(&plugin)).unwrap(),
+            plugin.repo_url
+        );
+    }
+
+    #[test]
+    fn repo_identity_normalizes_protocols_suffixes_and_case() {
+        let variants = [
+            "https://github.com/MoonShadow1976/nuono-plugin-memes-api.git",
+            "https://github.com/MoonShadow1976/nuono-plugin-memes-api",
+            "https://github.com/moonshadow1976/nuono-plugin-memes-api/",
+            "git@github.com:MoonShadow1976/nuono-plugin-memes-api.git",
+            "ssh://git@github.com/MoonShadow1976/nuono-plugin-memes-api.git",
+        ];
+        for url in variants {
+            assert_eq!(
+                canonical_repo_key(url).as_deref(),
+                Some("github.com/moonshadow1976/nuono-plugin-memes-api"),
+                "failed to normalize {url}"
+            );
+            assert!(same_repo_identity(variants[0], url));
+            assert!(same_store_repo(url, variants[0]));
+        }
+        assert!(same_repo_identity(
+            "http://github.com/MoonShadow1976/nuono-plugin-memes-api",
+            variants[0]
+        ));
+        assert!(
+            !same_store_repo(
+                "http://github.com/MoonShadow1976/nuono-plugin-memes-api.git",
+                variants[0]
+            ),
+            "商店仓库校验不得允许明文 HTTP 降级"
+        );
+        assert!(!same_repo_identity(
+            "https://github.com/other/nuono-plugin-memes-api.git",
+            variants[0]
+        ));
+    }
+
+    #[test]
+    fn installed_conflict_detection_blocks_duplicate_repo_package_and_id() {
+        let installed = vec![InstalledSource {
+            kind: SourceKind::Plugin,
+            id: "memes-api".into(),
+            path: PathBuf::from("/tmp/plugins/memes-api"),
+            package: "nuono-plugin-memes-api".into(),
+            declared_id: Some("memes_canonical".into()),
+            origin: Some("https://github.com/MoonShadow1976/nuono-plugin-memes-api.git".into()),
+        }];
+
+        // 目录 ID 忽略大小写查重。
+        assert!(
+            find_installed_conflict(
+                &installed,
+                &InstallCandidate {
+                    kind: Some(SourceKind::Plugin),
+                    id: Some("Memes-API"),
+                    ..Default::default()
+                },
+            )
+            .is_some()
+        );
+        // 同一 Git 仓库（即使不带 .git 或走 SSH 且换了目录名）必须拦截。
+        assert!(
+            find_installed_conflict(
+                &installed,
+                &InstallCandidate {
+                    kind: Some(SourceKind::Plugin),
+                    id: Some("nuono-plugin-memes-api"),
+                    repo_url: Some("https://github.com/MoonShadow1976/nuono-plugin-memes-api"),
+                    ..Default::default()
+                },
+            )
+            .is_some()
+        );
+        // 不同仓库（如 fork）但相同 Cargo 包名（含 - / _ 与大小写差异）必须拦截。
+        assert!(
+            find_installed_conflict(
+                &installed,
+                &InstallCandidate {
+                    kind: Some(SourceKind::Plugin),
+                    id: Some("my-memes-fork"),
+                    repo_url: Some("https://github.com/fork/nuono-plugin-memes-api.git"),
+                    package: Some("Nuono_Plugin_Memes_Api"),
+                    ..Default::default()
+                },
+            )
+            .is_some()
+        );
+        // 同声明 ID 必须拦截。
+        assert!(
+            find_installed_conflict(
+                &installed,
+                &InstallCandidate {
+                    kind: Some(SourceKind::Plugin),
+                    id: Some("another-dir"),
+                    declared_id: Some("MEMES_CANONICAL"),
+                    ..Default::default()
+                },
+            )
+            .is_some()
+        );
+        // 无关扩展正常放行。
+        assert!(
+            find_installed_conflict(
+                &installed,
+                &InstallCandidate {
+                    kind: Some(SourceKind::Plugin),
+                    id: Some("unrelated"),
+                    repo_url: Some("https://github.com/example/unrelated.git"),
+                    package: Some("nuono-plugin-unrelated"),
+                    declared_id: Some("unrelated"),
+                },
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn store_catalog_merges_link_installed_extension_by_repo_without_duplicate_cards() {
+        let root = tempfile::tempdir().unwrap();
+        let installed_dir = root.path().join("plugins/memes-api");
+        std::fs::create_dir_all(&installed_dir).unwrap();
+        std::fs::write(
+            installed_dir.join("Cargo.toml"),
+            "[package]\nname = \"nuono-plugin-memes-api\"\nversion = \"0.3.0\"\nauthors = [\"MoonShadow1976\"]\nlicense = \"GPL-3.0-only\"\n",
+        )
+        .unwrap();
+
+        let mut published = sample_store_plugin();
+        published.id = "nuono-plugin-memes-api".into();
+        published.name = "表情包制作".into();
+        published.version = "0.3.0".into();
+        published.author = "MoonShadow1976".into();
+        published.repo_url = "https://github.com/MoonShadow1976/nuono-plugin-memes-api.git".into();
+
+        let installed = vec![InstalledSource {
+            kind: SourceKind::Plugin,
+            id: "memes-api".into(),
+            path: installed_dir,
+            package: "nuono-plugin-memes-api".into(),
+            declared_id: None,
+            origin: Some("https://github.com/MoonShadow1976/nuono-plugin-memes-api".into()),
+        }];
+
+        let merged =
+            merge_installed_into_catalog(root.path(), vec![published], &installed, &[], true);
+        assert_eq!(merged.len(), 1, "同一仓库不应同时显示两张卡片");
+        assert_eq!(merged[0].name, "表情包制作");
+        assert_eq!(merged[0].id, "memes-api");
+        assert!(merged[0].installed);
+        assert_eq!(merged[0].installed_version.as_deref(), Some("0.3.0"));
     }
 
     #[test]
