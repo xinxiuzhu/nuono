@@ -181,6 +181,7 @@ fn platform_name(platform: &str) -> &str {
     match platform {
         "onebot" | "onebot_v11" | "OneBot v11" => "OneBot v11",
         "qq" | "qq_official" => "QQ 官方",
+        "web" | "web_chat" | "webui" => "网页对话",
         "telegram" => "Telegram",
         "discord" => "Discord",
         "feishu" => "飞书",
@@ -966,6 +967,61 @@ mod tests {
         assert!(!runtime[0].message.contains("私聊报错复现"));
         assert!(runtime[1].message.contains("私聊报错复现"));
         assert!(!runtime[1].message.contains("secret-token"));
+    }
+
+    #[test]
+    fn web_chat_logs_render_with_web_platform_and_respect_level_privacy() {
+        use crate::core::message_log::{SendState, log_web_chat_receive, log_web_chat_send};
+
+        let console = Capture::default();
+        let console_writer = console.clone();
+        let subscriber = tracing_subscriber::registry().with(
+            tracing_subscriber::fmt::layer()
+                .event_format(ConsoleFormat::default())
+                .with_ansi(false)
+                .with_writer(move || console_writer.clone()),
+        );
+
+        tracing::subscriber::with_default(subscriber, || {
+            log_web_chat_receive("account:1", "admin(account:1)", Some("-1"), "私聊测试", 400);
+            log_web_chat_send(
+                "account:1",
+                "private",
+                SendState::Confirmed,
+                Some("Assistant"),
+                "正常回复",
+                None,
+                400,
+            );
+            log_web_chat_send(
+                "account:1",
+                "private",
+                SendState::Failed,
+                Some("AiChat"),
+                "网页故障复现 password=hidden-pass",
+                Some("upstream 502"),
+                400,
+            );
+        });
+
+        let text = console.text();
+        let rows: Vec<_> = text.lines().map(|line| &line[15..]).collect();
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].contains("[INFO]"));
+        assert!(rows[0].contains("[消息/接收] 网页对话 · 私聊(account:1) · [私人消息正文已隐藏]"));
+        assert!(!rows[0].contains("私聊测试"));
+
+        assert!(rows[1].contains("[INFO]"));
+        assert!(rows[1].contains("[消息/发送]"));
+        assert!(rows[1].contains("Assistant"));
+        assert!(rows[1].contains("网页对话 · 私聊(account:1) · [私人消息正文已隐藏]"));
+        assert!(!rows[1].contains("正常回复"));
+
+        assert!(rows[2].contains("[WARN]"));
+        assert!(rows[2].contains("网页对话 · 私聊(account:1)：网页故障复现"));
+        assert!(rows[2].contains("[REDACTED]"));
+        assert!(!rows[2].contains("hidden-pass"));
+        assert!(rows[2].contains("upstream 502"));
     }
 
     #[test]

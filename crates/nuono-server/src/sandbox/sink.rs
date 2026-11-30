@@ -10,11 +10,87 @@ use tokio::io::AsyncReadExt;
 
 pub(super) struct SandboxSink {
     session: Weak<Session>,
+    config: Option<Arc<nuono_core::config::ConfigManager>>,
 }
 
 impl SandboxSink {
     pub(super) fn new(session: Weak<Session>) -> Self {
-        Self { session }
+        Self {
+            session,
+            config: None,
+        }
+    }
+
+    pub(super) fn with_config(mut self, config: Arc<nuono_core::config::ConfigManager>) -> Self {
+        self.config = Some(config);
+        self
+    }
+
+    async fn log_outbound_message(
+        &self,
+        session: &Session,
+        action: &str,
+        params: &Value,
+        result: &Result<Value>,
+    ) -> bool {
+        let is_message_action = matches!(
+            action,
+            "send_msg"
+                | "send_private_msg"
+                | "send_group_msg"
+                | "send_private_forward_msg"
+                | "send_group_forward_msg"
+                | "send_file"
+                | "upload_private_file"
+                | "upload_group_file"
+        );
+        if !is_message_action {
+            return false;
+        }
+        let Some(config_mgr) = &self.config else {
+            return false;
+        };
+        let config = config_mgr.snapshot().await;
+        if !config.log.show_send {
+            return false;
+        }
+        let conversation_id = match session.mode {
+            super::SessionMode::Conversation => format!("account:{}", session.owner),
+            super::SessionMode::Test => format!("sandbox:{}", session.id),
+        };
+        let is_group = session.group_id.is_some()
+            && (action.contains("group")
+                || params.get("message_type").and_then(Value::as_str) == Some("group")
+                || params.get("group_id").is_some());
+        let scene = if is_group { "group" } else { "private" };
+        let content = match action {
+            "send_file" | "upload_private_file" | "upload_group_file" => params
+                .get("file_name")
+                .or_else(|| params.get("name"))
+                .and_then(Value::as_str)
+                .map(|name| format!("[文件:{name}]"))
+                .unwrap_or_else(|| "[文件]".into()),
+            "send_private_forward_msg" | "send_group_forward_msg" => "[转发消息]".into(),
+            _ => nuono_core::core::message_log::web_chat_message_preview(
+                params.get("message").unwrap_or(&Value::Null),
+            ),
+        };
+        let state = if result.is_ok() {
+            nuono_core::core::message_log::SendState::Confirmed
+        } else {
+            nuono_core::core::message_log::SendState::Failed
+        };
+        let error = result.as_ref().err().map(ToString::to_string);
+        nuono_core::core::message_log::log_web_chat_send(
+            &conversation_id,
+            scene,
+            state,
+            None,
+            &content,
+            error.as_deref(),
+            config.log.message_preview_chars,
+        );
+        true
     }
 
     fn session(&self) -> Result<Arc<Session>> {
@@ -465,13 +541,44 @@ impl RuntimeActionSink for SandboxSink {
         request.validate()?;
         self.validate_native_target(&request.target).await?;
         let session = self.session()?;
-        let receipt = Self::file(
+        let result = Self::file(
             &session,
             &format!("base64://{}", request.base64),
             &request.file_name,
             "send_file",
         )
-        .await?;
+        .await;
+        if let Some(config_mgr) = &self.config {
+            let config = config_mgr.snapshot().await;
+            if config.log.show_send {
+                let conversation_id = match session.mode {
+                    super::SessionMode::Conversation => format!("account:{}", session.owner),
+                    super::SessionMode::Test => format!("sandbox:{}", session.id),
+                };
+                let scene = match &request.target {
+                    DeliveryTarget::Conversation {
+                        conversation: ConversationRef::Group { .. },
+                    } => "group",
+                    _ => "private",
+                };
+                let state = if result.is_ok() {
+                    nuono_core::core::message_log::SendState::Confirmed
+                } else {
+                    nuono_core::core::message_log::SendState::Failed
+                };
+                let error = result.as_ref().err().map(ToString::to_string);
+                nuono_core::core::message_log::log_web_chat_send(
+                    &conversation_id,
+                    scene,
+                    state,
+                    None,
+                    &format!("[文件:{}]", request.file_name),
+                    error.as_deref(),
+                    config.log.message_preview_chars,
+                );
+            }
+        }
+        let receipt = result?;
         Ok(FileSendResponse::Sent {
             message_ids: vec![receipt.id.clone()],
             raw: json!({"message_id":receipt.id}),
@@ -489,8 +596,22 @@ impl RuntimeActionSink for SandboxSink {
             .and_then(Value::as_str)
             .ok_or_else(|| validation("测试发送缺少 action"))?;
         let params = packet.get("params").cloned().unwrap_or_else(|| json!({}));
-        let result = self.call(&session, action, params).await;
+        let result = self.call(&session, action, params.clone()).await;
+        let logged_as_message = self
+            .log_outbound_message(&session, action, &params, &result)
+            .await;
         if let Err(error) = &result {
+            if !logged_as_message {
+                tracing::warn!(
+                    session_id = %session.id,
+                    owner = session.owner,
+                    mode = ?session.mode,
+                    action,
+                    error_kind = error.kind(),
+                    error = %error,
+                    "网页对话出站动作失败"
+                );
+            }
             let mut text = format!("{action}：{error}");
             text.truncate(text.floor_char_boundary(2048));
             let _ = session.push(

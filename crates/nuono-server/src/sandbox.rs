@@ -474,7 +474,10 @@ impl SandboxManager {
         for (direction, text) in seed {
             session.push_seed(&direction, text);
         }
-        let sink = Arc::new(sink::SandboxSink::new(Arc::downgrade(&session)));
+        let sink = Arc::new(
+            sink::SandboxSink::new(Arc::downgrade(&session))
+                .with_config(self.kernel.config().clone()),
+        );
         let generation = self
             .kernel
             .action_router()
@@ -572,10 +575,15 @@ impl SandboxManager {
         }
         segments.push(json!({"type":"text","data":{"text":message.text}}));
         let receipt = session.push("incoming", segments, None, None, vec![])?;
+        let input_preview =
+            nuono_core::core::message_log::sanitize_diagnostic_preview(&message.text, 200);
         let event = session.event(&receipt, &message);
         let unified = session.unified_event(event, &message);
         let kernel = self.kernel.clone();
-        let sink = Arc::new(sink::SandboxSink::new(Arc::downgrade(&session)));
+        let sink = Arc::new(
+            sink::SandboxSink::new(Arc::downgrade(&session))
+                .with_config(self.kernel.config().clone()),
+        );
         let route = session.route.clone();
         let job_id = receipt.id.clone();
         let job_session = session.clone();
@@ -627,18 +635,50 @@ impl SandboxManager {
                     };
                     job_session.system(format!("消息 {job_id} {consumed}；{detail}"), None);
                 }
-                Ok(Ok(Err(error))) => job_session.system(
-                    format!("消息 {job_id} 处理失败：{error}"),
-                    Some(error.to_string()),
-                ),
-                Ok(Err(_)) => job_session.system(
-                    format!("消息 {job_id} 处理超过 120 秒，已停止本次处理。"),
-                    Some("processing_timeout".into()),
-                ),
-                Err(_) => job_session.system(
-                    format!("消息 {job_id} 处理发生异常，已停止本次处理。"),
-                    Some("processing_panic".into()),
-                ),
+                Ok(Ok(Err(error))) => {
+                    tracing::warn!(
+                        session_id = %job_session.id,
+                        owner = job_session.owner,
+                        mode = ?job_session.mode,
+                        message_id = %job_id,
+                        error_kind = error.kind(),
+                        error = %error,
+                        message_preview = %input_preview,
+                        "网页对话消息处理失败"
+                    );
+                    job_session.system(
+                        format!("消息 {job_id} 处理失败：{error}"),
+                        Some(error.to_string()),
+                    );
+                }
+                Ok(Err(_)) => {
+                    tracing::warn!(
+                        session_id = %job_session.id,
+                        owner = job_session.owner,
+                        mode = ?job_session.mode,
+                        message_id = %job_id,
+                        message_preview = %input_preview,
+                        "网页对话消息处理超时（超过 120 秒）"
+                    );
+                    job_session.system(
+                        format!("消息 {job_id} 处理超过 120 秒，已停止本次处理。"),
+                        Some("processing_timeout".into()),
+                    );
+                }
+                Err(_) => {
+                    tracing::error!(
+                        session_id = %job_session.id,
+                        owner = job_session.owner,
+                        mode = ?job_session.mode,
+                        message_id = %job_id,
+                        message_preview = %input_preview,
+                        "网页对话消息处理发生异常中断"
+                    );
+                    job_session.system(
+                        format!("消息 {job_id} 处理发生异常，已停止本次处理。"),
+                        Some("processing_panic".into()),
+                    );
+                }
             }
             job_session.state().jobs.remove(&job_id);
         });

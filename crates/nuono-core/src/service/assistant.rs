@@ -287,14 +287,20 @@ impl Assistant {
         request_id: uuid::Uuid,
         text: &str,
     ) -> Result<AssistantAdmission> {
-        self.submit(
-            account_id,
-            format!("web:{}", request_id.simple()),
-            Some(text.to_owned()),
-            None,
-            None,
-        )
-        .await
+        let req_key = format!("web:{}", request_id.simple());
+        let config = self.config.snapshot().await;
+        if config.log.show_receive {
+            let conv = format!("account:{account_id}");
+            crate::core::message_log::log_web_chat_receive(
+                &conv,
+                &conv,
+                Some(&req_key),
+                text,
+                config.log.message_preview_chars,
+            );
+        }
+        self.submit(account_id, req_key, Some(text.to_owned()), None, None)
+            .await
     }
 
     pub async fn retry_web(
@@ -303,14 +309,20 @@ impl Assistant {
         request_id: uuid::Uuid,
         turn_id: String,
     ) -> Result<AssistantAdmission> {
-        self.submit(
-            account_id,
-            format!("web:{}", request_id.simple()),
-            None,
-            Some(turn_id),
-            None,
-        )
-        .await
+        let req_key = format!("web:{}", request_id.simple());
+        let config = self.config.snapshot().await;
+        if config.log.show_receive {
+            let conv = format!("account:{account_id}");
+            crate::core::message_log::log_web_chat_receive(
+                &conv,
+                &conv,
+                Some(&req_key),
+                "重试",
+                config.log.message_preview_chars,
+            );
+        }
+        self.submit(account_id, req_key, None, Some(turn_id), None)
+            .await
     }
 
     async fn reconcile_idle(&self, account_id: i64) -> Result<()> {
@@ -442,17 +454,40 @@ impl Assistant {
                         result = work => match result {
                             Ok(Some(_)) => TurnFailure::ModelFailed,
                             Ok(None) => TurnFailure::Unavailable,
-                            Err(error) => { tracing::warn!(error_kind = error.kind(), "助手执行失败"); TurnFailure::ModelFailed }
+                            Err(error) => {
+                                let preview = crate::core::message_log::sanitize_diagnostic_preview(&receipt.text, 200);
+                                tracing::warn!(
+                                    account_id,
+                                    turn_id = %receipt.id,
+                                    error_kind = error.kind(),
+                                    error = %error,
+                                    message_preview = %preview,
+                                    "助手执行失败"
+                                );
+                                TurnFailure::ModelFailed
+                            }
                         }
                     }
                 };
                 if *stop.borrow()
                     && let Err(error) = service.runtime.wait_for_idle().await
                 {
-                    tracing::warn!(error_kind = error.kind(), "助手中断后等待执行收尾失败，将按持久化结果核对");
+                    tracing::warn!(account_id, turn_id = %receipt.id, error_kind = error.kind(), error = %error, "助手中断后等待执行收尾失败，将按持久化结果核对");
                 }
                 let fallback = if *stop.borrow() { TurnFailure::Interrupted } else { fallback };
                 let settled = service.settle(account_id, &receipt.id, fallback).await;
+                if let Some(turn) = settled.as_ref()
+                    && let Some(failure) = turn.failure
+                {
+                    let preview = crate::core::message_log::sanitize_diagnostic_preview(&turn.text, 200);
+                    tracing::warn!(
+                        account_id,
+                        turn_id = %turn.id,
+                        failure = ?failure,
+                        message_preview = %preview,
+                        "助手轮次执行未成功"
+                    );
+                }
                 match delivery {
                     Some(AssistantDelivery::Platform(platform)) => {
                         if let Some(receipt) = settled.as_ref()
@@ -483,7 +518,40 @@ impl Assistant {
                         }
                         let _ = done.send(());
                     }
-                    None => {}
+                    None => {
+                        let config = service.config.snapshot().await;
+                        if config.log.show_send
+                            && let Some(turn) = settled.as_ref()
+                        {
+                            let conv = format!("account:{account_id}");
+                            if let Some(failure) = turn.failure {
+                                let state = match failure {
+                                    TurnFailure::TimedOut => crate::core::message_log::SendState::Timeout,
+                                    TurnFailure::Interrupted => crate::core::message_log::SendState::Cancelled,
+                                    _ => crate::core::message_log::SendState::Failed,
+                                };
+                                crate::core::message_log::log_web_chat_send(
+                                    &conv,
+                                    "private",
+                                    state,
+                                    Some("Assistant"),
+                                    &turn.text,
+                                    Some(failure.message()),
+                                    config.log.message_preview_chars,
+                                );
+                            } else if let Some(reply) = turn.reply.as_deref() {
+                                crate::core::message_log::log_web_chat_send(
+                                    &conv,
+                                    "private",
+                                    crate::core::message_log::SendState::Confirmed,
+                                    Some("Assistant"),
+                                    reply,
+                                    None,
+                                    config.log.message_preview_chars,
+                                );
+                            }
+                        }
+                    }
                 }
                 if let Some(saved) = settled.as_ref().filter(|turn| turn.status == TurnStatus::Succeeded && !turn.control)
                     && !*stop.borrow() && !service.deleting.contains(&account_id) {
@@ -898,7 +966,7 @@ impl Assistant {
         }
     }
 
-    /// 处理网页对话中未命中插件或系统指令的消息，复用个人伴侣的角色卡、跨端记忆与额度控制。
+    /// 处理网页对话中未命中插件或系统指令的消息，复用个人助手的角色卡、跨端记忆与额度控制。
     pub(crate) async fn handle_web_chat_event(
         &self,
         ctx: &RuntimeEventContext<'_>,
@@ -1053,7 +1121,14 @@ impl Assistant {
                     .await;
             }
             Err(error) => {
-                tracing::warn!(error_kind = error.kind(), "网页伴侣助手回复失败");
+                let preview = crate::core::message_log::sanitize_diagnostic_preview(text, 200);
+                tracing::warn!(
+                    account_id,
+                    error_kind = error.kind(),
+                    error = %error,
+                    message_preview = %preview,
+                    "个人助手回复失败"
+                );
                 ctx.send_reply_text("AI 助手暂时无法回复，请稍后重试。".into(), "Assistant")
                     .await;
             }

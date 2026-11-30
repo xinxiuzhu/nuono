@@ -1,4 +1,4 @@
-//! 个人伴侣角色卡的人格设定与自动记忆隔离集成测试（穿透真实 HTTP 路由与模型调用边界）。
+//! 个人助手角色卡的人格设定与自动记忆隔离集成测试（穿透真实 HTTP 路由与模型调用边界）。
 use super::*;
 use nuono_app::{
     agent::{companion_history_key, companion_scope_key},
@@ -31,7 +31,7 @@ fn is_planner(body: &Value) -> bool {
     body["messages"][0]["content"]
         .as_str()
         .unwrap_or_default()
-        .contains("个人伴侣的记忆整理器")
+        .contains("个人助手的记忆整理器")
 }
 
 fn model_reply(body: &Value) -> String {

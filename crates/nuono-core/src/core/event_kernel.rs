@@ -1,5 +1,6 @@
 use super::message_log::{
     LoggingActionTransport, LoggingRuntimeActionSink, event_bot_id, inbound_summary, log_receive,
+    web_chat_inbound_summary,
 };
 use super::runtime_outbound::send_transport_runtime_action;
 use super::runtime_stages::{
@@ -768,6 +769,10 @@ impl EventKernel {
     ///
     /// `ConnectionManager` 已在调用前截走带 `echo` 的 API 回包，因此这里面对的是带
     /// `post_type` 的上报事件。缺少 `post_type` 时按非事件静默忽略，不进入任何阶段。
+    pub fn config(&self) -> &Arc<crate::config::ConfigManager> {
+        &self.config
+    }
+
     pub(crate) fn retain_queued_receipt(
         &self,
         received_at: std::time::Instant,
@@ -889,7 +894,7 @@ impl EventKernel {
     }
 
     /// 处理已登录账号的网页对话事件：复用完整插件与核心指令管线，透传服务端核验账号角色，
-    /// 未命中指令或插件时转入该账号的个人伴侣助手（角色卡、跨端记忆与额度控制）。
+    /// 未命中指令或插件时转入该账号的个人助手（角色卡、跨端记忆与额度控制）。
     pub async fn process_web_chat_event(
         &self,
         account_id: i64,
@@ -1148,26 +1153,39 @@ impl EventKernel {
         .await;
         if ctx.is_message {
             let config = self.config.snapshot().await;
-            let bot_id = event_bot_id(&ctx.event, ctx.bot_id);
-            if config.log.show_receive
-                && let Some(summary) = inbound_summary(&ctx.event, config.log.message_preview_chars)
-            {
-                log_receive(&bot_id, &summary);
-            }
-            if config.log.show_send
-                && let Some(inner) = ctx.action_sink.take()
-            {
-                let platform = ctx
-                    .event
-                    .get("platform")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("unknown");
-                ctx.action_sink = Some(Arc::new(LoggingRuntimeActionSink::new(
-                    inner,
-                    self.config.clone(),
-                    platform,
-                    bot_id,
-                )));
+            if let Some(account_id) = ctx.web_chat_account_id {
+                if config.log.show_receive
+                    && let Some(summary) = web_chat_inbound_summary(
+                        &ctx.event,
+                        account_id,
+                        config.log.message_preview_chars,
+                    )
+                {
+                    log_receive("web", &summary);
+                }
+            } else {
+                let bot_id = event_bot_id(&ctx.event, ctx.bot_id);
+                if config.log.show_receive
+                    && let Some(summary) =
+                        inbound_summary(&ctx.event, config.log.message_preview_chars)
+                {
+                    log_receive(&bot_id, &summary);
+                }
+                if config.log.show_send
+                    && let Some(inner) = ctx.action_sink.take()
+                {
+                    let platform = ctx
+                        .event
+                        .get("platform")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("unknown");
+                    ctx.action_sink = Some(Arc::new(LoggingRuntimeActionSink::new(
+                        inner,
+                        self.config.clone(),
+                        platform,
+                        bot_id,
+                    )));
+                }
             }
         }
 

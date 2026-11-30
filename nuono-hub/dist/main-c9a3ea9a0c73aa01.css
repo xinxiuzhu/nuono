@@ -3907,7 +3907,7 @@ a.topbar-crumb:hover { color: var(--text-1); }
   margin-top: 0.75rem;
 }
 
-/* 私人伴侣配置栏复用 AI 设置页的输入框、弹窗与媒体选择器样式。 */
+/* 个人助手配置栏复用 AI 设置页的输入框、弹窗与媒体选择器样式。 */
 .companion-bar { display: grid; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--hairline); }
 .companion-bar .input { width: auto; min-width: 8rem; max-width: min(100%, 20rem); }
 .companion-bar .field-label { margin: 0; }
@@ -3927,7 +3927,7 @@ a.topbar-crumb:hover { color: var(--text-1); }
   .companion-bar .input { flex: 1; }
 }
 
-/* 账号权限分配与私人伴侣绑定双栏布局（共用当前选中的目标用户）。 */
+/* 账号权限分配与个人助手绑定双栏布局（共用当前选中的目标用户）。 */
 #assistant-users, #assistant-global { scroll-margin-top: 24px; }
 #assistant-global .ai-config-fields {
   display: flex;

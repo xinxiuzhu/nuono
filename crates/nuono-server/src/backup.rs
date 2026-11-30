@@ -687,7 +687,7 @@ async fn pg_restore_database(database_url: &str, source: &Path) -> Result<(), St
     Ok(())
 }
 
-/// 在托管数据库恢复完成前，重放不落明文内容的隐私删除日志（确保已注销/已删除的伴侣隐私数据不会因恢复旧备份而死灰复燃）。
+/// 在托管数据库恢复完成前，重放不落明文内容的隐私删除日志（确保已注销/已删除的个人助手隐私数据不会因恢复旧备份而死灰复燃）。
 pub(crate) async fn replay_companion_deletions(
     database_url: &str,
     data_dir: &Path,

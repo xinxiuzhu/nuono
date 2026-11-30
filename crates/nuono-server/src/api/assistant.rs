@@ -32,7 +32,7 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(get_grant, set_grant))
 }
 
-/// 个人 AI 伴侣助手状态与近期对话（带角色卡、每日额度与账号授权控制）。
+/// 个人助手状态与近期对话（带角色卡、每日额度与账号授权控制）。
 #[utoipa::path(
     get, path = "/assistant", operation_id = "assistant_view", tag = "ai",
     responses((status = 200, description = "当前账号的助手状态和近期对话", body = ApiResponse<AssistantView>))

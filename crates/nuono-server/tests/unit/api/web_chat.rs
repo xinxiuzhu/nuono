@@ -259,7 +259,7 @@ async fn web_chat_maps_site_roles_avoids_shadow_users_and_routes_fallback_to_ass
         "{owner_result}"
     );
 
-    // 普通用户无法触发管理员指令，但即使 AI 未开启也能触发普通插件指令，且普通闲聊由伴侣助手给出明确提示。
+    // 普通用户无法触发管理员指令，但即使 AI 未开启也能触发普通插件指令，且普通闲聊由个人助手给出明确提示。
     let (_, user_session) = f
         .authenticated_json("POST", "/api/chat/sessions", &user, json!({}))
         .await;
@@ -280,7 +280,7 @@ async fn web_chat_maps_site_roles_avoids_shadow_users_and_routes_fallback_to_ass
     assert!(
         attempt_messages.iter().any(|m| m["direction"] == "outgoing"
             && m["segments"].to_string().contains("网页 AI 对话尚未开启")),
-        "未命中插件时应由个人伴侣助手统一兜底: {user_admin_attempt}"
+        "未命中插件时应由个人助手统一兜底: {user_admin_attempt}"
     );
 
     let user_public_result = send_and_wait(

@@ -1,4 +1,4 @@
-//! 群角色（Persona）与个人伴侣角色卡共用的媒体文件（头像、立绘、参考音频）上传校验与转码逻辑。
+//! 群角色（Persona）与个人助手角色卡共用的媒体文件（头像、立绘、参考音频）上传校验与转码逻辑。
 use super::ApiResponse;
 use axum::{
     extract::Multipart,

@@ -104,12 +104,12 @@ pub fn assistant_chat_key(account_id: i64) -> String {
     account_chat_key(ASSISTANT_NAMESPACE, account_id)
 }
 
-/// 单个伴侣角色卡的持久化记忆作用域标识（角色卡 UUID 的归属权由存储层校验）。
+/// 单个个人助手角色卡的持久化记忆作用域标识（角色卡 UUID 的归属权由存储层校验）。
 pub fn companion_scope_key(account_id: i64, card_id: &str) -> String {
     format!("{}:card:{card_id}", assistant_chat_key(account_id))
 }
 
-/// 伴侣模型上下文的历史记录键（触发遗忘时通过递增 `epoch` 轮换模型上下文，而无需擦除用户可见的历史归档）。
+/// 个人助手模型上下文的历史记录键（触发遗忘时通过递增 `epoch` 轮换模型上下文，而无需擦除用户可见的历史归档）。
 pub fn companion_history_key(scope_key: &str, epoch: i64) -> String {
     format!("{scope_key}:context:{epoch}")
 }

@@ -13,7 +13,7 @@ pub mod handler;
 pub(crate) mod interaction;
 pub mod matcher;
 pub mod media_links;
-pub(crate) mod message_log;
+pub mod message_log;
 pub mod paths;
 pub mod permission;
 pub mod platform;

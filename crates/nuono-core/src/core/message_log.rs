@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use nuono_app::transport::TransportFrame;
-use nuono_plugin::core::action_log::{self, SendState};
+use nuono_plugin::core::action_log;
+pub use nuono_plugin::core::action_log::SendState;
 use serde_json::Value;
 
 use crate::config::ConfigManager;
@@ -77,6 +78,154 @@ pub(crate) fn diagnostic_event_preview(event: &Value, max_chars: usize) -> Optio
         &bot_ids,
     );
     Some(sanitized_preview(&raw_preview, max_chars).0)
+}
+
+/// 对任意文本执行与消息日志一致的脱敏与截断，供 `WARN` / `ERROR` 故障排障日志复用。
+pub fn sanitize_diagnostic_preview(text: &str, max_chars: usize) -> String {
+    let sanitized = sanitize_text(text);
+    sanitized_preview(&sanitized, max_chars).0
+}
+
+/// 将 OneBot 消息段或纯文本转为单行脱敏预览文本，供网页对话出站日志复用。
+pub fn web_chat_message_preview(message: &Value) -> String {
+    message_preview(message, None, &[])
+}
+
+/// 将网页对话（`/api/chat`）的入站事件格式化为 `web` 平台日志摘要，
+/// 用真实账号标识替代内部虚拟负数 ID，同时保持私聊在 INFO 隐藏、WARN/ERROR 脱敏展示。
+pub(crate) fn web_chat_inbound_summary(
+    event: &Value,
+    account_id: i64,
+    max_chars: usize,
+) -> Option<MessageLogSummary> {
+    if event.get("post_type").and_then(Value::as_str) != Some("message") {
+        return None;
+    }
+    let conversation_id = format!("account:{account_id}");
+    let sender_name = event
+        .get("sender")
+        .and_then(|sender| sender.get("nickname"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(sanitize_text)
+        .unwrap_or_else(|| conversation_id.clone());
+    let sender = if sender_name == conversation_id {
+        conversation_id.clone()
+    } else {
+        format!("{sender_name}({conversation_id})")
+    };
+    let bot_ids = inbound_bot_ids(event);
+    let raw_preview = message_preview(
+        event.get("message").unwrap_or(&Value::Null),
+        event.get("raw_message").and_then(Value::as_str),
+        &bot_ids,
+    );
+    let content_length = raw_preview.chars().count();
+    let (preview, truncated) = diagnostic_preview("private", &raw_preview, max_chars);
+    let line = format!("[接收][web] 私聊({conversation_id}) <= {sender}: {preview}");
+    let (diag_preview, _) = sanitized_preview(&raw_preview, max_chars);
+    let diagnostic_line = Some(format!(
+        "[接收][web] 私聊({conversation_id}) <= {sender}: {diag_preview}"
+    ));
+
+    Some(MessageLogSummary {
+        line,
+        diagnostic_line,
+        platform: "web".into(),
+        scene: "private".into(),
+        conversation_id,
+        sender_id: Some(format!("account:{account_id}")),
+        message_id: identity(event.get("message_id")),
+        content_length,
+        truncated,
+        at_bot: false,
+        request_id: None,
+    })
+}
+
+/// 记录网页对话 / 个人助手 / AI 调试对话的入站消息日志（`INFO` 级别隐藏私聊正文）。
+pub fn log_web_chat_receive(
+    conversation_id: &str,
+    sender: &str,
+    message_id: Option<&str>,
+    content: &str,
+    max_chars: usize,
+) {
+    let conversation_id = sanitize_inline(conversation_id);
+    let sender = sanitize_inline(sender);
+    let raw_preview = sanitize_text(content);
+    let content_length = raw_preview.chars().count();
+    let (preview, truncated) = diagnostic_preview("private", &raw_preview, max_chars);
+    let (diag_preview, _) = sanitized_preview(&raw_preview, max_chars);
+    let summary = MessageLogSummary {
+        line: format!("[接收][web] 私聊({conversation_id}) <= {sender}: {preview}"),
+        diagnostic_line: Some(format!(
+            "[接收][web] 私聊({conversation_id}) <= {sender}: {diag_preview}"
+        )),
+        platform: "web".into(),
+        scene: "private".into(),
+        conversation_id,
+        sender_id: Some(sender),
+        message_id: message_id.map(sanitize_inline),
+        content_length,
+        truncated,
+        at_bot: false,
+        request_id: None,
+    };
+    log_receive("web", &summary);
+}
+
+/// 记录网页对话 / 个人助手 / AI 调试对话的出站回复日志：
+/// 成功走 `INFO`（私聊隐藏正文），失败/超时/取消走 `WARN`（展示脱敏正文与错误原因）。
+pub fn log_web_chat_send(
+    conversation_id: &str,
+    scene: &str,
+    state: SendState,
+    source: Option<&str>,
+    content: &str,
+    error: Option<&str>,
+    max_chars: usize,
+) {
+    let conversation_id = sanitize_inline(conversation_id);
+    let (scene, scene_label) = match scene {
+        "group" => ("group", "群"),
+        "channel" => ("channel", "频道"),
+        _ => ("private", "私聊"),
+    };
+    let raw_preview = sanitize_text(content);
+    let content_length = raw_preview.chars().count();
+    let (preview, truncated) = diagnostic_preview(scene, &raw_preview, max_chars);
+    let line = format!("[发送][web] {scene_label}({conversation_id}) => {preview}");
+    let diagnostic_line = (!matches!(scene, "group" | "channel")).then(|| {
+        let (diag_preview, _) = sanitized_preview(&raw_preview, max_chars);
+        format!("[发送][web] {scene_label}({conversation_id}) => {diag_preview}")
+    });
+    let summary = MessageLogSummary {
+        line,
+        diagnostic_line,
+        platform: "web".into(),
+        scene: scene.into(),
+        conversation_id,
+        sender_id: None,
+        message_id: None,
+        content_length,
+        truncated,
+        at_bot: false,
+        request_id: None,
+    };
+    let fallback_source = if source.is_none() {
+        action_log::current_plugin()
+    } else {
+        None
+    };
+    log_send_outcome(
+        "web",
+        &summary,
+        state,
+        source.or(fallback_source.as_deref()),
+        error,
+    );
 }
 
 pub(crate) fn event_bot_id(event: &Value, fallback: i64) -> String {
@@ -752,6 +901,7 @@ fn normalize_platform(platform: &str) -> String {
     match normalized.as_str() {
         "onebot" | "onebot_v11" => "onebot_v11".to_string(),
         "qq" | "qq_official" => "qq_official".to_string(),
+        "web" | "web_chat" | "webui" => "web".to_string(),
         "" => "unknown".to_string(),
         _ => sanitize_inline(&normalized),
     }

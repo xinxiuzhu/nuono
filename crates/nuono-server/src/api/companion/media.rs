@@ -1,4 +1,4 @@
-//! 伴侣角色卡的不可变托管素材文件接口（文件落盘后再通过乐观锁 CAS 更新元数据文件名）。
+//! 个人助手角色卡的不可变托管素材文件接口（文件落盘后再通过乐观锁 CAS 更新元数据文件名）。
 use crate::api::input::{ApiJson as Json, ApiPath as Path, ApiQuery as Query};
 use axum::{
     body::Body,

@@ -1,4 +1,4 @@
-//! 用户私有伴侣角色卡定义。角色卡的对话经历与长期记忆绑定在其不可变的 UUID 上，修改角色名称不会丢失记忆。
+//! 用户私有个人助手角色卡定义。角色卡的对话经历与长期记忆绑定在其不可变的 UUID 上，修改角色名称不会丢失记忆。
 use nuono_error::{NuonoError, Result};
 use serde::{Deserialize, Serialize};
 
@@ -39,7 +39,7 @@ impl CompanionCard {
     }
 
     /// 转换为通用的角色卡快照结构（不启用全局语音提供方；
-    /// 其中的素材文件名归属于用户私有伴侣素材库，与全局角色卡素材库隔离）。
+    /// 其中的素材文件名归属于用户私有个人助手素材库，与全局角色卡素材库隔离）。
     pub fn persona_snapshot(&self) -> PersonaRecord {
         PersonaRecord {
             id: self.id.clone(),
@@ -83,7 +83,7 @@ fn default_language() -> String {
 impl Default for CompanionInput {
     fn default() -> Self {
         Self {
-            name: "伴侣".into(),
+            name: "个人助手".into(),
             description: String::new(),
             system_prompt: "以温和、真诚、自然的方式交流，认真倾听，尊重用户的自主选择。不要编造共同经历或声称记得没有依据的事情。".into(),
             user_address: String::new(),
@@ -118,7 +118,7 @@ pub struct CompanionPreset {
     pub card: CompanionInput,
 }
 
-/// 框架内置的伴侣角色卡预设模板（与管理员配置的群聊全局角色卡完全独立）。
+/// 框架内置的个人助手角色卡预设模板（与管理员配置的群聊全局角色卡完全独立）。
 pub fn presets() -> Vec<CompanionPreset> {
     vec![
         CompanionPreset {
