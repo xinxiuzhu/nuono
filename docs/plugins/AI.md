@@ -1,13 +1,17 @@
 # 插件 AI：工具、工作流与嵌入
 
-框架负责模型、会话、工具选择、审批和执行回执。插件提供业务查询或操作，命令与 AI 工具可以复用同一个业务服务。原生 Rust 工具与 MCP 工具都通过 `Plugin::tools()` 注册，统一命名为 `plugin.<插件名>.<本地工具名>`，跟随插件启停。
+框架负责模型、会话、工具选择、审批和执行回执。插件提供业务查询或操作，命令与 AI 工具可以复用同一个业务服务。原生 Rust 工具与 MCP 工具均在 `Plugin::mount` 中通过 `MountedPlugin::with_tool` / `with_tools` 注册，统一命名为 `plugin.<插件名>.<本地工具名>`，跟随插件启停。
 
 ## 类型化原生工具
 
+SDK 提供纯 Rust 的 `TypedTool`（无需过程宏或全局注册表），按 `Deserialize + JsonSchema` 入参自动生成 JSON Schema，并支持通过 `TypedTool::with_state` 注入共享业务状态：
+
 ```rust
-use nuono_plugin::{nuono_tool, JsonSchema, NuonoResult, ToolContext, Value};
+use nuono_plugin::prelude::*;
+use nuono_plugin::agent::{ToolContext, ToolRiskLevel, TypedTool};
 use nuono_plugin::serde::Deserialize;
 use nuono_plugin::serde_json::json;
+use nuono_plugin::JsonSchema;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(crate = "nuono_plugin::serde", deny_unknown_fields)]
@@ -19,29 +23,32 @@ struct SearchInput {
     limit: u32,
 }
 
-#[nuono_tool(name = "search", description = "查询插件的公开资料", risk = "read_only")]
 async fn search(ctx: ToolContext, input: SearchInput) -> NuonoResult<Value> {
     // 在这里调用本插件的业务服务；身份来自 ctx.actor，不从模型参数获取。
     Ok(json!({"query": input.query, "limit": input.limit, "caller": ctx.actor.value}))
 }
+
+// 在 Plugin::mount(&self, ctx: PluginContext) 中挂载：
+let tool = TypedTool::new("search", "查询插件的公开资料", search)
+    .risk_level(ToolRiskLevel::ReadOnly);
+let mounted = MountedPlugin::new().with_tool(tool);
 ```
 
-`#[nuono_plugin]` 会自动收集宏声明的工具；手动实现 `Plugin` 时可在 `tools()` 中返回 `Arc::new(SearchTool)`。工具函数接收拥有所有权的 `Deserialize + JsonSchema` 参数，返回 `NuonoResult<T>`（`T: Serialize`）。宏按反序列化方向生成 schema，保留字段说明、枚举、嵌套对象、数组、约束及本地 `$defs` 引用；`serde(default)` 在执行时补充默认值。需要返回图片时，仍手动实现 `AgentTool::call_with_media`。
+需要携带状态时使用 `TypedTool::with_state(state, "search", "...", handler)`（处理函数签名为 `async fn(state: S, ctx: C, input: In) -> NuonoResult<Out>`）。工具函数接收拥有所有权的 `Deserialize + JsonSchema` 参数，返回 `NuonoResult<T>`（`T: Serialize`）。Schema 按反序列化方向生成，保留字段说明、枚举、嵌套对象、数组、约束及本地 `$defs` 引用；`serde(default)` 在执行时补充默认值。需要返回图片时，手动实现 `AgentTool::call_with_media`。
 
 `ToolContext` 只包含原生 Bot、调用者、会话及消息 ID，不包含 Agent 仓储、记忆策略、人格或完整对话。原生身份保留 namespace；旧数字上下文仅在 OneBot 下转换。业务数据授权仍由插件负责，身份上下文不构成插件沙箱。
 
 手动实现的工具可覆盖 `AgentTool::input_schema() -> Option<Value>` 返回完整 object JSON Schema。宿主在注册时编译并保存快照，模型可见的 schema 与执行校验使用同一份定义。schema 上限 64 KiB，参数上限 1 MiB；参数不合法时在创建审批或执行业务函数前直接返回 `Rejected`。schema 无效会拒绝注册，并按宿主工具注册流程回滚。文件或网络引用始终禁止，即使其他依赖开启了 JSON Schema 库的网络 feature 也一样。
-
-旧 `AgentToolContext`、`parameters()` 与工具类型路径继续兼容。仅使用旧 `parameters()` 的手写工具沿用自行校验语义；覆盖 `input_schema()` 后才启用完整 schema 校验。原始 `Value` 宏工具默认声明开放 object，也可通过 `schema = "search_schema"` 指定返回 `Value` 的函数；带业务参数的 `Value` 工具不应留作无说明的开放对象。
 
 ## 插件接入 MCP 服务
 
 插件在 `Cargo.toml` 中开启 SDK 的可选 `mcp` feature。MCP 在此仅作为工具来源，而非插件安装或执行机制；Rust 插件本身仍是静态链接库。
 
 ```rust,ignore
+use nuono_plugin::agent::ToolRiskLevel;
 use nuono_plugin::mcp::{McpOptions, McpTools};
 
-// 位于 Plugin::on_load(&mut self, ctx: &PluginContext)。
+// 位于 Plugin::mount(&self, ctx: PluginContext) 中：
 let options = McpOptions::new("knowledge", [
     ("search", ToolRiskLevel::ReadOnly),
     ("save", ToolRiskLevel::RequiresApproval),
@@ -49,13 +56,13 @@ let options = McpOptions::new("knowledge", [
 let source = McpTools::connect_http(
     ctx.tasks.clone(),
     "http://127.0.0.1:8000/mcp",
-    ctx.secrets.get("mcp_token").await?, // 先通过 secret_fields() 声明。
+    ctx.secrets.get("mcp_token").await?, // 先在 PluginDescriptor::secret_fields(...) 中声明。
     options,
 ).await?;
-self.ai_tools = source.tools();
 
-// Plugin::tools() 返回 self.ai_tools.clone()。
+// 直接挂载到 MountedPlugin：
 // 最终工具名：plugin.<插件名>.mcp.knowledge.search / save。
+Ok(MountedPlugin::new().with_tools(source.tools()))
 ```
 
 `connect_stdio` 接收插件显式构造的 `tokio::process::Command`；`connect` 可接收官方 Rust MCP SDK 的其他 transport（SDK 经 `nuono_plugin::mcp::rmcp` 重导出）。进程、参数、环境变量、端点和凭据均由插件配置决定，不接受由模型指定连接地址或启动程序。HTTP 禁止自动重定向及过期会话自动重发；MCP 错误或超时不会自动重试业务调用。
@@ -81,20 +88,23 @@ HTTP 测试只监听临时本机回环端口；stdio 测试启动 `xtask/fixture
 
 ## 插件 Agent 工作流
 
-插件通过 `Plugin::agent_skills()` 返回 `Vec<PluginAgentSkill>`。宿主将每项登记为 `plugin.<插件名>.skill.<id>` 只读工具：描述用于选择工作流，以 `{}` 调用后返回正文及其工具映射。正文按需进入会话，在插件禁用、卸载或实例重建时跟随同一工具注册生命周期。
+插件在 `Plugin::mount` 中通过 `MountedPlugin::with_agent_skills(...)` 挂载 `PluginAgentSkill`。宿主将每项登记为 `plugin.<插件名>.skill.<id>` 只读工具：描述用于选择工作流，以 `{}` 调用后返回正文及其工具映射。正文按需进入会话，在插件禁用、卸载或实例重建时跟随同一工具注册生命周期。
 
 ```rust,ignore
-fn agent_skills(&self) -> Vec<PluginAgentSkill> {
-    vec![PluginAgentSkill::new(
+use nuono_plugin::PluginAgentSkill;
+
+let mounted = MountedPlugin::new().with_agent_skills([
+    PluginAgentSkill::new(
         "account-report",
         "账号报告",
         "需要整理当前会话本人的账号情况时读取。",
         include_str!("../assets/account-report.md"),
-    ).with_tools(["read_account"])]
-}
+    )
+    .with_tools(["read_account"]),
+]);
 ```
 
-`tools` 只填写本插件 `Plugin::tools()` 的本地名称。返回文档提供完整宿主名称及各工具的实际风险等级；工作流本身不提升自主等级，也不授权读取其他用户数据或绕过审批。宿主不执行正文中的代码，也不将正文注入系统提示词。静态正文应与真实参数、数据来源和权限保持一致。
+`tools` 只填写本插件挂载工具的本地名称。返回文档提供完整宿主名称及各工具的实际风险等级；工作流本身不提升自主等级，也不授权读取其他用户数据或绕过审批。宿主不执行正文中的代码，也不将正文注入系统提示词。静态正文应与真实参数、数据来源和权限保持一致。
 
 ID 允许 ASCII 字母、数字、下划线和连字符，最长 64 字节。同一插件最多声明 32 个工作流，单篇正文最多 32 KiB、全部正文合计最多 256 KiB，单篇最多引用 64 个工具；标题最多 128 字节，描述最多 2048 字节。重复 ID、非法元数据、未知工具及跨插件引用会在发布注册前拒绝；`skill.` 为工作流读取工具的保留本地前缀。注册失败不会残留本次已注册的部分工具。
 

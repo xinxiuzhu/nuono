@@ -48,7 +48,9 @@ bot.send_native_file_routed(
 
 `Event::native_user_mentions()` 返回去重的原生 `IdentityRef`，包含平台、身份规则和应用作用域；明确识别为机器人的身份不会作为用户目标。`native_domain_event()` 同时支持借用 typed 领域事件与校验后的 runtime `domain_event` 投影，旧 `domain_event()` 借用接口保持可用。业务仍需按当前机器人路由验证身份，并重新核对自身数据归属。
 
-`text_without_native_mentions()` 清理完整消息中的已确认提及；`text_without_native_mentions_fragment(&data.args)` 清理原文中唯一出现的参数片段，保留其余空格与文本。片段截断提及、范围重叠或不唯一时会报错。OneBot 需要真实 At 段及对应 CQ/完整文本投影，Discord 需要原生提及元数据或领域 At，飞书需要原始 mentions 中明确的 ID 规则与应用证据，Telegram 使用原生 User 或用户链接实体并按 UTF-16 范围定位。裸 `@用户名` 不解析为用户身份，QQ 官方缺少目标身份规则或作用域证据的裸 At 也不做猜测处理。
+`text_without_native_mentions()` 清理完整消息中的已确认提及；`text_without_native_mentions_fragment(&data.args)` 清理原文中唯一出现的参数片段，保留其余空格与文本。片段截断提及、范围重叠或不唯一时会报错。OneBot 需要真实 At 段及对应 CQ/完整文本投影，Discord 需要原生提及元数据或领域 At，飞书需要原始 mentions 中明确的 ID 规则与应用证据，Telegram 使用原生 User 或用户链接实体并按 UTF-16 范围定位，QQ 官方支持从原生 `<@ID>` / `<@!ID>` 及 `GROUP_AT_MESSAGE_CREATE` 补齐的 At 段还原带作用域的 `OpenId`（群成员限定为 `{app_id}/groups/{group_openid}`，私聊 C2C 限定为 `{app_id}`，缺少有效作用域证据时仍按失败关闭拒绝）。裸 `@用户名` 不解析为用户身份。
+
+如果业务只需判断消息是否提及或指向当前机器人（以及剥离前导 `@机器人` 以便解析正文），请直接使用 `Event::is_at_me()`、`Event::is_to_me()` 和 `Event::text_without_leading_bot_mention()`，无需手工解析各平台原生提及结构。
 
 消息文本限制 256 KiB，用户/提及位置最多 64 处，消息段与非提及实体最多 4096 项。飞书适配器保留 `message.mentions` 原数据供 SDK 校验，空数组不额外写入原消息序列化。该能力仅解析当前入站事件，不查询平台用户资料、不打开目标用户凭据，也不改变框架的命令匹配行为。
 

@@ -18,11 +18,11 @@ nuono-plugin = { path = "../../crates/nuono-plugin", features = ["obscura"] }
 通过插件上下文获取绑定本插件生命周期的句柄：
 
 ```rust
-use nuono_plugin::{PluginContext, Result};
-use nuono_plugin::browser::{BrowserContent, BrowserRequest, BrowserWaitUntil};
+use nuono_plugin::PluginContext;
+use nuono_plugin::browser::{BrowserContent, BrowserPage, BrowserRequest, BrowserWaitUntil};
 use std::time::Duration;
 
-async fn resolve(ctx: &PluginContext, url: &str) -> Result<nuono_plugin::browser::BrowserPage> {
+async fn resolve(ctx: &PluginContext, url: &str) -> anyhow::Result<BrowserPage> {
     let mut request = BrowserRequest::new(url);
     request.wait_until = BrowserWaitUntil::DomContentLoaded;
     request.timeout = Duration::from_secs(15);
@@ -67,7 +67,7 @@ URL 解析插件可优先走站点公开 API 或普通 HTTP，确认需要执行
 Nuono 宿主启动入口已在创建 Tokio runtime 前调用 `browser::initialize()`。普通插件只使用 `ctx.browser()`，无需自行初始化。独立程序或 `harness = false` 的集成测试必须从同步 `main` 初始化 V8，然后才创建 Tokio runtime；不要把首次初始化放进 `#[tokio::main]`、`#[tokio::test]` 或插件回调：
 
 ```rust
-fn main() -> nuono_plugin::Result<()> {
+fn main() -> anyhow::Result<()> {
     nuono_plugin::browser::initialize()?;
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     runtime.block_on(async {

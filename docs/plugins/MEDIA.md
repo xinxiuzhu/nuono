@@ -154,7 +154,7 @@ let bytes = ctx.render("daily-card", move || {
 bot.send_image(bytes).await?;
 ```
 
-`ctx.tasks.image_output_settings()` 和 `PluginRuntime::image_output_settings()` 也读取最新有效策略。一次请求只取一份快照，多页和成品缓存共用它；缓存键应包含 `output.cache_tag()`，避免改质量后复用旧图。默认 PNG 使用 Fast/Paeth 无损编码并保留透明度；选择 JPEG 时透传 1–100 的质量参数，透明区域合成白底，不改尺寸。PNG 的缓存标记忽略待用 JPEG 质量，当前为 `image-output-v2-png`；JPEG 保持 v1。JPEG 直接借用 RGB8 像素，其他类型按需合成白底，不创建整张 RGB 临时图。
+`ctx.tasks.image_output_settings()` 也读取最新有效策略。一次请求只取一份快照，多页和成品缓存共用它；缓存键应包含 `output.cache_tag()`，避免改质量后复用旧图。默认 PNG 使用 Fast/Paeth 无损编码并保留透明度；选择 JPEG 时透传 1–100 的质量参数，透明区域合成白底，不改尺寸。PNG 的缓存标记忽略待用 JPEG 质量，当前为 `image-output-v2-png`；JPEG 保持 v1。JPEG 直接借用 RGB8 像素，其他类型按需合成白底，不创建整张 RGB 临时图。
 
 只在最终生成卡片的编码处调用，直接传像素，不要先编码 PNG 再解码压成 JPEG。SDK 不拦截任意插件的第三方编码器，也不会在媒体上传层统一重编码。原图文件、固定格式素材、头像缓存、独立登录二维码、OCR 或 AI 视觉预算沿用各自契约；合成进卡片的头像和原链接二维码随整图编码。
 

@@ -1,14 +1,15 @@
 # 插件消息路由
 
-插件通过 `Plugin::service_config()` 声明命令入口，管理员可在 Dashboard 插件页的「使用设置 → 命令前缀」中调整。前缀是插件的消息命名空间：先判定消息归属哪个插件，再由该插件匹配具体功能。自动解析链接等被动功能需另行声明自动监听，不能借助普通规则绕过命令前缀。
+插件在 `Plugin::describe()` 中通过 `PluginDescriptor::prefix(...)`（或 `service_policy(ServicePolicy::new(...))`）声明命令入口，管理员可在 Dashboard 插件页的「使用设置 → 命令前缀」中调整。前缀是插件的消息命名空间：先判定消息归属哪个插件，再由该插件匹配具体功能。自动解析链接等被动功能需另行声明自动监听，不能借助普通规则绕过命令前缀。
 
 ```rust
-fn service_config(&self) -> Plugins {
-    Plugins::new(self.name()).with_prefix(vec!["url".to_string()])
+fn describe(&self) -> PluginDescriptor {
+    PluginDescriptor::new("url-resolver", "1.0.0", "链接解析")
+        .prefix(["url"])
 }
 ```
 
-以上插件可以注册业务命令 `QQ音乐登录`，用户发送 `urlQQ音乐登录` 或 `urlqq音乐登录`。命令声明只写业务名称，不能把 `url` 再写进命令名称或正则；修改插件前缀后，入口随配置一起改变。
+以上插件可以注册业务命令 `QQ音乐登录`，用户发送 `urlQQ音乐登录`、`urlqq音乐登录` 或群内 `@机器人 urlQQ音乐登录`。命令声明只写业务名称，不能把 `url` 再写进命令名称或正则；修改插件前缀后，入口随配置一起改变。
 
 ## 选择插件
 
@@ -33,7 +34,15 @@ fn service_config(&self) -> Plugins {
 原始文本： urlQQ音乐登录 SomeToken
 ```
 
-命令、规则和 SV 声明的 `priority` 仍用于候选规则排序，数字越小越先执行；带规则前缀的规则仍优先。`block` 继续控制匹配后的传播，处理失败也按该规则的 `block` 决定是否停止。不再提供插件级优先级。
+命令与规则的 `priority` 仍用于候选规则排序，数字越小越先执行；带规则前缀的规则仍优先。`block` 继续控制匹配后的传播，处理失败也按该规则的 `block` 决定是否停止。不再提供插件级优先级。
+
+## 群聊 `@机器人` 与前导提及剥离
+
+框架和 SDK 提供统一的 `@` 提及判定与指令路由规范：
+
+- `Event::is_at_me(&self) -> bool`：判断本条消息是否真实 `@` 了当前机器人（综合检查 QQ 官方 `group_at_message_create` 子类型、领域事件 `MessageSegment::At`、运行时 `at` 段与 OneBot `[CQ:at,qq=...]`），不会把群内手打的纯文本 `@机器人ID` 误判为真实提及。
+- `Event::is_to_me(&self) -> bool`：私聊消息或群/频道里显式 `@` 了当前机器人时返回 `true`，`Command::to_me(true)` 与 `CommandGroup::to_me(true)` 均以该接口作为唯一判定依据。
+- `Event::text_without_leading_bot_mention(&self) -> &str`：仅在 `is_at_me()` 为真时剥离句首的 `@机器人` 标记（`[CQ:at,qq=...]`、`<@ID>` / `<@!ID>`、投影 `@ID` 及 QQ 官方群 `@` 事件留下的前导空格），框架在匹配系统核心指令、插件前缀、指令/规则与等待会话避让前自动调用，确保 `@机器人 /demo ping`、`@机器人 nuono 帮助` 与直接发送等价；原始 `Event::text()` 与消息段保持不变。
 
 ## 每插件触发保护
 
@@ -78,21 +87,27 @@ OneBot 普通业务消息继续按连接串行处理，已登记等待的回复�
 
 ## 独立自动监听
 
-框架提供监听机制，插件通过 `message_listener()` 声明范围并在 `on_message_listen()` 处理。文本正则和消息段类型任一匹配即进入范围，只有 `post_type=message` 可以监听；没有范围的声明会拒绝加载。正则在加载时编译，派发不重复执行声明。
+框架提供监听机制，插件在 `Plugin::describe()` 中通过 `PluginDescriptor::message_listener(...)` 与 `.auto_listen(...)` 声明范围，并在 `MountedLifecycle::on_message_listen()` 处理。文本正则和消息段类型任一匹配即进入范围，只有 `post_type=message` 可以监听；没有范围的声明会拒绝加载。正则在加载时编译，派发不重复执行声明。
 
 ```rust
-fn service_config(&self) -> Plugins {
-    Plugins::new(self.name()).with_prefix(vec!["url".into()])
-        .with_auto_listen_enabled(true)
+fn describe(&self) -> PluginDescriptor {
+    PluginDescriptor::new("url-resolver", "1.0.0", "链接解析")
+        .prefix(["url"])
+        .auto_listen(true)
+        .message_listener(
+            PluginMessageListener::new("链接和分享卡片")
+                .with_text_pattern(r"(?i)https?://")
+                .expect("static pattern")
+                .with_segment_types(["json"]),
+        )
 }
-fn message_listener(&self) -> Option<PluginMessageListener> {
-    Some(PluginMessageListener::new("链接和分享卡片")
-        .with_text_pattern(r"(?i)https?://").expect("static pattern")
-        .with_segment_types(["json"]))
-}
-async fn on_message_listen(&self, event: &Event) -> Result<PluginResponse> {
-    // 在此解析 event.text() / event.message()；宿主保留原始内容。
-    Ok(PluginResponse::Continue)
+
+#[async_trait]
+impl MountedLifecycle for UrlLifecycle {
+    async fn on_message_listen(&self, event: &Event) -> NuonoResult<PluginResponse> {
+        // 在此解析 event.text() / event.message()；宿主保留原始内容。
+        Ok(PluginResponse::Continue)
+    }
 }
 ```
 
@@ -100,13 +115,13 @@ async fn on_message_listen(&self, event: &Event) -> Result<PluginResponse> {
 
 监听同样经过权限、区域、黑白名单、事件类别与全局/群插件开关，沿用现有诊断和响应传播语义。`Continue` 继续后续插件及触发器，`Stop` / `Reply` / `WaitReply` 按原契约阻断；监听失败或 panic 捕获后继续。命令/规则的 `priority`、`block` 和管线顺序不变。
 
-支持监听的插件在「使用设置」中显示独立开关。`auto_listen_enabled` 是框架保留配置键，业务 `config_fields()` 不得占用。未指定时默认关闭，链接解析类插件可显式声明默认开启。运行差异保存在数据库；未覆盖字段读取代码默认值，已保存的 `false` 保留。配置不能授予代码中未声明的监听能力。群设置逐字段继承，可覆盖监听开关，但插件全局禁用始终优先于群级设置。关闭自动监听后，带前缀的命令仍正常可用。
+支持监听的插件在「使用设置」中显示独立开关。`auto_listen_enabled` 是框架保留配置键，业务 `config_fields` 不得占用。未指定时默认关闭，链接解析类插件可显式声明默认开启。运行差异保存在数据库；未覆盖字段读取代码默认值，已保存的 `false` 保留。配置不能授予代码中未声明的监听能力。群设置逐字段继承，可覆盖监听开关，但插件全局禁用始终优先于群级设置。关闭自动监听后，带前缀的命令仍正常可用。
 
 ## 迁移已有插件
 
-1. 在 `service_config()` 声明默认前缀，通过宿主配置统一管理入口。
+1. 在 `Plugin::describe()` 中使用 `.prefix([...])`（或 `.service_policy(...)`）声明默认前缀，通过宿主配置统一管理入口。
 2. 将命令名、别名和正则中的插件前缀移除，只声明业务正文的匹配方式。
-3. 将 `on_event` 等回调中用于命令解析的 `Event::text()` 改为 `Event::command_text()`，移除硬编码的前缀剥离。读取原始消息、媒体或身份时继续用原有接口。
-4. 检查更换前缀、ASCII 大小写、裸命令、裸链接、权限拒绝、跨插件消息、等待回复，以及规则 `priority` / `block` 的行为。完整的原始消息与参数不能因路由被改写。
+3. 将 `MountedLifecycle::on_event` 等回调中用于命令解析的 `Event::text()` 改为 `Event::command_text()`，移除硬编码的前缀与 `@机器人` 剥离。读取原始消息、媒体或身份时继续用原有接口。
+4. 检查更换前缀、ASCII 大小写、裸命令、裸链接、群内 `@机器人` 前导提及、权限拒绝、跨插件消息、等待回复，以及规则 `priority` / `block` 的行为。完整的原始消息与参数不能因路由被改写。
 
 前缀属于宿主声明的服务配置，全局差异保存在 `nuono_plugins.service_config_json`，对象差异保存在 `nuono_plugin_overrides`，与其他配置共用版本校验和消息快照。已有显式前缀保持不变，包括 `/`；插件默认值只用于未覆盖字段，不根据内容猜测并改写旧配置。需要换入口时由管理员明确修改。

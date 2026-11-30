@@ -4,18 +4,29 @@
 
 ## 声明与构建
 
-在 `Plugin::web_pages()` 中返回纯声明。页面文件通过 `PluginWebAsset` 嵌入插件，与插件一起静态链接；修改页面后先构建页面，再重建并重启宿主。无需重编译官方 Dashboard。
+在 `Plugin::describe()` 中通过 `PluginDescriptor::web_pages(...)` 返回纯声明。页面文件通过 `PluginWebAsset` 嵌入插件，与插件一起静态链接；修改页面后先构建页面，再重建并重启宿主。无需重编译官方 Dashboard。
 
 ```rust
-use nuono_plugin::{PluginWebAsset, PluginWebPage, PluginWebPagePlacement};
+use nuono_plugin::prelude::*;
+use nuono_plugin::web::{PluginWebAsset, PluginWebPage, PluginWebPagePlacement};
 
-fn web_pages(&self) -> Vec<PluginWebPage> {
-    vec![PluginWebPage::new("overview", "插件工作台", vec![
-        PluginWebAsset::new("index.html", "text/html; charset=utf-8",
-            include_bytes!("../web/dist/index.html")),
-        PluginWebAsset::new("app.js", "application/javascript",
-            include_bytes!("../web/dist/app.js")),
-    ]).with_placement(PluginWebPagePlacement::Dock)]
+fn describe(&self) -> PluginDescriptor {
+    PluginDescriptor::new("my-plugin", "我的插件", "1.0.0", "示例插件")
+        .web_pages(vec![
+            PluginWebPage::new("overview", "插件工作台", vec![
+                PluginWebAsset::new(
+                    "index.html",
+                    "text/html; charset=utf-8",
+                    include_bytes!("../web/dist/index.html"),
+                ),
+                PluginWebAsset::new(
+                    "app.js",
+                    "application/javascript",
+                    include_bytes!("../web/dist/app.js"),
+                ),
+            ])
+            .with_placement(PluginWebPagePlacement::Dock),
+        ])
 }
 ```
 
@@ -54,7 +65,7 @@ const unsubscribe = view.onContext(context => {
 
 `endpoint` 是不带开头斜线的插件内部路径，例如 `groups/123`，主界面固定转为 `/api/plugin/<当前插件>/groups/123`。不能请求其他插件或宿主管理 API；不要传已编码路径、完整 URL、查询串或 `..`。查询参数通过独立对象传入，值只允许字符串、数字和布尔值。
 
-主界面负责 Cookie、CSRF、语言头与响应解包，插件后端沿用 `PluginWebRoute` / `handle_web_request`。`{success:true,data:...}` 解包为 `data`；HTTP 失败、`success:false`、超时或协议错误会拒绝 Promise。每页最多 32 个并发请求，单次 JSON 请求不超过 1 MiB、响应不超过 4 MiB，请求最多等待 30 秒。v1 面向 JSON 交互，不提供文件上传、流式响应或任意 Header 转发。
+主界面负责 Cookie、CSRF、语言头与响应解包；插件后端在 `Plugin::mount` 中通过 `MountedPlugin::with_web(PluginWebRouter::new()...)` 挂载声明与分发合一的路由器（如 `.route("/records", get(list_records).post(create_record))`）。`{success:true,data:...}` 解包为 `data`；HTTP 失败、`success:false`、超时或协议错误会拒绝 Promise。每页最多 32 个并发请求，单次 JSON 请求不超过 1 MiB、响应不超过 4 MiB，请求最多等待 30 秒。v1 面向 JSON 交互，不提供文件上传、流式响应或任意 Header 转发。
 
 Leptos 可通过 `#[wasm_bindgen(module = "/src/bridge.mjs")]` 调用一层自己的 JS 模块，将 Bridge 返回值转成 JSON 字符串后用 serde 解码。页面自行负责业务组件和国际化，不需要链接 Dashboard Rust crate。
 
@@ -64,7 +75,7 @@ Leptos 可通过 `#[wasm_bindgen(module = "/src/bridge.mjs")]` 调用一层自�
 
 Dashboard 只读取轻量页面目录，打开页面时才请求 HTML、JS 和 WASM。当前只挂载一个 iframe，离开后销毁文档、断开主题监听并取消父容器的未完成请求。目录刷新结果不变时不重挂页面。独立页面有自己的浏览器运行时和 WASM 内存；首次加载和激活期间存在额外开销，不会同时预载所有插件页面。用户离开前应保存输入，v1 不保证跨页面保留未提交表单。
 
-页面注册与 Web API 共用插件激活边界：校验 → 迁移 → `on_load` → `on_enable` → 注册并发布。停用、卸载、重建及失败补偿移除页面声明；再次启用产生新的激活代次，旧资产票据不能用于新实例。目录项的 `revision` 是不透明字符串，标识本轮进程与激活代次；前端在切换账号、窗口聚焦、插件详情变化及可见页面每 30 秒刷新目录，入口消失后移除当前 iframe，重建或服务重启导致代次变化时重新打开页面。
+页面注册与 Web API 共用插件激活边界：校验 → 迁移 → `mount` → `on_enable` → 注册并发布。停用、卸载、重建及失败补偿移除页面声明；再次启用产生新的激活代次，旧资产票据不能用于新实例。目录项的 `revision` 是不透明字符串，标识本轮进程与激活代次；前端在切换账号、窗口聚焦、插件详情变化及可见页面每 30 秒刷新目录，入口消失后移除当前 iframe，重建或服务重启导致代次变化时重新打开页面。
 
 ## HTTP 与隔离边界
 

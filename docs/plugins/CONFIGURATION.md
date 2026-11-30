@@ -82,9 +82,9 @@ pub struct Config {
 
 命令前缀统一限定命令、正则、普通消息与文件规则、`on_event` 消息回调：配置非空前缀后，先经过前缀路由，再匹配去前缀正文。前缀按最长匹配选择，ASCII 字母不区分大小写；不同插件的相同前缀冲突会拒绝派发。`force_prefix` 提供并列的额外入口，`disable_force_prefix` 可关闭这些入口。旧 `allow_empty_prefix` 不能绕过非空前缀；没有有效非空前缀时直接匹配正文。
 
-被动功能由 `Plugin::message_listener()` 独立声明范围，`on_message_listen()` 接收范围内、未被显式前缀认领的原始消息。只有声明能力的插件显示「自动监听」开关。服务字段 `auto_listen_enabled` 是保留键，不可作为业务字段声明；可群级继承或覆盖，仍受插件总开关、权限和黑白名单约束。缺失值采用声明默认（未指定则关闭），已保存的关闭状态保留。完整规则和迁移示例见 [插件消息路由](MESSAGE_ROUTING.md)。
+被动功能由 `PluginDescriptor::message_listener(...)` 与 `.auto_listen(...)` 独立声明范围，`MountedLifecycle::on_message_listen()` 接收范围内、未被显式前缀认领的原始消息。只有声明能力的插件显示「自动监听」开关。服务字段 `auto_listen_enabled` 是保留键，不可作为业务字段声明；可群级继承或覆盖，仍受插件总开关、权限和黑白名单约束。缺失值采用声明默认（未指定则关闭），已保存的关闭状态保留。完整规则和迁移示例见 [插件消息路由](MESSAGE_ROUTING.md)。
 
-路由确定候选插件后，消息匹配仍按带规则前缀的规则优先，再比较命令、触发器或 SV 声明的规则级 `priority`；数字越小越先执行，相同值保持本轮匹配顺序。`block` 继续决定是否停止后续匹配处理。插件整体不提供优先级配置，Dashboard 中的规则优先级为代码声明的只读信息；首发导入旧插件整体 priority 时按未知字段处理，不让它进入消息调度。
+路由确定候选插件后，消息匹配仍按带规则前缀的规则优先，再比较命令、触发器声明的规则级 `priority`；数字越小越先执行，相同值保持本轮匹配顺序。`block` 继续决定是否停止后续匹配处理。插件整体不提供优先级配置，Dashboard 中的规则优先级为代码声明的只读信息；首发导入旧插件整体 priority 时按未知字段处理，不让它进入消息调度。
 
 插件测试可以独立检查声明，无需启动宿主或连接数据库：
 
@@ -93,7 +93,7 @@ nuono_plugin::config_validation::validate_config_fields(&Config::get_schema()).u
 let config = Config::from_value(&nuono_plugin::serde_json::json!({})).unwrap();
 ```
 
-插件通过 `Plugin::config_fields()` 返回 `Vec<PluginConfigField>`。默认值、类型、约束和表单描述由插件代码声明；首发全局差异保存在 `nuono_plugins`，个人／群差异保存在 `nuono_plugin_overrides`。插件用 `ctx.config_handle.snapshot()`、`ctx.current_config()` 或 `LiveConfig<T>` 读取有效快照。对象配置解析由宿主结合本次消息身份完成，不把成员的个人配置叠加到群配置。
+插件通过 `PluginDescriptor::config::<Config>()` 或 `PluginDescriptor::config_fields(...)` 声明 `Vec<PluginConfigField>`。默认值、类型、约束和表单描述由插件代码声明；首发全局差异保存在 `nuono_plugins`，个人／群差异保存在 `nuono_plugin_overrides`。插件用 `ctx.config_handle.snapshot()`、`ctx.current_config()` 或 `LiveConfig<T>` 读取有效快照。对象配置解析由宿主结合本次消息身份完成，不把成员的个人配置叠加到群配置。
 
 ### 复用类型化配置快照
 
@@ -122,7 +122,7 @@ let saved = ctx.config_updates.update_patch(
 
 该端口的首发契约是返回同一版本的 `values` 和 `revision`，不把旧快照冒充最新持久值。`update_patch` 只修改补丁给出的已声明字段，保留未提交字段，版本必须提供；数据库事务内检查 revision 并校验保存，冲突后调用者重新读取并明确合并。提交成功才发布 `config_handle` 并失效对象配置缓存。该端口始终修改插件自己的全局差异；事件回调中的对象快照不会改变写入目标。
 
-写端口由宿主绑定插件名，操作不接受其他插件名或文件路径。未接配置管理器的嵌入环境会明确返回不支持；测试可以实现 `PluginConfigUpdatePort` 并用 `PluginConfigUpdates::from_port` 注入。`on_config_changed` 由宿主在保存成功且当前插件调用释放锁后通知，持久保存成功不代表派生客户端已更新；回调失败会进入配置状态中的 `runtime_error`。不要用 `config_handle.publish` 代替持久保存。
+写端口由宿主绑定插件名，操作不接受其他插件名或文件路径。未接配置管理器的嵌入环境会明确返回不支持；测试可以实现 `PluginConfigUpdatePort` 并用 `PluginConfigUpdates::from_port` 注入。`MountedLifecycle::on_config_changed` 由宿主在保存成功且当前插件调用释放锁后通知，持久保存成功不代表派生客户端已更新；回调失败会进入配置状态中的 `runtime_error`。不要用 `config_handle.publish` 代替持久保存。
 
 表单描述属于宿主的活 schema。`ConfigFieldUi` 默认为空，旧声明无需填写；原有 `required`、`placeholder` 和带标签的 `options` 会递归融合进 `ui`。宿主的 `ConfigField` 各类型都有 `ui`；首发配置差异不保存 UI、动态选项来源或显示条件。修改表单布局不会覆盖用户值，也不会自动转换已有字段类型。
 
@@ -264,9 +264,9 @@ let disabled = PluginConfigField::json_string_list(
 
 现有结构化 type/data 与扁平 TOML 的处理仅用于开发值导入。`encoding="json_string"` 继续是声明的字段值编码，不由迁移工具偷偷重编码为别的类型。
 
-正常宿主将 顶层 `password` 配置字段保存为受管密钥引用，读取插件有效快照时才解析明文，管理响应不回显。未提交字段保持原引用；逐项恢复继承才删除当前覆盖引用，并按仍在使用的引用回收密钥。独立于配置的凭据继续用 `secret_fields()` 声明和 `ctx.secrets` 存取。
+正常宿主将顶层 `password` 配置字段保存为受管密钥引用，读取插件有效快照时才解析明文，管理响应不回显。未提交字段保持原引用；逐项恢复继承才删除当前覆盖引用，并按仍在使用的引用回收密钥。独立于配置的凭据通过 `PluginDescriptor::secret_fields(...)` 声明并用 `ctx.secrets` 存取。
 
-`PluginConfigField::token` / `ConfigFieldType::Token` 表示普通字符串标签列表，不是服务凭据。服务 token 请使用顶层 `password` 或 `secret_fields()`。对象列表内不能嵌套密码字段；宿主会拒绝这类声明，并提示改为独立顶层凭据。
+`PluginConfigField::token` / `ConfigFieldType::Token` 表示普通字符串标签列表，不是服务凭据。服务 token 请使用顶层 `password` 或 `PluginDescriptor::secret_fields(...)`。对象列表内不能嵌套密码字段；宿主会拒绝这类声明，并提示改为独立顶层凭据。
 
 ## 指令分组与显示名称
 
@@ -297,9 +297,9 @@ let group = CommandGroup::named("角色查询")
 
 `nuono_plugins` 以稳定 `plugin_id` 为主键，保存全局差异与部署策略。`nuono_plugin_overrides` 用 `user_id` 或 `group_id` 唯一定位一份对象差异，不为每个对象建表。修改必须携带读到的 `revision`；对象覆盖同时携带 `expected_id`，删除重建后旧表单不能覆盖新记录。删除某个字段表示恢复继承，空差异自动移除。
 
-业务配置结构改变时，插件提高 `Plugin::config_version()`，并通过 `Plugin::config_migration()` 提供 `ConfigurationMigration`。转换器收到旧版本、目标对象和显式业务差异，返回新差异。宿主在一个事务里转换并校验全局及全部个人／群覆盖；任一对象转换失败，全部回滚且拒绝激活新代码。不要把代码默认值复制到差异中，也不要在转换器中执行外部副作用。
+业务配置结构改变时，插件在 `PluginDescriptor::host_extensions` 中提高 `.config_version(...)`，并通过 `.config_migration(...)` 提供 `ConfigurationMigration`。转换器收到旧版本、目标对象和显式业务差异，返回新差异。宿主在一个事务里转换并校验全局及全部个人／群覆盖；任一对象转换失败，全部回滚且拒绝激活新代码。不要把代码默认值复制到差异中，也不要在转换器中执行外部副作用。
 
-生产宿主以数据库为唯一配置权威。历史 `config.toml` 必须先预览，逐项选择导入、保留数据库、恢复继承或舍弃。未知字段和不支持的日期类型会显示错误；确认后的配置、受管密钥及审计在同一事务提交，成功后归档源文件。运行时不再从归档或新写回的 TOML 恢复配置。顶层密码配置以及独立 `secret_fields()` 声明的密钥进入受管密钥表，管理响应不返回明文。
+生产宿主以数据库为唯一配置权威。历史 `config.toml` 必须先预览，逐项选择导入、保留数据库、恢复继承或舍弃。未知字段和不支持的日期类型会显示错误；确认后的配置、受管密钥及审计在同一事务提交，成功后归档源文件。运行时不再从归档或新写回的 TOML 恢复配置。顶层密码配置以及通过 `PluginDescriptor::secret_fields(...)` 声明的独立密钥进入受管密钥表，管理响应不返回明文。
 
 
 ## 管理 API 与并发保存
@@ -342,8 +342,8 @@ let group = CommandGroup::named("角色查询")
 
 ## 结构化全局配置资源
 
-目录别名、按角色组织的评分规则等结构化配置，可以通过 `Plugin::config_resources()` 声明 `ConfigurationResourceDefinition`。声明包含字段键、展示文案、格式版本、默认 JSON、字节上限和校验函数。宿主把它作为普通全局 JSON 文本字段展示，不允许个人或群覆盖，也不另建插件业务表。字段文本保存 `{ "revision": 0, "version": 1, "value": ... }`；网页编辑保留读到的外层版本，保存时宿主检查并递增版本，恢复默认也递增，避免旧页面重新变成有效版本。
+目录别名、按角色组织的评分规则等结构化配置，可以通过 `PluginDescriptor::host_extensions(|ext| ext.config_resources(...))` 声明 `ConfigurationResourceDefinition`。声明包含字段键、展示文案、格式版本、默认 JSON、字节上限和校验函数。宿主把它作为普通全局 JSON 文本字段展示，不允许个人或群覆盖，也不另建插件业务表。字段文本保存 `{ "revision": 0, "version": 1, "value": ... }`；网页编辑保留读到的外层版本，保存时宿主检查并递增版本，恢复默认也递增，避免旧页面重新变成有效版本。
 
 `ctx.db.read_configuration_resource(key)` 读取经当前声明校验的快照。需要与业务数据、导入回执原子提交时，使用 `ctx.db.begin()` 后在同一个事务调用 `read_configuration_resource` 和 `replace_configuration_resource(key, expected_revision, value)`。事务读取锁定该插件配置行，替换检查资源独立版本并递增插件整体配置版本，同时写入审计；不同资源各自保留版本。面向用户的管理命令仍应先在事务内调用 `require_administrator`，结构配置端口不替代操作者授权。
 
-只有事务成功提交后才发布配置快照；宿主配置监视器随后调用 `on_config_changed`。读配置和重新启动都从数据库重新校验，未通过当前资源格式校验的配置不能激活。不要在持有插件业务锁时主动重入配置回调。资源声明升级时，使用插件 `config_migration` 转换相应 JSON 文本中的格式版本和值；遗漏转换会明确失败。
+只有事务成功提交后才发布配置快照；宿主配置监视器随后调用 `MountedLifecycle::on_config_changed`。读配置和重新启动都从数据库重新校验，未通过当前资源格式校验的配置不能激活。不要在持有插件业务锁时主动重入配置回调。资源声明升级时，使用 `PluginDescriptor::host_extensions` 中的 `config_migration` 转换相应 JSON 文本中的格式版本和值；遗漏转换会明确失败。
