@@ -84,7 +84,7 @@ impl PluginHost {
         domain: Option<&crate::domain::DomainEvent>,
         locale: nuono_app::localization::LocaleContext,
     ) -> PluginResponse {
-        let evt = Event::new(event);
+        let evt = Event::with_domain(event, domain);
         if !self
             .wait_reply_allowed(Some(plugin_name), None, event)
             .await
@@ -93,7 +93,7 @@ impl PluginHost {
         }
         if evt.post_type() == "message"
             && !self
-                .message_route(evt.text())
+                .message_route(evt.text_without_leading_bot_mention())
                 .await
                 .allows_plugin(plugin_name)
         {
@@ -219,8 +219,9 @@ impl PluginHost {
         locale: nuono_app::localization::LocaleContext,
     ) -> PluginProcessResult {
         let evt = Event::with_domain(event, domain).with_locale_context(locale);
+        let route_text = evt.text_without_leading_bot_mention();
         let route = if evt.post_type() == "message" {
-            self.message_route(evt.text()).await
+            self.message_route(route_text).await
         } else {
             PluginMessageRoute::Unprefixed
         };
@@ -287,7 +288,7 @@ impl PluginHost {
                 None
             };
             let command_evt = if !listens && evt.post_type() == "message" {
-                let Some(body) = plugin_cfg.message_text(evt.text()) else {
+                let Some(body) = plugin_cfg.message_text(route_text) else {
                     continue;
                 };
                 Event::with_domain(event, domain)

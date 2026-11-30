@@ -164,11 +164,11 @@ impl MountedTestPlugin {
             return Ok(DispatchOutcome::unmatched());
         }
 
-        let raw_text = event.text();
-        let Some(candidate_text) = self.policy.message_text(raw_text) else {
+        let route_text = event.text_without_leading_bot_mention();
+        let Some(candidate_text) = self.policy.message_text(route_text) else {
             return Ok(DispatchOutcome::unmatched());
         };
-        let matched_prefix = longest_matched_prefix(&self.policy, raw_text);
+        let matched_prefix = longest_matched_prefix(&self.policy, route_text);
 
         let all_triggers = self.registry.get_all_triggers();
         let mut matches = Vec::new();

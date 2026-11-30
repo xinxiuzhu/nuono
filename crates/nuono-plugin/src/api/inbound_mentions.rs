@@ -6,7 +6,8 @@ use std::{borrow::Cow, ops::Range};
 
 use anyhow::{Result, anyhow, bail, ensure};
 use nuono_domain::{
-    DomainEvent, IdentityKind, IdentityRef, IdentityScheme, MessageSegment, Platform,
+    ConversationRef, DomainEvent, IdentityKind, IdentityRef, IdentityScheme, MessageSegment,
+    Platform,
 };
 use serde_json::Value;
 
@@ -202,7 +203,15 @@ fn collect(event: &Event<'_>) -> Result<Mentions> {
                 .is_some_and(|domain| *domain.bot.account_id.scheme() == IdentityScheme::AppId),
             &mut mentions,
         )?,
-        Platform::QqOfficial | Platform::Other(_) | _ => {
+        Platform::QqOfficial => qq_official_mentions(
+            event,
+            domain.as_deref(),
+            raw,
+            &route,
+            &at_ids,
+            &mut mentions,
+        )?,
+        Platform::Other(_) | _ => {
             ensure!(
                 at_ids.is_empty(),
                 "此平台的原生提及缺少明确身份规则及作用域"
@@ -689,6 +698,116 @@ fn feishu_mentions(
     Ok(())
 }
 
+/// 解析 QQ 官方入站提及：群成员 OpenId 按 `{app_id}/groups/{group_openid}` 隔离作用域，
+/// 私聊用户按 `{app_id}` 隔离作用域；机器人自身提及会被标记为 `bot = true` 并从用户列表中排除，
+/// 但正文里的 `<@ID>` / `<@!ID>` 区间仍会被记录以便剥离。
+fn qq_official_mentions(
+    event: &Event<'_>,
+    domain: Option<&DomainEvent>,
+    raw: Option<&Value>,
+    route: &RuntimeBotRoute,
+    ats: &[String],
+    mentions: &mut Mentions,
+) -> Result<()> {
+    let app_id = route.bot_self_id.as_str();
+    let numeric_self_id = event
+        .raw()
+        .get("self_id")
+        .filter(|value| !value.is_null())
+        .map(exact_id)
+        .transpose()?
+        .filter(|id| id != "0");
+
+    let user_namespace = if let Some(domain) = domain {
+        match domain.conversation.as_ref() {
+            Some(ConversationRef::Group { group }) => {
+                ensure!(
+                    *group.scheme() == IdentityScheme::OpenId,
+                    "QQ 官方群提及缺少 OpenId 群会话标识"
+                );
+                Some(format!("{app_id}/groups/{}", group.value().as_str()))
+            }
+            Some(ConversationRef::Direct { .. }) => Some(app_id.to_owned()),
+            _ => None,
+        }
+    } else if event.is_group() {
+        let group_openid = raw
+            .and_then(|raw| {
+                raw.get("group_openid")
+                    .or_else(|| raw.get("native_group_openid"))
+            })
+            .filter(|value| !value.is_null())
+            .map(exact_id)
+            .transpose()?;
+        group_openid.map(|group| format!("{app_id}/groups/{group}"))
+    } else if event.is_private() {
+        Some(app_id.to_owned())
+    } else {
+        None
+    };
+
+    let mut proven = Vec::new();
+    for id in ats {
+        if id == "all" {
+            continue;
+        }
+        let is_bot = id == app_id || numeric_self_id.as_deref() == Some(id.as_str());
+        if is_bot {
+            mentions.record(
+                identity(Platform::QqOfficial, IdentityScheme::AppId, app_id, None)?,
+                true,
+            )?;
+            if !proven.iter().any(|existing| existing == app_id) {
+                proven.push(app_id.to_owned());
+            }
+            if let Some(self_id) = numeric_self_id.as_deref()
+                && !proven.iter().any(|existing| existing == self_id)
+            {
+                proven.push(self_id.to_owned());
+            }
+        } else {
+            let namespace = user_namespace
+                .as_deref()
+                .ok_or_else(|| anyhow!("QQ 官方原生提及缺少可证明的群或私聊身份作用域"))?;
+            mentions.record(
+                identity(
+                    Platform::QqOfficial,
+                    IdentityScheme::OpenId,
+                    id,
+                    Some(namespace),
+                )?,
+                false,
+            )?;
+            if !proven.contains(id) {
+                proven.push(id.clone());
+            }
+        }
+    }
+
+    // 扫描 QQ 官方正文中实际出现的 `<@ID>` / `<@!ID>` 标记，仅剔除已由消息段证实的身份区间。
+    if !proven.is_empty() {
+        let text = event.text();
+        let mut scan = 0;
+        while let Some(rel) = text[scan..].find("<@") {
+            let start = scan + rel;
+            let Some(close_rel) = text[start + 2..].find('>') else {
+                break;
+            };
+            let end = start + 2 + close_rel + 1;
+            let raw_target = &text[start + 2..end - 1];
+            let target = raw_target.strip_prefix('!').unwrap_or(raw_target);
+            if proven.iter().any(|id| id == target) {
+                mentions.ranges.push(start..end);
+                scan = end;
+            } else {
+                scan = start + 2;
+            }
+        }
+    }
+
+    Ok(())
+}
+
 fn onebot_text_ranges(
     text: &str,
     raw: Option<&Value>,
@@ -864,4 +983,172 @@ fn strip_ranges(text: &str, ranges: &[Range<usize>]) -> Result<String> {
     }
     result.push_str(&text[end..]);
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Utc;
+    use nuono_domain::{
+        BotIdentity, ConversationRef, DomainEvent, DomainEventKind, DomainMessage, IdentityKind,
+        IdentityRef, IdentityScheme, MessageSegment, Platform,
+    };
+    use serde_json::json;
+
+    use crate::Event;
+
+    #[test]
+    fn qq_official_group_mentions_preserve_group_namespace_exclude_bot_and_strip_tags() {
+        let bot = BotIdentity::new(
+            "qq-1",
+            IdentityRef::new(
+                Platform::QqOfficial,
+                IdentityKind::Bot,
+                IdentityScheme::AppId,
+                "102030",
+                None::<&str>,
+            )
+            .unwrap(),
+            None,
+        )
+        .unwrap();
+        let group = IdentityRef::new(
+            Platform::QqOfficial,
+            IdentityKind::Group,
+            IdentityScheme::OpenId,
+            "GROUP_OPENID_1",
+            Some("102030"),
+        )
+        .unwrap();
+        let actor = IdentityRef::new(
+            Platform::QqOfficial,
+            IdentityKind::User,
+            IdentityScheme::OpenId,
+            "SENDER_OPENID",
+            Some("102030/groups/GROUP_OPENID_1"),
+        )
+        .unwrap();
+        let raw_payload = json!({
+            "group_openid": "GROUP_OPENID_1",
+            "content": "<@!102030> <@TARGET_OPENID> 帮我看看"
+        });
+        let now = Utc::now();
+        let domain = DomainEvent::new(
+            "evt-1",
+            now,
+            now,
+            bot,
+            Some(actor.clone()),
+            Some(ConversationRef::Group { group }),
+            DomainEventKind::Message(
+                DomainMessage::new(
+                    "msg-1",
+                    vec![
+                        MessageSegment::At {
+                            user_id: "102030".into(),
+                        },
+                        MessageSegment::At {
+                            user_id: "TARGET_OPENID".into(),
+                        },
+                        MessageSegment::Text {
+                            text: " 帮我看看".into(),
+                        },
+                    ],
+                    actor,
+                    raw_payload.clone(),
+                )
+                .unwrap(),
+            ),
+            raw_payload,
+        )
+        .unwrap();
+
+        let raw_event = json!({
+            "post_type": "message",
+            "platform": "qq_official",
+            "message_type": "group",
+            "sub_type": "group_at_message_create",
+            "self_id": 8447102277510368683_i64,
+            "user_id": "SENDER_OPENID",
+            "group_id": "GROUP_OPENID_1",
+            "raw_message": "<@!102030> <@TARGET_OPENID> 帮我看看",
+            "route": {
+                "platform": "qq_official",
+                "instance_id": "qq-1",
+                "bot_self_id": "102030"
+            },
+            "message": [
+                {"type": "at", "data": {"qq": "102030"}},
+                {"type": "at", "data": {"qq": "TARGET_OPENID"}},
+                {"type": "text", "data": {"text": " 帮我看看"}}
+            ],
+            "raw": {
+                "group_openid": "GROUP_OPENID_1"
+            }
+        });
+        let event = Event::with_domain(&raw_event, Some(&domain));
+
+        let users = event.native_user_mentions().expect("qq mentions");
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0].platform(), &Platform::QqOfficial);
+        assert_eq!(users[0].scheme(), &IdentityScheme::OpenId);
+        assert_eq!(
+            users[0].namespace().map(|ns| ns.as_str()),
+            Some("102030/groups/GROUP_OPENID_1")
+        );
+        assert_eq!(users[0].value().as_str(), "TARGET_OPENID");
+        assert_eq!(
+            event
+                .text_without_native_mentions()
+                .expect("stripped")
+                .trim(),
+            "帮我看看"
+        );
+    }
+
+    #[test]
+    fn qq_official_group_at_only_bot_returns_empty_user_mentions() {
+        let raw_event = json!({
+            "post_type": "message",
+            "platform": "qq_official",
+            "message_type": "group",
+            "sub_type": "group_at_message_create",
+            "self_id": 8447102277510368683_i64,
+            "raw_message": " 你好",
+            "route": {
+                "platform": "qq_official",
+                "instance_id": "qq-1",
+                "bot_self_id": "102030"
+            },
+            "message": [
+                {"type": "at", "data": {"qq": "102030"}},
+                {"type": "text", "data": {"text": " 你好"}}
+            ],
+            "raw": {
+                "group_openid": "GROUP_OPENID_1"
+            }
+        });
+        let event = Event::new(&raw_event);
+        assert!(event.native_user_mentions().expect("only bot").is_empty());
+        assert_eq!(event.text_without_native_mentions().expect("text"), " 你好");
+    }
+
+    #[test]
+    fn qq_official_group_member_mention_without_group_scope_fails_closed() {
+        let raw_event = json!({
+            "post_type": "message",
+            "platform": "qq_official",
+            "message_type": "group",
+            "raw_message": "<@TARGET_OPENID> hi",
+            "route": {
+                "platform": "qq_official",
+                "instance_id": "qq-1",
+                "bot_self_id": "102030"
+            },
+            "message": [
+                {"type": "at", "data": {"qq": "TARGET_OPENID"}},
+                {"type": "text", "data": {"text": " hi"}}
+            ]
+        });
+        assert!(Event::new(&raw_event).native_user_mentions().is_err());
+    }
 }

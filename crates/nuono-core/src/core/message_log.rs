@@ -44,6 +44,7 @@ pub(crate) struct MessageLogSummary {
     pub message_id: Option<String>,
     pub content_length: usize,
     pub truncated: bool,
+    pub at_bot: bool,
     pub request_id: Option<String>,
 }
 
@@ -91,9 +92,12 @@ pub(crate) fn inbound_summary(event: &Value, max_chars: usize) -> Option<Message
         format!("{sender_name}({sender_id})")
     };
 
+    let at_bot = nuono_plugin::Event::new(event).is_at_me();
+    let bot_ids = inbound_bot_ids(event);
     let raw_preview = message_preview(
         event.get("message").unwrap_or(&Value::Null),
         event.get("raw_message").and_then(Value::as_str),
+        &bot_ids,
     );
     let content_length = raw_preview.chars().count();
     let (preview, truncated) = diagnostic_preview(&scene, &raw_preview, max_chars);
@@ -109,6 +113,7 @@ pub(crate) fn inbound_summary(event: &Value, max_chars: usize) -> Option<Message
         message_id: identity(event.get("message_id")),
         content_length,
         truncated,
+        at_bot,
         request_id: None,
     })
 }
@@ -171,7 +176,7 @@ pub(crate) fn outbound_summary(
         .or_else(|| action.get("message"))
         .or_else(|| action.get("content"))
         .or_else(|| action.get("text"));
-    let mut raw_preview = message_preview(message.unwrap_or(&Value::Null), None);
+    let mut raw_preview = message_preview(message.unwrap_or(&Value::Null), None, &[]);
     if raw_preview.is_empty()
         && let Some(media) = native_media_label(action_name)
     {
@@ -190,6 +195,7 @@ pub(crate) fn outbound_summary(
         message_id: identity(params.get("message_id")),
         content_length,
         truncated,
+        at_bot: false,
         request_id: identity(action.get("echo")),
     })
 }
@@ -266,6 +272,7 @@ pub(crate) fn oversized_outbound_summary(
         message_id: scan_first_string_field(frame, &["message_id"]),
         content_length: preview.chars().count(),
         truncated,
+        at_bot: false,
         request_id: scan_first_string_field(frame, &["echo"]),
     })
 }
@@ -343,6 +350,7 @@ pub(crate) fn log_receive(bot_id: &str, summary: &MessageLogSummary) {
         message_id = summary.message_id.as_deref().unwrap_or(""),
         content_length = summary.content_length,
         truncated = summary.truncated,
+        at_bot = summary.at_bot,
         "{}",
         summary.line
     );
@@ -759,15 +767,48 @@ fn identity(value: Option<&Value>) -> Option<String> {
     }
 }
 
-fn message_preview(message: &Value, raw_fallback: Option<&str>) -> String {
+/// 收集入站事件上可用于识别当前机器人的原生标识，供接收日志把指向自己的 at 段渲染为 `@机器人`。
+fn inbound_bot_ids(event: &Value) -> Vec<String> {
+    let mut ids = Vec::with_capacity(2);
+    let mut push_unique = |candidate: String| {
+        if !candidate.is_empty() && candidate != "0" && !ids.contains(&candidate) {
+            ids.push(candidate);
+        }
+    };
+    if let Some(route_id) = event
+        .get("route")
+        .and_then(|route| identity(route.get("bot_self_id")))
+    {
+        push_unique(route_id);
+    }
+    if let Some(self_id) = identity(event.get("self_id")) {
+        push_unique(self_id);
+    }
+    ids
+}
+
+fn message_preview(message: &Value, raw_fallback: Option<&str>, bot_ids: &[String]) -> String {
     let preview = match message {
         Value::String(text) => sanitize_text(text),
-        Value::Array(segments) => segments
-            .iter()
-            .map(segment_preview)
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join(""),
+        Value::Array(segments) => {
+            let mut rendered = String::new();
+            let mut prev_was_at_bot = false;
+            for segment in segments {
+                let (part, is_at_bot) = segment_preview(segment, bot_ids);
+                if part.is_empty() {
+                    continue;
+                }
+                if prev_was_at_bot
+                    && segment.get("type").and_then(Value::as_str) == Some("text")
+                    && !part.starts_with(char::is_whitespace)
+                {
+                    rendered.push(' ');
+                }
+                rendered.push_str(&part);
+                prev_was_at_bot = is_at_bot;
+            }
+            rendered
+        }
         _ => String::new(),
     };
     if preview.is_empty() {
@@ -777,49 +818,65 @@ fn message_preview(message: &Value, raw_fallback: Option<&str>) -> String {
     }
 }
 
-fn segment_preview(segment: &Value) -> String {
+fn segment_preview(segment: &Value, bot_ids: &[String]) -> (String, bool) {
     let kind = segment
         .get("type")
         .and_then(Value::as_str)
         .unwrap_or("unknown");
     let data = segment.get("data").unwrap_or(&Value::Null);
     match kind {
-        "text" => data
-            .get("text")
-            .and_then(Value::as_str)
-            .map(sanitize_text)
-            .unwrap_or_default(),
-        "image" => "[图片]".to_string(),
-        "record" | "voice" | "audio" => "[语音]".to_string(),
-        "video" => "[视频]".to_string(),
+        "text" => (
+            data.get("text")
+                .and_then(Value::as_str)
+                .map(sanitize_text)
+                .unwrap_or_default(),
+            false,
+        ),
+        "image" => ("[图片]".to_string(), false),
+        "record" | "voice" | "audio" => ("[语音]".to_string(), false),
+        "video" => ("[视频]".to_string(), false),
         "at" => match identity(data.get("qq").or_else(|| data.get("user_id"))) {
-            Some(value) if value == "all" => "@全体成员".to_string(),
-            Some(value) => format!("@{value}"),
-            None => "@用户".to_string(),
+            Some(value) if value == "all" => ("@全体成员".to_string(), false),
+            Some(value) if bot_ids.iter().any(|id| id == &value) => ("@机器人".to_string(), true),
+            Some(value) => (format!("@{value}"), false),
+            None => ("@用户".to_string(), false),
         },
-        "reply" => identity(data.get("id").or_else(|| data.get("message_id")))
-            .map(|id| format!("[回复:{id}]"))
-            .unwrap_or_else(|| "[回复]".to_string()),
-        "file" => data
-            .get("name")
-            .and_then(Value::as_str)
-            .and_then(safe_file_name)
-            .map(|name| format!("[文件:{name}]"))
-            .unwrap_or_else(|| "[文件]".to_string()),
-        "face" => identity(data.get("id"))
-            .map(|id| format!("[表情:{id}]"))
-            .unwrap_or_else(|| "[表情]".to_string()),
-        "forward" | "node" => "[转发消息]".to_string(),
-        "json" => "[JSON消息]".to_string(),
-        "xml" => "[XML消息]".to_string(),
-        "markdown" => data
-            .get("content")
-            .and_then(Value::as_str)
-            .map(sanitize_text)
-            .unwrap_or_else(|| "[Markdown]".to_string()),
-        _ => safe_segment_kind(kind)
-            .map(|kind| format!("[消息段:{kind}]"))
-            .unwrap_or_else(|| "[未知消息段]".to_string()),
+        "reply" => (
+            identity(data.get("id").or_else(|| data.get("message_id")))
+                .map(|id| format!("[回复:{id}]"))
+                .unwrap_or_else(|| "[回复]".to_string()),
+            false,
+        ),
+        "file" => (
+            data.get("name")
+                .and_then(Value::as_str)
+                .and_then(safe_file_name)
+                .map(|name| format!("[文件:{name}]"))
+                .unwrap_or_else(|| "[文件]".to_string()),
+            false,
+        ),
+        "face" => (
+            identity(data.get("id"))
+                .map(|id| format!("[表情:{id}]"))
+                .unwrap_or_else(|| "[表情]".to_string()),
+            false,
+        ),
+        "forward" | "node" => ("[转发消息]".to_string(), false),
+        "json" => ("[JSON消息]".to_string(), false),
+        "xml" => ("[XML消息]".to_string(), false),
+        "markdown" => (
+            data.get("content")
+                .and_then(Value::as_str)
+                .map(sanitize_text)
+                .unwrap_or_else(|| "[Markdown]".to_string()),
+            false,
+        ),
+        _ => (
+            safe_segment_kind(kind)
+                .map(|kind| format!("[消息段:{kind}]"))
+                .unwrap_or_else(|| "[未知消息段]".to_string()),
+            false,
+        ),
     }
 }
 
@@ -1365,6 +1422,79 @@ mod tests {
         for secret in ["./secrets", "config/private", "abcdefghijklmnopqrstuvwxyz"] {
             assert!(!summary.line.contains(secret));
         }
+    }
+
+    #[test]
+    fn inbound_summary_marks_at_bot_and_renders_bot_and_member_mentions() {
+        // 1. QQ 官方 GROUP_AT_MESSAGE_CREATE（补齐 bot At 段，正文已有前导空格）
+        let qq_at_bot = json!({
+            "post_type": "message",
+            "platform": "qq_official",
+            "message_type": "group",
+            "sub_type": "group_at_message_create",
+            "self_id": 8447102277510368683_i64,
+            "group_id": "GROUP_1",
+            "user_id": "USER_1",
+            "sender": {"user_id": "USER_1"},
+            "route": {"platform": "qq_official", "instance_id": "qq-1", "bot_self_id": "102030"},
+            "raw_message": " 你好",
+            "message": [
+                {"type": "at", "data": {"qq": "102030"}},
+                {"type": "text", "data": {"text": " 你好"}}
+            ]
+        });
+        let qq_summary = inbound_summary(&qq_at_bot, 400).unwrap();
+        assert!(qq_summary.at_bot);
+        assert_eq!(
+            qq_summary.line,
+            "[接收][qq_official] 群(GROUP_1) <= USER_1: @机器人 你好"
+        );
+
+        // 2. QQ 官方 GROUP_MESSAGE_CREATE 群内 @ 其他群员
+        let qq_at_member = json!({
+            "post_type": "message",
+            "platform": "qq_official",
+            "message_type": "group",
+            "sub_type": "group_message_create",
+            "self_id": 8447102277510368683_i64,
+            "group_id": "GROUP_1",
+            "user_id": "USER_1",
+            "sender": {"user_id": "USER_1"},
+            "route": {"platform": "qq_official", "instance_id": "qq-1", "bot_self_id": "102030"},
+            "raw_message": "<@B7E7DF> 看看",
+            "message": [
+                {"type": "at", "data": {"qq": "B7E7DF"}},
+                {"type": "text", "data": {"text": " 看看"}}
+            ]
+        });
+        let member_summary = inbound_summary(&qq_at_member, 400).unwrap();
+        assert!(!member_summary.at_bot);
+        assert_eq!(
+            member_summary.line,
+            "[接收][qq_official] 群(GROUP_1) <= USER_1: @B7E7DF 看看"
+        );
+
+        // 3. OneBot 群内 @ 机器人且正文紧贴无空格时自动补一个空格
+        let onebot_at_bot = json!({
+            "post_type": "message",
+            "platform": "onebot_v11",
+            "message_type": "group",
+            "self_id": 10000,
+            "group_id": 200,
+            "user_id": 42,
+            "sender": {"user_id": 42, "nickname": "小明"},
+            "raw_message": "[CQ:at,qq=10000]帮助",
+            "message": [
+                {"type": "at", "data": {"qq": "10000"}},
+                {"type": "text", "data": {"text": "帮助"}}
+            ]
+        });
+        let ob_summary = inbound_summary(&onebot_at_bot, 400).unwrap();
+        assert!(ob_summary.at_bot);
+        assert_eq!(
+            ob_summary.line,
+            "[接收][onebot_v11] 群(200) <= 小明(42): @机器人 帮助"
+        );
     }
 }
 

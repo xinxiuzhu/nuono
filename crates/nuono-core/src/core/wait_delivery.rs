@@ -44,10 +44,8 @@ impl WaitDelivery {
         if event.get("post_type").and_then(Value::as_str) != Some("message") {
             return false;
         }
-        let text = event
-            .get("raw_message")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let runtime_event = nuono_plugin::Event::with_domain(event, domain);
+        let text = runtime_event.text_without_leading_bot_mention();
         if self.core_commands.claims_message(text).await
             || self.host.message_route(text).await.is_explicit()
         {

@@ -249,47 +249,7 @@ impl Trigger {
         event: &crate::plugin::Event<'_>,
         candidate_text: &str,
     ) -> Option<MatchData> {
-        let to_me = event.is_private()
-            || event
-                .domain_event()
-                .is_some_and(|d| match &d.kind {
-                    nuono_domain::DomainEventKind::Message(msg) => {
-                        let bot_id = d.bot.account_id.value().as_str();
-                        msg.segments.iter().any(|seg| {
-                            matches!(seg, nuono_domain::MessageSegment::At { user_id } if user_id == bot_id)
-                        })
-                    }
-                    _ => false,
-                })
-            || event
-                .raw()
-                .get("self_id")
-                .and_then(|v| {
-                    v.as_str()
-                        .map(str::to_owned)
-                        .or_else(|| v.as_i64().map(|n| n.to_string()))
-                })
-                .is_some_and(|self_id| {
-                    event
-                        .message()
-                        .and_then(serde_json::Value::as_array)
-                        .is_some_and(|segments| {
-                            segments.iter().any(|seg| {
-                                seg.get("type").and_then(serde_json::Value::as_str) == Some("at")
-                                    && seg
-                                        .get("data")
-                                        .and_then(|d| d.get("qq"))
-                                        .and_then(|v| {
-                                            v.as_str()
-                                                .map(str::to_owned)
-                                                .or_else(|| v.as_i64().map(|n| n.to_string()))
-                                        })
-                                        .as_deref()
-                                        == Some(self_id.as_str())
-                            })
-                        })
-                        || event.text().contains(&format!("[CQ:at,qq={self_id}]"))
-                });
+        let to_me = event.is_to_me();
         let file_type = Self::extract_event_file_type(event);
         self.matches_text(candidate_text, to_me, file_type.as_deref())
     }

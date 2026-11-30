@@ -292,6 +292,9 @@ impl Plugin for RouterPlugin {
             .command_with("greet", greet, |cmd| {
                 cmd.alias("hi").description("向指定成员打招呼")
             })
+            .command_with("callme", greet, |cmd| {
+                cmd.to_me(true).description("仅在私聊或被 @ 时响应")
+            })
             .command("fail_internal", fail_internal)
             .command("silent_reject", silent_reject)
             .regex_with(r"^订单#(?P<id>\d+)$", lookup_order, |t| t);
@@ -486,6 +489,39 @@ async fn dispatch_enforces_prefix_routing_permissions_guards_and_error_isolation
         .unwrap();
     assert!(!disabled_cmd.matched);
     bot.assert_no_actions();
+
+    // 9. 群聊 @机器人 前导剥离与 to_me 限制。
+    let unmentioned = mounted
+        .dispatch(
+            &bot,
+            &group_event(1001, 42, "/demo callme 小明"),
+            PermissionLevel::Everyone,
+        )
+        .await
+        .unwrap();
+    assert!(!unmentioned.matched);
+    bot.assert_no_actions();
+
+    let mentioned_event = serde_json::json!({
+        "post_type": "message",
+        "message_type": "group",
+        "self_id": 10000,
+        "group_id": 1001,
+        "user_id": 42,
+        "message_id": 99,
+        "raw_message": "[CQ:at,qq=10000] /demo callme 小明",
+        "message": [
+            {"type": "at", "data": {"qq": "10000"}},
+            {"type": "text", "data": {"text": " /demo callme 小明"}}
+        ]
+    });
+    let mentioned = mounted
+        .dispatch(&bot, &mentioned_event, PermissionLevel::Everyone)
+        .await
+        .unwrap();
+    assert!(mentioned.matched && mentioned.is_ok());
+    bot.assert_sent_texts(&["你好，小明（前缀=/demo）"]);
+    bot.clear();
 
     mounted.shutdown().await.unwrap();
 }

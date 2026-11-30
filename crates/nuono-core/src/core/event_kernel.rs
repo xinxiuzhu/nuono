@@ -78,12 +78,7 @@ impl<'a> nuono_app::pipeline::StageExecutor<RuntimeEventContext<'a>> for EventKe
         {
             let route = self
                 .plugin_host
-                .message_route(
-                    ctx.event
-                        .get("raw_message")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or(""),
-                )
+                .message_route(Self::command_route_text(ctx))
                 .await;
             if route.is_explicit()
                 && !(stage == RuntimeEventStage::AgentRuntime
@@ -103,12 +98,7 @@ impl<'a> nuono_app::pipeline::StageExecutor<RuntimeEventContext<'a>> for EventKe
                     return Ok(());
                 }
                 let should_resolve = Self::is_private_message(&ctx.event)
-                    || Self::looks_like_core_or_explicit_command(
-                        ctx.event
-                            .get("raw_message")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or(""),
-                    );
+                    || Self::looks_like_core_or_explicit_command(Self::command_route_text(ctx));
                 if should_resolve && !self.ensure_interactive_user_resolved(ctx).await {
                     return Ok(());
                 }
@@ -116,12 +106,7 @@ impl<'a> nuono_app::pipeline::StageExecutor<RuntimeEventContext<'a>> for EventKe
                 if result.is_ok() && !ctx.blocked {
                     let route = self
                         .plugin_host
-                        .message_route(
-                            ctx.event
-                                .get("raw_message")
-                                .and_then(serde_json::Value::as_str)
-                                .unwrap_or(""),
-                        )
+                        .message_route(Self::command_route_text(ctx))
                         .await;
                     if let Some(message) = route.conflict_message() {
                         warn!(bot_id = %ctx.bot_id, route = ?route, "插件消息前缀冲突，拒绝分发");
@@ -136,12 +121,7 @@ impl<'a> nuono_app::pipeline::StageExecutor<RuntimeEventContext<'a>> for EventKe
                     || super::interaction::is_command()
                     || self
                         .plugin_host
-                        .message_route(
-                            ctx.event
-                                .get("raw_message")
-                                .and_then(serde_json::Value::as_str)
-                                .unwrap_or(""),
-                        )
+                        .message_route(Self::command_route_text(ctx))
                         .await
                         .is_explicit();
                 if should_resolve && !self.ensure_interactive_user_resolved(ctx).await {
@@ -154,12 +134,7 @@ impl<'a> nuono_app::pipeline::StageExecutor<RuntimeEventContext<'a>> for EventKe
                     || super::interaction::is_command()
                     || self
                         .plugin_host
-                        .message_route(
-                            ctx.event
-                                .get("raw_message")
-                                .and_then(serde_json::Value::as_str)
-                                .unwrap_or(""),
-                        )
+                        .message_route(Self::command_route_text(ctx))
                         .await
                         .is_explicit();
                 if should_resolve && !self.ensure_interactive_user_resolved(ctx).await {
@@ -1259,56 +1234,20 @@ impl EventKernel {
             == Some("private")
     }
 
+    /// 提取剥离句首 `@机器人` 标记后的指令路由文本，供核心指令、插件前缀与命令识别统一复用。
+    fn command_route_text<'a>(ctx: &'a RuntimeEventContext<'_>) -> &'a str {
+        nuono_plugin::Event::with_domain(&ctx.event, ctx.domain_event.as_ref())
+            .text_without_leading_bot_mention()
+    }
+
     /// 群聊场景仅在显式 `@机器人` 或 `/ai` 前缀触发 AI 交互时才进行占位用户懒创建，避免被动闲聊刷爆用户表。
     fn is_group_ai_trigger(ctx: &RuntimeEventContext<'_>) -> bool {
-        let raw = ctx
-            .event
-            .get("raw_message")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("")
-            .trim();
-        let lower = raw.to_ascii_lowercase();
-        if lower == "/ai" || lower.starts_with("/ai ") {
+        let event = nuono_plugin::Event::with_domain(&ctx.event, ctx.domain_event.as_ref());
+        if event.is_at_me() {
             return true;
         }
-        let self_id = ctx
-            .domain_event
-            .as_ref()
-            .map(|e| e.bot.account_id.value().as_str().to_owned())
-            .unwrap_or_else(|| ctx.bot_id.to_string());
-        if raw.contains(&format!("[CQ:at,qq={self_id}]")) {
-            return true;
-        }
-        if let Some(domain_event) = ctx.domain_event.as_ref()
-            && let Some(message) = domain_event.message()
-            && message.segments.iter().any(|seg| {
-                matches!(
-                    seg,
-                    crate::domain::MessageSegment::At { user_id }
-                        if user_id == domain_event.bot.account_id.value().as_str()
-                )
-            })
-        {
-            return true;
-        }
-        ctx.event
-            .get("message")
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|segments| {
-                segments.iter().any(|seg| {
-                    seg.get("type").and_then(serde_json::Value::as_str) == Some("at")
-                        && seg
-                            .get("data")
-                            .and_then(|d| d.get("qq"))
-                            .and_then(|qq| {
-                                qq.as_str()
-                                    .map(ToOwned::to_owned)
-                                    .or_else(|| qq.as_i64().map(|id| id.to_string()))
-                            })
-                            .as_deref()
-                            == Some(self_id.as_str())
-                })
-            })
+        let lower = event.text().trim().to_ascii_lowercase();
+        lower == "/ai" || lower.starts_with("/ai ")
     }
 
     fn looks_like_core_or_explicit_command(raw_message: &str) -> bool {

@@ -156,6 +156,7 @@ impl<'a> FlowSummary<'a> {
                     | "message_id"
                     | "content_length"
                     | "truncated"
+                    | "at_bot"
                     | "send_state"
                     | "request_id"
             ),
@@ -876,6 +877,7 @@ mod tests {
             assert_eq!(records[0]["fields"]["message_id"], "m-1");
             assert_eq!(records[0]["fields"]["content_length"], 2);
             assert_eq!(records[0]["fields"]["truncated"], false);
+            assert_eq!(records[0]["fields"]["at_bot"], false);
             assert_eq!(records[1]["fields"]["message"], sent.line);
             assert_eq!(
                 records[2]["fields"]["message"],

@@ -213,10 +213,12 @@ impl EventHandler {
             });
         }
 
-        // 插件 prefix 直接从原始消息匹配；框架不再定义全局命令起始符。
-        let processed_text = raw_text.trim().to_string();
+        let runtime_event = Event::with_domain(&event_value, domain);
+        let route_text = runtime_event.text_without_leading_bot_mention();
+        // 插件 prefix 直接从剥离前导 @机器人 后的消息匹配；框架不再定义全局命令起始符。
+        let processed_text = route_text.trim().to_string();
         let message_route = match &self.plugin_host {
-            Some(host) => Some(host.message_route(&raw_text).await),
+            Some(host) => Some(host.message_route(route_text).await),
             None => None,
         };
 
@@ -336,18 +338,17 @@ impl EventHandler {
                 continue;
             }
             let candidate_text = match plugin_cfg.as_deref() {
-                Some(plugin) => plugin.message_text(&raw_text),
-                None => Some(raw_text.trim()),
+                Some(plugin) => plugin.message_text(route_text),
+                None => Some(route_text.trim()),
             };
-            if let Some(candidate_text) = candidate_text {
-                let runtime_event = Event::with_domain(&event_value, domain);
-                if let Some(md) = trigger_ref.matches_event(&runtime_event, candidate_text) {
-                    matches.push(TriggerResult {
-                        trigger: trigger_ref.clone(),
-                        match_data: md,
-                        command_text: candidate_text.to_string(),
-                    });
-                }
+            if let Some(candidate_text) = candidate_text
+                && let Some(md) = trigger_ref.matches_event(&runtime_event, candidate_text)
+            {
+                matches.push(TriggerResult {
+                    trigger: trigger_ref.clone(),
+                    match_data: md,
+                    command_text: candidate_text.to_string(),
+                });
             }
         }
 
@@ -1818,6 +1819,84 @@ mod tests {
         let result = h.dispatch(&event).await;
         assert!(result.matched && result.blocked);
         assert_eq!(*h.order.lock().unwrap(), vec!["early", "middle"]);
+        h.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn leading_bot_mention_is_stripped_for_command_routing_and_to_me_check() {
+        let h = NativeHarness::new("leading-at-bot").await;
+        h.set_plugin_cfg(|config| config.prefix(["/demo"])).await;
+        let handler = Arc::new(CaptureNativeHandler {
+            label: "ping".into(),
+            order: h.order.clone(),
+            captured: Default::default(),
+            args: Default::default(),
+            command_context: Default::default(),
+            err: false,
+        });
+        h.host.trigger_registry().register_command(
+            crate::core::command::Command::new("ping", handler.clone())
+                .plugin(&h.plugin)
+                .to_me(true),
+        );
+
+        // OneBot 群聊 @机器人 + 插件前缀 + 指令
+        let onebot_at = serde_json::json!({
+            "post_type": "message",
+            "platform": "onebot_v11",
+            "message_type": "group",
+            "self_id": 10000,
+            "group_id": 200,
+            "user_id": 42,
+            "message_id": 1,
+            "raw_message": "[CQ:at,qq=10000] /demo ping hello",
+            "message": [
+                {"type": "at", "data": {"qq": "10000"}},
+                {"type": "text", "data": {"text": " /demo ping hello"}}
+            ]
+        });
+        let matched = h.dispatch(&onebot_at).await;
+        assert!(matched.matched);
+        assert_eq!(handler.args.lock().unwrap().as_deref(), Some("hello"));
+
+        // 纯文本伪造 @机器人ID（无真实 at 段）不能剥离也不能命中 to_me
+        let spoofed = serde_json::json!({
+            "post_type": "message",
+            "platform": "onebot_v11",
+            "message_type": "group",
+            "self_id": 10000,
+            "group_id": 200,
+            "user_id": 42,
+            "message_id": 2,
+            "raw_message": "@10000 /demo ping hello",
+            "message": [
+                {"type": "text", "data": {"text": "@10000 /demo ping hello"}}
+            ]
+        });
+        assert!(!h.dispatch(&spoofed).await.matched);
+
+        // QQ 官方 GROUP_AT_MESSAGE_CREATE（已补 bot At 段，正文带前导空格）
+        let qq_at = serde_json::json!({
+            "post_type": "message",
+            "platform": "qq_official",
+            "message_type": "group",
+            "sub_type": "group_at_message_create",
+            "self_id": 8447102277510368683_i64,
+            "group_id": "GROUP_OPENID",
+            "user_id": "USER_OPENID",
+            "message_id": "qq-m-1",
+            "route": {"platform": "qq_official", "instance_id": "qq-1", "bot_self_id": "102030"},
+            "raw_message": " /demo ping qq",
+            "message": [
+                {"type": "at", "data": {"qq": "102030"}},
+                {"type": "text", "data": {"text": " /demo ping qq"}}
+            ]
+        });
+        let qq_matched = h.dispatch(&qq_at).await;
+        assert!(qq_matched.matched);
+        assert_eq!(handler.args.lock().unwrap().as_deref(), Some("qq"));
+        assert_eq!(*h.order.lock().unwrap(), vec!["ping", "ping"]);
+
         h.cleanup().await;
     }
 }

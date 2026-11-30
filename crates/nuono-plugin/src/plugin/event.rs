@@ -202,11 +202,122 @@ impl<'a> Event<'a> {
     }
 
     /// 获取消息文本内容
-    pub fn text(&self) -> &str {
+    pub fn text(&self) -> &'a str {
         self.inner
             .get("raw_message")
             .and_then(|v| v.as_str())
             .unwrap_or("")
+    }
+
+    /// 判断本条消息是否显式 `@` 了当前机器人。
+    ///
+    /// 依次检查 QQ 官方 `group_at_message_create` 子类型、领域事件 `MessageSegment::At`、
+    /// 运行时消息段中的 `at` 段，以及 OneBot `raw_message` 里的 `[CQ:at,qq=...]`；
+    /// 不会把群里手打的纯文本 `@机器人ID` 误判为真实提及。
+    pub fn is_at_me(&self) -> bool {
+        let post_type = self.post_type();
+        if !post_type.is_empty() && post_type != "message" {
+            return false;
+        }
+        if self
+            .sub_type()
+            .eq_ignore_ascii_case("group_at_message_create")
+        {
+            return true;
+        }
+        let bot_ids = self.bot_identity_ids();
+        if bot_ids.is_empty() {
+            return false;
+        }
+        if let Some(domain) = self.domain
+            && let nuono_domain::DomainEventKind::Message(msg) = &domain.kind
+            && msg.segments.iter().any(|segment| {
+                matches!(
+                    segment,
+                    nuono_domain::MessageSegment::At { user_id }
+                        if bot_ids.iter().any(|id| id == user_id)
+                )
+            })
+        {
+            return true;
+        }
+        if let Some(segments) = self.message().and_then(Value::as_array)
+            && segments.iter().any(|segment| {
+                segment.get("type").and_then(Value::as_str) == Some("at")
+                    && exact_string(segment.get("data").and_then(|data| data.get("qq")))
+                        .is_some_and(|qq| bot_ids.iter().any(|id| id == &qq))
+            })
+        {
+            return true;
+        }
+        contains_cq_at_bot(self.text(), &bot_ids)
+    }
+
+    /// 判断本条消息是否指向当前机器人（私聊消息，或群/频道里显式 `@` 了机器人）。
+    pub fn is_to_me(&self) -> bool {
+        self.is_private() || self.is_at_me()
+    }
+
+    /// 返回剥离句首 `@机器人` 标记及紧随空白后的正文切片，供指令路由与前缀匹配使用。
+    ///
+    /// 仅当 [`Self::is_at_me`] 为真时才执行剥离，避免把普通文本里手打的 `@ID` 误当成真实提及；
+    /// 原始 `text()` 与消息段保持不变。
+    pub fn text_without_leading_bot_mention(&self) -> &'a str {
+        let raw = self.text();
+        if !self.is_at_me() {
+            return raw;
+        }
+        let bot_ids = self.bot_identity_ids();
+        let mut current = raw;
+        let mut stripped = false;
+        loop {
+            let trimmed = current.trim_start();
+            let next = strip_leading_cq_bot_mention(trimmed, &bot_ids)
+                .or_else(|| strip_leading_angle_bot_mention(trimmed, &bot_ids))
+                .or_else(|| strip_leading_plain_at_bot_mention(trimmed, &bot_ids));
+            match next {
+                Some(rest) => {
+                    stripped = true;
+                    current = rest;
+                }
+                None => break,
+            }
+        }
+        if stripped {
+            current.trim_start()
+        } else if self
+            .sub_type()
+            .eq_ignore_ascii_case("group_at_message_create")
+        {
+            // QQ 官方群 @ 机器人事件常已提前移除 @ 片段但保留句首空格，这里一并去掉便于直接命中指令。
+            raw.trim_start()
+        } else {
+            raw
+        }
+    }
+
+    /// 收集本事件上可用于识别机器人自身的全部原生标识（领域账号 ID、路由 bot_self_id、数字 self_id）。
+    fn bot_identity_ids(&self) -> Vec<String> {
+        let mut ids = Vec::with_capacity(3);
+        let mut push_unique = |candidate: String| {
+            if !candidate.is_empty() && candidate != "0" && !ids.contains(&candidate) {
+                ids.push(candidate);
+            }
+        };
+        if let Some(domain) = self.domain {
+            push_unique(domain.bot.account_id.value().as_str().to_owned());
+        }
+        if let Some(route_id) = self
+            .inner
+            .get("route")
+            .and_then(|route| exact_string(route.get("bot_self_id")))
+        {
+            push_unique(route_id);
+        }
+        if let Some(self_id) = exact_string(self.inner.get("self_id")) {
+            push_unique(self_id);
+        }
+        ids
     }
 
     /// 宿主已移除插件入口前缀的正文。原始文本、事件与附件保持不变。
@@ -418,6 +529,68 @@ fn exact_string(value: Option<&Value>) -> Option<String> {
     }
 }
 
+/// 检查 OneBot 原始文本中是否包含指向当前机器人的 `[CQ:at,qq=...]`（兼容额外参数如 `name=...`）。
+fn contains_cq_at_bot(text: &str, bot_ids: &[String]) -> bool {
+    let mut cursor = 0;
+    while let Some(rel) = text[cursor..].find("[CQ:at,") {
+        let start = cursor + rel;
+        let Some(end_rel) = text[start..].find(']') else {
+            break;
+        };
+        let end = start + end_rel;
+        if cq_at_matches_bot(&text[start + 7..end], bot_ids) {
+            return true;
+        }
+        cursor = end + 1;
+    }
+    false
+}
+
+fn cq_at_matches_bot(params: &str, bot_ids: &[String]) -> bool {
+    for field in params.split(',') {
+        if let Some(raw_qq) = field.strip_prefix("qq=") {
+            let unescaped = raw_qq
+                .replace("&#44;", ",")
+                .replace("&#91;", "[")
+                .replace("&#93;", "]")
+                .replace("&amp;", "&");
+            if bot_ids.iter().any(|id| id == &unescaped) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn strip_leading_cq_bot_mention<'a>(text: &'a str, bot_ids: &[String]) -> Option<&'a str> {
+    let rest = text.strip_prefix("[CQ:at,")?;
+    let end = rest.find(']')?;
+    cq_at_matches_bot(&rest[..end], bot_ids).then(|| &rest[end + 1..])
+}
+
+fn strip_leading_angle_bot_mention<'a>(text: &'a str, bot_ids: &[String]) -> Option<&'a str> {
+    let rest = text.strip_prefix("<@")?;
+    let end = rest.find('>')?;
+    let raw_target = &rest[..end];
+    let target = raw_target.strip_prefix('!').unwrap_or(raw_target);
+    bot_ids
+        .iter()
+        .any(|id| id == target)
+        .then(|| &rest[end + 1..])
+}
+
+fn strip_leading_plain_at_bot_mention<'a>(text: &'a str, bot_ids: &[String]) -> Option<&'a str> {
+    let rest = text.strip_prefix('@')?;
+    for id in bot_ids {
+        if let Some(tail) = rest.strip_prefix(id.as_str())
+            && (tail.is_empty() || tail.starts_with(char::is_whitespace))
+        {
+            return Some(tail);
+        }
+    }
+    None
+}
+
 impl<'a> std::ops::Deref for Event<'a> {
     type Target = Value;
 
@@ -549,5 +722,108 @@ mod tests {
         assert_eq!(event.raw_event(), Some(&json!({"discord": true})));
         assert_eq!(event.route().unwrap().instance_id, "discord");
         assert_eq!(event.user_id(), 0);
+    }
+
+    #[test]
+    fn detects_at_me_to_me_and_strips_leading_bot_mention_across_platforms() {
+        // 1. OneBot 带附加参数的 CQ 码 @ 机器人
+        let onebot = json!({
+            "post_type": "message",
+            "message_type": "group",
+            "self_id": 10000,
+            "user_id": 42,
+            "group_id": 200,
+            "raw_message": "[CQ:at,qq=10000,name=小诺]  /ping arg",
+            "message": [
+                {"type": "at", "data": {"qq": "10000"}},
+                {"type": "text", "data": {"text": "  /ping arg"}}
+            ]
+        });
+        let event = Event::new(&onebot);
+        assert!(event.is_at_me());
+        assert!(event.is_to_me());
+        assert_eq!(event.text_without_leading_bot_mention(), "/ping arg");
+        assert_eq!(event.text(), "[CQ:at,qq=10000,name=小诺]  /ping arg");
+
+        // 2. 群里纯文本手打 @机器人ID 但无真实 at 段时，不能误判或剥离
+        let spoofed = json!({
+            "post_type": "message",
+            "message_type": "group",
+            "self_id": 10000,
+            "user_id": 42,
+            "group_id": 200,
+            "raw_message": "@10000 /ping",
+            "message": [
+                {"type": "text", "data": {"text": "@10000 /ping"}}
+            ]
+        });
+        let spoofed_event = Event::new(&spoofed);
+        assert!(!spoofed_event.is_at_me());
+        assert!(!spoofed_event.is_to_me());
+        assert_eq!(
+            spoofed_event.text_without_leading_bot_mention(),
+            "@10000 /ping"
+        );
+
+        // 3. QQ 官方 GROUP_AT_MESSAGE_CREATE（正文已去掉 @ 只留前导空格）
+        let qq_group_at = json!({
+            "post_type": "message",
+            "platform": "qq_official",
+            "message_type": "group",
+            "sub_type": "group_at_message_create",
+            "self_id": 8447102277510368683_i64,
+            "user_id": "USER_OPENID",
+            "group_id": "GROUP_OPENID",
+            "raw_message": " /help",
+            "route": {
+                "platform": "qq_official",
+                "instance_id": "qq-1",
+                "bot_self_id": "102030"
+            },
+            "message": [
+                {"type": "at", "data": {"qq": "102030"}},
+                {"type": "text", "data": {"text": " /help"}}
+            ]
+        });
+        let qq_event = Event::new(&qq_group_at);
+        assert!(qq_event.is_at_me());
+        assert!(qq_event.is_to_me());
+        assert_eq!(qq_event.text_without_leading_bot_mention(), "/help");
+
+        // 4. QQ 官方 / Discord 带 <@!bot_id> 正文
+        let angle = json!({
+            "post_type": "message",
+            "platform": "qq_official",
+            "message_type": "group",
+            "sub_type": "group_at_message_create",
+            "self_id": 8447102277510368683_i64,
+            "raw_message": "<@!102030> 签到",
+            "route": {
+                "platform": "qq_official",
+                "instance_id": "qq-1",
+                "bot_self_id": "102030"
+            },
+            "message": [
+                {"type": "at", "data": {"qq": "102030"}},
+                {"type": "text", "data": {"text": " 签到"}}
+            ]
+        });
+        assert_eq!(
+            Event::new(&angle).text_without_leading_bot_mention(),
+            "签到"
+        );
+
+        // 5. 私聊消息：is_to_me 为真，is_at_me 为假
+        let private = json!({
+            "post_type": "message",
+            "message_type": "private",
+            "self_id": 10000,
+            "user_id": 42,
+            "raw_message": "你好"
+        });
+        let private_event = Event::new(&private);
+        assert!(!private_event.is_at_me());
+        assert!(private_event.is_to_me());
+        assert_eq!(private_event.text_without_leading_bot_mention(), "你好");
     }
 }
