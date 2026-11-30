@@ -1530,6 +1530,7 @@ mod tests {
             repo_url: "https://github.com/xinxiuzhu/nuono-adapter-qq.git".into(),
             pinned_commit: Some("a".repeat(40)),
             license: None,
+            updated_at: None,
             installed: false,
             installed_version: None,
             installed_commit: None,

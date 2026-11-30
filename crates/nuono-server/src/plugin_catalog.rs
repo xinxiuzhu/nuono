@@ -41,6 +41,8 @@ pub(crate) struct CatalogPlugin {
     pub commit: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
 }
 
 #[derive(Debug)]
@@ -157,6 +159,10 @@ impl CatalogPlugin {
         }
         if let Some(license) = &self.license {
             nonempty_field(license, "license", &self.id)?;
+        }
+        if let Some(updated_at) = &self.updated_at {
+            chrono::DateTime::parse_from_rfc3339(updated_at)
+                .map_err(|_| format!("插件 {} 的 updated_at 必须是 RFC3339 时间", self.id))?;
         }
         Ok(())
     }

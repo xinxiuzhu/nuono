@@ -58,6 +58,8 @@ pub struct CatalogEntry {
     pub license: Option<String>,
     pub repo: String,
     pub commit: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
 }
 
 impl RegistryEntry {
@@ -125,6 +127,9 @@ impl CatalogEntry {
         }
         if let Some(license) = &self.license {
             validate_text("license", license)?;
+        }
+        if let Some(updated_at) = &self.updated_at {
+            validate_text("updated_at", updated_at)?;
         }
         ensure!(
             is_exact_semver(&self.version),
@@ -452,6 +457,10 @@ fn resolve_entry_from_source(entry: &RegistryEntry, clone_source: &str) -> Resul
         })
         .unwrap_or_else(|| owner.to_owned());
     let license = entry.license.clone().or_else(|| pkg_str("license"));
+    let updated_at = run_git(Some(&checkout_dir), &["show", "-s", "--format=%cI", "HEAD"])
+        .ok()
+        .map(|raw| raw.trim().to_owned())
+        .filter(|value| !value.is_empty());
 
     let resolved = CatalogEntry {
         kind,
@@ -463,6 +472,7 @@ fn resolve_entry_from_source(entry: &RegistryEntry, clone_source: &str) -> Resul
         license,
         repo: normalized_repo,
         commit,
+        updated_at,
     };
     resolved.validate()?;
     Ok(resolved)

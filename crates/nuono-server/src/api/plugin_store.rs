@@ -3,7 +3,9 @@ mod git;
 mod jobs;
 use crate::api::input::{ApiJson as Json, ApiPath as Path};
 use crate::source_operations::{self, OperationContext, plugin_target, store_catalog};
-pub use crate::source_operations::{StoreCatalog, StorePlugin, StoreSettingsBody};
+pub use crate::source_operations::{
+    InstalledExtension, StoreCatalog, StorePlugin, StoreSettingsBody, readme::StorePluginReadme,
+};
 use crate::{AppState, api::ApiResponse};
 use axum::extract::State;
 use serde::Deserialize;
@@ -24,6 +26,8 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list))
         .routes(routes!(catalog))
+        .routes(routes!(installed))
+        .routes(routes!(readme))
         .routes(routes!(refresh))
         .routes(routes!(settings))
         .routes(routes!(save_settings))
@@ -88,6 +92,41 @@ async fn catalog(State(state): State<AppState>) -> crate::api::ApiReply<StoreCat
     let cfg = state.config.snapshot().await;
     match store_catalog(&cfg.plugin_store, false).await {
         Ok(view) => ApiResponse::ok(view),
+        Err(error) => ApiResponse::from_err(&error.0),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/store/installed",
+    operation_id = "plugin_store_installed",
+    tag = "plugin_store",
+    description = "读取本机已安装的源码扩展与运行中清单（包含未上架插件商店的本地与私有 Git 扩展，不访问远端商店索引）。",
+    responses((status = 200, body = ApiResponse<Vec<InstalledExtension>>))
+)]
+async fn installed() -> crate::api::ApiReply<Vec<InstalledExtension>> {
+    match source_operations::installed_extensions().await {
+        Ok(items) => ApiResponse::ok(items),
+        Err(error) => ApiResponse::from_err(&error.0),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/store/readme/{id}",
+    operation_id = "plugin_store_readme",
+    tag = "plugin_store",
+    params(("id" = String, Path)),
+    description = "读取商店扩展的 README 说明文档与更新时间；已安装且版本一致时优先读取本地文件，未安装时从远端仓库代理获取并缓存。",
+    responses((status = 200, body = ApiResponse<StorePluginReadme>))
+)]
+async fn readme(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> crate::api::ApiReply<StorePluginReadme> {
+    let cfg = state.config.snapshot().await;
+    match source_operations::readme::load_readme(&id, &cfg.plugin_store).await {
+        Ok(readme) => ApiResponse::ok(readme),
         Err(error) => ApiResponse::from_err(&error.0),
     }
 }

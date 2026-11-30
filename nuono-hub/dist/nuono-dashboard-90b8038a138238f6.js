@@ -1170,6 +1170,9 @@ function __wbg_get_imports() {
             const ret = arg0.right;
             return ret;
         },
+        __wbg_scrollBy_b218d13a381d7b59: function(arg0, arg1) {
+            arg0.scrollBy(arg1);
+        },
         __wbg_scrollHeight_8cf19eb16ebc9b9b: function(arg0) {
             const ret = arg0.scrollHeight;
             return ret;
@@ -1197,6 +1200,10 @@ function __wbg_get_imports() {
         },
         __wbg_scrollTop_dc5ff575e4a53628: function(arg0) {
             const ret = arg0.scrollTop;
+            return ret;
+        },
+        __wbg_scrollWidth_38006a7134cdfeff: function(arg0) {
+            const ret = arg0.scrollWidth;
             return ret;
         },
         __wbg_searchParams_23a839468a61ef4c: function(arg0) {
@@ -1508,27 +1515,27 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_cast_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 2675, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 2756, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_dfbc0c1abcd09a99___convert__closures_____invoke___wasm_bindgen_dfbc0c1abcd09a99___JsValue______true_);
             return ret;
         },
         __wbindgen_cast_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 3978, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 4165, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_dfbc0c1abcd09a99___convert__closures_____invoke___wasm_bindgen_dfbc0c1abcd09a99___JsValue__core_6a51abefd5362b2___result__Result_____wasm_bindgen_dfbc0c1abcd09a99___JsError___true_);
             return ret;
         },
         __wbindgen_cast_0000000000000003: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("CloseEvent")], shim_idx: 2675, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("CloseEvent")], shim_idx: 2756, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_dfbc0c1abcd09a99___convert__closures_____invoke___wasm_bindgen_dfbc0c1abcd09a99___JsValue______true__2);
             return ret;
         },
         __wbindgen_cast_0000000000000004: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Event")], shim_idx: 2675, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Event")], shim_idx: 2756, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_dfbc0c1abcd09a99___convert__closures_____invoke___wasm_bindgen_dfbc0c1abcd09a99___JsValue______true__3);
             return ret;
         },
         __wbindgen_cast_0000000000000005: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("MessageEvent")], shim_idx: 2675, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("MessageEvent")], shim_idx: 2756, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_dfbc0c1abcd09a99___convert__closures_____invoke___wasm_bindgen_dfbc0c1abcd09a99___JsValue______true__4);
             return ret;
         },

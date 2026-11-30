@@ -3,6 +3,7 @@
 //! 本模块单向依赖底层的 `source_build` 构建原语；`source_build` 不会反过来读取任务账本或回调本模块。
 pub(crate) mod git;
 pub(crate) mod jobs;
+pub(crate) mod readme;
 pub(crate) mod update_all;
 use crate::source_build::SourceKind;
 use nuono_core::{
@@ -329,6 +330,9 @@ pub struct StorePlugin {
     /// 商店清单固定要安装的 git commit（40 位十六进制）。None = 清单未固定。
     pub pinned_commit: Option<String>,
     pub license: Option<String>,
+    /// 对应发布版本的 ISO-8601 更新时间（如果商店索引或本地源码已知）。
+    #[serde(default)]
+    pub updated_at: Option<String>,
     pub installed: bool,
     pub installed_version: Option<String>,
     /// 当前安装目录 HEAD 的 commit。
@@ -349,6 +353,30 @@ pub struct StoreCatalog {
     pub index_url: Option<String>,
     pub stale: bool,
     pub warning: Option<String>,
+}
+
+/// 本机已安装源码或当前运行中扩展的统一视图（含未上架商店的本地与私有仓库扩展）。
+#[derive(Debug, Serialize, Clone, utoipa::ToSchema)]
+#[schema(as = api::plugin_store::InstalledExtension)]
+pub struct InstalledExtension {
+    #[serde(default)]
+    #[schema(value_type = crate::source_schemas::SourceKindSchema)]
+    pub kind: SourceKind,
+    /// 源码目录名（供卸载与 Git 版本接口定位扩展）。
+    pub id: String,
+    /// 运行时注册名称（业务插件对应 `Plugin::describe().id`，用于关联 `/plugins` 列表）。
+    pub runtime_name: Option<String>,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub author: String,
+    pub license: Option<String>,
+    pub installed: bool,
+    pub installed_version: Option<String>,
+    pub installed_commit: Option<String>,
+    pub running_version: Option<String>,
+    pub running_commit: Option<String>,
+    pub pending_restart: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
@@ -388,6 +416,7 @@ impl From<crate::plugin_catalog::CatalogPlugin> for StorePlugin {
             repo_url: plugin.repo,
             pinned_commit: Some(plugin.commit),
             license: plugin.license,
+            updated_at: plugin.updated_at,
             installed: false,
             installed_version: None,
             installed_commit: None,
@@ -502,8 +531,9 @@ pub(crate) async fn published_store_plugins(
     Ok((plugins, stale, warning))
 }
 
-/// 将商店发布条目、本地已安装源码目录与运行中清单合并为统一视图。
+/// 将本地已安装源码状态与运行中清单叠加到商店发布条目上。
 ///
+/// 商店目录仅保留远端索引与本地 `plugins_store/` 中真正上架的条目，不把未上架的本地源码目录塞进商店。
 /// 本地目录优先按 `(kind, id)` 绑定；若通过链接或自定义目录名安装了同一仓库，则按归一化仓库地址合并到对应商店卡片，
 /// 避免同一软件在商店中同时出现“源码已安装”与“未安装”两条记录。
 fn merge_installed_into_catalog(
@@ -555,29 +585,6 @@ fn merge_installed_into_catalog(
         }
     }
 
-    for local in installed {
-        if matched_dirs.contains(&(local.kind, local.id.to_ascii_lowercase())) {
-            continue;
-        }
-        if let Some(mut item) = source_catalog_item(&local.path, &local.id) {
-            item.kind = local.kind;
-            plugins.push(item);
-        }
-    }
-
-    for item in running {
-        if !plugins
-            .iter()
-            .any(|p| p.kind == item.kind && p.id.eq_ignore_ascii_case(&item.id))
-        {
-            let mut plugin = empty_catalog_item(&item.id);
-            plugin.kind = item.kind;
-            plugin.name = item.runtime_name.clone().unwrap_or(item.package.clone());
-            plugin.version = item.version.clone();
-            plugins.push(plugin);
-        }
-    }
-
     plugins.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
     for plugin in &mut plugins {
         let target = root.join(plugin.kind.directory()).join(&plugin.id);
@@ -589,7 +596,75 @@ fn merge_installed_into_catalog(
     plugins
 }
 
-/// 合并已发布、已安装和正在运行的插件元数据。
+/// 汇总本机已安装源码目录与当前运行中清单，供「已安装插件」页面管理与卸载（不访问远端商店）。
+fn collect_installed_extensions(
+    root: &std::path::Path,
+    installed: &[InstalledSource],
+    running: &[crate::source_build::SourcePlugin],
+    source_available: bool,
+) -> Vec<InstalledExtension> {
+    let mut items = Vec::new();
+    for local in installed {
+        let Some(mut item) = read_installed_extension(&local.path, local.kind, &local.id) else {
+            continue;
+        };
+        let compiled = running
+            .iter()
+            .find(|p| p.kind == local.kind && p.id.eq_ignore_ascii_case(&local.id));
+        mark_installed_extension_state(&mut item, &local.path, compiled, source_available);
+        items.push(item);
+    }
+
+    for compiled in running {
+        if items
+            .iter()
+            .any(|item| item.kind == compiled.kind && item.id.eq_ignore_ascii_case(&compiled.id))
+        {
+            continue;
+        }
+        let target = root.join(compiled.kind.directory()).join(&compiled.id);
+        let mut item = InstalledExtension {
+            kind: compiled.kind,
+            id: compiled.id.clone(),
+            runtime_name: compiled.runtime_name.clone(),
+            name: compiled
+                .runtime_name
+                .clone()
+                .unwrap_or_else(|| compiled.package.clone()),
+            version: compiled.version.clone(),
+            description: String::new(),
+            author: String::new(),
+            license: None,
+            installed: false,
+            installed_version: None,
+            installed_commit: None,
+            running_version: None,
+            running_commit: None,
+            pending_restart: false,
+        };
+        mark_installed_extension_state(&mut item, &target, Some(compiled), source_available);
+        items.push(item);
+    }
+
+    items.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
+    items
+}
+
+/// 读取本机已安装源码与运行中扩展列表（离线可用，不依赖远端商店索引）。
+pub(crate) async fn installed_extensions() -> crate::operation_error::Result<Vec<InstalledExtension>>
+{
+    let root = store_root()?;
+    let source_available = jobs::source_root().is_ok();
+    tokio::task::spawn_blocking(move || {
+        let installed = scan_installed_sources(&root);
+        let running = crate::source_build::running_manifest();
+        collect_installed_extensions(&root, &installed, &running, source_available)
+    })
+    .await
+    .map_err(|error| error.to_string().into())
+}
+
+/// 合并已发布商店条目与本地安装/运行状态（不包含未上架的本地源码扩展）。
 pub(crate) async fn store_catalog(
     cfg: &nuono_core::config::PluginStoreConfig,
     force: bool,
@@ -612,6 +687,29 @@ pub(crate) async fn store_catalog(
     })
 }
 
+fn pending_restart_state(
+    target: &std::path::Path,
+    installed: bool,
+    running: Option<&crate::source_build::SourcePlugin>,
+    source_available: bool,
+) -> bool {
+    // 独立导出的预编译程序已静态包含所有插件，无需依赖本地源码目录；
+    // 而在源码工作区部署模式下，若运行中插件的源码目录被删除或版本不一致，则标记为需要重启。
+    source_available
+        && match running {
+            Some(running) => {
+                !installed
+                    || crate::source_build::source_identity(target)
+                        .map(|source| {
+                            source.source_hash != running.source_hash
+                                || source.commit != running.commit
+                        })
+                        .unwrap_or(true)
+            }
+            None => installed,
+        }
+}
+
 fn mark_catalog_state(
     plugin: &mut StorePlugin,
     target: &std::path::Path,
@@ -623,23 +721,103 @@ fn mark_catalog_state(
         plugin.running_version = Some(running.version.clone());
         plugin.running_commit = running.commit.clone();
     }
-    // 独立导出的预编译程序已静态包含所有插件，无需依赖本地源码目录；
-    // 而在源码工作区部署模式下，若运行中插件的源码目录被删除或版本不一致，则标记为需要重启。
-    plugin.pending_restart = source_available
-        && match running {
-            Some(running) => {
-                !plugin.installed
-                    || crate::source_build::source_identity(target)
-                        .map(|source| {
-                            source.source_hash != running.source_hash
-                                || source.commit != running.commit
-                        })
-                        .unwrap_or(true)
-            }
-            None => plugin.installed,
-        };
+    plugin.pending_restart =
+        pending_restart_state(target, plugin.installed, running, source_available);
 }
 
+fn mark_installed_extension_state(
+    item: &mut InstalledExtension,
+    target: &std::path::Path,
+    running: Option<&crate::source_build::SourcePlugin>,
+    source_available: bool,
+) {
+    item.installed = target.join("Cargo.toml").is_file();
+    if item.installed {
+        item.installed_commit = installed_commit(target);
+        item.installed_version = read_manifest_version(target);
+    }
+    if let Some(running) = running {
+        item.runtime_name = running.runtime_name.clone();
+        item.running_version = Some(running.version.clone());
+        item.running_commit = running.commit.clone();
+    }
+    item.pending_restart = pending_restart_state(target, item.installed, running, source_available);
+}
+
+fn read_manifest_version(target: &std::path::Path) -> Option<String> {
+    std::fs::read_to_string(target.join("Cargo.toml"))
+        .ok()
+        .and_then(|content| toml::from_str::<toml::Value>(&content).ok())
+        .and_then(|value| {
+            value
+                .get("package")?
+                .get("version")?
+                .as_str()
+                .map(str::to_string)
+        })
+}
+
+fn read_installed_extension(
+    path: &std::path::Path,
+    kind: SourceKind,
+    id: &str,
+) -> Option<InstalledExtension> {
+    let value: toml::Value =
+        toml::from_str(&std::fs::read_to_string(path.join("Cargo.toml")).ok()?).ok()?;
+    let package = value.get("package")?;
+    let package_name = package.get("name")?.as_str()?;
+    let version = package.get("version")?.as_str()?.to_string();
+    let display_name = package
+        .get("metadata")
+        .and_then(|meta| meta.get("nuono"))
+        .and_then(|nuono| nuono.get("name"))
+        .and_then(toml::Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(package_name)
+        .to_string();
+    let description = package
+        .get("description")
+        .and_then(toml::Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or(match kind {
+            SourceKind::Plugin => "本机已安装的源码插件",
+            SourceKind::Adapter => "本机已安装的源码适配器",
+        })
+        .to_string();
+    let author = package
+        .get("authors")
+        .and_then(toml::Value::as_array)
+        .and_then(|items| items.first())
+        .and_then(toml::Value::as_str)
+        .map(|raw| raw.split('<').next().unwrap_or(raw).trim())
+        .filter(|author| !author.is_empty())
+        .unwrap_or_default()
+        .to_string();
+    let license = package
+        .get("license")
+        .and_then(toml::Value::as_str)
+        .map(str::to_string);
+    Some(InstalledExtension {
+        kind,
+        id: id.to_string(),
+        runtime_name: None,
+        name: display_name,
+        version,
+        description,
+        author,
+        license,
+        installed: false,
+        installed_version: None,
+        installed_commit: None,
+        running_version: None,
+        running_commit: None,
+        pending_restart: false,
+    })
+}
+
+#[cfg(test)]
 fn empty_catalog_item(id: &str) -> StorePlugin {
     StorePlugin {
         kind: SourceKind::Plugin,
@@ -651,6 +829,7 @@ fn empty_catalog_item(id: &str) -> StorePlugin {
         repo_url: String::new(),
         pinned_commit: None,
         license: None,
+        updated_at: None,
         installed: false,
         installed_version: None,
         installed_commit: None,
@@ -659,33 +838,6 @@ fn empty_catalog_item(id: &str) -> StorePlugin {
         running_commit: None,
         pending_restart: false,
     }
-}
-fn source_catalog_item(path: &std::path::Path, id: &str) -> Option<StorePlugin> {
-    let value: toml::Value =
-        toml::from_str(&std::fs::read_to_string(path.join("Cargo.toml")).ok()?).ok()?;
-    let mut plugin = empty_catalog_item(id);
-    plugin.name = value["package"]["name"].as_str()?.into();
-    plugin.version = value["package"]["version"].as_str()?.into();
-    plugin.description = value["package"]
-        .get("description")
-        .and_then(toml::Value::as_str)
-        .unwrap_or("本机已安装的源码插件")
-        .into();
-    if let Some(author) = value["package"]
-        .get("authors")
-        .and_then(toml::Value::as_array)
-        .and_then(|items| items.first())
-        .and_then(toml::Value::as_str)
-        .map(|raw| raw.split('<').next().unwrap_or(raw).trim())
-        .filter(|author| !author.is_empty())
-    {
-        plugin.author = author.into();
-    }
-    plugin.license = value["package"]
-        .get("license")
-        .and_then(toml::Value::as_str)
-        .map(str::to_string);
-    Some(plugin)
 }
 
 fn mark_installed(plugin: &mut StorePlugin, target: &std::path::Path) {
@@ -698,16 +850,10 @@ fn mark_installed(plugin: &mut StorePlugin, target: &std::path::Path) {
         (Some(actual), Some(expected)) => !actual.eq_ignore_ascii_case(expected),
         _ => false,
     };
-    plugin.installed_version = std::fs::read_to_string(target.join("Cargo.toml"))
-        .ok()
-        .and_then(|content| toml::from_str::<toml::Value>(&content).ok())
-        .and_then(|value| {
-            value
-                .get("package")?
-                .get("version")?
-                .as_str()
-                .map(str::to_string)
-        });
+    if plugin.updated_at.is_none() && !plugin.update_available {
+        plugin.updated_at = readme::local_commit_time(target);
+    }
+    plugin.installed_version = read_manifest_version(target);
 }
 
 fn read_store_plugin(dir: &std::path::Path, id: &str) -> Result<Option<StorePlugin>, String> {
@@ -756,6 +902,7 @@ fn read_store_plugin(dir: &std::path::Path, id: &str) -> Result<Option<StorePlug
         repo_url,
         pinned_commit: commit,
         license: text("license"),
+        updated_at: text("updated_at"),
         installed: false,
         installed_version: None,
         installed_commit: None,
@@ -965,6 +1112,7 @@ mod tests {
             repo_url: "https://example.com/demo.git".into(),
             pinned_commit: None,
             license: None,
+            updated_at: None,
             installed: false,
             installed_version: None,
             installed_commit: None,
@@ -1211,6 +1359,141 @@ mod tests {
         assert_eq!(merged[0].id, "memes-api");
         assert!(merged[0].installed);
         assert_eq!(merged[0].installed_version.as_deref(), Some("0.3.0"));
+    }
+
+    #[test]
+    fn store_catalog_excludes_unpublished_local_and_running_extensions() {
+        let root = tempfile::tempdir().unwrap();
+        let local_plugin = root.path().join("plugins/LinkShowNN");
+        std::fs::create_dir_all(&local_plugin).unwrap();
+        std::fs::write(
+            local_plugin.join("Cargo.toml"),
+            "[package]\nname = \"linkshownn\"\nversion = \"0.1.0\"\nlicense = \"Apache-2.0\"\n",
+        )
+        .unwrap();
+
+        let mut published = sample_store_plugin();
+        published.id = "nuono-plugin-memes-api".into();
+        published.name = "表情包制作".into();
+        published.repo_url = "https://github.com/MoonShadow1976/nuono-plugin-memes-api.git".into();
+
+        let installed = vec![InstalledSource {
+            kind: SourceKind::Plugin,
+            id: "LinkShowNN".into(),
+            path: local_plugin,
+            package: "linkshownn".into(),
+            declared_id: None,
+            origin: Some("https://github.com/xinxiuzhu/LinkShowNN.git".into()),
+        }];
+        let running = vec![crate::source_build::SourcePlugin {
+            kind: SourceKind::Plugin,
+            id: "LinkShowNN".into(),
+            package: "linkshownn".into(),
+            version: "0.1.0".into(),
+            commit: None,
+            source_hash: "0".repeat(64),
+            runtime_name: Some("LinkShowNN".into()),
+        }];
+
+        let merged =
+            merge_installed_into_catalog(root.path(), vec![published], &installed, &running, true);
+        assert_eq!(
+            merged.len(),
+            1,
+            "未上架的本地或运行中扩展不应出现在商店目录"
+        );
+        assert_eq!(merged[0].id, "nuono-plugin-memes-api");
+        assert!(!merged[0].installed);
+    }
+
+    #[test]
+    fn installed_extensions_includes_unpublished_local_and_pending_restart_entries() {
+        let root = tempfile::tempdir().unwrap();
+        let local_plugin = root.path().join("plugins/LinkShowNN");
+        std::fs::create_dir_all(&local_plugin).unwrap();
+        std::fs::write(
+            local_plugin.join("Cargo.toml"),
+            "[package]\nname = \"linkshownn\"\nversion = \"0.1.0\"\ndescription = \"多站点链接解析\"\nauthors = [\"Nuono <dev@example.com>\"]\nlicense = \"Apache-2.0\"\n[package.metadata.nuono]\nname = \"链接解析\"\n",
+        )
+        .unwrap();
+
+        let local_adapter = root.path().join("adapters/my_adapter");
+        std::fs::create_dir_all(&local_adapter).unwrap();
+        std::fs::write(
+            local_adapter.join("Cargo.toml"),
+            "[package]\nname = \"nuono-adapter-my\"\nversion = \"0.2.0\"\n[package.metadata.nuono]\nkind = \"adapter\"\nname = \"私有适配器\"\n",
+        )
+        .unwrap();
+
+        let installed = vec![
+            InstalledSource {
+                kind: SourceKind::Plugin,
+                id: "LinkShowNN".into(),
+                path: local_plugin.clone(),
+                package: "linkshownn".into(),
+                declared_id: None,
+                origin: None,
+            },
+            InstalledSource {
+                kind: SourceKind::Adapter,
+                id: "my_adapter".into(),
+                path: local_adapter,
+                package: "nuono-adapter-my".into(),
+                declared_id: None,
+                origin: None,
+            },
+        ];
+        let local_identity = crate::source_build::source_identity(&local_plugin).unwrap();
+        let running = vec![
+            crate::source_build::SourcePlugin {
+                kind: SourceKind::Plugin,
+                id: "LinkShowNN".into(),
+                package: "linkshownn".into(),
+                version: "0.1.0".into(),
+                commit: local_identity.commit,
+                source_hash: local_identity.source_hash,
+                runtime_name: Some("LinkShowNN".into()),
+            },
+            crate::source_build::SourcePlugin {
+                kind: SourceKind::Plugin,
+                id: "removed_plugin".into(),
+                package: "nuono-plugin-removed".into(),
+                version: "0.3.0".into(),
+                commit: None,
+                source_hash: "1".repeat(64),
+                runtime_name: Some("Removed".into()),
+            },
+        ];
+
+        let items = collect_installed_extensions(root.path(), &installed, &running, true);
+        assert_eq!(items.len(), 3);
+
+        let link = items.iter().find(|item| item.id == "LinkShowNN").unwrap();
+        assert_eq!(link.name, "链接解析");
+        assert_eq!(link.author, "Nuono");
+        assert_eq!(link.runtime_name.as_deref(), Some("LinkShowNN"));
+        assert!(link.installed);
+        assert!(!link.pending_restart);
+
+        let adapter = items.iter().find(|item| item.id == "my_adapter").unwrap();
+        assert_eq!(adapter.kind, SourceKind::Adapter);
+        assert_eq!(adapter.name, "私有适配器");
+        assert!(adapter.installed);
+        assert!(
+            adapter.pending_restart,
+            "尚未编译进运行程序的本地适配器应标记待重启"
+        );
+
+        let removed = items
+            .iter()
+            .find(|item| item.id == "removed_plugin")
+            .unwrap();
+        assert!(!removed.installed);
+        assert!(
+            removed.pending_restart,
+            "源码已卸载但仍在运行的插件应标记待重启"
+        );
+        assert_eq!(removed.runtime_name.as_deref(), Some("Removed"));
     }
 
     #[test]
