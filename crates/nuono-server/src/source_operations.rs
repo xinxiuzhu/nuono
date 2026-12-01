@@ -344,6 +344,10 @@ pub struct StorePlugin {
     pub running_commit: Option<String>,
     #[serde(default)]
     pub pending_restart: bool,
+    /// 扩展使用的官方 SDK 层级、依赖 crate 与触达能力画像（本机源码优先，否则取索引预扫结果）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<crate::source_schemas::ExtensionSdkProfileSchema>)]
+    pub sdk_profile: Option<nuono_tooling::sdk_profile::ExtensionSdkProfile>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -377,6 +381,10 @@ pub struct InstalledExtension {
     pub running_version: Option<String>,
     pub running_commit: Option<String>,
     pub pending_restart: bool,
+    /// 本机已安装源码的 SDK 层级、依赖 crate 与触达能力画像。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<crate::source_schemas::ExtensionSdkProfileSchema>)]
+    pub sdk_profile: Option<nuono_tooling::sdk_profile::ExtensionSdkProfile>,
 }
 
 #[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
@@ -427,6 +435,7 @@ pub(crate) async fn save_settings(
 
 impl From<crate::plugin_catalog::CatalogPlugin> for StorePlugin {
     fn from(plugin: crate::plugin_catalog::CatalogPlugin) -> Self {
+        let sdk_profile = plugin.sdk_profile();
         Self {
             kind: plugin.kind,
             id: plugin.id,
@@ -445,6 +454,7 @@ impl From<crate::plugin_catalog::CatalogPlugin> for StorePlugin {
             running_version: None,
             running_commit: None,
             pending_restart: false,
+            sdk_profile,
         }
     }
 }
@@ -668,6 +678,7 @@ fn collect_installed_extensions(
             running_version: None,
             running_commit: None,
             pending_restart: false,
+            sdk_profile: None,
         };
         mark_installed_extension_state(&mut item, &target, Some(compiled), source_available);
         items.push(item);
@@ -826,6 +837,7 @@ fn read_installed_extension(
         .get("license")
         .and_then(toml::Value::as_str)
         .map(str::to_string);
+    let sdk_profile = nuono_tooling::sdk_profile::inspect_source_dir(kind, path);
     Some(InstalledExtension {
         kind,
         id: id.to_string(),
@@ -841,6 +853,7 @@ fn read_installed_extension(
         running_version: None,
         running_commit: None,
         pending_restart: false,
+        sdk_profile,
     })
 }
 
@@ -864,6 +877,7 @@ fn empty_catalog_item(id: &str) -> StorePlugin {
         running_version: None,
         running_commit: None,
         pending_restart: false,
+        sdk_profile: None,
     }
 }
 
@@ -881,6 +895,10 @@ fn mark_installed(plugin: &mut StorePlugin, target: &std::path::Path) {
         plugin.updated_at = readme::local_commit_time(target);
     }
     plugin.installed_version = read_manifest_version(target);
+    if let Some(local_profile) = nuono_tooling::sdk_profile::inspect_source_dir(plugin.kind, target)
+    {
+        plugin.sdk_profile = Some(local_profile);
+    }
 }
 
 fn read_store_plugin(dir: &std::path::Path, id: &str) -> Result<Option<StorePlugin>, String> {
@@ -937,6 +955,7 @@ fn read_store_plugin(dir: &std::path::Path, id: &str) -> Result<Option<StorePlug
         running_version: None,
         running_commit: None,
         pending_restart: false,
+        sdk_profile: None,
     }))
 }
 
@@ -1147,6 +1166,7 @@ mod tests {
             running_version: None,
             running_commit: None,
             pending_restart: false,
+            sdk_profile: None,
         }
     }
 

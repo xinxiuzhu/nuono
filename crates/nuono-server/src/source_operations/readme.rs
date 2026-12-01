@@ -11,6 +11,7 @@ use std::{
 };
 
 const MAX_README_BYTES: usize = 512 * 1024;
+const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const METADATA_TIMEOUT: Duration = Duration::from_secs(6);
 const PINNED_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -29,12 +30,18 @@ pub struct StorePluginReadme {
     pub updated_at: Option<String>,
     /// 来源：`local`（本机源码）、`cache`（本地缓存）或 `remote`（远端仓库）。
     pub source: String,
+    /// 扩展使用的官方 SDK 层级、依赖 crate 与触达能力画像。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<crate::source_schemas::ExtensionSdkProfileSchema>)]
+    pub sdk_profile: Option<nuono_tooling::sdk_profile::ExtensionSdkProfile>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 struct CachedReadme {
     content: String,
     updated_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sdk_profile: Option<nuono_tooling::sdk_profile::ExtensionSdkProfile>,
 }
 
 /// 提取公开 GitHub 仓库的 `(owner, repo)`，仅接受合法 HTTPS 地址。
@@ -173,37 +180,85 @@ fn build_https_client(
 async fn download_text_bounded(
     client: &reqwest::Client,
     url: &str,
+    max_bytes: usize,
 ) -> Result<Option<String>, String> {
     let mut response = client
         .get(url)
         .header(reqwest::header::ACCEPT, "text/plain, text/markdown")
         .send()
         .await
-        .map_err(|error| format!("获取 README 失败: {error}"))?;
+        .map_err(|error| format!("获取远端文件失败: {error}"))?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
     }
     response = response
         .error_for_status()
-        .map_err(|error| format!("获取 README 失败: {error}"))?;
+        .map_err(|error| format!("获取远端文件失败: {error}"))?;
     if response
         .content_length()
-        .is_some_and(|length| length > MAX_README_BYTES as u64)
+        .is_some_and(|length| length > max_bytes as u64)
     {
-        return Err("README 体积超过 512 KiB 限制".into());
+        return Err(format!("远端文件体积超过 {} KiB 限制", max_bytes / 1024));
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|error| format!("读取 README 响应失败: {error}"))?
+        .map_err(|error| format!("读取远端文件响应失败: {error}"))?
     {
-        if chunk.len() > MAX_README_BYTES.saturating_sub(bytes.len()) {
-            return Err("README 体积超过 512 KiB 限制".into());
+        if chunk.len() > max_bytes.saturating_sub(bytes.len()) {
+            return Err(format!("远端文件体积超过 {} KiB 限制", max_bytes / 1024));
         }
         bytes.extend_from_slice(&chunk);
     }
     Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+fn merge_remote_sdk_profile(
+    catalog: Option<nuono_tooling::sdk_profile::ExtensionSdkProfile>,
+    manifest: Option<nuono_tooling::sdk_profile::ExtensionSdkProfile>,
+) -> Option<nuono_tooling::sdk_profile::ExtensionSdkProfile> {
+    match (catalog, manifest) {
+        (Some(mut catalog), Some(manifest)) => {
+            // 远端固定提交的 `Cargo.toml` 属于客观依赖事实，用于校验并覆盖层级与 SDK crate 列表；
+            // 若索引附带预扫能力集合则保留并合并 manifest 识别出的特性（如 `mcp`）。
+            catalog.sdk_tier = manifest.sdk_tier;
+            if !manifest.sdk_crates.is_empty() {
+                catalog.sdk_crates = manifest.sdk_crates;
+            }
+            for cap in manifest.capabilities {
+                if !catalog.capabilities.contains(&cap) {
+                    catalog.capabilities.push(cap);
+                }
+            }
+            Some(catalog)
+        }
+        (Some(catalog), None) => Some(catalog),
+        (None, Some(manifest)) => Some(manifest),
+        (None, None) => None,
+    }
+}
+
+async fn fetch_remote_manifest_profile(
+    client: &reqwest::Client,
+    kind: crate::source_build::SourceKind,
+    owner: &str,
+    repo: &str,
+    reference: &str,
+    github_mirror: Option<&str>,
+) -> Option<nuono_tooling::sdk_profile::ExtensionSdkProfile> {
+    let raw_url =
+        format!("https://raw.githubusercontent.com/{owner}/{repo}/{reference}/Cargo.toml");
+    let url = crate::plugin_catalog::rewrite_github_url(&raw_url, github_mirror);
+    let raw_toml = download_text_bounded(client, &url, MAX_MANIFEST_BYTES)
+        .await
+        .ok()
+        .flatten()?;
+    nuono_tooling::sdk_profile::inspect_manifest_toml(
+        kind,
+        &raw_toml,
+        nuono_tooling::sdk_profile::SdkProfileSource::RemoteManifest,
+    )
 }
 
 async fn fetch_github_commit_time(
@@ -297,21 +352,26 @@ pub(crate) async fn load_readme(id: &str, cfg: &PluginStoreConfig) -> OpResult<S
     };
     if plugin.installed && commit_matches {
         let target = root.join(plugin.kind.directory()).join(&plugin.id);
+        let kind = plugin.kind;
         let known_updated = plugin.updated_at.clone();
+        let fallback_profile = plugin.sdk_profile.clone();
         let local_result = tokio::task::spawn_blocking(move || {
             let content = read_local_readme(&target);
             let updated_at = known_updated.or_else(|| local_commit_time(&target));
-            (content, updated_at)
+            let sdk_profile =
+                nuono_tooling::sdk_profile::inspect_source_dir(kind, &target).or(fallback_profile);
+            (content, updated_at, sdk_profile)
         })
         .await
         .map_err(|error| OpError::from(error.to_string()))?;
-        if let (Some(content), updated_at) = local_result {
+        if let (Some(content), updated_at, sdk_profile) = local_result {
             return Ok(StorePluginReadme {
                 content,
                 raw_base_url,
                 web_base_url,
                 updated_at,
                 source: "local".into(),
+                sdk_profile,
             });
         }
     }
@@ -322,13 +382,30 @@ pub(crate) async fn load_readme(id: &str, cfg: &PluginStoreConfig) -> OpResult<S
     } else {
         FLOATING_CACHE_TTL
     };
-    if let Some(cached) = read_cached(&cache, ttl).await {
+    if let Some(mut cached) = read_cached(&cache, ttl).await {
+        if cached.sdk_profile.is_none()
+            && let Some((owner, repo)) = github.as_ref()
+            && let Ok(client) = build_https_client(METADATA_TIMEOUT, proxy_url)
+            && let Some(manifest_profile) = fetch_remote_manifest_profile(
+                &client,
+                plugin.kind,
+                owner,
+                repo,
+                &reference,
+                github_mirror,
+            )
+            .await
+        {
+            cached.sdk_profile = Some(manifest_profile);
+            write_cached(&cache, &cached).await;
+        }
         return Ok(StorePluginReadme {
             content: cached.content,
             raw_base_url,
             web_base_url,
             updated_at: plugin.updated_at.or(cached.updated_at),
             source: "cache".into(),
+            sdk_profile: merge_remote_sdk_profile(plugin.sdk_profile, cached.sdk_profile),
         });
     }
 
@@ -339,6 +416,7 @@ pub(crate) async fn load_readme(id: &str, cfg: &PluginStoreConfig) -> OpResult<S
             web_base_url,
             updated_at: plugin.updated_at,
             source: "remote".into(),
+            sdk_profile: plugin.sdk_profile,
         });
     };
 
@@ -348,7 +426,7 @@ pub(crate) async fn load_readme(id: &str, cfg: &PluginStoreConfig) -> OpResult<S
         let raw_url =
             format!("https://raw.githubusercontent.com/{owner}/{repo}/{reference}/{filename}");
         let url = crate::plugin_catalog::rewrite_github_url(&raw_url, github_mirror);
-        if let Some(text) = download_text_bounded(&client, &url)
+        if let Some(text) = download_text_bounded(&client, &url, MAX_README_BYTES)
             .await
             .map_err(OpError::upstream)?
         {
@@ -356,6 +434,15 @@ pub(crate) async fn load_readme(id: &str, cfg: &PluginStoreConfig) -> OpResult<S
             break;
         }
     }
+    let manifest_profile = fetch_remote_manifest_profile(
+        &client,
+        plugin.kind,
+        &owner,
+        &repo,
+        &reference,
+        github_mirror,
+    )
+    .await;
     let updated_at = match plugin.updated_at {
         Some(time) => Some(time),
         None if plugin.pinned_commit.is_some() => {
@@ -369,6 +456,7 @@ pub(crate) async fn load_readme(id: &str, cfg: &PluginStoreConfig) -> OpResult<S
         &CachedReadme {
             content: content.clone(),
             updated_at: updated_at.clone(),
+            sdk_profile: manifest_profile.clone(),
         },
     )
     .await;
@@ -379,6 +467,7 @@ pub(crate) async fn load_readme(id: &str, cfg: &PluginStoreConfig) -> OpResult<S
         web_base_url,
         updated_at,
         source: "remote".into(),
+        sdk_profile: merge_remote_sdk_profile(plugin.sdk_profile, manifest_profile),
     })
 }
 

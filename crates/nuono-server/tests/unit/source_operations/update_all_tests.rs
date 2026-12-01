@@ -325,6 +325,7 @@ async fn apply_and_rollback_restores_framework_and_all_extensions_including_pins
         running_version: None,
         running_commit: None,
         pending_restart: false,
+        sdk_profile: None,
     }];
 
     let network = source_build::SourceNetwork::default();
@@ -416,6 +417,7 @@ async fn store_policy_mismatch_and_invalid_manifest_prevent_unsafe_extension_upd
         running_version: None,
         running_commit: None,
         pending_restart: false,
+        sdk_profile: None,
     }];
     let network = source_build::SourceNetwork::default();
     let checks =

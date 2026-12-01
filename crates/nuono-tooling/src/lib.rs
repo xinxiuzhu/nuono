@@ -15,6 +15,7 @@ pub mod plugin_scaffold;
 pub mod recovery;
 pub mod release;
 mod repository;
+pub mod sdk_profile;
 pub mod source_build;
 pub mod source_startup;
 pub mod startup_progress;

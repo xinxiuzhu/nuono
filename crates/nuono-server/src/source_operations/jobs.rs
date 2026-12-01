@@ -1548,6 +1548,7 @@ mod tests {
             running_version: None,
             running_commit: None,
             pending_restart: false,
+            sdk_profile: None,
         };
         assert!(enforce_link_install_store_policy(&job, Some(&official_adapter)).is_err());
 

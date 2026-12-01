@@ -43,6 +43,12 @@ pub(crate) struct CatalogPlugin {
     pub license: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sdk_tier: Option<nuono_tooling::sdk_profile::SdkTier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sdk_crates: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Vec<String>>,
 }
 
 #[derive(Debug)]
@@ -164,7 +170,47 @@ impl CatalogPlugin {
             chrono::DateTime::parse_from_rfc3339(updated_at)
                 .map_err(|_| format!("插件 {} 的 updated_at 必须是 RFC3339 时间", self.id))?;
         }
+        if let Some(sdk_crates) = &self.sdk_crates
+            && (sdk_crates.len() > 32
+                || sdk_crates
+                    .iter()
+                    .any(|name| !nuono_tooling::sdk_profile::is_valid_sdk_crate_name(name)))
+        {
+            return Err(format!("插件 {} 的 sdk_crates 包含非法名称", self.id));
+        }
+        if let Some(capabilities) = &self.capabilities
+            && (capabilities.len() > 64
+                || capabilities
+                    .iter()
+                    .any(|code| !nuono_tooling::sdk_profile::is_known_capability(code)))
+        {
+            return Err(format!("插件 {} 的 capabilities 包含未知能力标识", self.id));
+        }
         Ok(())
+    }
+
+    pub(crate) fn sdk_profile(&self) -> Option<nuono_tooling::sdk_profile::ExtensionSdkProfile> {
+        if self.sdk_tier.is_none() && self.sdk_crates.is_none() && self.capabilities.is_none() {
+            return None;
+        }
+        let sdk_crates = self.sdk_crates.clone().unwrap_or_default();
+        let sdk_tier = self.sdk_tier.unwrap_or_else(|| {
+            if self.kind == crate::source_build::SourceKind::Adapter
+                || sdk_crates.iter().any(|name| name == "nuono-adapter")
+            {
+                nuono_tooling::sdk_profile::SdkTier::Adapter
+            } else if sdk_crates.iter().any(|name| name == "nuono-host-ext") {
+                nuono_tooling::sdk_profile::SdkTier::HostExt
+            } else {
+                nuono_tooling::sdk_profile::SdkTier::Standard
+            }
+        });
+        Some(nuono_tooling::sdk_profile::ExtensionSdkProfile {
+            sdk_tier,
+            sdk_crates,
+            capabilities: self.capabilities.clone().unwrap_or_default(),
+            source: nuono_tooling::sdk_profile::SdkProfileSource::Catalog,
+        })
     }
 }
 
@@ -647,5 +693,30 @@ mod tests {
             rewrite_github_url("https://github.com/xinxiuzhu/nuono.git", None),
             "https://github.com/xinxiuzhu/nuono.git"
         );
+    }
+
+    #[test]
+    fn catalog_accepts_optional_sdk_profile_fields_and_rejects_unknown_capabilities() {
+        let mut value = catalog_value();
+        value["extensions"][0]["kind"] = serde_json::json!("plugin");
+        value["extensions"][0]["sdk_tier"] = serde_json::json!("host_ext");
+        value["extensions"][0]["sdk_crates"] =
+            serde_json::json!(["nuono-plugin", "nuono-host-ext"]);
+        value["extensions"][0]["capabilities"] =
+            serde_json::json!(["database", "service_entitlement"]);
+        let catalog = parse_value(&value).unwrap();
+        let profile = catalog.plugins[0].sdk_profile().unwrap();
+        assert_eq!(
+            profile.sdk_tier,
+            nuono_tooling::sdk_profile::SdkTier::HostExt
+        );
+        assert_eq!(profile.sdk_crates, vec!["nuono-plugin", "nuono-host-ext"]);
+        assert_eq!(
+            profile.capabilities,
+            vec!["database", "service_entitlement"]
+        );
+
+        value["extensions"][0]["capabilities"] = serde_json::json!(["unknown_cap"]);
+        assert!(parse_value(&value).is_err());
     }
 }

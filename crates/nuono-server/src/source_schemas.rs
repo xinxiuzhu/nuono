@@ -2,7 +2,59 @@
 
 use nuono_tooling::{
     recovery::StoreJob,
+    sdk_profile::{ExtensionSdkProfile, SdkProfileSource, SdkTier},
     source_build::{BuildArtifact, SourceKind, SourcePlugin},
+};
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(as = SdkTier)]
+#[allow(dead_code)]
+pub(crate) enum SdkTierSchema {
+    Standard,
+    HostExt,
+    Adapter,
+}
+const _: fn(SdkTier) = |tier| match tier {
+    SdkTier::Standard | SdkTier::HostExt | SdkTier::Adapter => (),
+};
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(as = SdkProfileSource)]
+#[allow(dead_code)]
+pub(crate) enum SdkProfileSourceSchema {
+    LocalSource,
+    Catalog,
+    RemoteManifest,
+}
+const _: fn(SdkProfileSource) = |source| match source {
+    SdkProfileSource::LocalSource
+    | SdkProfileSource::Catalog
+    | SdkProfileSource::RemoteManifest => (),
+};
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[schema(as = ExtensionSdkProfile)]
+#[allow(dead_code)]
+pub(crate) struct ExtensionSdkProfileSchema {
+    #[schema(value_type = SdkTierSchema)]
+    pub sdk_tier: SdkTier,
+    pub sdk_crates: Vec<String>,
+    pub capabilities: Vec<String>,
+    #[schema(value_type = SdkProfileSourceSchema)]
+    pub source: SdkProfileSource,
+}
+const _: fn(&ExtensionSdkProfile) = |profile| {
+    let ExtensionSdkProfile {
+        sdk_tier,
+        sdk_crates,
+        capabilities,
+        source,
+    } = profile;
+    let _: &SdkTier = sdk_tier;
+    let _: &Vec<String> = sdk_crates;
+    let _: &Vec<String> = capabilities;
+    let _: &SdkProfileSource = source;
 };
 #[derive(serde::Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
