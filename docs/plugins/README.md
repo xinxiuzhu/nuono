@@ -21,13 +21,13 @@ Nuono 插件采用**源码级插件机制**：每个插件是独立的 Rust 工�
 | 动态网页抓取 | [Obscura](OBSCURA.md) |
 | 状态卡公开汇总 | [状态统计](STATUS.md) |
 
-## SDK 三层导出
+## SDK 分层导出
 
-`nuono-plugin` 按三层可见性组织，普通业务插件只需从前两层按需引入：
+Nuono 将插件接口按三层可见性组织，普通业务插件只需依赖 `nuono-plugin` 并从前两层按需引入：
 
 - **L1 核心业务面**：`use nuono_plugin::prelude::*;`（两段式 `Plugin` / `PluginDescriptor` / `MountedPlugin` / `MountedLifecycle`、`CommandGroup` 与参数提取器、`ConfigSchema` / `LiveConfig`、`Event` / `Bot`、键值状态 `PluginStateScope`、统一错误 `NuonoResult` / `NuonoError` 与 `register_plugin!`）。
 - **L2 专项能力模块**：按需从对应子模块引入（如 `nuono_plugin::web`、`nuono_plugin::agent`、`nuono_plugin::db`、`nuono_plugin::schedule`、`nuono_plugin::subscriptions`、`nuono_plugin::render`、`nuono_plugin::assets`、`nuono_plugin::browser`、`nuono_plugin::media`、`nuono_plugin::media_link`、`nuono_plugin::localization`、`nuono_plugin::domain`、`nuono_plugin::status`）。
-- **L3 宿主/部署扩展**：统一收敛在 `nuono_plugin::host_ext`，面向框架内核与商业部署扩展，普通业务插件无需使用。
+- **L3 宿主/部署扩展**：独立为 `nuono-host-ext` crate（`use nuono_host_ext::prelude::*;`），面向框架内核与部署级扩展插件（服务准入策略、权限能力、存储清单、账号合并、框架控制等），普通业务插件无需引入。
 
 ## 快速创建与上手
 

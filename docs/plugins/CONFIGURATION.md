@@ -297,7 +297,7 @@ let group = CommandGroup::named("角色查询")
 
 `nuono_plugins` 以稳定 `plugin_id` 为主键，保存全局差异与部署策略。`nuono_plugin_overrides` 用 `user_id` 或 `group_id` 唯一定位一份对象差异，不为每个对象建表。修改必须携带读到的 `revision`；对象覆盖同时携带 `expected_id`，删除重建后旧表单不能覆盖新记录。删除某个字段表示恢复继承，空差异自动移除。
 
-业务配置结构改变时，插件在 `PluginDescriptor::host_extensions` 中提高 `.config_version(...)`，并通过 `.config_migration(...)` 提供 `ConfigurationMigration`。转换器收到旧版本、目标对象和显式业务差异，返回新差异。宿主在一个事务里转换并校验全局及全部个人／群覆盖；任一对象转换失败，全部回滚且拒绝激活新代码。不要把代码默认值复制到差异中，也不要在转换器中执行外部副作用。
+业务配置结构改变时，插件需引入 `nuono-host-ext`（`use nuono_host_ext::PluginDescriptorHostExt;`），在 `PluginDescriptor::host_extensions` 中提高 `.config_version(...)`，并通过 `.config_migration(...)` 提供 `ConfigurationMigration`。转换器收到旧版本、目标对象和显式业务差异，返回新差异。宿主在一个事务里转换并校验全局及全部个人／群覆盖；任一对象转换失败，全部回滚且拒绝激活新代码。不要把代码默认值复制到差异中，也不要在转换器中执行外部副作用。
 
 生产宿主以数据库为唯一配置权威。历史 `config.toml` 必须先预览，逐项选择导入、保留数据库、恢复继承或舍弃。未知字段和不支持的日期类型会显示错误；确认后的配置、受管密钥及审计在同一事务提交，成功后归档源文件。运行时不再从归档或新写回的 TOML 恢复配置。顶层密码配置以及通过 `PluginDescriptor::secret_fields(...)` 声明的独立密钥进入受管密钥表，管理响应不返回明文。
 
@@ -342,7 +342,7 @@ let group = CommandGroup::named("角色查询")
 
 ## 结构化全局配置资源
 
-目录别名、按角色组织的评分规则等结构化配置，可以通过 `PluginDescriptor::host_extensions(|ext| ext.config_resources(...))` 声明 `ConfigurationResourceDefinition`。声明包含字段键、展示文案、格式版本、默认 JSON、字节上限和校验函数。宿主把它作为普通全局 JSON 文本字段展示，不允许个人或群覆盖，也不另建插件业务表。字段文本保存 `{ "revision": 0, "version": 1, "value": ... }`；网页编辑保留读到的外层版本，保存时宿主检查并递增版本，恢复默认也递增，避免旧页面重新变成有效版本。
+目录别名、按角色组织的评分规则等结构化配置，可以通过 `nuono-host-ext` 提供的 `PluginDescriptor::host_extensions(|ext| ext.config_resources(...))` 声明 `ConfigurationResourceDefinition`。声明包含字段键、展示文案、格式版本、默认 JSON、字节上限和校验函数。宿主把它作为普通全局 JSON 文本字段展示，不允许个人或群覆盖，也不另建插件业务表。字段文本保存 `{ "revision": 0, "version": 1, "value": ... }`；网页编辑保留读到的外层版本，保存时宿主检查并递增版本，恢复默认也递增，避免旧页面重新变成有效版本。
 
 `ctx.db.read_configuration_resource(key)` 读取经当前声明校验的快照。需要与业务数据、导入回执原子提交时，使用 `ctx.db.begin()` 后在同一个事务调用 `read_configuration_resource` 和 `replace_configuration_resource(key, expected_revision, value)`。事务读取锁定该插件配置行，替换检查资源独立版本并递增插件整体配置版本，同时写入审计；不同资源各自保留版本。面向用户的管理命令仍应先在事务内调用 `require_administrator`，结构配置端口不替代操作者授权。
 
