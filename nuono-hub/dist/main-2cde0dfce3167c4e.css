@@ -12694,14 +12694,6 @@ body:not(:has(.app-shell))::before { display: none; }
   color: var(--text-1);
   background: var(--chrome-selection);
 }
-.plugin-store-tag-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding-top: 12px;
-  border-top: 1px solid var(--hairline);
-}
 .plugin-store-tag-chip {
   display: inline-flex;
   align-items: center;
@@ -12726,18 +12718,6 @@ body:not(:has(.app-shell))::before { display: none; }
   background: var(--chrome-selection);
   color: var(--text-1);
   font-weight: var(--fw-semibold);
-}
-.plugin-store-tag-count {
-  padding: 1px 6px;
-  border-radius: var(--radius-pill);
-  background: var(--surface-solid);
-  color: var(--text-3);
-  font-size: var(--fs-micro);
-  font-variant-numeric: tabular-nums;
-}
-.plugin-store-tag-chip.active .plugin-store-tag-count {
-  background: var(--surface-solid);
-  color: var(--text-2);
 }
 .plugin-store-grid {
   display: grid;
@@ -12809,16 +12789,6 @@ body:not(:has(.app-shell))::before { display: none; }
   font-size: var(--fs-body);
   line-height: 1.6;
   overflow-wrap: anywhere;
-}
-.plugin-store-card-tags {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.plugin-store-card-tag {
-  min-height: 26px;
-  padding: 2px 10px;
 }
 .plugin-store-meta {
   display: flex;
