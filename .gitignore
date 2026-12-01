@@ -1,8 +1,9 @@
-# Rust 构建产物
+# Rust 构建产物与本地源码扩展
 target/
 /dist/
 /plugins/*/
 /plugins/.*.scaffold.lock
+/adapters/*/
 *.profraw
 *.profdata
 
@@ -76,8 +77,6 @@ crates/nuono-server/logs/
 .history/
 .idea/
 .vscode/
-/.vscode/*.local.*
-/.vscode/settings.local.json
 *.swp
 *.swo
 *~
@@ -105,9 +104,3 @@ Thumbs.db:encryptable
 ehthumbs.db
 Desktop.ini
 $RECYCLE.BIN/
-
-# 已安装的源码适配器由独立仓库维护，不纳入主仓库
-/adapters/*/
-
-# 保留历史构建暂存目录的忽略，避免旧副本中的私有扩展源码被误提交。
-/.nuono-private-build/
