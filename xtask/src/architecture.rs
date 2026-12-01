@@ -333,7 +333,12 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
     prohibit(
         workspace,
         "nuono-storage",
-        &BTreeSet::from(["nuono-core", "nuono-server", "nuono-plugin", "nuono-host-ext"]),
+        &BTreeSet::from([
+            "nuono-core",
+            "nuono-server",
+            "nuono-plugin",
+            "nuono-host-ext",
+        ]),
         errors,
     );
     for name in &installed_adapters {

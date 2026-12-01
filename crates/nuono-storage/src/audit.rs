@@ -409,6 +409,12 @@ impl nuono_app::action::ActionAudit for Database {
                 )
                 .await;
         }
+        // 插件日常出站回调可能正持有数据库事务（如单连接池或 SQLite 写锁）；
+        // 上方已完成非阻塞出站统计入队，此处不再同步抢占连接池写入 `action.execution` 审计行，
+        // 避免连接池自死锁与高频写放大；管理端、Agent 与运行时核心动作仍保留严格同步审计。
+        if matches!(authority, nuono_app::action::ActionAuthority::Plugin { .. }) {
+            return Ok(());
+        }
         // 审计日志仅记录动作类型与路由元数据，避免将私聊内容或平台鉴权密钥写入审计表。
         let kind = match &action.action {
             nuono_domain::OutboundAction::SendMessage { .. } => "send_message",
