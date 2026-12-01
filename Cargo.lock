@@ -3451,6 +3451,7 @@ dependencies = [
  "nuono-app",
  "nuono-domain",
  "nuono-error",
+ "nuono-host-ext",
  "nuono-plugin",
  "nuono-storage",
  "rand 0.10.4",
@@ -3495,6 +3496,15 @@ dependencies = [
  "serde_json",
  "thiserror",
  "url",
+]
+
+[[package]]
+name = "nuono-host-ext"
+version = "0.0.5"
+dependencies = [
+ "nuono-app",
+ "nuono-domain",
+ "nuono-plugin",
 ]
 
 [[package]]
@@ -3611,6 +3621,7 @@ dependencies = [
  "nuono-app",
  "nuono-core",
  "nuono-domain",
+ "nuono-host-ext",
  "nuono-plugin",
  "nuono-tooling",
  "qrcode",

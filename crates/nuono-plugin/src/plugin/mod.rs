@@ -452,8 +452,9 @@ impl PluginContext {
         &self.command_stats
     }
 
-    /// 框架控制信号发送器。
-    pub fn framework_control(&self) -> &FrameworkControl {
+    /// 宿主与扩展层使用的框架控制信号发送器；普通业务插件请勿直接调用。
+    #[doc(hidden)]
+    pub fn host_framework_control(&self) -> &FrameworkControl {
         &self.framework_control
     }
 
@@ -929,13 +930,8 @@ impl Default for PluginHttpClient {
 }
 
 impl PluginResponse {
-    /// 回复纯文本消息 — 自动识别群聊/私聊
-    ///
-    /// 从 OneBot 事件 JSON 中提取 `group_id` / `user_id` / `message_type`，
-    /// 构造正确的 OneBot action JSON。
-    pub fn text(event: &Value, msg: impl Into<String>) -> Self {
-        let msg = msg.into();
-        // 原样保留平台原始 ID（无论是数字还是非空字符串），由各平台编解码器按需转换数值。
+    /// 按入站事件的目标上下文构造跨平台回复动作，原样保留数字或字符串形式的原生 ID。
+    fn reply_with_segments(event: &Value, message: Value) -> Self {
         let valid_id = |value: &Value| {
             value.is_number() || value.as_str().is_some_and(|v| !v.trim().is_empty())
         };
@@ -946,7 +942,7 @@ impl PluginResponse {
             .unwrap_or(Value::Null);
         let gid = event.get("group_id").filter(|v| valid_id(v));
         let channel = event.get("channel_id").filter(|v| valid_id(v));
-        let mut params = serde_json::json!({"message":[{"type":"text","data":{"text":msg}}]});
+        let mut params = serde_json::json!({ "message": message });
         if let Some(channel) =
             channel.filter(|_| event.get("message_type").and_then(Value::as_str) == Some("channel"))
         {
@@ -970,6 +966,24 @@ impl PluginResponse {
             "action": "send_msg",
             "params": params,
         }))
+    }
+
+    /// 提取事件中的原生身份字符串（兼容整数与非空字符串 ID）。
+    fn event_identity_string(event: &Value, key: &str) -> Option<String> {
+        match event.get(key)? {
+            Value::String(value) if !value.trim().is_empty() => Some(value.clone()),
+            Value::Number(value) => Some(value.to_string()),
+            _ => None,
+        }
+    }
+
+    /// 回复纯文本消息 — 自动识别群聊/频道/私聊。
+    pub fn text(event: &Value, msg: impl Into<String>) -> Self {
+        let msg = msg.into();
+        Self::reply_with_segments(
+            event,
+            serde_json::json!([{ "type": "text", "data": { "text": msg } }]),
+        )
     }
 
     /// 只回复群消息（传入 group_id 和文本）
@@ -998,65 +1012,37 @@ impl PluginResponse {
         }))
     }
 
-    /// 回复 @某人 + 文本（仅群聊有效，私聊自动降级为普通文本）
+    /// 回复 @某人 + 文本（群聊或频道生效，私聊及缺少发言人 ID 时自动降级为普通文本）。
     pub fn at_text(event: &Value, msg: impl Into<String>) -> Self {
         let msg = msg.into();
-        let gid = event["group_id"].as_i64();
-        let uid = event["user_id"].as_i64().unwrap_or(0);
-        let channel_id = event.get("channel_id").cloned();
-
-        match gid {
-            Some(g) => {
-                let mut params = serde_json::json!({
-                    "message_type": "group",
-                    "group_id": g,
-                    "message": [
-                        { "type": "at", "data": { "qq": uid.to_string() } },
-                        { "type": "text", "data": { "text": format!(" {}", msg) } }
-                    ]
-                });
-                if let Some(channel_id) = channel_id {
-                    params["channel_id"] = channel_id;
-                }
-                Self::Reply(serde_json::json!({
-                    "action": "send_msg",
-                    "params": params,
-                }))
-            }
-            None => Self::text(event, msg),
-        }
+        let in_group_or_channel = Self::event_identity_string(event, "group_id").is_some()
+            || (event.get("message_type").and_then(Value::as_str) == Some("channel")
+                && Self::event_identity_string(event, "channel_id").is_some());
+        let Some(uid) = in_group_or_channel
+            .then(|| Self::event_identity_string(event, "user_id"))
+            .flatten()
+        else {
+            return Self::text(event, msg);
+        };
+        Self::reply_with_segments(
+            event,
+            serde_json::json!([
+                { "type": "at", "data": { "qq": uid } },
+                { "type": "text", "data": { "text": format!(" {msg}") } }
+            ]),
+        )
     }
 
-    /// 发送图片（传入图片 URL 或 base64://... ）
+    /// 发送图片（传入图片 URL 或 base64://...），原样保留跨平台字符串与数字会话 ID。
     pub fn image(event: &Value, file_url: impl Into<String>) -> Self {
         let file_url = file_url.into();
-        let gid = event["group_id"].as_i64();
-        let uid = event["user_id"].as_i64().unwrap_or(0);
-        let channel_id = event.get("channel_id").cloned();
-
-        let mut params = match gid {
-            Some(g) => serde_json::json!({
-                    "message_type": "group",
-                    "group_id": g,
-                    "message": [{ "type": "image", "data": { "file": file_url } }]
-            }),
-            None => serde_json::json!({
-                    "message_type": "private",
-                    "user_id": uid,
-                    "message": [{ "type": "image", "data": { "file": file_url } }]
-            }),
-        };
-        if let Some(channel_id) = channel_id {
-            params["channel_id"] = channel_id;
-        }
-
-        Self::Reply(serde_json::json!({
-            "action": "send_msg",
-            "params": params,
-        }))
+        Self::reply_with_segments(
+            event,
+            serde_json::json!([{ "type": "image", "data": { "file": file_url } }]),
+        )
     }
 
-    /// 发送原始 OneBot action JSON（用于特殊 API 调用如 set_group_ban 等）
+    /// 发送原始平台 action JSON（用于特殊 API 调用如 set_group_ban 等）
     pub fn action(action: &str, params: Value) -> Self {
         Self::Reply(serde_json::json!({
             "action": action,
@@ -1137,22 +1123,22 @@ pub struct PluginWebUser {
 }
 
 impl PluginWebUser {
-    /// 将持久化角色字符串解析为强类型 [`crate::host_ext::auth::Role`]。
-    pub fn role_enum(&self) -> crate::host_ext::auth::Role {
-        crate::host_ext::auth::Role::from_db_value(&self.role)
+    /// 将持久化角色字符串解析为强类型 [`crate::web::Role`]。
+    pub fn role_enum(&self) -> crate::web::Role {
+        crate::web::Role::from_db_value(&self.role)
     }
 
     /// 当前用户角色是否具备指定框架内置能力或插件扩展能力。
     ///
     /// 未知或非法的角色字符串一律返回 `false`，避免隐式降级绕过权限检查。
     pub fn has_capability(&self, capability: &str) -> bool {
-        let Some(role) = crate::host_ext::auth::Role::parse(&self.role) else {
+        let Some(role) = crate::web::Role::parse(&self.role) else {
             return false;
         };
         role.capabilities()
             .iter()
             .any(|cap| cap.as_str() == capability)
-            || crate::host_ext::auth::has_extension_capability(role, capability)
+            || nuono_app::auth::has_extension_capability(role, capability)
     }
 
     /// 要求当前用户具备指定框架内置能力或插件扩展能力，否则返回 [`crate::NuonoError::PermissionDenied`]。

@@ -10,6 +10,9 @@ impl FilterStore for Database {
     async fn is_group_enabled(&self, group: &str) -> Result<bool> {
         Database::is_group_enabled(self, group).await
     }
+    async fn is_group_manually_enabled(&self, group: &str) -> Result<bool> {
+        Database::is_group_manually_enabled(self, group).await
+    }
     async fn get_filter_rules(&self, kind: &str) -> Result<Vec<Value>> {
         Database::get_filter_rules(self, kind).await
     }

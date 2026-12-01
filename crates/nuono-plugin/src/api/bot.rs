@@ -441,7 +441,11 @@ impl Bot {
         let (msg, _) = self.prepare_rich(None, message.into()).await?;
         let api_call_json = self.build_reply_api_call(msg)?;
 
-        if let Some(tx) = &self.msg_tx {
+        // 优先走宿主装配的统一出站通道（ActionTransport / RuntimeActionSink）；
+        // 仅在独立单测或未装配 sink 时回退到原始 WebSocket 帧通道。
+        if self.action_sink.is_some() {
+            self.send_action_json(&api_call_json).await?;
+        } else if let Some(tx) = &self.msg_tx {
             if let Err(e) = tx
                 .send(nuono_app::transport::TransportFrame::Text(
                     api_call_json.clone(),
@@ -461,7 +465,7 @@ impl Bot {
                 "message sent"
             );
         } else {
-            self.send_action_json(&api_call_json).await?;
+            return Err(NuonoError::MessageChannelNotSet);
         }
 
         Ok(())
@@ -508,9 +512,11 @@ impl Bot {
         .await
     }
 
-    /// 触发型 action（无需返回值）的统一出口：优先直连 WS，回退 runtime sink。
+    /// 触发型 action（无需返回值）的统一出口：优先走统一出站 sink，缺失时回退直连 WS。
     async fn fire(&self, action: &str, params: Value) -> Result<()> {
-        if let Some(tx) = &self.msg_tx {
+        if self.action_sink.is_some() {
+            self.send_action_value(action, params).await
+        } else if let Some(tx) = &self.msg_tx {
             crate::core::action_log::scope(
                 self.wait_owner.clone(),
                 self.api_client.send(action, params, tx),
@@ -518,13 +524,15 @@ impl Bot {
             .await
             .map_err(|e| NuonoError::MessageSend(e.to_string()))
         } else {
-            self.send_action_value(action, params).await
+            Err(NuonoError::MessageChannelNotSet)
         }
     }
 
-    /// 查询型 action（需要返回值）的统一出口。
+    /// 查询型 action（需要返回值）的统一出口：优先走统一出站 sink，缺失时回退直连 WS。
     async fn query(&self, action: &str, params: Value) -> Result<Value> {
-        if let Some(tx) = &self.msg_tx {
+        if self.action_sink.is_some() {
+            self.call_action_value(action, params).await
+        } else if let Some(tx) = &self.msg_tx {
             crate::core::action_log::scope(
                 self.wait_owner.clone(),
                 self.api_client.call(action, params, tx),
@@ -532,7 +540,7 @@ impl Bot {
             .await
             .map_err(|e| NuonoError::MessageSend(e.to_string()))
         } else {
-            self.call_action_value(action, params).await
+            Err(NuonoError::MessageChannelNotSet)
         }
     }
 
@@ -668,15 +676,7 @@ impl Bot {
             ),
         };
 
-        if let Some(tx) = &self.msg_tx {
-            self.api_client
-                .send(action, params, tx)
-                .await
-                .map_err(|e| NuonoError::MessageSend(e.to_string()))?;
-        } else {
-            self.send_action_value(action, params).await?;
-        }
-        Ok(())
+        self.fire(action, params).await
     }
 
     /// 等待用户回复
@@ -773,51 +773,23 @@ impl Bot {
 
     /// 撤回消息
     pub async fn recall(&self, message_id: i64) -> Result<()> {
-        if let Some(tx) = &self.msg_tx {
-            self.api_client
-                .send("delete_msg", json!({"message_id": message_id}), tx)
-                .await
-                .map_err(|e| NuonoError::MessageSend(e.to_string()))?;
-        } else {
-            self.send_action_value("delete_msg", json!({"message_id": message_id}))
-                .await?;
-        }
-        Ok(())
+        self.fire("delete_msg", json!({"message_id": message_id}))
+            .await
     }
 
     /// 发送点赞
     pub async fn send_like(&self, user_id: i64, times: i32) -> Result<()> {
-        if let Some(tx) = &self.msg_tx {
-            self.api_client
-                .send("send_like", json!({"user_id": user_id, "times": times}), tx)
-                .await
-                .map_err(|e| NuonoError::MessageSend(e.to_string()))?;
-        } else {
-            self.send_action_value("send_like", json!({"user_id": user_id, "times": times}))
-                .await?;
-        }
-        Ok(())
+        self.fire("send_like", json!({"user_id": user_id, "times": times}))
+            .await
     }
 
     /// 设置群成员名片
     pub async fn set_group_card(&self, group_id: i64, user_id: i64, card: String) -> Result<()> {
-        if let Some(tx) = &self.msg_tx {
-            self.api_client
-                .send(
-                    "set_group_card",
-                    json!({"group_id": group_id, "user_id": user_id, "card": card}),
-                    tx,
-                )
-                .await
-                .map_err(|e| NuonoError::MessageSend(e.to_string()))?;
-        } else {
-            self.send_action_value(
-                "set_group_card",
-                json!({"group_id": group_id, "user_id": user_id, "card": card}),
-            )
-            .await?;
-        }
-        Ok(())
+        self.fire(
+            "set_group_card",
+            json!({"group_id": group_id, "user_id": user_id, "card": card}),
+        )
+        .await
     }
 
     /// 踢出群成员
@@ -827,94 +799,39 @@ impl Bot {
         user_id: i64,
         reject_add_request: bool,
     ) -> Result<()> {
-        if let Some(tx) = &self.msg_tx {
-            self.api_client.send("set_group_kick", json!({"group_id": group_id, "user_id": user_id, "reject_add_request": reject_add_request}), tx).await
-                .map_err(|e| NuonoError::MessageSend(e.to_string()))?;
-        } else {
-            self.send_action_value(
-                "set_group_kick",
-                json!({"group_id": group_id, "user_id": user_id, "reject_add_request": reject_add_request}),
-            )
-            .await?;
-        }
-        Ok(())
+        self.fire(
+            "set_group_kick",
+            json!({"group_id": group_id, "user_id": user_id, "reject_add_request": reject_add_request}),
+        )
+        .await
     }
 
     /// 禁言群成员
     pub async fn set_group_ban(&self, group_id: i64, user_id: i64, duration: i32) -> Result<()> {
-        if let Some(tx) = &self.msg_tx {
-            self.api_client
-                .send(
-                    "set_group_ban",
-                    json!({"group_id": group_id, "user_id": user_id, "duration": duration}),
-                    tx,
-                )
-                .await
-                .map_err(|e| NuonoError::MessageSend(e.to_string()))?;
-        } else {
-            self.send_action_value(
-                "set_group_ban",
-                json!({"group_id": group_id, "user_id": user_id, "duration": duration}),
-            )
-            .await?;
-        }
-        Ok(())
+        self.fire(
+            "set_group_ban",
+            json!({"group_id": group_id, "user_id": user_id, "duration": duration}),
+        )
+        .await
     }
 
     /// 获取群成员信息
     pub async fn get_group_member_info(&self, group_id: i64, user_id: i64) -> Result<Value> {
-        if let Some(tx) = &self.msg_tx {
-            let resp = self
-                .api_client
-                .call(
-                    "get_group_member_info",
-                    json!({"group_id": group_id, "user_id": user_id}),
-                    tx,
-                )
-                .await
-                .map_err(|e| NuonoError::MessageSend(e.to_string()))?;
-            Ok(resp)
-        } else {
-            self.call_action_value(
-                "get_group_member_info",
-                json!({"group_id": group_id, "user_id": user_id}),
-            )
-            .await
-        }
+        self.query(
+            "get_group_member_info",
+            json!({"group_id": group_id, "user_id": user_id}),
+        )
+        .await
     }
 
     /// 获取好友列表
     pub async fn get_friend_list(&self) -> Result<Vec<Value>> {
-        let resp = if let Some(tx) = &self.msg_tx {
-            self.api_client
-                .call("get_friend_list", json!({}), tx)
-                .await
-                .map_err(|e| NuonoError::MessageSend(e.to_string()))?
-        } else {
-            self.call_action_value("get_friend_list", json!({})).await?
-        };
-        if let Some(arr) = resp.as_array() {
-            Ok(arr.clone())
-        } else {
-            Ok(vec![])
-        }
+        self.query_list("get_friend_list", json!({})).await
     }
 
     /// 获取群列表
     pub async fn get_group_list(&self) -> Result<Vec<Value>> {
-        let resp = if let Some(tx) = &self.msg_tx {
-            self.api_client
-                .call("get_group_list", json!({}), tx)
-                .await
-                .map_err(|e| NuonoError::MessageSend(e.to_string()))?
-        } else {
-            self.call_action_value("get_group_list", json!({})).await?
-        };
-        if let Some(arr) = resp.as_array() {
-            Ok(arr.clone())
-        } else {
-            Ok(vec![])
-        }
+        self.query_list("get_group_list", json!({})).await
     }
 
     /// 主动发送消息到指定目标（不需要当前消息上下文）
@@ -958,15 +875,7 @@ impl Bot {
             }
         };
 
-        if let Some(tx) = &self.msg_tx {
-            self.api_client
-                .send(action, params, tx)
-                .await
-                .map_err(|e| NuonoError::MessageSend(e.to_string()))?;
-        } else {
-            self.send_action_value(action, params).await?;
-        }
-        Ok(())
+        self.fire(action, params).await
     }
 
     // ── 消息查询（标准 v11） ──

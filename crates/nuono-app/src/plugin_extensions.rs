@@ -1,7 +1,9 @@
 //! 宿主托管的插件级服务权益策略与扩展权限能力注册表（已禁用插件声明的策略与能力均不会生效）。
 use crate::{
     auth::{CapabilityProvider, CapabilityProviderError, Role},
-    entitlement::{EntitlementDecision, GroupEntitlementQuery, ServiceEntitlement},
+    entitlement::{
+        EntitlementDecision, GroupEntitlementQuery, ServiceEntitlement, UserEntitlementQuery,
+    },
 };
 use std::{
     collections::HashMap,
@@ -99,6 +101,42 @@ impl Registry {
                 State::Active => match entry.declarations.service_entitlement {
                     Some(provider) => {
                         crate::entitlement::query_provider(provider, query.clone()).await
+                    }
+                    None => {
+                        if entry.deployment_required || entry.policy_required {
+                            EntitlementDecision::denied()
+                        } else {
+                            EntitlementDecision::Allowed
+                        }
+                    }
+                },
+            };
+            if !decision.is_allowed() {
+                return decision;
+            }
+        }
+        EntitlementDecision::Allowed
+    }
+    async fn check_user_allowed(&self, query: &UserEntitlementQuery) -> EntitlementDecision {
+        for entry in self.snapshot() {
+            let decision = match entry.state {
+                State::Disabled => {
+                    if entry.deployment_required {
+                        EntitlementDecision::denied()
+                    } else {
+                        EntitlementDecision::Allowed
+                    }
+                }
+                State::Pending => {
+                    if entry.policy_required {
+                        EntitlementDecision::denied()
+                    } else {
+                        EntitlementDecision::Allowed
+                    }
+                }
+                State::Active => match entry.declarations.service_entitlement {
+                    Some(provider) => {
+                        crate::entitlement::query_user_provider(provider, query.clone()).await
                     }
                     None => {
                         if entry.deployment_required || entry.policy_required {
@@ -281,6 +319,9 @@ impl Drop for PluginExtensionScope {
 }
 pub(crate) async fn check_group_allowed(query: &GroupEntitlementQuery) -> EntitlementDecision {
     REGISTRY.check_group_allowed(query).await
+}
+pub(crate) async fn check_user_allowed(query: &UserEntitlementQuery) -> EntitlementDecision {
+    REGISTRY.check_user_allowed(query).await
 }
 pub(crate) fn has_entitlement_provider() -> bool {
     REGISTRY.snapshot().iter().any(|entry| {

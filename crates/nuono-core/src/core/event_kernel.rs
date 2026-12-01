@@ -5,8 +5,7 @@ use super::message_log::{
 use super::runtime_outbound::send_transport_runtime_action;
 use super::runtime_stages::{
     AgentRuntimeStage, CoreCommandsRuntimeStage, EventPublishRuntimeStage, FilterRuntimeStage,
-    MatcherRuntimeStage, PluginHostRuntimeStage, TriggerDispatchRuntimeStage,
-    WaitSessionRuntimeStage,
+    PluginHostRuntimeStage, TriggerDispatchRuntimeStage, WaitSessionRuntimeStage,
 };
 use crate::api::waiter::WaitManager;
 use crate::core::transport::ActionTransport;
@@ -14,7 +13,6 @@ use crate::core::{
     event_bus::EventBus,
     filter::FilterHandler,
     handler::EventHandler,
-    matcher::MatcherRegistry,
     permission::PermissionManager,
     platform::{PlatformAdapter, UnifiedEvent},
     plugin_host::{PluginHost, PluginMessageRoute},
@@ -55,13 +53,24 @@ impl<'a> nuono_app::pipeline::StageExecutor<RuntimeEventContext<'a>> for EventKe
             ctx.blocked = true;
             return Ok(());
         }
+        // 未通过服务权益门禁、仅放行服务插件自助指令的请求，严禁落入核心指令、等待会话、AI 或事件总线。
+        if ctx.service_only
+            && matches!(
+                stage,
+                RuntimeEventStage::WaitSession
+                    | RuntimeEventStage::CoreCommands
+                    | RuntimeEventStage::AgentRuntime
+                    | RuntimeEventStage::EventPublish
+            )
+        {
+            return Ok(());
+        }
         // 带有已校验签名的指令按钮点击事件直接归属到对应插件，即使该插件配置了空指令前缀也不会被当作普通文本误触发。
         if super::interaction::is_command()
             && matches!(
                 stage,
                 RuntimeEventStage::WaitSession
                     | RuntimeEventStage::CoreCommands
-                    | RuntimeEventStage::Matcher
                     | RuntimeEventStage::AgentRuntime
             )
         {
@@ -72,9 +81,7 @@ impl<'a> nuono_app::pipeline::StageExecutor<RuntimeEventContext<'a>> for EventKe
         if ctx.is_message
             && matches!(
                 stage,
-                RuntimeEventStage::WaitSession
-                    | RuntimeEventStage::Matcher
-                    | RuntimeEventStage::AgentRuntime
+                RuntimeEventStage::WaitSession | RuntimeEventStage::AgentRuntime
             )
         {
             let route = self
@@ -143,7 +150,6 @@ impl<'a> nuono_app::pipeline::StageExecutor<RuntimeEventContext<'a>> for EventKe
                 }
                 self.trigger_dispatch_runtime_stage.handle(ctx).await
             }
-            RuntimeEventStage::Matcher => self.matcher_runtime_stage.handle(ctx).await,
             RuntimeEventStage::AgentRuntime => {
                 if let Some(account_id) = ctx.web_chat_account_id {
                     self.assistant.handle_web_chat_event(ctx, account_id).await;
@@ -208,6 +214,9 @@ pub struct RuntimeEventContext<'a> {
     /// 自动置位，runtime 调度器会记录错误并按 fail-open 方式继续。
     pub blocked: bool,
     pub is_message: bool,
+    /// 当前会话被部署级服务准入策略拒绝，但消息命中了 `PluginRole::Service` 服务插件显式前缀，
+    /// 仅允许该服务插件执行自助管理指令（如申请激活、查询状态），其他阶段与普通插件一律屏蔽。
+    pub service_only: bool,
     /// 本消息累计的回复发送尝试与成功次数，不参与消费语义。
     pub reply_attempts: std::sync::atomic::AtomicUsize,
     pub reply_ok: std::sync::atomic::AtomicUsize,
@@ -230,6 +239,7 @@ impl RuntimeEventContext<'_> {
             web_chat_account_id: self.web_chat_account_id,
             blocked: false,
             is_message: true,
+            service_only: false,
             reply_attempts: std::sync::atomic::AtomicUsize::new(0),
             reply_ok: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -450,8 +460,6 @@ pub struct EventKernel {
     plugin_host_runtime_stage: Arc<dyn RuntimeEventStageHandler>,
     /// 触发器分发运行时阶段
     trigger_dispatch_runtime_stage: Arc<dyn RuntimeEventStageHandler>,
-    /// Matcher 运行时阶段
-    matcher_runtime_stage: Arc<dyn RuntimeEventStageHandler>,
     /// Agent Runtime 阶段
     agent_runtime_stage: Arc<dyn RuntimeEventStageHandler>,
     /// 事件发布运行时阶段
@@ -472,7 +480,6 @@ pub struct EventKernelPipeline {
     pub filter_handler: Arc<FilterHandler>,
     pub wait_manager: Arc<WaitManager>,
     pub event_handler: Arc<EventHandler>,
-    pub matcher_registry: Arc<MatcherRegistry>,
     pub adapter: Arc<dyn PlatformAdapter>,
     pub core_commands: Arc<crate::core_commands::CoreCommands>,
 }
@@ -633,7 +640,6 @@ impl EventKernel {
             filter_handler,
             wait_manager,
             event_handler,
-            matcher_registry,
             adapter,
             core_commands,
         } = pipeline;
@@ -671,7 +677,6 @@ impl EventKernel {
                 db.clone(),
                 event_handler,
             )),
-            matcher_runtime_stage: Arc::new(MatcherRuntimeStage::new(matcher_registry, adapter)),
             agent_runtime_stage: Arc::new(AgentRuntimeStage::with_runtime(
                 agent_runtime,
                 db.clone(),
@@ -851,6 +856,7 @@ impl EventKernel {
             web_chat_account_id: None,
             blocked: false,
             is_message,
+            service_only: false,
             reply_attempts: std::sync::atomic::AtomicUsize::new(0),
             reply_ok: std::sync::atomic::AtomicUsize::new(0),
         };
@@ -952,11 +958,17 @@ impl EventKernel {
             .clone()
             .and_then(|sink| super::runtime_transport::SinkTransport::new(&route, 0, sink).ok())
             .map(|transport| {
-                Arc::new(
+                let transport: Arc<dyn ActionTransport> = Arc::new(
                     transport
                         .with_audit(Arc::new(self.db.clone()))
                         .with_message_policy_source(self.action_router().message_policy_source()),
-                ) as Arc<dyn ActionTransport>
+                );
+                if web_chat_account_id.is_none() {
+                    Arc::new(LoggingActionTransport::new(transport, self.config.clone()))
+                        as Arc<dyn ActionTransport>
+                } else {
+                    transport
+                }
             });
         let mut ctx = RuntimeEventContext {
             locale: nuono_app::localization::LocaleContext::default(),
@@ -973,6 +985,7 @@ impl EventKernel {
             web_chat_account_id,
             blocked: false,
             is_message,
+            service_only: false,
             reply_attempts: std::sync::atomic::AtomicUsize::new(0),
             reply_ok: std::sync::atomic::AtomicUsize::new(0),
         };
@@ -1034,6 +1047,7 @@ impl EventKernel {
             web_chat_account_id: None,
             blocked: false,
             is_message,
+            service_only: false,
             reply_attempts: std::sync::atomic::AtomicUsize::new(0),
             reply_ok: std::sync::atomic::AtomicUsize::new(0),
         };
@@ -1070,19 +1084,38 @@ impl EventKernel {
             let bot_id = domain_event.bot.account_id.value().as_str();
             match self
                 .db
-                .is_conversation_enabled_with_context(
+                .conversation_access_with_context(
                     conversation,
                     hinted_name,
                     Some((bot_platform, bot_id)),
                 )
                 .await
             {
-                Ok(true) => {}
-                Ok(false) => {
+                Ok(nuono_storage::groups::ConversationAccess::Allowed) => {}
+                Ok(nuono_storage::groups::ConversationAccess::Disabled) => {
                     return RuntimeEventProcessResult {
                         blocked: true,
                         is_message: ctx.is_message,
                     };
+                }
+                Ok(nuono_storage::groups::ConversationAccess::EntitlementDenied {
+                    decision,
+                    ..
+                }) => {
+                    if self.targets_service_plugin(ctx).await {
+                        ctx.service_only = true;
+                    } else {
+                        if let Some(reply) = decision.reply_message()
+                            && self.is_explicit_group_interaction(ctx).await
+                        {
+                            ctx.send_reply_text(reply.to_owned(), "ServiceEntitlement")
+                                .await;
+                        }
+                        return RuntimeEventProcessResult {
+                            blocked: true,
+                            is_message: ctx.is_message,
+                        };
+                    }
                 }
                 Err(error) => {
                     warn!(error_kind = error.kind(), "群服务状态不可用，拒绝分发");
@@ -1090,6 +1123,40 @@ impl EventKernel {
                         blocked: true,
                         is_message: ctx.is_message,
                     };
+                }
+            }
+        }
+        // 私聊个人权益检查：纯开源模式未注册策略提供者时直接短路，零开销；
+        // 注册了部署级权益策略时，服务插件显式自助指令可豁免，其余按用户权益放行、静默拒绝或回复引导。
+        if ctx.is_message
+            && !ctx.service_only
+            && Self::is_private_message(&ctx.event)
+            && ctx.web_chat_account_id.is_none()
+            && nuono_app::entitlement::has_entitlement_provider()
+        {
+            if self.targets_service_plugin(ctx).await {
+                ctx.service_only = true;
+            } else {
+                if !self.ensure_interactive_user_resolved(ctx).await {
+                    return RuntimeEventProcessResult {
+                        blocked: true,
+                        is_message: ctx.is_message,
+                    };
+                }
+                if let Some(user_id) = ctx.resolved_user_id {
+                    let query = nuono_app::entitlement::UserEntitlementQuery::for_user(user_id)
+                        .with_feature(nuono_app::entitlement::FEATURE_USER_PRIVATE_BOT);
+                    let decision = nuono_app::entitlement::check_user_entitlement(&query).await;
+                    if !decision.is_allowed() {
+                        if let Some(reply) = decision.reply_message() {
+                            ctx.send_reply_text(reply.to_owned(), "ServiceEntitlement")
+                                .await;
+                        }
+                        return RuntimeEventProcessResult {
+                            blocked: true,
+                            is_message: ctx.is_message,
+                        };
+                    }
                 }
             }
         }
@@ -1250,6 +1317,44 @@ impl EventKernel {
             .db
             .save_message_history(&bot_id, &metadata, "inbound")
             .await;
+    }
+
+    /// 判断消息是否显式命中某个服务型插件（`PluginRole::Service`）的专属前缀，
+    /// 以便未激活服务的群或私聊用户仍可使用自助申请与状态查询指令。
+    async fn targets_service_plugin(&self, ctx: &RuntimeEventContext<'_>) -> bool {
+        if !ctx.is_message {
+            return false;
+        }
+        match self
+            .plugin_host
+            .message_route(Self::command_route_text(ctx))
+            .await
+        {
+            PluginMessageRoute::Plugin { name, .. } => {
+                self.plugin_host.plugin_role(&name).await.is_service()
+            }
+            _ => false,
+        }
+    }
+
+    /// 判断群内消息是否属于显式交互（`@机器人`、核心/通用指令前缀或插件显式前缀）；
+    /// 普通闲聊返回 `false`，避免在未授权群里被策略提示语刷屏打扰。
+    async fn is_explicit_group_interaction(&self, ctx: &RuntimeEventContext<'_>) -> bool {
+        if !ctx.is_message {
+            return false;
+        }
+        let event = nuono_plugin::Event::with_domain(&ctx.event, ctx.domain_event.as_ref());
+        if event.is_at_me() {
+            return true;
+        }
+        let route_text = event.text_without_leading_bot_mention();
+        if Self::looks_like_core_or_explicit_command(route_text) {
+            return true;
+        }
+        self.plugin_host
+            .message_route(route_text)
+            .await
+            .is_explicit()
     }
 
     fn is_private_message(event: &serde_json::Value) -> bool {
@@ -1503,9 +1608,6 @@ mod tests {
             filter_handler: Arc::new(FilterHandler::new(db.clone())),
             wait_manager: waits.clone(),
             event_handler: Arc::new(handler),
-            matcher_registry: Arc::new(MatcherRegistry::new(Arc::new(
-                crate::core::SessionManager::new(),
-            ))),
             adapter: Arc::new(nuono_adapter_fixture::FixtureAdapter),
             core_commands: Arc::new(crate::core_commands::CoreCommands::new(
                 config.clone(),
@@ -1523,15 +1625,10 @@ mod tests {
             pipeline,
         );
         let agent_entered = Arc::new(AtomicUsize::new(0));
-        let matcher_entered = Arc::new(AtomicUsize::new(0));
         // 只替换最终执行器计数，保留生产管线的路由、Filter、等待及核心入口；不调用模型。
         kernel.agent_runtime_stage = Arc::new(RecordingRuntimeStage {
             stage: RuntimeEventStage::AgentRuntime,
             entered: agent_entered.clone(),
-        });
-        kernel.matcher_runtime_stage = Arc::new(RecordingRuntimeStage {
-            stage: RuntimeEventStage::Matcher,
-            entered: matcher_entered.clone(),
         });
         for enabled in [true, false] {
             let mut slash = crate::core::ServicePolicy::new("SlashBridge").prefix(["/"]);
@@ -1558,7 +1655,6 @@ mod tests {
             waits.cancel(&session);
         }
         assert_eq!(agent_entered.load(Ordering::SeqCst), 2);
-        assert_eq!(matcher_entered.load(Ordering::SeqCst), 0);
         // 每次入口都只计数一次，即使核心入口绕过了插件分发。
         let activity = db.activity_report(Default::default()).await.unwrap();
         assert_eq!(activity.totals.messages, 2);
@@ -1700,6 +1796,7 @@ mod tests {
             web_chat_account_id: None,
             blocked: false,
             is_message: true,
+            service_only: false,
             reply_attempts: std::sync::atomic::AtomicUsize::new(0),
             reply_ok: std::sync::atomic::AtomicUsize::new(0),
         };

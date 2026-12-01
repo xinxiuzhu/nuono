@@ -84,7 +84,7 @@ async fn failure_without_consumption_allows_agent_fallback() {
     )
     .await;
     assert!(!result.blocked);
-    assert_eq!(stages.calls.lock().unwrap().len(), 8);
+    assert_eq!(stages.calls.lock().unwrap().len(), 7);
     assert_eq!(
         failures,
         vec![(RuntimeEventStage::PluginHost, "PluginExecution".to_string())]

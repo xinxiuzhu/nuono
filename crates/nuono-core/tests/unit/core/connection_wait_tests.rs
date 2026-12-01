@@ -188,7 +188,6 @@ async fn ordered_onebot_dispatch_delivers_early_queued_reply_without_running_bus
             filter_handler: Arc::new(FilterHandler::new(db.clone())),
             wait_manager: waits.clone(),
             event_handler: Arc::new(handler),
-            matcher_registry: Arc::new(MatcherRegistry::new(Arc::new(SessionManager::new()))),
             adapter: Arc::new(nuono_adapter_fixture::FixtureAdapter),
             core_commands: Arc::new(crate::core_commands::CoreCommands::new(
                 config,

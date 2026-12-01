@@ -3,10 +3,9 @@
 //! 插件作者依赖此 crate，实现两段式 [`Plugin`] trait，将源码放入 `plugins/` 目录。
 //! `plugins/*` 是独立 Cargo workspace；它们不会被根 workspace 的默认检查自动覆盖。
 //!
-//! SDK 按三层可见性组织：
+//! SDK 按两层可见性组织（L3 宿主与部署级扩展已物理独立为 `nuono-host-ext` crate）：
 //! - **L1 核心业务面**：`use nuono_plugin::prelude::*;`（两段式生命周期、指令分组与提取器、配置、键值状态、统一错误）；
-//! - **L2 专项能力模块**：按需从对应子模块引入（如 [`web`]、[`db`]、[`agent`]、[`schedule`]、[`subscriptions`]、[`render`]、[`assets`]、[`browser`]、[`media_link`]、[`localization`]、[`onebot`]、[`domain`]、[`status`]）；
-//! - **L3 宿主/部署扩展**：统一收敛于 [`host_ext`]，供框架内核与商业部署扩展使用。
+//! - **L2 专项能力模块**：按需从对应子模块引入（如 [`web`]、[`db`]、[`agent`]、[`schedule`]、[`subscriptions`]、[`render`]、[`assets`]、[`browser`]、[`media_link`]、[`localization`]、[`onebot`]、[`domain`]、[`status`]）。
 //!
 //! ## 快速示例
 //!
@@ -126,78 +125,6 @@ pub mod domain {
     pub mod projection;
 }
 
-/// L3 宿主与部署级扩展入口（面向框架内核与商业部署扩展，普通业务插件无需使用）。
-pub mod host_ext {
-    pub use crate::factory::HostExtensionDescriptor;
-    pub use crate::plugin::PluginRole;
-    pub use nuono_app::account_merge::{
-        AccountMergeContext, AccountMergeParticipant, AccountMergeRead, AccountMergeTransaction,
-        MergeStateRecord, MergeStepSummary, UserMergeParticipant, register_user_merge_participant,
-        unregister_user_merge_participant,
-    };
-    pub use nuono_app::auth::{
-        CapabilityProvider, CapabilityProviderError, Role, extension_capabilities,
-        has_extension_capability, set_capability_provider,
-    };
-    pub use nuono_app::business_runtime::BusinessGate;
-    pub use nuono_app::entitlement::ServiceEntitlement;
-    pub use nuono_app::group_authorization::{
-        GroupAuthorization, GroupGrantRequest, PluginGrantDelegation,
-    };
-    pub use nuono_app::plugin_extensions::PluginExtensions;
-    pub use nuono_domain::database::{
-        DatabaseColumnPolicy, DatabaseFieldType, DatabaseTablePolicy,
-    };
-
-    /// 插件卸载后仍保留在数据库中的持久化存储清单声明。
-    pub mod storage_manifest {
-        pub use nuono_app::plugin_manifest::{
-            AccountMergePolicy, AccountReference, PersistentAsset, PluginStorageDeclaration,
-            PluginStorageVersion, PortableManifest, migration_checksum, normalize_table_prefix,
-            validate_table_prefix,
-        };
-    }
-
-    /// 宿主在开源构建里留空的判定切点。
-    ///
-    /// 默认开放群服务并遵循助手设置。部署扩展通过
-    /// `PluginDescriptor::host_extensions` 与 `MountedPlugin::with_service_entitlement`
-    /// 声明实现，由宿主统一管理启停。`set_*` 仅供需要固定到进程结束的嵌入部署使用。
-    pub mod core_seams {
-        pub use nuono_app::entitlement::{
-            AllActive, EntitlementDecision, EntitlementRecord, EntitlementUpsert,
-            FEATURE_GROUP_BOT_ACCESS, FEATURE_USER_PRIVATE_BOT, FEATURE_USER_WEB_AI,
-            GroupEntitlementQuery, SOURCE_BILLING, SOURCE_MANUAL, SOURCE_TRIAL, STATUS_ACTIVE,
-            STATUS_REVOKED, SUBJECT_GROUP, SUBJECT_USER, ServiceEntitlement,
-            ServiceEntitlementAlreadyRegistered, check_group_entitlement, is_group_active,
-            requires_assistant_grant, set_service_entitlement,
-        };
-    }
-
-    /// 账号角色与能力：框架闭集 + 扩展点注册。
-    ///
-    /// 插件通过 `PluginDescriptor::host_extensions` 或 `MountedPlugin::with_capabilities`
-    /// 声明 [`CapabilityProvider`]，前端再按能力字符串显示。
-    /// 未注册时前端拿不到任何扩展能力，入口自然不出现。
-    pub mod auth {
-        pub use nuono_app::auth::{
-            CapabilityProvider, CapabilityProviderError, Role, extension_capabilities,
-            has_extension_capability, set_capability_provider,
-        };
-    }
-
-    /// 由宿主托管的插件配置快照与带前置条件的配置补丁。
-    pub mod configuration {
-        pub use nuono_app::configuration::{
-            GroupConfigurationCandidates, OverridePatch, PlatformRoleProof,
-            PluginConfigurationAccess, PluginConfigurationSnapshot,
-        };
-        pub use nuono_app::configuration_resources::{
-            ConfigurationResource, ConfigurationResourceDefinition,
-        };
-    }
-}
-
 /// 由宿主或插件测试桩提供的出站消息动作发送接口。
 pub use nuono_app::transport::RuntimeActionSink;
 
@@ -288,7 +215,7 @@ pub type HttpClient = PluginHttpClient;
 /// 推荐业务插件统一使用 `use nuono_plugin::prelude::*;`；
 /// Web、数据库、Agent 工具、定时任务、渲染等专项能力从各自模块显式引入
 /// （如 `nuono_plugin::web`、`nuono_plugin::agent`、`nuono_plugin::db`），
-/// 宿主与部署级扩展统一位于 [`crate::host_ext`]。
+/// 宿主与部署级扩展独立于 `nuono-host-ext` crate。
 pub mod prelude {
     pub use crate::{
         Args, Bot, CmdState, Command, CommandContext, CommandGroup, CommandGuard, CommandRejection,

@@ -2,6 +2,7 @@ use super::*;
 use crate::plugin::{
     LoadedPlugin, Plugin, PluginRole, PluginServiceError, PluginServiceHandler, PluginServiceResult,
 };
+use nuono_host_ext::PluginDescriptorHostExt;
 use serde_json::{Value, json};
 use std::sync::Mutex;
 

@@ -8,6 +8,7 @@ use nuono_core::{
     },
     plugin::{Event, LoadedPlugin, Plugin, PluginRole, PluginWebAccessPolicy},
 };
+use nuono_host_ext::PluginDescriptorHostExt;
 use sea_orm::ConnectionTrait;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::Notify;

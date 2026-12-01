@@ -15,9 +15,8 @@ use nuono_core::core::event_bus::{
 use nuono_core::core::paths::Paths;
 use nuono_core::core::{
     ApiClient, CommandDispatchServices, CommandHandler, EventHandler, EventKernel,
-    EventKernelPipeline, FilterHandler, FrameworkControl, MatchData, MatcherRegistry,
-    PermissionManager, RuntimeEventPipeline, RuntimeEventStage, SessionManager, TaskExecutor,
-    Trigger, TriggerRegistry, TriggerType,
+    EventKernelPipeline, FilterHandler, FrameworkControl, MatchData, PermissionManager,
+    RuntimeEventPipeline, RuntimeEventStage, TaskExecutor, Trigger, TriggerRegistry, TriggerType,
 };
 use nuono_core::plugin::Event as PluginEvent;
 use nuono_core::{ConfigManager, Database};
@@ -184,7 +183,6 @@ struct RuntimeFixture {
     wait_manager: Arc<WaitManager>,
     trigger_registry: Arc<TriggerRegistry>,
     plugin_host: Arc<nuono_core::core::plugin_host::PluginHost>,
-    matcher_registry: Arc<MatcherRegistry>,
     core_commands: Arc<nuono_core::core_commands::CoreCommands>,
     config: Arc<ConfigManager>,
     db: Database,
@@ -252,7 +250,6 @@ impl RuntimeFixture {
         );
         event_handler.set_plugin_host(plugin_host.clone());
 
-        let matcher_registry = Arc::new(MatcherRegistry::new(Arc::new(SessionManager::new())));
         let core_commands = Arc::new(
             nuono_core::core_commands::CoreCommands::new(
                 config.clone(),
@@ -272,7 +269,6 @@ impl RuntimeFixture {
                 filter_handler,
                 wait_manager: wait_manager.clone(),
                 event_handler: Arc::new(event_handler),
-                matcher_registry: matcher_registry.clone(),
                 adapter: Arc::new(OneBotAdapter),
                 core_commands: core_commands.clone(),
             },
@@ -284,7 +280,6 @@ impl RuntimeFixture {
             wait_manager,
             trigger_registry,
             plugin_host,
-            matcher_registry,
             core_commands,
             config,
             db,
@@ -361,20 +356,6 @@ async fn explicit_plugin_namespace_bypasses_waits_and_fallbacks_without_changing
         )
         .plugin_name(owner),
     );
-    let fallback = Arc::new(AtomicUsize::new(0));
-    let fallback_called = fallback.clone();
-    fixture
-        .matcher_registry
-        .register(
-            nuono_core::core::Matcher::new("catch-all").handle_fn(move |_| {
-                let fallback_called = fallback_called.clone();
-                async move {
-                    fallback_called.fetch_add(1, Ordering::SeqCst);
-                    nuono_core::core::HandlerResult::Stop
-                }
-            }),
-        )
-        .await;
     let published = Arc::new(AtomicUsize::new(0));
     fixture.event_bus.subscribe(Arc::new(RecordingBusHandler {
         count: published.clone(),
@@ -400,7 +381,6 @@ async fn explicit_plugin_namespace_bypasses_waits_and_fallbacks_without_changing
             Err(tokio::sync::oneshot::error::TryRecvError::Empty)
         ));
         assert_eq!(called.load(Ordering::SeqCst), expected_calls);
-        assert_eq!(fallback.load(Ordering::SeqCst), 0);
         assert!(
             replies.try_recv().is_err(),
             "普通插件命令不能流入 Agent 兜底"
@@ -486,7 +466,6 @@ fn default_runtime_stage_order_is_contractual() {
             RuntimeEventStage::CoreCommands,
             RuntimeEventStage::PluginHost,
             RuntimeEventStage::TriggerDispatch,
-            RuntimeEventStage::Matcher,
             RuntimeEventStage::AgentRuntime,
             RuntimeEventStage::EventPublish,
         ]

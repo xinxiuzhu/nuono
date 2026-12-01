@@ -125,6 +125,7 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
         "nuono-server",
         "nuono-tooling",
         "nuono-plugin",
+        "nuono-host-ext",
         "nuono-plugin-test",
         "nuono-plugin-macros",
         "nuono-ai",
@@ -145,6 +146,7 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
             "nuono-storage",
             "nuono-app",
             "nuono-plugin",
+            "nuono-host-ext",
             "nuono-adapter",
             "sea-orm",
             "sqlx",
@@ -184,6 +186,7 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
         "nuono-server",
         "nuono-storage",
         "nuono-plugin",
+        "nuono-host-ext",
         "reqwest",
         "axum",
         "sqlx",
@@ -235,6 +238,7 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
         "nuono-server",
         "nuono-storage",
         "nuono-plugin",
+        "nuono-host-ext",
         "nuono-plugin-test",
         "nuono-plugin-macros",
         "nuono-adapter",
@@ -329,7 +333,7 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
     prohibit(
         workspace,
         "nuono-storage",
-        &BTreeSet::from(["nuono-core", "nuono-server", "nuono-plugin"]),
+        &BTreeSet::from(["nuono-core", "nuono-server", "nuono-plugin", "nuono-host-ext"]),
         errors,
     );
     for name in &installed_adapters {
@@ -341,6 +345,7 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
                 "nuono-storage",
                 "nuono-server",
                 "nuono-plugin",
+                "nuono-host-ext",
             ]),
             errors,
         );
@@ -348,6 +353,7 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
     for name in [
         "nuono-app",
         "nuono-plugin",
+        "nuono-host-ext",
         "nuono-plugin-test",
         "nuono-ai",
         "nuono-ai-provider",
@@ -402,10 +408,19 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
         "nuono-ai-provider",
     ]);
     plugin_forbidden.extend(&adapters);
-    // 生产态插件 SDK 严格禁止依赖存储层与数据库驱动；
+    // 生产态插件 SDK 与 L3 宿主扩展层严格禁止依赖存储层与数据库驱动；
     // 仅供单测使用的 nuono-plugin-test 允许引入仅启用 sqlite 特性的 nuono-storage，避免测试编译拉入 PostgreSQL 驱动。
     prohibit(workspace, "nuono-plugin", &plugin_forbidden, errors);
     prohibit_chain(workspace, "nuono-plugin", &plugin_forbidden, errors);
+    prohibit(workspace, "nuono-host-ext", &plugin_forbidden, errors);
+    prohibit_chain(workspace, "nuono-host-ext", &plugin_forbidden, errors);
+    // 普通社区插件 SDK 不得反向依赖 L3 宿主扩展层。
+    prohibit(
+        workspace,
+        "nuono-plugin",
+        &BTreeSet::from(["nuono-host-ext"]),
+        errors,
+    );
 
     let mut plugin_test_forbidden = plugin_forbidden.clone();
     plugin_test_forbidden.remove("nuono-storage");
@@ -743,6 +758,7 @@ mod tests {
             "nuono-server",
             "nuono-tooling",
             "nuono-plugin",
+            "nuono-host-ext",
             "nuono-plugin-test",
             "nuono-plugin-macros",
             "nuono-ai",

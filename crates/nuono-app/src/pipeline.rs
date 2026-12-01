@@ -9,7 +9,6 @@ pub enum RuntimeEventStage {
     CoreCommands,
     PluginHost,
     TriggerDispatch,
-    Matcher,
     AgentRuntime,
     EventPublish,
 }
@@ -22,7 +21,6 @@ impl RuntimeEventStage {
             Self::CoreCommands => "core_commands",
             Self::PluginHost => "plugin_host",
             Self::TriggerDispatch => "trigger_dispatch",
-            Self::Matcher => "matcher",
             Self::AgentRuntime => "agent_runtime",
             Self::EventPublish => "event_publish",
         }
@@ -38,7 +36,7 @@ impl fmt::Display for RuntimeEventStage {
 /// 真实运行时事件管线顺序定义。
 ///
 /// 顺序是语义的一部分：等待回复最先抢占，订阅/过滤在插件前拒绝，插件、触发器、
-/// matcher、agent 依次竞争消费权；只有仍未 `blocked` 的消息才会持久化并发布。
+/// Agent 依次竞争消费权；只有仍未 `blocked` 的消息才会持久化并发布。
 #[derive(Debug, Clone)]
 pub struct RuntimeEventPipeline {
     stages: Vec<RuntimeEventStage>,
@@ -62,7 +60,6 @@ impl Default for RuntimeEventPipeline {
             RuntimeEventStage::CoreCommands,
             RuntimeEventStage::PluginHost,
             RuntimeEventStage::TriggerDispatch,
-            RuntimeEventStage::Matcher,
             RuntimeEventStage::AgentRuntime,
             RuntimeEventStage::EventPublish,
         ])

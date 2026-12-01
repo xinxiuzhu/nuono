@@ -594,6 +594,121 @@ pub(crate) async fn send_runtime_action(
     }
 }
 
+/// 将 `Bot` 的出站发送动作统一收口到强类型 `ActionTransport`；
+/// 查询类带回执动作按底层能力优先复用平台 sink 或 OneBot `ApiClient` 回包通道。
+pub(crate) struct TransportRuntimeActionSink {
+    transport: Arc<dyn ActionTransport>,
+    bot: BotIdentity,
+    domain_event: DomainEvent,
+    authority: nuono_app::action::ActionAuthority,
+    fallback_sink: Option<Arc<dyn RuntimeActionSink>>,
+    bot_sender: Option<mpsc::Sender<TransportFrame>>,
+    api_client: Arc<crate::core::ApiClient>,
+}
+
+impl TransportRuntimeActionSink {
+    pub(crate) fn new(
+        transport: Arc<dyn ActionTransport>,
+        domain_event: DomainEvent,
+        plugin_name: Option<&str>,
+        fallback_sink: Option<Arc<dyn RuntimeActionSink>>,
+        bot_sender: Option<mpsc::Sender<TransportFrame>>,
+        api_client: Arc<crate::core::ApiClient>,
+    ) -> Self {
+        let authority = match plugin_name {
+            Some(name)
+                if !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') =>
+            {
+                nuono_app::action::ActionAuthority::Plugin {
+                    name: name.to_owned(),
+                }
+            }
+            _ => nuono_app::action::ActionAuthority::Runtime {
+                stage: "TriggerDispatch".into(),
+            },
+        };
+        let bot = domain_event.bot.clone();
+        Self {
+            transport,
+            bot,
+            domain_event,
+            authority,
+            fallback_sink,
+            bot_sender,
+            api_client,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl RuntimeActionSink for TransportRuntimeActionSink {
+    async fn send_action(&self, action: serde_json::Value) -> crate::error::Result<()> {
+        let outbound = runtime_action_to_outbound(&action, Some(&self.domain_event))
+            .map_err(crate::error::NuonoError::MessageSend)?;
+        nuono_app::action::notify_action(
+            self.transport.as_ref(),
+            TransportAction::new(self.bot.clone(), outbound).with_authority(self.authority.clone()),
+        )
+        .await
+        .map_err(|error| crate::error::NuonoError::MessageSend(error.to_string()))
+    }
+
+    async fn call_action(
+        &self,
+        action: serde_json::Value,
+    ) -> crate::error::Result<serde_json::Value> {
+        if let Some(sink) = &self.fallback_sink {
+            return sink.call_action(action).await;
+        }
+        if let Some(sender) = &self.bot_sender {
+            let name = action
+                .get("action")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| crate::error::NuonoError::Validation("action is required".into()))?;
+            let params = action
+                .get("params")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
+            return self
+                .api_client
+                .call(name, params, sender)
+                .await
+                .map_err(|error| crate::error::NuonoError::MessageSend(error.to_string()));
+        }
+        let outbound = runtime_action_to_outbound(&action, Some(&self.domain_event))
+            .map_err(crate::error::NuonoError::MessageSend)?;
+        let receipt = nuono_app::action::call_action(
+            self.transport.as_ref(),
+            TransportAction::new(self.bot.clone(), outbound).with_authority(self.authority.clone()),
+        )
+        .await
+        .map_err(|error| crate::error::NuonoError::MessageSend(error.to_string()))?;
+        Ok(receipt.raw)
+    }
+
+    async fn call_native_file(
+        &self,
+        request: nuono_app::media::NativeFileSendRequest,
+    ) -> crate::error::Result<nuono_app::media::FileSendResponse> {
+        if let Some(sink) = &self.fallback_sink {
+            return sink.call_native_file(request).await;
+        }
+        Err(crate::error::NuonoError::NotImplemented(
+            "当前传输通道不支持原生文件发送".into(),
+        ))
+    }
+
+    async fn validate_native_target(&self, target: &DeliveryTarget) -> crate::error::Result<()> {
+        if let Some(sink) = &self.fallback_sink {
+            return sink.validate_native_target(target).await;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod identity_tests {
     use super::*;

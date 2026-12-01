@@ -54,7 +54,8 @@ impl ContractPlugin {
 #[async_trait::async_trait]
 impl Plugin for ContractPlugin {
     fn describe(&self) -> nuono_plugin::PluginDescriptor {
-        use nuono_plugin::host_ext::storage_manifest::{
+        use nuono_host_ext::PluginDescriptorHostExt;
+        use nuono_host_ext::storage_manifest::{
             PluginStorageDeclaration, PluginStorageVersion, PortableManifest,
         };
         self.declarations.fetch_add(1, Ordering::SeqCst);

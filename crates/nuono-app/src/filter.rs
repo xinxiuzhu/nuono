@@ -45,7 +45,20 @@ impl FilterHandler {
     /// 供事件运行时调用的过滤入口：当过滤评估出现内部错误时，统一按拦截（`Stop`）处理以确保安全
     /// （避免外层运行时将 `Err` 当成非致命错误继续放行）。
     pub async fn handle_event(&self, event: &Value) -> Result<FilterResponse> {
-        match self.evaluate_event(event).await {
+        self.handle_event_with_service_bypass(event, false).await
+    }
+
+    /// 供已豁免服务准入门禁的服务型插件自助指令调用：仍严格执行黑名单、手动关群与内容过滤，仅不因部署级策略未授权而拦死。
+    pub async fn handle_event_for_service_only(&self, event: &Value) -> Result<FilterResponse> {
+        self.handle_event_with_service_bypass(event, true).await
+    }
+
+    async fn handle_event_with_service_bypass(
+        &self,
+        event: &Value,
+        bypass_entitlement: bool,
+    ) -> Result<FilterResponse> {
+        match self.evaluate_event_inner(event, bypass_entitlement).await {
             Ok(response) => Ok(response),
             Err(err) => {
                 error!(error = %err, "Security filter evaluation failed; blocking event");
@@ -56,6 +69,14 @@ impl FilterHandler {
 
     /// 执行消息过滤规则评估，将明确的规则拦截（`Ok(FilterResponse::Stop)`）与底层数据库/正则配置错误（`Err`）区分开。
     pub async fn evaluate_event(&self, event: &Value) -> Result<FilterResponse> {
+        self.evaluate_event_inner(event, false).await
+    }
+
+    async fn evaluate_event_inner(
+        &self,
+        event: &Value,
+        bypass_entitlement: bool,
+    ) -> Result<FilterResponse> {
         if event.get("post_type").and_then(|t| t.as_str()) != Some("message") {
             return Ok(FilterResponse::Continue);
         }
@@ -95,14 +116,20 @@ impl FilterHandler {
                 .get("platform")
                 .and_then(Value::as_str)
                 .is_none_or(|platform| platform == "onebot")
-                && !self.db.is_group_enabled(gid).await?
             {
-                warn!("Blocked disabled or expired group: {}", gid);
-                let _ = self
-                    .db
-                    .add_log("WARN", &bot_id, &format!("🚫 拦截已禁用/过期群: {}", gid))
-                    .await;
-                return Ok(FilterResponse::Stop);
+                let allowed = if bypass_entitlement {
+                    self.db.is_group_manually_enabled(gid).await?
+                } else {
+                    self.db.is_group_enabled(gid).await?
+                };
+                if !allowed {
+                    warn!("Blocked disabled or expired group: {}", gid);
+                    let _ = self
+                        .db
+                        .add_log("WARN", &bot_id, &format!("🚫 拦截已禁用/过期群: {}", gid))
+                        .await;
+                    return Ok(FilterResponse::Stop);
+                }
             }
         }
 
@@ -162,6 +189,10 @@ fn optional_identity_string(event: &Value, key: &str) -> Result<Option<String>> 
 pub trait FilterStore: Send + Sync {
     async fn is_blacklisted(&self, kind: &str, id: &str) -> Result<bool>;
     async fn is_group_enabled(&self, group: &str) -> Result<bool>;
+    /// 仅检查群组是否未被管理员手动禁用（不校验部署级服务准入策略）。
+    async fn is_group_manually_enabled(&self, group: &str) -> Result<bool> {
+        self.is_group_enabled(group).await
+    }
     async fn get_filter_rules(&self, kind: &str) -> Result<Vec<Value>>;
     async fn add_log(&self, level: &str, bot: &str, message: &str) -> Result<()>;
 }

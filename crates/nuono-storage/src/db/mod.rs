@@ -553,6 +553,18 @@ impl Database {
         .await
     }
 
+    /// 仅检查群组是否未被管理员手动禁用（不触发部署级服务准入策略检查）。
+    #[tracing::instrument(skip(self), fields(group_id = %group_id), err(Debug))]
+    pub async fn is_group_manually_enabled(&self, group_id: &str) -> Result<bool> {
+        self.timed("is_group_manually_enabled", "nuono_groups", async {
+            let group = self
+                .ensure_group(&crate::groups::GroupIdentity::onebot(group_id), "")
+                .await?;
+            Ok(group.enabled)
+        })
+        .await
+    }
+
     #[tracing::instrument(skip(self), fields(filter_type), err(Debug))]
     pub async fn get_filter_rules(&self, filter_type: &str) -> Result<Vec<serde_json::Value>> {
         self.timed("get_filter_rules", "nuono_filter_rules", async {

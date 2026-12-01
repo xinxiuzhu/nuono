@@ -74,7 +74,7 @@ impl LoadedPlugin {
         self.descriptor().optional_dependencies.clone()
     }
 
-    pub fn extensions(&self) -> nuono_plugin::host_ext::PluginExtensions {
+    pub fn extensions(&self) -> nuono_host_ext::PluginExtensions {
         self.descriptor()
             .effective_extensions(self.mounted.as_ref())
     }
@@ -87,12 +87,11 @@ impl LoadedPlugin {
 
     pub fn storage_declaration(
         &self,
-    ) -> nuono_error::Result<nuono_plugin::host_ext::storage_manifest::PluginStorageDeclaration>
-    {
+    ) -> nuono_error::Result<nuono_host_ext::storage_manifest::PluginStorageDeclaration> {
         self.descriptor().effective_storage_declaration()
     }
 
-    pub fn database_management(&self) -> Vec<nuono_plugin::host_ext::DatabaseTablePolicy> {
+    pub fn database_management(&self) -> Vec<nuono_host_ext::DatabaseTablePolicy> {
         self.descriptor().database_management.clone()
     }
 

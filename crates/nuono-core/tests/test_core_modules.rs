@@ -147,7 +147,6 @@ fn test_runtime_event_pipeline_order() {
             RuntimeEventStage::CoreCommands,
             RuntimeEventStage::PluginHost,
             RuntimeEventStage::TriggerDispatch,
-            RuntimeEventStage::Matcher,
             RuntimeEventStage::AgentRuntime,
             RuntimeEventStage::EventPublish,
         ]
@@ -258,6 +257,7 @@ async fn test_wait_session_runtime_stage_blocks_waiting_session() {
         web_chat_account_id: None,
         blocked: false,
         is_message: true,
+        service_only: false,
         reply_attempts: std::sync::atomic::AtomicUsize::new(0),
         reply_ok: std::sync::atomic::AtomicUsize::new(0),
     };

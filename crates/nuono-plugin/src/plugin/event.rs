@@ -638,6 +638,48 @@ mod tests {
     }
 
     #[test]
+    fn at_text_and_image_preserve_cross_platform_string_identities() {
+        let group_event = json!({
+            "message_type": "group",
+            "group_id": "oc_feishu_group_1",
+            "user_id": "ou_feishu_user_1"
+        });
+        let super::PluginResponse::Reply(at_action) =
+            super::PluginResponse::at_text(&group_event, "你好")
+        else {
+            panic!("at_text 应返回 Reply 动作");
+        };
+        assert_eq!(at_action["params"]["message_type"], "group");
+        assert_eq!(at_action["params"]["group_id"], "oc_feishu_group_1");
+        assert_eq!(at_action["params"]["message"][0]["type"], "at");
+        assert_eq!(
+            at_action["params"]["message"][0]["data"]["qq"],
+            "ou_feishu_user_1"
+        );
+
+        let super::PluginResponse::Reply(img_action) =
+            super::PluginResponse::image(&group_event, "https://example.com/a.png")
+        else {
+            panic!("image 应返回 Reply 动作");
+        };
+        assert_eq!(img_action["params"]["message_type"], "group");
+        assert_eq!(img_action["params"]["group_id"], "oc_feishu_group_1");
+        assert_eq!(img_action["params"]["message"][0]["type"], "image");
+
+        let private_event = json!({
+            "message_type": "private",
+            "user_id": "qq_openid_001"
+        });
+        let super::PluginResponse::Reply(private_img) =
+            super::PluginResponse::image(&private_event, "base64://abc")
+        else {
+            panic!("私聊 image 应返回 Reply 动作");
+        };
+        assert_eq!(private_img["params"]["message_type"], "private");
+        assert_eq!(private_img["params"]["user_id"], "qq_openid_001");
+    }
+
+    #[test]
     fn command_context_does_not_rewrite_raw_event_or_segments() {
         let raw = json!({"raw_message":"URL解析 AbC [图片]", "message":[
             {"type":"text", "data":{"text":"URL解析 AbC"}},

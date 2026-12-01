@@ -126,32 +126,52 @@ impl EventHandler {
                 nuono_app::localization::LocaleService::new(Arc::new(self.db.clone()))
             });
         let locale = crate::localization::resolve_event_or_default(&locales, &event, None).await;
-        self.handle_event_with_context(bot_id, event_json, bot_sender, action_sink, None, locale)
-            .await
+        self.handle_event_with_context(
+            bot_id,
+            event_json,
+            bot_sender,
+            action_sink,
+            None,
+            None,
+            locale,
+        )
+        .await
     }
 
-    /// 运行时管线入口，语言上下文与平台原生身份已在入站入口处解析完毕。
+    /// 运行时管线入口，语言上下文、平台原生身份与统一出站传输均已在入站入口处解析完毕。
+    #[allow(clippy::too_many_arguments)]
     pub async fn handle_event_with_context(
         &self,
         bot_id: i64,
         event_json: &str,
         bot_sender: Option<tokio::sync::mpsc::Sender<nuono_app::transport::TransportFrame>>,
         action_sink: Option<Arc<dyn RuntimeActionSink>>,
+        action_transport: Option<Arc<dyn crate::core::transport::ActionTransport>>,
         domain: Option<&crate::domain::DomainEvent>,
         locale: nuono_app::localization::LocaleContext,
     ) -> Result<HandleResult> {
         crate::core::plugin_host::trigger_control::with_message_admission(
-            self.handle_event_admitted(bot_id, event_json, bot_sender, action_sink, domain, locale),
+            self.handle_event_admitted(
+                bot_id,
+                event_json,
+                bot_sender,
+                action_sink,
+                action_transport,
+                domain,
+                locale,
+            ),
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn handle_event_admitted(
         &self,
         bot_id: i64,
         event_json: &str,
         bot_sender: Option<tokio::sync::mpsc::Sender<nuono_app::transport::TransportFrame>>,
         action_sink: Option<Arc<dyn RuntimeActionSink>>,
+        action_transport: Option<Arc<dyn crate::core::transport::ActionTransport>>,
         domain: Option<&crate::domain::DomainEvent>,
         locale: nuono_app::localization::LocaleContext,
     ) -> Result<HandleResult> {
@@ -387,13 +407,27 @@ impl EventHandler {
             } else {
                 None
             };
+            let effective_sink: Option<Arc<dyn RuntimeActionSink>> =
+                match (action_transport.as_ref(), domain) {
+                    (Some(transport), Some(domain_event)) => Some(Arc::new(
+                        crate::core::runtime_outbound::TransportRuntimeActionSink::new(
+                            transport.clone(),
+                            domain_event.clone(),
+                            result.trigger.plugin_name.as_deref(),
+                            action_sink.clone(),
+                            bot_sender.clone(),
+                            self.api_client.clone(),
+                        ),
+                    )),
+                    _ => action_sink.clone(),
+                };
             let mut bot = Bot::new(
                 bot_id,
                 self.event_bus.clone(),
                 self.wait_manager.clone(),
                 self.api_client.clone(),
                 bot_sender.clone(),
-                action_sink.clone(),
+                effective_sink,
             );
             if let Some(plugin_host) = &self.plugin_host {
                 bot = bot.with_action_router(plugin_host.action_router());
@@ -1254,6 +1288,7 @@ mod tests {
                 .handle_event_with_context(
                     42,
                     &raw.to_string(),
+                    None,
                     None,
                     None,
                     Some(&domain),

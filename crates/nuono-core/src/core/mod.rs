@@ -11,7 +11,6 @@ pub mod event_kernel;
 pub mod filter;
 pub mod handler;
 pub(crate) mod interaction;
-pub mod matcher;
 pub mod media_links;
 pub mod message_log;
 pub mod paths;
@@ -54,10 +53,6 @@ pub use filter::{FilterHandler, FilterResponse};
 pub use framework_control::{FrameworkControl, FrameworkControlSignal};
 pub use handler::{CommandDispatchServices, EventHandler};
 pub use host_logging::{HostLogBridge, HostLogLevel, HostLogRecord};
-pub use matcher::{
-    EventContext, HandlerResult, Matcher, MatcherRegistry, MatcherRule, Session, SessionBuilder,
-    SessionManager,
-};
 pub use model::{
     Event as BusinessEvent, FilePayloadType, FileSource, MessageReceive,
     MessageSegment as BusinessMessageSegment, MessageSend, MessageTarget,
@@ -70,8 +65,7 @@ pub use plugin_service::{PluginArea, ServicePolicy};
 pub use runtime_action_router::{RuntimeActionReceipt, RuntimeActionRouter, RuntimeBotRoute};
 pub use runtime_stages::{
     AgentRuntimeStage, CoreCommandsRuntimeStage, EventPublishRuntimeStage, FilterRuntimeStage,
-    MatcherRuntimeStage, PluginHostRuntimeStage, TriggerDispatchRuntimeStage,
-    WaitSessionRuntimeStage,
+    PluginHostRuntimeStage, TriggerDispatchRuntimeStage, WaitSessionRuntimeStage,
 };
 pub use stats::CommandStatsManager;
 pub use subscribe::SubscribeManager;

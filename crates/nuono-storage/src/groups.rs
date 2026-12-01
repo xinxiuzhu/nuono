@@ -77,6 +77,20 @@ impl GroupIdentity {
     }
 }
 
+/// 会话入站准入评估结果，用于区分管理员手动禁用与部署级服务准入策略拒绝。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConversationAccess {
+    /// 允许正常进入事件管线（私聊，或群已开启且服务权益有效）。
+    Allowed,
+    /// 群已被管理员手动关闭，必须彻底静默阻断。
+    Disabled,
+    /// 群本身已开启，但被部署级服务权益策略拒绝（附带完整判定结果）。
+    EntitlementDenied {
+        group_id: i64,
+        decision: nuono_app::entitlement::EntitlementDecision,
+    },
+}
+
 impl Database {
     pub async fn group_for_onebot(&self, native: &str) -> Result<Option<Group>> {
         Ok(GroupIdentity::onebot(native)
@@ -96,14 +110,43 @@ impl Database {
         display_name: &str,
         bot: Option<(&str, &str)>,
     ) -> Result<bool> {
+        Ok(matches!(
+            self.conversation_access_with_context(conversation, display_name, bot)
+                .await?,
+            ConversationAccess::Allowed
+        ))
+    }
+
+    /// 评估会话的完整入站准入状态：区分私聊放行、管理员手动关群与部署级服务策略拒绝。
+    pub async fn conversation_access_with_context(
+        &self,
+        conversation: &ConversationRef,
+        display_name: &str,
+        bot: Option<(&str, &str)>,
+    ) -> Result<ConversationAccess> {
         let Some(identity) = GroupIdentity::from_conversation(conversation)? else {
-            return Ok(true);
+            return Ok(ConversationAccess::Allowed);
         };
         let group = self.ensure_group(&identity, display_name).await?;
         if let Some((platform, bot_id)) = bot {
             self.record_group_bot(group.id, platform, bot_id).await?;
         }
-        Ok(group.enabled && nuono_app::entitlement::is_group_active(group.id).await)
+        if !group.enabled {
+            return Ok(ConversationAccess::Disabled);
+        }
+        if !nuono_app::entitlement::has_entitlement_provider() {
+            return Ok(ConversationAccess::Allowed);
+        }
+        let query = nuono_app::entitlement::GroupEntitlementQuery::for_group(group.id);
+        let decision = nuono_app::entitlement::check_group_entitlement(&query).await;
+        if decision.is_allowed() {
+            Ok(ConversationAccess::Allowed)
+        } else {
+            Ok(ConversationAccess::EntitlementDenied {
+                group_id: group.id,
+                decision,
+            })
+        }
     }
 
     pub async fn group_by_id(&self, group_id: i64) -> Result<Option<Group>> {

@@ -169,9 +169,6 @@ async fn locale_runtime_snapshot_is_shared_by_event_command_and_wait_and_isolate
             filter_handler: Arc::new(FilterHandler::new(db.clone())),
             wait_manager: waits.clone(),
             event_handler: Arc::new(handler),
-            matcher_registry: Arc::new(MatcherRegistry::new(Arc::new(
-                crate::core::SessionManager::new(),
-            ))),
             adapter: Arc::new(nuono_adapter_fixture::FixtureAdapter),
             core_commands: Arc::new(crate::core_commands::CoreCommands::new(
                 config,

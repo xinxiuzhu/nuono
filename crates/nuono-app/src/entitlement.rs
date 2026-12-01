@@ -57,10 +57,11 @@ pub struct EntitlementUpsert {
     pub limits_json: String,
 }
 
-/// 群服务权益查询上下文。
+/// 群服务准入查询上下文。
 ///
 /// 使用 `#[non_exhaustive]` 保护未来扩展（例如按插件、按功能维度做细粒度授权），
-/// 避免新增维度破坏外部商业插件的 SemVer 兼容性。
+/// 避免新增维度破坏外部扩展插件的 `SemVer` 兼容性。
+#[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct GroupEntitlementQuery {
@@ -70,7 +71,7 @@ pub struct GroupEntitlementQuery {
 }
 
 impl GroupEntitlementQuery {
-    /// 针对规范化群主键构造基础权益查询。
+    /// 针对规范化群主键构造基础准入查询。
     pub fn for_group(group_id: i64) -> Self {
         Self {
             group_id,
@@ -79,60 +80,150 @@ impl GroupEntitlementQuery {
         }
     }
 
-    /// 附加目标插件标识，供支持按插件计费的策略提供者使用。
+    /// 附加目标插件标识，供支持按插件粒度授权的策略提供者使用。
     pub fn with_plugin(mut self, plugin_id: impl Into<String>) -> Self {
         self.plugin_id = Some(plugin_id.into());
         self
     }
 
-    /// 附加目标功能标识，供支持按功能模块计费的策略提供者使用。
+    /// 附加目标功能标识，供支持按功能模块授权的策略提供者使用。
     pub fn with_feature(mut self, feature: impl Into<String>) -> Self {
         self.feature = Some(feature.into());
         self
     }
 
     /// 规范化群主键（框架 `groups.id`，对应具体的 `(platform, namespace, native_group_id)`）。
+    #[must_use]
     pub fn group_id(&self) -> i64 {
         self.group_id
     }
 
     /// 可选目标插件标识。
+    #[must_use]
     pub fn plugin_id(&self) -> Option<&str> {
         self.plugin_id.as_deref()
     }
 
     /// 可选目标功能标识。
+    #[must_use]
     pub fn feature(&self) -> Option<&str> {
         self.feature.as_deref()
     }
 }
 
-/// 群服务权益判定结果。
+/// 个人账号服务准入查询上下文（用于私聊机器人、个人助手等用户维度准入）。
+///
+/// 使用 `#[non_exhaustive]` 保护未来扩展（例如按插件、按功能维度做细粒度授权），
+/// 避免新增维度破坏外部扩展插件的 `SemVer` 兼容性。
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct UserEntitlementQuery {
+    user_id: i64,
+    plugin_id: Option<String>,
+    feature: Option<String>,
+}
+
+impl UserEntitlementQuery {
+    /// 针对规范化用户主键构造基础准入查询。
+    pub fn for_user(user_id: i64) -> Self {
+        Self {
+            user_id,
+            plugin_id: None,
+            feature: None,
+        }
+    }
+
+    /// 附加目标插件标识，供支持按插件粒度授权的策略提供者使用。
+    pub fn with_plugin(mut self, plugin_id: impl Into<String>) -> Self {
+        self.plugin_id = Some(plugin_id.into());
+        self
+    }
+
+    /// 附加目标功能标识（如 [`FEATURE_USER_PRIVATE_BOT`]、[`FEATURE_USER_WEB_AI`]）。
+    pub fn with_feature(mut self, feature: impl Into<String>) -> Self {
+        self.feature = Some(feature.into());
+        self
+    }
+
+    /// 规范化用户主键（框架 `nuono_users.id`）。
+    #[must_use]
+    pub fn user_id(&self) -> i64 {
+        self.user_id
+    }
+
+    /// 可选目标插件标识。
+    #[must_use]
+    pub fn plugin_id(&self) -> Option<&str> {
+        self.plugin_id.as_deref()
+    }
+
+    /// 可选目标功能标识。
+    #[must_use]
+    pub fn feature(&self) -> Option<&str> {
+        self.feature.as_deref()
+    }
+}
+
+/// 服务准入判定结果。
+#[must_use = "访问准入判定结果必须显式处理，不能静默丢弃"]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EntitlementDecision {
     /// 允许提供服务。
     Allowed,
-    /// 拒绝提供服务；可选附带面向日志或诊断的说明。
+    /// 静默拒绝提供服务（不向聊天会话发送回复）；可选附带面向日志或诊断的说明。
     Denied { reason: Option<String> },
+    /// 拒绝提供服务，并在用户显式交互（发指令或 `@机器人`）时向会话回复引导提示；
+    /// 群内普通闲聊仍由宿主静默忽略。
+    ReplyDeny {
+        message: String,
+        reason: Option<String>,
+    },
 }
 
 impl EntitlementDecision {
-    /// 构造无附加说明的拒绝决定。
+    /// 构造静默拒绝决定。
     pub fn denied() -> Self {
         Self::Denied { reason: None }
     }
 
-    /// 构造带说明的拒绝决定。
+    /// 构造带日志诊断说明的静默拒绝决定。
     pub fn denied_with_reason(reason: impl Into<String>) -> Self {
         Self::Denied {
             reason: Some(reason.into()),
         }
     }
 
+    /// 构造带用户引导回复文案的拒绝决定。
+    pub fn reply_deny(message: impl Into<String>) -> Self {
+        Self::ReplyDeny {
+            message: message.into(),
+            reason: None,
+        }
+    }
+
+    /// 构造同时带用户引导回复与日志诊断说明的拒绝决定。
+    pub fn reply_deny_with_reason(message: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self::ReplyDeny {
+            message: message.into(),
+            reason: Some(reason.into()),
+        }
+    }
+
     /// 判定是否放行。
+    #[must_use]
     pub fn is_allowed(&self) -> bool {
         matches!(self, Self::Allowed)
+    }
+
+    /// 若为带引导回复的拒绝且文案非空，返回面向用户的提示文本。
+    #[must_use]
+    pub fn reply_message(&self) -> Option<&str> {
+        match self {
+            Self::ReplyDeny { message, .. } if !message.trim().is_empty() => Some(message.as_str()),
+            _ => None,
+        }
     }
 }
 
@@ -143,6 +234,14 @@ pub trait ServiceEntitlement: Send + Sync {
         &self,
         query: &GroupEntitlementQuery,
     ) -> nuono_error::Result<EntitlementDecision>;
+
+    /// 查询个人账号服务准入状态（如 IM 私聊机器人准入）。默认放行，仅需个人维度访问控制的策略提供者按需覆写。
+    async fn check_user(
+        &self,
+        _query: &UserEntitlementQuery,
+    ) -> nuono_error::Result<EntitlementDecision> {
+        Ok(EntitlementDecision::Allowed)
+    }
 
     fn requires_assistant_grant(&self) -> bool {
         false
@@ -164,6 +263,10 @@ static ENTITLEMENT: OnceLock<Arc<dyn ServiceEntitlement>> = OnceLock::new();
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[error("群服务策略已注册；更换部署级实现需要重启")]
 pub struct ServiceEntitlementAlreadyRegistered;
+/// 注册进程级静态服务准入策略提供者（仅可注册一次）。
+///
+/// # Errors
+/// 若当前进程已注册过静态策略提供者，则返回 [`ServiceEntitlementAlreadyRegistered`]。
 pub fn set_service_entitlement(
     entitlement: impl ServiceEntitlement + 'static,
 ) -> Result<(), ServiceEntitlementAlreadyRegistered> {
@@ -198,6 +301,23 @@ pub async fn is_group_active(group_id: i64) -> bool {
         .await
         .is_allowed()
 }
+
+/// 查询个人账号完整权益决定。未安装任何策略提供者时默认放行（开源模式）。
+pub async fn check_user_entitlement(query: &UserEntitlementQuery) -> EntitlementDecision {
+    let static_decision = check_user_with(&ENTITLEMENT, query).await;
+    if !static_decision.is_allowed() {
+        return static_decision;
+    }
+    crate::plugin_extensions::check_user_allowed(query).await
+}
+
+/// 判定个人账号在指定功能维度下是否具备有效服务权益。
+pub async fn is_user_active(user_id: i64, feature: &str) -> bool {
+    check_user_entitlement(&UserEntitlementQuery::for_user(user_id).with_feature(feature))
+        .await
+        .is_allowed()
+}
+
 pub fn requires_assistant_grant() -> bool {
     ENTITLEMENT.get().is_some_and(|p| {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -213,6 +333,15 @@ async fn check_with(
     match slot.get() {
         None => EntitlementDecision::Allowed,
         Some(provider) => query_provider(provider.clone(), query.clone()).await,
+    }
+}
+async fn check_user_with(
+    slot: &OnceLock<Arc<dyn ServiceEntitlement>>,
+    query: &UserEntitlementQuery,
+) -> EntitlementDecision {
+    match slot.get() {
+        None => EntitlementDecision::Allowed,
+        Some(provider) => query_user_provider(provider.clone(), query.clone()).await,
     }
 }
 #[cfg(test)]
@@ -234,6 +363,25 @@ pub(crate) async fn query_provider(
     }
     let mut task = Query(tokio::spawn(
         async move { provider.check_group(&query).await },
+    ));
+    match tokio::time::timeout(std::time::Duration::from_secs(2), &mut task.0).await {
+        Ok(Ok(Ok(decision))) => decision,
+        Ok(_) | Err(_) => EntitlementDecision::denied(),
+    }
+}
+/// 在独立后台任务中调用个人权益策略提供者，隔离 panic 并在 2 秒超时后默认拒绝放行。
+pub(crate) async fn query_user_provider(
+    provider: Arc<dyn ServiceEntitlement>,
+    query: UserEntitlementQuery,
+) -> EntitlementDecision {
+    struct Query(tokio::task::JoinHandle<nuono_error::Result<EntitlementDecision>>);
+    impl Drop for Query {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let mut task = Query(tokio::spawn(
+        async move { provider.check_user(&query).await },
     ));
     match tokio::time::timeout(std::time::Duration::from_secs(2), &mut task.0).await {
         Ok(Ok(Ok(decision))) => decision,
@@ -286,6 +434,67 @@ mod tests {
             !query_provider(Arc::new(Stalled), GroupEntitlementQuery::for_group(7))
                 .await
                 .is_allowed()
+        );
+    }
+
+    #[tokio::test]
+    async fn reply_deny_and_user_entitlement_semantics_work_independently() {
+        struct AccessPolicy;
+        #[async_trait::async_trait]
+        impl ServiceEntitlement for AccessPolicy {
+            async fn check_group(
+                &self,
+                query: &GroupEntitlementQuery,
+            ) -> nuono_error::Result<EntitlementDecision> {
+                if query.group_id() == 10 {
+                    Ok(EntitlementDecision::Allowed)
+                } else {
+                    Ok(EntitlementDecision::reply_deny_with_reason(
+                        "本群尚未激活机器人服务，请发送 /service 申请或查看指引",
+                        "group_inactive",
+                    ))
+                }
+            }
+
+            async fn check_user(
+                &self,
+                query: &UserEntitlementQuery,
+            ) -> nuono_error::Result<EntitlementDecision> {
+                if query.user_id() == 99 && query.feature() == Some(FEATURE_USER_PRIVATE_BOT) {
+                    Ok(EntitlementDecision::Allowed)
+                } else {
+                    Ok(EntitlementDecision::reply_deny(
+                        "当前账号尚未启用私聊机器人服务",
+                    ))
+                }
+            }
+        }
+
+        let group_denied =
+            query_provider(Arc::new(AccessPolicy), GroupEntitlementQuery::for_group(11)).await;
+        assert!(!group_denied.is_allowed());
+        assert_eq!(
+            group_denied.reply_message(),
+            Some("本群尚未激活机器人服务，请发送 /service 申请或查看指引")
+        );
+
+        let user_allowed = query_user_provider(
+            Arc::new(AccessPolicy),
+            UserEntitlementQuery::for_user(99).with_feature(FEATURE_USER_PRIVATE_BOT),
+        )
+        .await;
+        assert!(user_allowed.is_allowed());
+        assert_eq!(user_allowed.reply_message(), None);
+
+        let user_denied = query_user_provider(
+            Arc::new(AccessPolicy),
+            UserEntitlementQuery::for_user(100).with_feature(FEATURE_USER_PRIVATE_BOT),
+        )
+        .await;
+        assert!(!user_denied.is_allowed());
+        assert_eq!(
+            user_denied.reply_message(),
+            Some("当前账号尚未启用私聊机器人服务")
         );
     }
 }

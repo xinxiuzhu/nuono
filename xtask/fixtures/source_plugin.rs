@@ -85,7 +85,7 @@ struct ProbeLifecycle {
 #[async_trait]
 impl MountedLifecycle for ProbeLifecycle {
     async fn on_enable(&mut self) -> NuonoResult<()> {
-        let mut signals = self.ctx.framework_control().subscribe();
+        let mut signals = self.ctx.host_framework_control().subscribe();
         let control = self.ctx.clone();
         self.ctx.spawn("control", async move {
             if let Ok(signal) = signals.recv().await

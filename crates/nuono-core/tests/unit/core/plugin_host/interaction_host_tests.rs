@@ -1,7 +1,7 @@
 use super::*;
 use crate::core::{
     ApiClient, CommandDispatchServices, EventHandler, EventKernel, EventKernelPipeline,
-    FilterHandler, MatcherRegistry, SessionManager, TaskExecutor,
+    FilterHandler, TaskExecutor,
 };
 use nuono_plugin::api::{
     button::ButtonPermission,
@@ -228,7 +228,6 @@ impl Fixture {
                 filter_handler: Arc::new(FilterHandler::new(h.db.clone())),
                 wait_manager: h.host.wait_manager.clone(),
                 event_handler: handler,
-                matcher_registry: Arc::new(MatcherRegistry::new(Arc::new(SessionManager::new()))),
                 adapter: Arc::new(nuono_adapter_fixture::FixtureAdapter),
                 core_commands: Arc::new(crate::core_commands::CoreCommands::new(
                     config,

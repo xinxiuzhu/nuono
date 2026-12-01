@@ -3302,6 +3302,7 @@ impl DatabasePolicyFixture {
 #[async_trait::async_trait]
 impl Plugin for DatabasePolicyFixture {
     fn describe(&self) -> nuono_plugin::PluginDescriptor {
+        use nuono_host_ext::PluginDescriptorHostExt;
         if self.panic_policy {
             panic!("fixture declaration failure");
         }
@@ -3310,9 +3311,9 @@ impl Plugin for DatabasePolicyFixture {
             .database_tables(vec![table.clone()])
             .migrations(Self::sample_migrations(&self.name))
             .host_extensions(|ext| {
-                ext.database_management(vec![nuono_plugin::host_ext::DatabaseTablePolicy::read(
+                ext.database_management(vec![nuono_host_ext::DatabaseTablePolicy::read(
                     table,
-                    vec![nuono_plugin::host_ext::DatabaseColumnPolicy::read("id")],
+                    vec![nuono_host_ext::DatabaseColumnPolicy::read("id")],
                 )])
             })
     }
@@ -3339,7 +3340,7 @@ async fn database_declarations_include_disabled_plugins_and_isolate_policy_panic
         .unwrap();
     // 为 broken 登记已持久化表归属，并注入一个在读取描述时 panic 的实例，验证隔离不拖垮结构检查。
     let broken_storage =
-        nuono_plugin::host_ext::storage_manifest::PluginStorageDeclaration::from_migrations(
+        nuono_host_ext::storage_manifest::PluginStorageDeclaration::from_migrations(
             &broken,
             DatabasePolicyFixture::sample_migrations(&broken),
         )

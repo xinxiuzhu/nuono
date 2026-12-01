@@ -3,7 +3,7 @@ use super::super::loading::collect_declaration_sync;
 use super::*;
 use crate::core::{
     ApiClient, CommandDispatchServices, EventHandler, EventKernel, EventKernelPipeline,
-    FilterHandler, MatcherRegistry, SessionManager, TaskExecutor,
+    FilterHandler, TaskExecutor,
 };
 use crate::plugin::PluginMessageListener;
 use std::sync::Mutex;
@@ -272,7 +272,6 @@ impl AdmissionFixture {
                 filter_handler: Arc::new(FilterHandler::new(h.db.clone())),
                 wait_manager: h.host.wait_manager.clone(),
                 event_handler: handler.clone(),
-                matcher_registry: Arc::new(MatcherRegistry::new(Arc::new(SessionManager::new()))),
                 adapter: Arc::new(nuono_adapter_fixture::FixtureAdapter),
                 core_commands: Arc::new(crate::core_commands::CoreCommands::new(
                     config,

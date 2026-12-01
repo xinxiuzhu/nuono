@@ -81,7 +81,6 @@ pub(crate) fn start(
     );
 
     let wait_manager = manager.wait_manager.clone();
-    let matcher_sessions = manager.session_manager.clone();
     let interactive_sessions = nuono_core::api::session::global_session_manager();
     tasks.spawn(
         "session-cleanup",
@@ -91,11 +90,9 @@ pub(crate) fn start(
             Duration::from_secs(60),
             move || {
                 let wait_manager = wait_manager.clone();
-                let matcher_sessions = matcher_sessions.clone();
                 let interactive_sessions = interactive_sessions.clone();
                 async move {
                     wait_manager.cleanup_expired();
-                    matcher_sessions.cleanup_expired();
                     interactive_sessions.cleanup_expired(30 * 60).await;
                 }
             },

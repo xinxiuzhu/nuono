@@ -2,6 +2,7 @@ use super::*;
 use nuono_core::plugin::{
     LoadedPlugin, Plugin, PluginRole, PluginServiceError, PluginServiceHandler, PluginServiceResult,
 };
+use nuono_host_ext::PluginDescriptorHostExt;
 use serde_json::{Value, json};
 
 struct DummyUpstreamHandler;

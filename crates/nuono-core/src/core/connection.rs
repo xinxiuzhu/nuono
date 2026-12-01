@@ -13,13 +13,8 @@ use crate::core::platform::PlatformAdapter;
 use crate::core::plugin_host::PluginHost;
 use crate::core::{RuntimeActionSink, RuntimeBotRoute};
 use crate::core::{
-    filter::FilterHandler,
-    framework_control::FrameworkControl,
-    matcher::{MatcherRegistry, SessionManager},
-    paths::Paths,
-    permission::PermissionManager,
-    subscribe::SubscribeManager,
-    system_monitor::SystemMonitor,
+    filter::FilterHandler, framework_control::FrameworkControl, paths::Paths,
+    permission::PermissionManager, subscribe::SubscribeManager, system_monitor::SystemMonitor,
     task_executor::TaskExecutor,
 };
 use crate::db::Database;
@@ -323,8 +318,6 @@ pub struct ConnectionManager {
     pub event_kernel: Arc<EventKernel>,
     pub scheduler: Arc<Scheduler>,
     pub subscribe_manager: Arc<SubscribeManager>,
-    pub matcher_registry: Arc<MatcherRegistry>,
-    pub session_manager: Arc<SessionManager>,
     pub system_monitor: Arc<SystemMonitor>,
     pub config: Arc<crate::config::ConfigManager>,
     pub framework_control: FrameworkControl,
@@ -566,8 +559,6 @@ impl ConnectionManager {
         let scheduler = Arc::new(scheduler.with_business_gate(business_gate.clone()));
 
         let subscribe_manager = SubscribeManager::new(db.clone());
-        let session_manager = Arc::new(SessionManager::new());
-        let matcher_registry = Arc::new(MatcherRegistry::new(session_manager.clone()));
         let bot_session_manager = Arc::new(BotSessionManager::new());
         let task_executor = Arc::new(TaskExecutor::new(10));
         let config_change_manager = Arc::new(ConfigChangeManager::new(event_bus.clone()));
@@ -594,7 +585,6 @@ impl ConnectionManager {
                     filter_handler: filter_handler.clone(),
                     wait_manager: wait_manager.clone(),
                     event_handler: event_handler.clone(),
-                    matcher_registry: matcher_registry.clone(),
                     adapter: adapter.clone(),
                     core_commands: core_commands.clone(),
                 },
@@ -620,8 +610,6 @@ impl ConnectionManager {
             event_kernel,
             scheduler: scheduler.clone(),
             subscribe_manager,
-            matcher_registry,
-            session_manager,
             system_monitor,
             config,
             framework_control,

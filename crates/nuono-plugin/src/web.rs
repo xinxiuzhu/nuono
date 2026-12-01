@@ -21,6 +21,9 @@ use crate::plugin::{
     PluginWebAccessPolicy, PluginWebRequest, PluginWebResponse, PluginWebRoute, PluginWebUser,
 };
 
+/// 站点账号内置角色（供带 Web 页面的插件校验请求操作者权限）。
+pub use nuono_app::auth::Role;
+
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 type PathParams = Vec<(String, String)>;
 type HandlerFn<S> =

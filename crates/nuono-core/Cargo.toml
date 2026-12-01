@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 nuono-adapter = { workspace = true }
 nuono-plugin = { workspace = true, features = ["image"] }
+nuono-host-ext = { workspace = true }
 nuono-storage = { workspace = true }
 nuono-error = { workspace = true, features = ["database"] }
 nuono-domain = { workspace = true }

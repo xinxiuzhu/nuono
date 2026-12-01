@@ -83,6 +83,7 @@ toml = { workspace = true }
 
 [dev-dependencies]
 nuono-adapter-fixture = { path = "../../xtask/fixtures/adapter-host" }
+nuono-host-ext = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3"
 tower = { workspace = true }

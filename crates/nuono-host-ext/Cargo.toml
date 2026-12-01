@@ -1,0 +1,18 @@
+[package]
+name = "nuono-host-ext"
+description = "Nuono 宿主与部署级扩展接口（L3 扩展切点、服务准入策略、权限能力、存储清单与账号合并）"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+nuono-plugin = { workspace = true }
+nuono-app = { workspace = true }
+nuono-domain = { workspace = true }
+
+[lints]
+workspace = true

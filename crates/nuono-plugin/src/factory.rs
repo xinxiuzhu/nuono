@@ -18,110 +18,19 @@ use crate::core::config_schema::PluginConfigField;
 use crate::core::plugin_service::{PluginArea, ServicePolicy};
 use crate::core::trigger::Trigger;
 use crate::extract::CommandGroup;
-use crate::host_ext::auth::CapabilityProvider;
-use crate::host_ext::core_seams::ServiceEntitlement;
-use crate::host_ext::storage_manifest::PluginStorageDeclaration;
-use crate::host_ext::{AccountMergeParticipant, DatabaseTablePolicy, PluginExtensions, PluginRole};
 use crate::plugin::{
     Event, PluginAgentSkill, PluginContext, PluginEventFilter, PluginMessageListener,
     PluginResponse, PluginSecretField, PluginWebPage, PluginWebRoute,
 };
 use crate::status::{PluginStatusMetric, PluginStatusRequest};
 use crate::web::{ErasedWebRouter, PluginWebRouter};
-
-/// 宿主与部署级扩展声明构造器（面向框架内核或商业部署扩展，普通业务插件无需使用）。
-pub struct HostExtensionDescriptor {
-    pub(crate) plugin_role: PluginRole,
-    pub(crate) config_resources:
-        Vec<nuono_app::configuration_resources::ConfigurationResourceDefinition>,
-    pub(crate) config_version: i64,
-    pub(crate) config_migration: Option<Arc<dyn nuono_app::config_schema::ConfigurationMigration>>,
-    pub(crate) storage_declaration: Option<PluginStorageDeclaration>,
-    pub(crate) database_management: Vec<DatabaseTablePolicy>,
-    pub(crate) protects_services: bool,
-    pub(crate) capabilities: Option<Arc<dyn CapabilityProvider>>,
-    pub(crate) account_merge: Option<Arc<dyn AccountMergeParticipant>>,
-}
-
-impl std::fmt::Debug for HostExtensionDescriptor {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HostExtensionDescriptor")
-            .field("plugin_role", &self.plugin_role)
-            .field("config_version", &self.config_version)
-            .field("protects_services", &self.protects_services)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Default for HostExtensionDescriptor {
-    fn default() -> Self {
-        Self {
-            plugin_role: PluginRole::Feature,
-            config_resources: Vec::new(),
-            config_version: 1,
-            config_migration: None,
-            storage_declaration: None,
-            database_management: Vec::new(),
-            protects_services: false,
-            capabilities: None,
-            account_merge: None,
-        }
-    }
-}
-
-impl HostExtensionDescriptor {
-    pub fn plugin_role(mut self, role: PluginRole) -> Self {
-        self.plugin_role = role;
-        self
-    }
-
-    pub fn config_resources(
-        mut self,
-        resources: Vec<nuono_app::configuration_resources::ConfigurationResourceDefinition>,
-    ) -> Self {
-        self.config_resources = resources;
-        self
-    }
-
-    pub fn config_version(mut self, version: i64) -> Self {
-        self.config_version = version;
-        self
-    }
-
-    pub fn config_migration(
-        mut self,
-        migration: Arc<dyn nuono_app::config_schema::ConfigurationMigration>,
-    ) -> Self {
-        self.config_migration = Some(migration);
-        self
-    }
-
-    pub fn storage_declaration(mut self, declaration: PluginStorageDeclaration) -> Self {
-        self.storage_declaration = Some(declaration);
-        self
-    }
-
-    pub fn database_management(mut self, policies: Vec<DatabaseTablePolicy>) -> Self {
-        self.database_management = policies;
-        self
-    }
-
-    /// 静态声明本插件提供部署级服务权益策略（确保加载失败或尚未完成挂载时严格 fail-closed）。
-    pub fn protects_services(mut self, required: bool) -> Self {
-        self.protects_services = required;
-        self
-    }
-
-    pub fn capabilities(mut self, provider: Arc<dyn CapabilityProvider>) -> Self {
-        self.capabilities = Some(provider);
-        self
-    }
-
-    pub fn account_merge(mut self, participant: Arc<dyn AccountMergeParticipant>) -> Self {
-        self.account_merge = Some(participant);
-        self
-    }
-}
+use nuono_app::account_merge::AccountMergeParticipant;
+use nuono_app::auth::CapabilityProvider;
+use nuono_app::entitlement::ServiceEntitlement;
+use nuono_app::plugin_extensions::PluginExtensions;
+use nuono_app::plugin_manifest::PluginStorageDeclaration;
+use nuono_app::plugin_role::PluginRole;
+use nuono_domain::database::DatabaseTablePolicy;
 
 /// 阶段 1：纯同步、无副作用的插件静态声明。
 ///
@@ -132,25 +41,34 @@ pub struct PluginDescriptor {
     pub display_name: Option<String>,
     pub version: String,
     pub description: String,
+    #[doc(hidden)]
     pub plugin_role: PluginRole,
     pub required_dependencies: Vec<&'static str>,
     pub optional_dependencies: Vec<&'static str>,
     pub config_fields: Vec<PluginConfigField>,
+    #[doc(hidden)]
     pub config_resources: Vec<nuono_app::configuration_resources::ConfigurationResourceDefinition>,
+    #[doc(hidden)]
     pub config_version: i64,
+    #[doc(hidden)]
     pub config_migration: Option<Arc<dyn nuono_app::config_schema::ConfigurationMigration>>,
     pub secret_fields: Vec<PluginSecretField>,
     pub migrations: Vec<PluginMigrationForBackend>,
+    #[doc(hidden)]
     pub storage_declaration: Option<PluginStorageDeclaration>,
     pub database_tables: Vec<String>,
+    #[doc(hidden)]
     pub database_management: Vec<DatabaseTablePolicy>,
     pub service_policy: Option<ServicePolicy>,
     pub event_filter: PluginEventFilter,
     pub message_listener: Option<PluginMessageListener>,
     pub web_pages: Vec<PluginWebPage>,
     pub web_routes: Vec<PluginWebRoute>,
+    #[doc(hidden)]
     pub protects_services: bool,
+    #[doc(hidden)]
     pub capabilities: Option<Arc<dyn CapabilityProvider>>,
+    #[doc(hidden)]
     pub account_merge: Option<Arc<dyn AccountMergeParticipant>>,
 }
 
@@ -305,35 +223,6 @@ impl PluginDescriptor {
         self
     }
 
-    /// 配置宿主与部署级扩展声明（角色、存储清单、表管理策略、权限能力、账号合并等）。
-    pub fn host_extensions(
-        mut self,
-        configure: impl FnOnce(HostExtensionDescriptor) -> HostExtensionDescriptor,
-    ) -> Self {
-        let current = HostExtensionDescriptor {
-            plugin_role: self.plugin_role,
-            config_resources: std::mem::take(&mut self.config_resources),
-            config_version: self.config_version,
-            config_migration: self.config_migration.take(),
-            storage_declaration: self.storage_declaration.take(),
-            database_management: std::mem::take(&mut self.database_management),
-            protects_services: self.protects_services,
-            capabilities: self.capabilities.take(),
-            account_merge: self.account_merge.take(),
-        };
-        let next = configure(current);
-        self.plugin_role = next.plugin_role;
-        self.config_resources = next.config_resources;
-        self.config_version = next.config_version;
-        self.config_migration = next.config_migration;
-        self.storage_declaration = next.storage_declaration;
-        self.database_management = next.database_management;
-        self.protects_services = next.protects_services;
-        self.capabilities = next.capabilities;
-        self.account_merge = next.account_merge;
-        self
-    }
-
     /// 返回面向界面展示的名称；未显式设置时回退为稳定 `id`。
     pub fn effective_display_name(&self) -> &str {
         self.display_name.as_deref().unwrap_or(&self.id)
@@ -432,7 +321,9 @@ pub struct MountedPlugin {
     pub tools: Vec<Arc<dyn AgentTool>>,
     pub agent_skills: Vec<PluginAgentSkill>,
     pub web_router: Option<ErasedWebRouter>,
+    #[doc(hidden)]
     pub service_entitlement: Option<Arc<dyn ServiceEntitlement>>,
+    #[doc(hidden)]
     pub capabilities: Option<Arc<dyn CapabilityProvider>>,
     pub lifecycle: Option<Box<dyn MountedLifecycle>>,
 }
@@ -516,16 +407,6 @@ impl MountedPlugin {
 
     pub fn with_web_router(mut self, router: ErasedWebRouter) -> Self {
         self.web_router = Some(router);
-        self
-    }
-
-    pub fn with_service_entitlement(mut self, entitlement: Arc<dyn ServiceEntitlement>) -> Self {
-        self.service_entitlement = Some(entitlement);
-        self
-    }
-
-    pub fn with_capabilities(mut self, capabilities: Arc<dyn CapabilityProvider>) -> Self {
-        self.capabilities = Some(capabilities);
         self
     }
 

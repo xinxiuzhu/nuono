@@ -9,9 +9,7 @@ use crate::core::{
     event_bus::{Event, EventBus, EventType},
     filter::{FilterHandler, FilterResponse},
     handler::EventHandler,
-    matcher::MatcherRegistry,
     permission::PermissionManager,
-    platform::{PlatformAdapter, UnifiedEvent},
     plugin_host::{PluginFilterContext, PluginHost},
 };
 use crate::db::Database;
@@ -115,7 +113,14 @@ impl RuntimeEventStageHandler for FilterRuntimeStage {
     }
 
     async fn handle(&self, ctx: &mut RuntimeEventContext<'_>) -> Result<()> {
-        match self.filter_handler.handle_event(&ctx.event).await {
+        let decision = if ctx.service_only {
+            self.filter_handler
+                .handle_event_for_service_only(&ctx.event)
+                .await
+        } else {
+            self.filter_handler.handle_event(&ctx.event).await
+        };
+        match decision {
             Ok(FilterResponse::Stop) => {
                 ctx.blocked = true;
                 debug!(stage = "Filter", "消息被过滤规则拦截");
@@ -565,7 +570,7 @@ async fn prepare_plugin_response(
 /// 触发器分发阶段。
 ///
 /// 保持原有 `EventHandler` 行为：匹配成功后记录日志，并按 handler 返回值
-/// 决定是否阻断后续 Matcher / AI / Publish 阶段。
+/// 决定是否阻断后续 AI / Publish 阶段。
 pub struct TriggerDispatchRuntimeStage {
     event_handler: Arc<EventHandler>,
 }
@@ -598,6 +603,7 @@ impl RuntimeEventStageHandler for TriggerDispatchRuntimeStage {
                 &event_json,
                 ctx.bot_sender.clone(),
                 ctx.action_sink.clone(),
+                ctx.action_transport.clone(),
                 ctx.domain_event.as_ref(),
                 ctx.locale,
             )
@@ -616,61 +622,6 @@ impl RuntimeEventStageHandler for TriggerDispatchRuntimeStage {
                 warn!(bot_id = %ctx.bot_id, error = %e, "EventHandler 执行失败");
             }
         }
-        Ok(())
-    }
-}
-
-/// Matcher 分发阶段。
-///
-/// 保持原有 NoneBot2 风格 matcher 行为：只处理可解析的消息事件；
-/// matcher 产生回复时发送所有回复并阻断，未回复时沿用 matcher 的 blocked。
-pub struct MatcherRuntimeStage {
-    matcher_registry: Arc<MatcherRegistry>,
-    adapter: Arc<dyn PlatformAdapter>,
-}
-
-impl MatcherRuntimeStage {
-    pub fn new(matcher_registry: Arc<MatcherRegistry>, adapter: Arc<dyn PlatformAdapter>) -> Self {
-        Self {
-            matcher_registry,
-            adapter,
-        }
-    }
-}
-
-#[async_trait::async_trait]
-impl RuntimeEventStageHandler for MatcherRuntimeStage {
-    fn stage(&self) -> RuntimeEventStage {
-        RuntimeEventStage::Matcher
-    }
-
-    async fn handle(&self, ctx: &mut RuntimeEventContext<'_>) -> Result<()> {
-        let unified_event = if let Some(unified_event) = &ctx.unified_event {
-            unified_event.clone()
-        } else {
-            let Ok(unified_event) = self.adapter.parse_incoming(ctx.raw_text) else {
-                return Ok(());
-            };
-            unified_event
-        };
-        let UnifiedEvent::Message(_) = unified_event else {
-            return Ok(());
-        };
-
-        let result = self
-            .matcher_registry
-            .handle_event(unified_event.clone())
-            .await;
-        if !result.replies.is_empty() {
-            for reply in &result.replies {
-                ctx.send_text(reply.clone(), "Matcher").await;
-            }
-            debug!(bot_id = %ctx.bot_id, reply_count = result.replies.len(), "✅ Matcher 匹配成功");
-            ctx.blocked = true;
-        } else {
-            ctx.blocked = result.blocked;
-        }
-
         Ok(())
     }
 }

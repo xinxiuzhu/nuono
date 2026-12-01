@@ -15,6 +15,7 @@ members = [
     "crates/nuono-tooling",
     "crates/nuono-plugin-macros",
     "crates/nuono-plugin",
+    "crates/nuono-host-ext",
     "crates/nuono-plugin-test",
 ]
 default-members = ["crates/nuono-tooling"]
@@ -142,6 +143,7 @@ nuono-ai-provider = { path = "crates/nuono-ai-provider" }
 nuono-rag = { path = "crates/nuono-rag" }
 nuono-memory = { path = "crates/nuono-memory" }
 nuono-plugin = { path = "crates/nuono-plugin" }
+nuono-host-ext = { path = "crates/nuono-host-ext" }
 nuono-core = { path = "crates/nuono-core" }
 nuono-error = { path = "crates/nuono-error" }
 nuono-storage = { path = "crates/nuono-storage" }

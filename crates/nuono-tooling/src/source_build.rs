@@ -671,6 +671,7 @@ fn generate(root: &Path, selected: &[(String, PathBuf)]) -> Result<(String, Stri
 const SHARED_SOURCE_CRATES: &[&str] = &[
     "nuono-adapter",
     "nuono-plugin",
+    "nuono-host-ext",
     "nuono-plugin-macros",
     "nuono-domain",
     "nuono-app",
