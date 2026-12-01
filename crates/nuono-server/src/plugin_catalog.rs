@@ -276,22 +276,62 @@ async fn write_cache(path: &Path, catalog: &Catalog) -> Result<(), String> {
     result
 }
 
-async fn download_catalog(index_url: &str) -> Result<Catalog, String> {
-    let client = reqwest::Client::builder()
-        .timeout(REQUEST_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+/// 将 GitHub HTTPS 地址（仓库与 `raw.githubusercontent.com`）按用户配置的镜像前缀重写；
+/// 未配置镜像或非 GitHub 地址时保持原样，避免影响私有源或自建商店。
+pub(crate) fn rewrite_github_url(url: &str, github_mirror: Option<&str>) -> String {
+    let Some(mirror) = github_mirror
+        .map(|value| value.trim().trim_end_matches('/'))
+        .filter(|value| !value.is_empty())
+    else {
+        return url.to_string();
+    };
+    if url.starts_with("https://github.com/")
+        || url.starts_with("https://raw.githubusercontent.com/")
+    {
+        format!("{mirror}/{url}")
+    } else {
+        url.to_string()
+    }
+}
+
+/// 构造插件商店与 README 请求专用 HTTPS 客户端；若配置了更新专用代理则仅绑定到该客户端。
+pub(crate) fn build_store_http_client(
+    timeout: Duration,
+    redirect_error: &'static str,
+    proxy_url: Option<&str>,
+) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
+        .timeout(timeout)
+        .user_agent(concat!("Nuono/", env!("CARGO_PKG_VERSION")))
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
             if attempt.previous().len() >= 5 {
-                return attempt.error("插件目录重定向次数过多");
+                return attempt.error(redirect_error);
             }
             if let Err(message) = validate_https_url(attempt.url().as_str()) {
                 return attempt.error(message);
             }
             attempt.follow()
-        }))
+        }));
+    if let Some(proxy_url) = proxy_url.map(str::trim).filter(|value| !value.is_empty()) {
+        let proxy = reqwest::Proxy::all(proxy_url)
+            .map_err(|error| format!("无效的更新专用代理地址: {error}"))?;
+        builder = builder.proxy(proxy);
+    }
+    builder
         .build()
-        .map_err(|error| format!("创建插件目录 HTTP 客户端失败: {error}"))?;
+        .map_err(|error| format!("创建商店 HTTP 客户端失败: {error}"))
+}
+
+async fn download_catalog(
+    index_url: &str,
+    github_mirror: Option<&str>,
+    proxy_url: Option<&str>,
+) -> Result<Catalog, String> {
+    let request_url = rewrite_github_url(index_url, github_mirror);
+    validate_https_url(&request_url)?;
+    let client = build_store_http_client(REQUEST_TIMEOUT, "插件目录重定向次数过多", proxy_url)?;
     let mut response = client
-        .get(index_url)
+        .get(&request_url)
         .header(reqwest::header::ACCEPT, "application/json")
         .send()
         .await
@@ -341,6 +381,8 @@ fn stale_snapshot(
 pub(crate) async fn load_remote(
     root: &Path,
     index_url: &str,
+    github_mirror: Option<&str>,
+    proxy_url: Option<&str>,
     refresh: bool,
 ) -> crate::operation_error::Result<CatalogSnapshot> {
     validate_https_url(index_url).map_err(crate::operation_error::OperationError::conflict)?;
@@ -359,7 +401,7 @@ pub(crate) async fn load_remote(
             warning: None,
         });
     }
-    match download_catalog(index_url).await {
+    match download_catalog(index_url, github_mirror, proxy_url).await {
         Ok(catalog) => {
             write_cache(&path, &catalog).await?;
             Ok(CatalogSnapshot {
@@ -538,18 +580,26 @@ mod tests {
         write_cache(&path, &catalog).await.unwrap();
         let before = tokio::fs::read(&path).await.unwrap();
 
-        let fresh = load_remote(&root, index_url, false).await.unwrap();
+        let fresh = load_remote(&root, index_url, None, None, false)
+            .await
+            .unwrap();
         assert!(!fresh.stale);
         assert!(fresh.warning.is_none());
         assert_eq!(fresh.plugins[0].id, "demo-adapter");
-        assert!(load_remote(&root, index_url, true).await.is_err());
+        assert!(
+            load_remote(&root, index_url, None, None, true)
+                .await
+                .is_err()
+        );
         assert_eq!(tokio::fs::read(&path).await.unwrap(), before);
 
         std::fs::File::open(&path)
             .unwrap()
             .set_modified(SystemTime::now() - CACHE_TTL)
             .unwrap();
-        let stale = load_remote(&root, index_url, false).await.unwrap();
+        let stale = load_remote(&root, index_url, None, None, false)
+            .await
+            .unwrap();
         assert!(stale.stale);
         assert!(stale.warning.unwrap().contains("下载插件目录失败"));
         assert_eq!(stale.plugins.len(), 1);
@@ -561,5 +611,41 @@ mod tests {
         tokio::fs::write(&path, b"{bad-json").await.unwrap();
         assert!(read_cache(&path).await.is_err());
         tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[test]
+    fn rewrite_github_url_only_targets_github_and_raw_hosts() {
+        assert_eq!(
+            rewrite_github_url(
+                "https://raw.githubusercontent.com/xinxiuzhu/nuono/catalog/extensions.json",
+                Some("https://gh-proxy.org/")
+            ),
+            "https://gh-proxy.org/https://raw.githubusercontent.com/xinxiuzhu/nuono/catalog/extensions.json"
+        );
+        assert_eq!(
+            rewrite_github_url(
+                "https://github.com/xinxiuzhu/nuono.git",
+                Some("https://ghfast.top")
+            ),
+            "https://ghfast.top/https://github.com/xinxiuzhu/nuono.git"
+        );
+        assert_eq!(
+            rewrite_github_url(
+                "https://api.github.com/repos/xinxiuzhu/nuono/commits/abc",
+                Some("https://gh-proxy.org")
+            ),
+            "https://api.github.com/repos/xinxiuzhu/nuono/commits/abc"
+        );
+        assert_eq!(
+            rewrite_github_url(
+                "https://example.com/extensions.json",
+                Some("https://gh-proxy.org")
+            ),
+            "https://example.com/extensions.json"
+        );
+        assert_eq!(
+            rewrite_github_url("https://github.com/xinxiuzhu/nuono.git", None),
+            "https://github.com/xinxiuzhu/nuono.git"
+        );
     }
 }

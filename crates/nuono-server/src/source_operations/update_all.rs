@@ -249,8 +249,9 @@ async fn run_update_all(
         }
     };
 
-    let framework = check_framework_repo(&root, is_valid_repo_url).await;
     let config = state.config.snapshot().await;
+    let network = super::source_network(&config.plugin_store);
+    let framework = check_framework_repo(&root, is_valid_repo_url, &network).await;
     let (catalog_plugins, catalog_warning) = match store_catalog(&config.plugin_store, true).await {
         Ok(catalog) => (catalog.plugins, catalog.warning),
         Err(error) => (
@@ -260,7 +261,8 @@ async fn run_update_all(
             )),
         ),
     };
-    let extensions = check_installed_extensions(&root, &catalog_plugins, is_valid_repo_url).await;
+    let extensions =
+        check_installed_extensions(&root, &catalog_plugins, is_valid_repo_url, &network).await;
 
     let framework_update = match &framework {
         FrameworkCheck::UpdateAvailable(update) => Some(update.clone()),
@@ -336,6 +338,7 @@ async fn run_update_all(
     let config_path = state.config.config_path().to_path_buf();
     let build_lock = Arc::new(build_lock);
     let candidate_lock = build_lock.clone();
+    let build_network = network.clone();
     let build_result = tokio::task::spawn_blocking(move || {
         let artifact = source_build::build_candidate_locked(
             &root_build,
@@ -343,6 +346,7 @@ async fn run_update_all(
             Some(output),
             &candidate_lock,
             &config_path,
+            &build_network,
         )
         .map_err(|error| format!("{error:#}"))?;
         if let Err(error) =
@@ -451,7 +455,11 @@ fn supersede_updated_jobs(directory: &Path, updated: &[ExtensionUpdate]) {
     }
 }
 
-async fn check_framework_repo(root: &Path, allow_remote: fn(&str) -> bool) -> FrameworkCheck {
+async fn check_framework_repo(
+    root: &Path,
+    allow_remote: fn(&str) -> bool,
+    network: &source_build::SourceNetwork,
+) -> FrameworkCheck {
     let version = workspace_version(root);
     let top = match git::run_git(root, &["rev-parse", "--show-toplevel"]).await {
         Ok(top) => top,
@@ -527,9 +535,10 @@ async fn check_framework_repo(root: &Path, allow_remote: fn(&str) -> bool) -> Fr
         }
     };
 
-    if let Err(error) = git::run_git(
+    if let Err(error) = git::run_git_with_network(
         root,
         &["fetch", "--tags", "--no-recurse-submodules", &remote],
+        network,
     )
     .await
     {
@@ -587,6 +596,7 @@ async fn check_installed_extensions(
     root: &Path,
     catalog: &[StorePlugin],
     allow_remote: fn(&str) -> bool,
+    network: &source_build::SourceNetwork,
 ) -> Vec<ExtensionCheck> {
     let mut targets = Vec::new();
     for kind in [SourceKind::Plugin, SourceKind::Adapter] {
@@ -609,7 +619,9 @@ async fn check_installed_extensions(
         let store_entry = catalog
             .iter()
             .find(|item| item.kind == kind && item.id == id && !item.repo_url.is_empty());
-        checks.push(check_extension_repo(kind, &id, &target, store_entry, allow_remote).await);
+        checks.push(
+            check_extension_repo(kind, &id, &target, store_entry, allow_remote, network).await,
+        );
     }
     checks
 }
@@ -620,6 +632,7 @@ async fn check_extension_repo(
     target: &Path,
     store_entry: Option<&StorePlugin>,
     allow_remote: fn(&str) -> bool,
+    network: &source_build::SourceNetwork,
 ) -> ExtensionCheck {
     let skip = |reason: String| ExtensionCheck::Skipped {
         kind,
@@ -665,9 +678,10 @@ async fn check_extension_repo(
                     id: id.to_string(),
                 };
             }
-            if let Err(error) = git::run_git(
+            if let Err(error) = git::run_git_with_network(
                 target,
                 &["fetch", "--tags", "--no-recurse-submodules", "origin"],
+                network,
             )
             .await
             {
@@ -690,9 +704,10 @@ async fn check_extension_repo(
     }
 
     // 未由商店固定版本的 Git 链接扩展：按当前分支上游或 `origin/HEAD` 安全快进检查。
-    if let Err(error) = git::run_git(
+    if let Err(error) = git::run_git_with_network(
         target,
         &["fetch", "--tags", "--no-recurse-submodules", "origin"],
+        network,
     )
     .await
     {

@@ -66,7 +66,21 @@ async fn settings(State(state): State<AppState>) -> crate::api::ApiReply<StoreSe
         })
         .unwrap_or_default()
         .to_string();
-    ApiResponse::ok(StoreSettingsBody { index_url })
+    let github_mirror = cfg
+        .plugin_store
+        .effective_github_mirror()
+        .unwrap_or_default()
+        .to_string();
+    let proxy_url = cfg
+        .plugin_store
+        .effective_proxy_url()
+        .unwrap_or_default()
+        .to_string();
+    ApiResponse::ok(StoreSettingsBody {
+        index_url,
+        github_mirror,
+        proxy_url,
+    })
 }
 
 #[utoipa::path(

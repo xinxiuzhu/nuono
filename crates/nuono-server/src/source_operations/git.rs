@@ -57,12 +57,27 @@ pub(crate) struct GitHistory {
     reference: Option<String>,
 }
 /// 直接调用 `git` 子进程并限制输出大小与执行超时（含 `git fetch`），绝不通过 shell 执行。
+#[cfg(test)]
 pub(crate) fn git_sync(
     target: &FsPath,
     args: &[String],
     timeout: Duration,
 ) -> Result<String, String> {
-    nuono_tooling::git::run(target, args, timeout).map_err(|error| {
+    git_sync_with_network(
+        target,
+        args,
+        timeout,
+        &source_build::SourceNetwork::default(),
+    )
+}
+
+pub(crate) fn git_sync_with_network(
+    target: &FsPath,
+    args: &[String],
+    timeout: Duration,
+    network: &source_build::SourceNetwork,
+) -> Result<String, String> {
+    nuono_tooling::git::run_with_network(target, args, timeout, network).map_err(|error| {
         let detail = nuono_core::telemetry::sanitize_file_line(error.stderr()).0;
         if detail.is_empty() {
             error.to_string()
@@ -75,6 +90,14 @@ pub(crate) fn git_sync(
 pub(crate) use nuono_tooling::git::configure_command;
 
 pub(crate) async fn run_git(target: &FsPath, args: &[&str]) -> Result<String, String> {
+    run_git_with_network(target, args, &source_build::SourceNetwork::default()).await
+}
+
+pub(crate) async fn run_git_with_network(
+    target: &FsPath,
+    args: &[&str],
+    network: &source_build::SourceNetwork,
+) -> Result<String, String> {
     let target = target.to_path_buf();
     let timeout = if args.first() == Some(&"fetch") {
         Duration::from_secs(60)
@@ -82,7 +105,8 @@ pub(crate) async fn run_git(target: &FsPath, args: &[&str]) -> Result<String, St
         Duration::from_secs(15)
     };
     let args = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    tokio::task::spawn_blocking(move || git_sync(&target, &args, timeout))
+    let network = network.clone();
+    tokio::task::spawn_blocking(move || git_sync_with_network(&target, &args, timeout, &network))
         .await
         .map_err(|_| "Git 操作执行失败".to_string())?
 }
@@ -510,9 +534,11 @@ pub(crate) async fn refresh_git(state: &OperationContext, id: &str) -> OpResult<
                 "已安装插件的仓库与商店发布记录不同，已停止刷新",
             ));
         }
-        run_git(
+        let network = super::source_network(&cfg.plugin_store);
+        run_git_with_network(
             &target,
             &["fetch", "--tags", "--no-recurse-submodules", "origin"],
+            &network,
         )
         .await
         .map_err(OpError::upstream)?;

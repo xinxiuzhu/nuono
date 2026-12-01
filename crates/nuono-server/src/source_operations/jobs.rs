@@ -736,11 +736,14 @@ async fn logged_git(
     root: &FsPath,
     args: Vec<String>,
     output: source_build::BuildOutput,
+    network: &source_build::SourceNetwork,
 ) -> Result<(), String> {
     let root = root.to_path_buf();
+    let network = network.clone();
     tokio::task::spawn_blocking(move || {
         let mut command = std::process::Command::new("git");
         git::configure_command(&mut command);
+        network.apply_git_args(&mut command);
         command
             .current_dir(root)
             .args(args)
@@ -761,6 +764,8 @@ async fn run_job(
     let directory = directory(state);
     let mut target = root.join(job.kind.directory()).join(&job.plugin_id);
     let output = log_output(directory.clone(), job.id.clone());
+    let config = state.config.snapshot().await;
+    let network = super::source_network(&config.plugin_store);
     if job.operation == "uninstall" {
         // 此阶段只停用并移走源码，不清理 DB 注册或群设置。新程序启动确认完整
         // 插件名单后再事务清理；构建失败或尚未重启时保留这些记录以供恢复。
@@ -802,7 +807,6 @@ async fn run_job(
         )
         .map_err(|e| e.to_string())?;
     } else {
-        let config = state.config.snapshot().await;
         if job.operation == "install" {
             job.staged_name = Some(format!(".nuono-install-{}", job.id));
             phase(&directory, job, "downloading", "正在下载扩展源码")?;
@@ -837,6 +841,7 @@ async fn run_job(
                     staged.to_string_lossy().into(),
                 ],
                 output.clone(),
+                &network,
             )
             .await?;
             let preferred_store_id = if job.repo_url.is_some() && !explicit_id {
@@ -877,6 +882,7 @@ async fn run_job(
                     &staged,
                     vec!["checkout".into(), "--detach".into(), commit],
                     output.clone(),
+                    &network,
                 )
                 .await?;
             }
@@ -957,6 +963,7 @@ async fn run_job(
                         "origin".into(),
                     ],
                     output.clone(),
+                    &network,
                 )
                 .await?;
             }
@@ -973,6 +980,7 @@ async fn run_job(
                 &target,
                 vec!["checkout".into(), "--detach".into(), commit.clone()],
                 output.clone(),
+                &network,
             )
             .await?;
             if !git::current_commit(&target)
@@ -1009,6 +1017,7 @@ async fn run_job(
     let root_build = root.to_path_buf();
     let config_path = state.config.config_path().to_path_buf();
     let candidate_lock = build_lock.clone();
+    let build_network = network.clone();
     let artifact = tokio::task::spawn_blocking(move || {
         let artifact = source_build::build_candidate_locked(
             &root_build,
@@ -1016,6 +1025,7 @@ async fn run_job(
             Some(output),
             &candidate_lock,
             &config_path,
+            &build_network,
         )
         .map_err(|e| format!("构建失败: {e:#}"))?;
         Ok::<_, String>(artifact)

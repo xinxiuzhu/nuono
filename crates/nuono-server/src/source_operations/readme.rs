@@ -163,21 +163,11 @@ pub(crate) fn local_commit_time(target: &Path) -> Option<String> {
         .map(|_| timestamp)
 }
 
-fn build_https_client(timeout: Duration) -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .timeout(timeout)
-        .user_agent(concat!("Nuono/", env!("CARGO_PKG_VERSION")))
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() >= 5 {
-                return attempt.error("README 重定向次数过多");
-            }
-            if let Err(message) = validate_https_url(attempt.url().as_str()) {
-                return attempt.error(message);
-            }
-            attempt.follow()
-        }))
-        .build()
-        .map_err(|error| format!("创建 README 请求客户端失败: {error}"))
+fn build_https_client(
+    timeout: Duration,
+    proxy_url: Option<&str>,
+) -> Result<reqwest::Client, String> {
+    crate::plugin_catalog::build_store_http_client(timeout, "README 重定向次数过多", proxy_url)
 }
 
 async fn download_text_bounded(
@@ -216,8 +206,13 @@ async fn download_text_bounded(
     Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
-async fn fetch_github_commit_time(owner: &str, repo: &str, commit: &str) -> Option<String> {
-    let client = build_https_client(METADATA_TIMEOUT).ok()?;
+async fn fetch_github_commit_time(
+    owner: &str,
+    repo: &str,
+    commit: &str,
+    proxy_url: Option<&str>,
+) -> Option<String> {
+    let client = build_https_client(METADATA_TIMEOUT, proxy_url).ok()?;
     let url = format!("https://api.github.com/repos/{owner}/{repo}/commits/{commit}");
     let response = client
         .get(url)
@@ -284,8 +279,11 @@ pub(crate) async fn load_readme(id: &str, cfg: &PluginStoreConfig) -> OpResult<S
         .unwrap_or("HEAD")
         .to_string();
     let github = parse_github_repo(&plugin.repo_url);
+    let github_mirror = cfg.effective_github_mirror();
+    let proxy_url = cfg.effective_proxy_url();
     let raw_base_url = github.as_ref().map(|(owner, repo)| {
-        format!("https://raw.githubusercontent.com/{owner}/{repo}/{reference}/")
+        let raw = format!("https://raw.githubusercontent.com/{owner}/{repo}/{reference}/");
+        crate::plugin_catalog::rewrite_github_url(&raw, github_mirror)
     });
     let web_base_url = github
         .as_ref()
@@ -344,11 +342,12 @@ pub(crate) async fn load_readme(id: &str, cfg: &PluginStoreConfig) -> OpResult<S
         });
     };
 
-    let client = build_https_client(REQUEST_TIMEOUT).map_err(OpError::from)?;
+    let client = build_https_client(REQUEST_TIMEOUT, proxy_url).map_err(OpError::from)?;
     let mut fetched = None;
     for filename in ["README.md", "readme.md"] {
-        let url =
+        let raw_url =
             format!("https://raw.githubusercontent.com/{owner}/{repo}/{reference}/{filename}");
+        let url = crate::plugin_catalog::rewrite_github_url(&raw_url, github_mirror);
         if let Some(text) = download_text_bounded(&client, &url)
             .await
             .map_err(OpError::upstream)?
@@ -360,7 +359,7 @@ pub(crate) async fn load_readme(id: &str, cfg: &PluginStoreConfig) -> OpResult<S
     let updated_at = match plugin.updated_at {
         Some(time) => Some(time),
         None if plugin.pinned_commit.is_some() => {
-            fetch_github_commit_time(&owner, &repo, &reference).await
+            fetch_github_commit_time(&owner, &repo, &reference, proxy_url).await
         }
         None => None,
     };

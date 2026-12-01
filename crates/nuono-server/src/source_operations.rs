@@ -383,7 +383,22 @@ pub struct InstalledExtension {
 #[serde(deny_unknown_fields)]
 #[schema(as = api::plugin_store::StoreSettingsBody)]
 pub struct StoreSettingsBody {
+    #[serde(default)]
     pub index_url: String,
+    #[serde(default)]
+    pub github_mirror: String,
+    #[serde(default)]
+    pub proxy_url: String,
+}
+
+/// 将商店配置转换为源码拉取与构建子进程的独立网络配置。
+pub(crate) fn source_network(
+    cfg: &nuono_core::config::PluginStoreConfig,
+) -> crate::source_build::SourceNetwork {
+    crate::source_build::SourceNetwork {
+        github_mirror: cfg.effective_github_mirror().map(str::to_string),
+        proxy_url: cfg.effective_proxy_url().map(str::to_string),
+    }
 }
 
 /// 校验并保存插件商店设置补丁（交由 `ConfigManager` 持久化）。
@@ -395,9 +410,15 @@ pub(crate) async fn save_settings(
     let index_url = (!index_url.is_empty()
         && index_url != nuono_core::config::OFFICIAL_PLUGIN_STORE_INDEX_URL)
         .then_some(index_url);
+    let github_mirror = body.github_mirror.trim().trim_end_matches('/').to_string();
+    let github_mirror = (!github_mirror.is_empty()).then_some(github_mirror);
+    let proxy_url = body.proxy_url.trim().to_string();
+    let proxy_url = (!proxy_url.is_empty()).then_some(proxy_url);
     let patch = nuono_core::db::RuntimeConfigPatch {
         settings: serde_json::json!({"plugin_store": {
             "index_url": index_url,
+            "github_mirror": github_mirror,
+            "proxy_url": proxy_url,
         }}),
         secrets: Vec::new(),
     };
@@ -513,8 +534,14 @@ pub(crate) async fn published_store_plugins(
     force: bool,
 ) -> crate::operation_error::Result<(Vec<StorePlugin>, bool, Option<String>)> {
     let root = store_root()?;
-    let snapshot =
-        crate::plugin_catalog::load_remote(&root, cfg.effective_index_url(), force).await?;
+    let snapshot = crate::plugin_catalog::load_remote(
+        &root,
+        cfg.effective_index_url(),
+        cfg.effective_github_mirror(),
+        cfg.effective_proxy_url(),
+        force,
+    )
+    .await?;
     let mut plugins: Vec<StorePlugin> = snapshot
         .plugins
         .into_iter()

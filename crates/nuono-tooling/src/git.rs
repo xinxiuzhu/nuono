@@ -29,8 +29,22 @@ impl std::fmt::Debug for GitError {
 }
 impl std::error::Error for GitError {}
 pub fn run(target: &FsPath, args: &[String], timeout: Duration) -> Result<String, GitError> {
+    run_with_network(
+        target,
+        args,
+        timeout,
+        &source_build::SourceNetwork::default(),
+    )
+}
+pub fn run_with_network(
+    target: &FsPath,
+    args: &[String],
+    timeout: Duration,
+    network: &source_build::SourceNetwork,
+) -> Result<String, GitError> {
     let mut stderr = String::new();
-    execute(target, args, timeout, &mut stderr).map_err(|message| GitError { message, stderr })
+    execute(target, args, timeout, network, &mut stderr)
+        .map_err(|message| GitError { message, stderr })
 }
 pub fn git_sync(target: &FsPath, args: &[String], timeout: Duration) -> Result<String, String> {
     run(target, args, timeout).map_err(|error| error.to_string())
@@ -39,29 +53,31 @@ fn execute(
     target: &FsPath,
     args: &[String],
     timeout: Duration,
+    network: &source_build::SourceNetwork,
     stderr_output: &mut String,
 ) -> Result<String, String> {
     let mut command = Command::new("git");
+    configure_command(&mut command);
+    command.args([
+        "--no-pager",
+        "-c",
+        "color.ui=false",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "maintenance.auto=false",
+        "-c",
+        "gc.auto=0",
+    ]);
+    network.apply_git_args(&mut command);
     command
-        .args([
-            "--no-pager",
-            "-c",
-            "color.ui=false",
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "maintenance.auto=false",
-            "-c",
-            "gc.auto=0",
-            "-C",
-        ])
+        .arg("-C")
         .arg(source_build::external_path(target))
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    configure_command(&mut command);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

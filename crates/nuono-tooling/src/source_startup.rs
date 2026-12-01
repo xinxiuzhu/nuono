@@ -34,6 +34,7 @@ pub fn export(
         &lock,
         config_path.unwrap_or(&default_path),
         true,
+        &SourceNetwork::default(),
     )?;
     ensure!(
         same_sources(&current_sources(&root)?, &candidate.artifact().sources),

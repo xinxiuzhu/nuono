@@ -115,15 +115,17 @@ async fn framework_check_detects_up_to_date_fast_forward_ahead_diverged_dirty_an
     )
     .await;
 
+    let network = source_build::SourceNetwork::default();
+
     // 生产校验器必须拒绝本地文件路径远端。
     assert!(matches!(
-        check_framework_repo(&work, is_valid_repo_url).await,
+        check_framework_repo(&work, is_valid_repo_url, &network).await,
         FrameworkCheck::Skipped { ref reason, .. } if reason.contains("地址无效")
     ));
 
     // 与远端一致 -> UpToDate。
     assert_eq!(
-        check_framework_repo(&work, allow_any_remote).await,
+        check_framework_repo(&work, allow_any_remote, &network).await,
         FrameworkCheck::UpToDate {
             commit: v1.clone(),
             version: Some("0.0.2".into()),
@@ -141,7 +143,7 @@ async fn framework_check_detects_up_to_date_fast_forward_ahead_diverged_dirty_an
     )
     .await;
     assert_eq!(
-        check_framework_repo(&work, allow_any_remote).await,
+        check_framework_repo(&work, allow_any_remote, &network).await,
         FrameworkCheck::UpdateAvailable(FrameworkUpdate {
             branch: "main".into(),
             from: v1.clone(),
@@ -154,7 +156,7 @@ async fn framework_check_detects_up_to_date_fast_forward_ahead_diverged_dirty_an
     // 有未提交的跟踪文件修改 -> 安全跳过。
     fs::write(work.join("Cargo.toml"), "# dirty\n").unwrap();
     assert!(matches!(
-        check_framework_repo(&work, allow_any_remote).await,
+        check_framework_repo(&work, allow_any_remote, &network).await,
         FrameworkCheck::Skipped { ref reason, .. } if reason.contains("未提交")
     ));
     git_ok(&work, &["checkout", "--", "Cargo.toml"]).await;
@@ -162,7 +164,7 @@ async fn framework_check_detects_up_to_date_fast_forward_ahead_diverged_dirty_an
     // 游离 HEAD -> 安全跳过。
     git_ok(&work, &["checkout", "--detach", &v1]).await;
     assert!(matches!(
-        check_framework_repo(&work, allow_any_remote).await,
+        check_framework_repo(&work, allow_any_remote, &network).await,
         FrameworkCheck::Skipped { ref reason, .. } if reason.contains("detached")
     ));
     git_ok(&work, &["checkout", "main"]).await;
@@ -186,7 +188,7 @@ async fn framework_check_detects_up_to_date_fast_forward_ahead_diverged_dirty_an
     )
     .await;
     assert!(matches!(
-        check_framework_repo(&work, allow_any_remote).await,
+        check_framework_repo(&work, allow_any_remote, &network).await,
         FrameworkCheck::Skipped { ref reason, .. } if reason.contains("分叉")
     ));
 
@@ -211,7 +213,7 @@ async fn framework_check_detects_up_to_date_fast_forward_ahead_diverged_dirty_an
     .await;
     let ahead_head = git::current_commit(&work).await.unwrap();
     assert_eq!(
-        check_framework_repo(&work, allow_any_remote).await,
+        check_framework_repo(&work, allow_any_remote, &network).await,
         FrameworkCheck::LocalAhead {
             commit: ahead_head,
             version: Some("0.0.3".into()),
@@ -325,12 +327,13 @@ async fn apply_and_rollback_restores_framework_and_all_extensions_including_pins
         pending_restart: false,
     }];
 
-    let fw_check = check_framework_repo(&work, allow_any_remote).await;
+    let network = source_build::SourceNetwork::default();
+    let fw_check = check_framework_repo(&work, allow_any_remote, &network).await;
     let fw_update = match fw_check {
         FrameworkCheck::UpdateAvailable(update) => update,
         other => panic!("expected framework update, got {other:?}"),
     };
-    let ext_checks = check_installed_extensions(&work, &catalog, allow_any_remote).await;
+    let ext_checks = check_installed_extensions(&work, &catalog, allow_any_remote, &network).await;
     assert_eq!(ext_checks.len(), 2);
     let ext_updates: Vec<_> = ext_checks
         .iter()
@@ -414,7 +417,9 @@ async fn store_policy_mismatch_and_invalid_manifest_prevent_unsafe_extension_upd
         running_commit: None,
         pending_restart: false,
     }];
-    let checks = check_installed_extensions(&work, &mismatch_catalog, allow_any_remote).await;
+    let network = source_build::SourceNetwork::default();
+    let checks =
+        check_installed_extensions(&work, &mismatch_catalog, allow_any_remote, &network).await;
     assert!(matches!(
         checks.as_slice(),
         [ExtensionCheck::Skipped { reason, .. }] if reason.contains("仓库地址与商店发布记录不一致")
@@ -432,7 +437,8 @@ async fn store_policy_mismatch_and_invalid_manifest_prevent_unsafe_extension_upd
         pinned_commit: Some(broken_v2),
         ..mismatch_catalog[0].clone()
     }];
-    let checks = check_installed_extensions(&work, &matching_catalog, allow_any_remote).await;
+    let checks =
+        check_installed_extensions(&work, &matching_catalog, allow_any_remote, &network).await;
     let update = match checks.as_slice() {
         [ExtensionCheck::UpdateAvailable(update)] => update.clone(),
         other => panic!("expected update candidate, got {other:?}"),

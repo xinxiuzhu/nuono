@@ -55,6 +55,73 @@ pub fn configure_git_command(command: &mut Command) {
     }
 }
 
+/// 源码拉取与构建子进程的独立网络配置。
+///
+/// 仅注入到 Git 与 Cargo 子进程中，绝不修改主进程环境变量或本地仓库 `.git/config`，
+/// 从而避免为更新开启全局代理而影响 QQ / 平台适配器通信。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SourceNetwork {
+    pub github_mirror: Option<String>,
+    pub proxy_url: Option<String>,
+}
+
+impl SourceNetwork {
+    pub fn effective_github_mirror(&self) -> Option<&str> {
+        self.github_mirror
+            .as_deref()
+            .map(|url| url.trim().trim_end_matches('/'))
+            .filter(|url| !url.is_empty())
+    }
+
+    pub fn effective_proxy_url(&self) -> Option<&str> {
+        self.proxy_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+    }
+
+    /// 向 `git` 命令注入临时镜像重写与代理参数（必须在子命令参数之前调用）。
+    pub fn apply_git_args(&self, command: &mut Command) {
+        if let Some(mirror) = self.effective_github_mirror() {
+            command.args([
+                "-c",
+                &format!("url.{mirror}/https://github.com/.insteadOf=https://github.com/"),
+            ]);
+        }
+        if let Some(proxy) = self.effective_proxy_url() {
+            command.args(["-c", &format!("http.proxy={proxy}")]);
+            for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+                command.env(key, proxy);
+            }
+        }
+    }
+
+    /// 向 `cargo` 构建子进程注入专用代理与 GitHub 镜像重写环境变量。
+    pub fn apply_cargo_env(&self, command: &mut Command) {
+        if let Some(proxy) = self.effective_proxy_url() {
+            for key in [
+                "CARGO_HTTP_PROXY",
+                "HTTP_PROXY",
+                "HTTPS_PROXY",
+                "http_proxy",
+                "https_proxy",
+            ] {
+                command.env(key, proxy);
+            }
+        }
+        if let Some(mirror) = self.effective_github_mirror() {
+            command
+                .env("CARGO_NET_GIT_FETCH_WITH_CLI", "true")
+                .env("GIT_CONFIG_COUNT", "1")
+                .env(
+                    "GIT_CONFIG_KEY_0",
+                    format!("url.{mirror}/https://github.com/.insteadOf"),
+                )
+                .env("GIT_CONFIG_VALUE_0", "https://github.com/");
+        }
+    }
+}
+
 #[derive(
     Debug,
     Clone,
@@ -829,8 +896,15 @@ pub fn build_locked(
     lock: &ApplicationBuildLock,
     config_path: &Path,
 ) -> Result<PathBuf> {
-    let candidate =
-        build_candidate_prepared_locked(root, profile, output, lock, config_path, true)?;
+    let candidate = build_candidate_prepared_locked(
+        root,
+        profile,
+        output,
+        lock,
+        config_path,
+        true,
+        &SourceNetwork::default(),
+    )?;
     let publication_started = crate::startup_progress::Stage::new("校验源码并发布应用");
     ensure!(
         same_sources(&current_sources(root)?, &candidate.artifact().sources),
@@ -901,8 +975,9 @@ pub fn build_candidate_locked(
     output: Option<BuildOutput>,
     lock: &ApplicationBuildLock,
     config_path: &Path,
+    network: &SourceNetwork,
 ) -> Result<BuildArtifact> {
-    build_candidate_prepared_locked(root, profile, output, lock, config_path, false)
+    build_candidate_prepared_locked(root, profile, output, lock, config_path, false, network)
         .map(artifacts::ValidatedCandidate::into_artifact)
 }
 
@@ -913,6 +988,7 @@ pub fn build_candidate_prepared_locked(
     lock: &ApplicationBuildLock,
     config_path: &Path,
     reuse: bool,
+    network: &SourceNetwork,
 ) -> Result<artifacts::ValidatedCandidate> {
     let build_started = Instant::now();
     let preparation = crate::startup_progress::Stage::new("扫描插件和适配器源码并准备应用工程");
@@ -944,6 +1020,7 @@ pub fn build_candidate_prepared_locked(
     let cargo_profile = if profile == "debug" { "dev" } else { profile };
     let mut command = crate::build_config::cargo_command()?;
     let incremental = crate::build_config::apply(&mut command, config_path)?;
+    network.apply_cargo_env(&mut command);
     let jobs =
         std::env::var("CARGO_BUILD_JOBS").unwrap_or_else(|_| "自动（Cargo 配置或可用 CPU）".into());
     eprintln!(
@@ -1518,6 +1595,78 @@ mod tests {
         assert_ne!(
             before.source_hash,
             source_identity(&plugin).unwrap().source_hash
+        );
+    }
+
+    #[test]
+    fn source_network_injects_temporary_git_and_cargo_overrides_only_into_child_commands() {
+        let network = SourceNetwork {
+            github_mirror: Some(" https://gh-proxy.org/ ".into()),
+            proxy_url: Some(" http://127.0.0.1:7890 ".into()),
+        };
+
+        let mut git = Command::new("git");
+        network.apply_git_args(&mut git);
+        let git_args: Vec<String> = git
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            git_args,
+            vec![
+                "-c",
+                "url.https://gh-proxy.org/https://github.com/.insteadOf=https://github.com/",
+                "-c",
+                "http.proxy=http://127.0.0.1:7890",
+            ]
+        );
+        let git_envs: std::collections::HashMap<String, Option<String>> = git
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|val| val.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            git_envs.get("HTTPS_PROXY"),
+            Some(&Some("http://127.0.0.1:7890".into()))
+        );
+        assert_eq!(
+            git_envs.get("HTTP_PROXY"),
+            Some(&Some("http://127.0.0.1:7890".into()))
+        );
+
+        let mut cargo = Command::new("cargo");
+        network.apply_cargo_env(&mut cargo);
+        let cargo_envs: std::collections::HashMap<String, Option<String>> = cargo
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|val| val.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            cargo_envs.get("CARGO_HTTP_PROXY"),
+            Some(&Some("http://127.0.0.1:7890".into()))
+        );
+        assert_eq!(
+            cargo_envs.get("CARGO_NET_GIT_FETCH_WITH_CLI"),
+            Some(&Some("true".into()))
+        );
+        assert_eq!(cargo_envs.get("GIT_CONFIG_COUNT"), Some(&Some("1".into())));
+        assert_eq!(
+            cargo_envs.get("GIT_CONFIG_KEY_0"),
+            Some(&Some(
+                "url.https://gh-proxy.org/https://github.com/.insteadOf".into()
+            ))
+        );
+        assert_eq!(
+            cargo_envs.get("GIT_CONFIG_VALUE_0"),
+            Some(&Some("https://github.com/".into()))
         );
     }
 }

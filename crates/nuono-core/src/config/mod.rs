@@ -373,12 +373,20 @@ fn default_audit_retention_days() -> u64 {
     180
 }
 
-/// 插件商店目录来源配置。
+/// 插件商店与源码更新网络来源配置。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PluginStoreConfig {
     /// 自定义目录地址；留空时自动使用官方默认目录。
     #[serde(default)]
     pub index_url: Option<String>,
+    /// 可选 GitHub 镜像加速前缀（例如 `https://gh-proxy.org`），仅作用于 GitHub HTTPS 地址；留空则直连。
+    #[serde(default)]
+    pub github_mirror: Option<String>,
+    /// 可选源码更新与插件商店专用 HTTP/HTTPS 代理地址（例如 `http://127.0.0.1:7890`），
+    /// 仅注入到商店请求、Git 与 Cargo 子进程，不影响主程序与其他平台连接。
+    #[serde(default)]
+    pub proxy_url: Option<String>,
 }
 
 pub const OFFICIAL_PLUGIN_STORE_INDEX_URL: &str =
@@ -392,6 +400,22 @@ impl PluginStoreConfig {
             .map(str::trim)
             .filter(|url| !url.is_empty())
             .unwrap_or(OFFICIAL_PLUGIN_STORE_INDEX_URL)
+    }
+
+    /// 返回归一化后的 GitHub 镜像前缀（去掉末尾斜杠）；留空时返回 `None`。
+    pub fn effective_github_mirror(&self) -> Option<&str> {
+        self.github_mirror
+            .as_deref()
+            .map(|url| url.trim().trim_end_matches('/'))
+            .filter(|url| !url.is_empty())
+    }
+
+    /// 返回实际生效的源码更新专用代理地址；留空时返回 `None`。
+    pub fn effective_proxy_url(&self) -> Option<&str> {
+        self.proxy_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
     }
 }
 
@@ -871,6 +895,42 @@ impl NuonoConfig {
                         && url.password().is_none()
                         && url.fragment().is_none() => {}
                 _ => errors.push("plugin_store.index_url 必须是无凭据的 HTTPS 地址".into()),
+            }
+        }
+        if let Some(github_mirror) = self.plugin_store.github_mirror.as_deref() {
+            match url::Url::parse(github_mirror) {
+                Ok(url)
+                    if !github_mirror
+                        .bytes()
+                        .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
+                        && github_mirror.len() <= 2048
+                        && url.scheme() == "https"
+                        && url.host_str().is_some()
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                        && url.query().is_none()
+                        && url.fragment().is_none() => {}
+                _ => errors.push(
+                    "plugin_store.github_mirror 必须是无凭据、无查询参数的 HTTPS 镜像前缀地址"
+                        .into(),
+                ),
+            }
+        }
+        if let Some(proxy_url) = self.plugin_store.proxy_url.as_deref() {
+            match url::Url::parse(proxy_url) {
+                Ok(url)
+                    if !proxy_url
+                        .bytes()
+                        .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
+                        && proxy_url.len() <= 2048
+                        && matches!(url.scheme(), "http" | "https")
+                        && url.host_str().is_some()
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                        && matches!(url.path(), "" | "/")
+                        && url.query().is_none()
+                        && url.fragment().is_none() => {}
+                _ => errors.push("plugin_store.proxy_url 必须是无凭据的 HTTP 或 HTTPS 代理地址（例如 http://127.0.0.1:7890）".into()),
             }
         }
         if self.database.max_connections == 0 || self.database.max_connections > 1024 {
@@ -1946,6 +2006,58 @@ mod tests {
         assert_eq!(
             round_trip.plugin_store.index_url,
             config.plugin_store.index_url
+        );
+    }
+
+    #[test]
+    fn plugin_store_mirror_and_proxy_validate_and_normalize() {
+        let mut config = NuonoConfig::default();
+        for bad_mirror in [
+            "http://gh-proxy.org",
+            "https://user:pass@gh-proxy.org",
+            "https://gh-proxy.org?foo=bar",
+            "https://gh-proxy.org#frag",
+            "https://gh-proxy.org/ bad",
+        ] {
+            config.plugin_store.github_mirror = Some(bad_mirror.into());
+            assert!(
+                config
+                    .validate()
+                    .unwrap_err()
+                    .iter()
+                    .any(|error| error.contains("plugin_store.github_mirror")),
+                "mirror should fail validation: {bad_mirror}"
+            );
+        }
+        config.plugin_store.github_mirror = Some("https://gh-proxy.org/".into());
+        assert!(config.validate().is_ok());
+        assert_eq!(
+            config.plugin_store.effective_github_mirror(),
+            Some("https://gh-proxy.org")
+        );
+
+        for bad_proxy in [
+            "socks5://127.0.0.1:7890",
+            "http://user:pass@127.0.0.1:7890",
+            "http://127.0.0.1:7890/path",
+            "http://127.0.0.1:7890?x=1",
+            "http://127.0.0.1:7890#frag",
+        ] {
+            config.plugin_store.proxy_url = Some(bad_proxy.into());
+            assert!(
+                config
+                    .validate()
+                    .unwrap_err()
+                    .iter()
+                    .any(|error| error.contains("plugin_store.proxy_url")),
+                "proxy should fail validation: {bad_proxy}"
+            );
+        }
+        config.plugin_store.proxy_url = Some("http://127.0.0.1:7890".into());
+        assert!(config.validate().is_ok());
+        assert_eq!(
+            config.plugin_store.effective_proxy_url(),
+            Some("http://127.0.0.1:7890")
         );
     }
 

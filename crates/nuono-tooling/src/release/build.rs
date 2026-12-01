@@ -271,8 +271,15 @@ pub fn build(
     dashboard(&root.join("nuono-hub/dist"))?;
     let default = PathBuf::from("nuono.toml");
     let config = config.unwrap_or(&default);
-    let candidate =
-        source_build::build_candidate_prepared_locked(&root, profile, None, &lock, config, true)?;
+    let candidate = source_build::build_candidate_prepared_locked(
+        &root,
+        profile,
+        None,
+        &lock,
+        config,
+        true,
+        &source_build::SourceNetwork::default(),
+    )?;
     let project = target.join("nuono-app");
     audit_local_dependencies(&root, &project, &selected)?;
     ensure!(
