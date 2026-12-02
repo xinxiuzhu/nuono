@@ -2,20 +2,34 @@
 export function attachWorkspace(main, rail) {
   const doc = main.ownerDocument, win = doc.defaultView;
   const root = doc.documentElement, thumb = rail.querySelector('.workspace-scrollbar-thumb');
-  const navigations = [doc.querySelector('.module-navigation-strip'), doc.querySelector('.module-navigation-host'), doc.querySelector('.section-navigation-host')].filter(Boolean);
   const forced = win.matchMedia('(forced-colors: active)');
   const listeners = [];
   let frame = 0, disposed = false, drag = null, restoration = null, restoreTimer = 0;
-  let range = 0, length = 0, travel = 0, selectedPluginKey = '';
+  let layoutDirty = true, range = 0, length = 0, travel = 0, selectedPluginKey = '';
+  let lastCustom = null, lastLength = '', lastOffset = '', lastMax = '', lastNow = '', lastPercent = '';
+  let percentLang = '', percentFormat = null;
   const listen = (node, type, fn, options) => { node.addEventListener(type, fn, options); listeners.push(() => node.removeEventListener(type, fn, options)); };
-  function schedule() { if (!disposed && !frame) frame = win.requestAnimationFrame(update); }
+  function formatPercent(ratio) {
+    const lang = root.lang || 'en';
+    if (!percentFormat || percentLang !== lang) {
+      percentLang = lang;
+      percentFormat = new Intl.NumberFormat(lang, { style: 'percent', maximumFractionDigits: 0 });
+    }
+    return percentFormat.format(ratio);
+  }
+  function schedule(measure = true) {
+    if (measure) layoutDirty = true;
+    if (!disposed && !frame) frame = win.requestAnimationFrame(update);
+  }
+  const scheduleScroll = () => schedule(false);
+  const scheduleLayout = () => schedule(true);
   function cancelRestore() { restoration = null; win.clearTimeout(restoreTimer); restoreTimer = 0; }
   function release() {
     const pointer = drag?.id; drag = null;
     rail.removeAttribute('data-dragging');
     if (pointer !== undefined && rail.hasPointerCapture(pointer)) rail.releasePointerCapture(pointer);
   }
-  function scroll(top) { cancelRestore(); main.scrollTo({ top: Math.max(0, Math.min(range, top)), behavior: 'instant' }); schedule(); }
+  function scroll(top) { cancelRestore(); main.scrollTo({ top: Math.max(0, Math.min(range, top)), behavior: 'instant' }); scheduleScroll(); }
   function revealSelectedPlugin() {
     const list = main.querySelector('.plugin-list');
     const selected = list?.querySelector('[aria-pressed="true"]');
@@ -30,33 +44,57 @@ export function attachWorkspace(main, rail) {
   function update() {
     frame = 0;
     if (disposed) return;
-    revealSelectedPlugin();
-    if (restoration) {
-      let anchor = null;
-      try { anchor = restoration.hash && doc.getElementById(decodeURIComponent(restoration.hash.replace(/^#/, ''))); } catch { /* URL 片段无效时保留正常的阅读位置。 */ }
-      if (anchor && main.contains(anchor)) { anchor.scrollIntoView({ block: 'start', behavior: 'instant' }); cancelRestore(); }
-      else if (!restoration.hash) {
-        const target = restoration.top;
-        main.scrollTo({ top: Math.min(target, Math.max(0, main.scrollHeight - main.clientHeight)), behavior: 'instant' });
-        if (main.scrollHeight - main.clientHeight >= target - 1) cancelRestore();
+    const measure = layoutDirty || !!restoration;
+    layoutDirty = false;
+    if (measure) {
+      revealSelectedPlugin();
+      if (restoration) {
+        let anchor = null;
+        try { anchor = restoration.hash && doc.getElementById(decodeURIComponent(restoration.hash.replace(/^#/, ''))); } catch { /* URL 片段无效时保留正常的阅读位置。 */ }
+        if (anchor && main.contains(anchor)) { anchor.scrollIntoView({ block: 'start', behavior: 'instant' }); cancelRestore(); }
+        else if (!restoration.hash) {
+          const target = restoration.top;
+          main.scrollTo({ top: Math.min(target, Math.max(0, main.scrollHeight - main.clientHeight)), behavior: 'instant' });
+          if (main.scrollHeight - main.clientHeight >= target - 1) cancelRestore();
+        }
       }
+      const enabled = !forced.matches;
+      if (enabled !== lastCustom) {
+        lastCustom = enabled;
+        if (enabled) main.dataset.scrollbar = 'custom'; else delete main.dataset.scrollbar;
+      }
+      range = Math.max(0, main.scrollHeight - main.clientHeight);
+      const hidden = !enabled || range <= 1 || !main.getClientRects().length;
+      if (rail.hidden !== hidden) rail.hidden = hidden;
+      if (hidden) { release(); return; }
+      length = Math.min(rail.clientHeight, Math.max(52, rail.clientHeight * main.clientHeight / main.scrollHeight));
+      travel = Math.max(0, rail.clientHeight - length);
+      const nextLength = length.toFixed(2) + 'px';
+      if (nextLength !== lastLength) {
+        lastLength = nextLength;
+        if (thumb) thumb.style.height = nextLength;
+      }
+      const nextMax = String(Math.round(range));
+      if (nextMax !== lastMax) { lastMax = nextMax; rail.setAttribute('aria-valuemax', nextMax); }
+    } else if (rail.hidden || range <= 1) {
+      return;
     }
-    const enabled = !forced.matches;
-    if (enabled) main.dataset.scrollbar = 'custom'; else delete main.dataset.scrollbar;
-    range = Math.max(0, main.scrollHeight - main.clientHeight);
-    rail.hidden = !enabled || range <= 1 || !main.getClientRects().length;
-    if (rail.hidden) { release(); return; }
-    length = Math.min(rail.clientHeight, Math.max(52, rail.clientHeight * main.clientHeight / main.scrollHeight));
-    travel = Math.max(0, rail.clientHeight - length);
     const position = Math.max(0, Math.min(range, main.scrollTop));
-    rail.style.setProperty('--layout-scroll-length', length.toFixed(2) + 'px');
-    rail.style.setProperty('--layout-scroll-offset', (position / range * travel).toFixed(2) + 'px');
-    rail.setAttribute('aria-valuemax', String(Math.round(range)));
-    rail.setAttribute('aria-valuenow', String(Math.round(position)));
-    rail.setAttribute('aria-valuetext', new Intl.NumberFormat(root.lang || 'en', { style: 'percent', maximumFractionDigits: 0 }).format(position / range));
+    const ratio = position / range;
+    const nextOffset = (ratio * travel).toFixed(2) + 'px';
+    if (nextOffset !== lastOffset) {
+      lastOffset = nextOffset;
+      // 直接更新滑块自身 transform，避免在父节点修改可继承 CSS 变量触发子树样式重算。
+      if (thumb) thumb.style.transform = `translate3d(-50%, ${nextOffset}, 0)`;
+    }
+    const nextNow = String(Math.round(position));
+    if (nextNow !== lastNow) { lastNow = nextNow; rail.setAttribute('aria-valuenow', nextNow); }
+    const nextPercent = formatPercent(ratio);
+    if (nextPercent !== lastPercent) { lastPercent = nextPercent; rail.setAttribute('aria-valuetext', nextPercent); }
   }
-  listen(main, 'scroll', schedule, { passive: true });
+  listen(main, 'scroll', scheduleScroll, { passive: true });
   for (const type of ['wheel', 'pointerdown', 'keydown']) listen(main, type, cancelRestore, { passive: true });
+  listen(main, 'click', event => { if (event.target?.closest?.('.plugin-list')) scheduleLayout(); }, { passive: true });
   listen(rail, 'pointerdown', event => {
     if (event.button !== 0 || travel <= 0) return;
     event.preventDefault(); cancelRestore();
@@ -86,8 +124,8 @@ export function attachWorkspace(main, rail) {
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (forward ? 1 : -1) + items.length) % items.length;
     event.preventDefault(); items[next]?.focus({ preventScroll: true }); items[next]?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   });
-  listen(win, 'resize', schedule); listen(forced, 'change', schedule);
-  const resize = new win.ResizeObserver(schedule); resize.observe(main);
+  listen(win, 'resize', scheduleLayout); listen(forced, 'change', scheduleLayout);
+  const resize = new win.ResizeObserver(scheduleLayout); resize.observe(main);
   let observed = new Set();
   function observeContent() {
     const children = new Set(main.children);
@@ -96,17 +134,17 @@ export function attachWorkspace(main, rail) {
     observed = children;
   }
   observeContent();
-  const content = new win.MutationObserver(() => { observeContent(); schedule(); });
-  content.observe(main, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'class', 'aria-pressed', 'aria-current'] });
-  for (const navigation of navigations) content.observe(navigation, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['class', 'aria-pressed', 'aria-current'] });
-  const theme = new win.MutationObserver(schedule); theme.observe(root, { attributes: true, attributeFilter: ['data-theme', 'lang'] });
-  schedule();
+  // 只观察直接子节点的增删（切页替换）；页内高度变化交给 ResizeObserver，避免高频文本/日志变动触发全树重测。
+  const content = new win.MutationObserver(() => { observeContent(); scheduleLayout(); });
+  content.observe(main, { childList: true });
+  const theme = new win.MutationObserver(() => { lastPercent = ''; scheduleLayout(); }); theme.observe(root, { attributes: true, attributeFilter: ['data-theme', 'lang'] });
+  scheduleLayout();
   return {
     restore(top, hash) {
       cancelRestore(); release(); selectedPluginKey = '';
       restoration = { top, hash };
-      restoreTimer = win.setTimeout(() => { cancelRestore(); schedule(); }, 8000);
-      schedule();
+      restoreTimer = win.setTimeout(() => { cancelRestore(); scheduleLayout(); }, 8000);
+      scheduleLayout();
     },
     get restoring() { return !!restoration; },
     destroy() {

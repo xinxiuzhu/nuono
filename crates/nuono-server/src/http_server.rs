@@ -299,19 +299,110 @@ async fn request_timeout(
 }
 
 /// SPA fallback：先尝试提供静态文件，找不到则返回 index.html
-async fn spa_fallback(State(state): State<AppState>, uri: axum::http::Uri) -> impl IntoResponse {
+async fn spa_fallback(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
+) -> impl IntoResponse {
     if uri.path() == "/api" || uri.path().starts_with("/api/") {
         return api::not_found().await.into_response();
     }
     let static_dir = crate::release::static_dir()
         .map(std::path::Path::to_path_buf)
         .unwrap_or_else(|| state.paths.web_dist.clone());
-    serve_spa(&static_dir, uri).await
+    serve_spa(&static_dir, uri, &headers).await
+}
+
+/// 判断是否为 Trunk 输出的带内容哈希指纹的根级静态资源（可长期不可变缓存）。
+fn is_fingerprinted_asset(path: &str) -> bool {
+    if path.contains('/') {
+        return false;
+    }
+    let stem = if let Some(stem) = path.strip_suffix(".wasm") {
+        stem.strip_suffix("_bg").unwrap_or(stem)
+    } else if let Some(stem) = path.strip_suffix(".js") {
+        stem
+    } else if let Some(stem) = path.strip_suffix(".css") {
+        stem
+    } else {
+        return false;
+    };
+    let Some((prefix, hash)) = stem.rsplit_once('-') else {
+        return false;
+    };
+    !prefix.is_empty()
+        && (1..=16).contains(&hash.len())
+        && hash
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn accepts_encoding(headers: &axum::http::HeaderMap, encoding: &str) -> bool {
+    headers
+        .get_all(axum::http::header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|part| {
+            let mut segments = part.trim().split(';');
+            let Some(name) = segments.next().map(str::trim) else {
+                return false;
+            };
+            if !name.eq_ignore_ascii_case(encoding) {
+                return false;
+            }
+            // 遵守显式 q=0 禁用该压缩算法的协商语义。
+            !segments.any(|param| {
+                let param = param.trim();
+                param
+                    .strip_prefix("q=")
+                    .or_else(|| param.strip_prefix("Q="))
+                    .and_then(|q| q.trim().parse::<f32>().ok())
+                    .is_some_and(|q| q <= 0.0)
+            })
+        })
+}
+
+fn is_precompressible(path: &str) -> bool {
+    matches!(
+        std::path::Path::new(path)
+            .extension()
+            .and_then(|ext| ext.to_str()),
+        Some("wasm" | "js" | "mjs" | "css" | "svg" | "json")
+    )
+}
+
+async fn resolve_precompressed(
+    file_path: &std::path::Path,
+    path: &str,
+    headers: &axum::http::HeaderMap,
+) -> Option<(std::path::PathBuf, &'static str)> {
+    if !is_precompressible(path) {
+        return None;
+    }
+    let candidates = [("br", ".br"), ("gzip", ".gz")];
+    for (encoding, suffix) in candidates {
+        if !accepts_encoding(headers, encoding) {
+            continue;
+        }
+        let mut sidecar = file_path.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        let sidecar = std::path::PathBuf::from(sidecar);
+        if tokio::fs::metadata(&sidecar)
+            .await
+            .map(|meta| meta.is_file())
+            .unwrap_or(false)
+        {
+            return Some((sidecar, encoding));
+        }
+    }
+    None
 }
 
 async fn serve_spa(
     static_root: &std::path::Path,
     uri: axum::http::Uri,
+    headers: &axum::http::HeaderMap,
 ) -> axum::response::Response {
     let path = uri.path().trim_start_matches('/');
 
@@ -328,39 +419,62 @@ async fn serve_spa(
             .await
             .map(|m| m.is_file())
             .unwrap_or(false)
-        && let Ok(content) = tokio::fs::read(&file_path).await
     {
-        let ct = match file_path.extension().and_then(|e| e.to_str()) {
-            Some("js") | Some("mjs") => "application/javascript",
-            Some("css") => "text/css",
-            Some("svg") => "image/svg+xml",
-            Some("html") => "text/html",
-            Some("png") => "image/png",
-            Some("jpg") | Some("jpeg") => "image/jpeg",
-            Some("ico") => "image/x-icon",
-            Some("json") => "application/json",
-            Some("woff2") => "font/woff2",
-            Some("woff") => "font/woff",
-            Some("ttf") => "font/ttf",
-            // 必须显式给 `application/wasm`：漏掉会落到下面的 octet-stream，
-            // 浏览器就走不了 `compileStreaming`，改成先整包下载再编译。
-            Some("wasm") => "application/wasm",
-            _ => "application/octet-stream",
-        };
-        let mut response = ([("content-type", ct)], content).into_response();
-        response.headers_mut().insert(
-            axum::http::header::X_CONTENT_TYPE_OPTIONS,
-            axum::http::HeaderValue::from_static("nosniff"),
-        );
-        // wasm-bindgen 生成的 snippets 路径仅包含 crate 名而不含内容哈希；
-        // 必须要求浏览器每次重新校验，避免缓存中的旧 JS 片段无法通过新版 Trunk 构建的 SRI 完整性校验。
-        if path.starts_with("snippets/") {
+        let precompressed = resolve_precompressed(&file_path, path, headers).await;
+        let read_path = precompressed
+            .as_ref()
+            .map(|(sidecar, _)| sidecar.as_path())
+            .unwrap_or(file_path.as_path());
+        if let Ok(content) = tokio::fs::read(read_path).await {
+            let ct = match file_path.extension().and_then(|e| e.to_str()) {
+                Some("js") | Some("mjs") => "application/javascript",
+                Some("css") => "text/css",
+                Some("svg") => "image/svg+xml",
+                Some("html") => "text/html",
+                Some("png") => "image/png",
+                Some("jpg") | Some("jpeg") => "image/jpeg",
+                Some("ico") => "image/x-icon",
+                Some("json") => "application/json",
+                Some("woff2") => "font/woff2",
+                Some("woff") => "font/woff",
+                Some("ttf") => "font/ttf",
+                // 必须显式给 `application/wasm`：漏掉会落到下面的 octet-stream，
+                // 浏览器就走不了 `compileStreaming`，改成先整包下载再编译。
+                Some("wasm") => "application/wasm",
+                _ => "application/octet-stream",
+            };
+            let mut response = ([("content-type", ct)], content).into_response();
+            response.headers_mut().insert(
+                axum::http::header::X_CONTENT_TYPE_OPTIONS,
+                axum::http::HeaderValue::from_static("nosniff"),
+            );
+            if let Some((_, encoding)) = precompressed {
+                response.headers_mut().insert(
+                    axum::http::header::CONTENT_ENCODING,
+                    axum::http::HeaderValue::from_static(encoding),
+                );
+                response.headers_mut().insert(
+                    axum::http::header::VARY,
+                    axum::http::HeaderValue::from_static("Accept-Encoding"),
+                );
+            }
+            // wasm-bindgen 生成的 snippets 路径不含内容哈希，必须每次重新校验；
+            // Trunk 带内容哈希指纹的 wasm/js/css 则开启一年不可变强缓存，二次访问零下载。
+            let cache_control = if path.starts_with("snippets/") {
+                "no-cache, must-revalidate"
+            } else if path.ends_with(".html") {
+                "no-cache"
+            } else if is_fingerprinted_asset(path) {
+                "public, max-age=31536000, immutable"
+            } else {
+                "public, max-age=86400"
+            };
             response.headers_mut().insert(
                 axum::http::header::CACHE_CONTROL,
-                axum::http::HeaderValue::from_static("no-cache, must-revalidate"),
+                axum::http::HeaderValue::from_static(cache_control),
             );
+            return response;
         }
-        return response;
     }
 
     // 否则返回 index.html（SPA 路由交由前端处理）
@@ -407,6 +521,7 @@ fn serve_index_with_csp_nonce(html: String) -> impl IntoResponse {
     (
         [
             (axum::http::header::CONTENT_SECURITY_POLICY, csp),
+            (axum::http::header::CACHE_CONTROL, "no-cache".to_string()),
             (
                 axum::http::header::X_CONTENT_TYPE_OPTIONS,
                 "nosniff".to_string(),
@@ -443,9 +558,13 @@ mod spa_fallback_tests {
         std::fs::write(&snippet, SCRIPT).unwrap();
         std::fs::write(directory.0.join("index.html"), "<html>SPA fallback</html>").unwrap();
 
-        let response = serve_spa(&directory.0, PATH.parse().unwrap())
-            .await
-            .into_response();
+        let response = serve_spa(
+            &directory.0,
+            PATH.parse().unwrap(),
+            &axum::http::HeaderMap::new(),
+        )
+        .await
+        .into_response();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()[CONTENT_TYPE], "application/javascript");
         assert_eq!(
@@ -456,6 +575,73 @@ mod spa_fallback_tests {
             .await
             .unwrap();
         assert_eq!(body.as_ref(), SCRIPT.as_bytes());
+    }
+
+    #[tokio::test]
+    async fn fingerprinted_assets_get_immutable_cache_and_precompressed_sidecars() {
+        let directory = TestDirectory(
+            std::env::temp_dir().join(format!("nuono-spa-cache-test-{}", uuid::Uuid::new_v4())),
+        );
+        std::fs::create_dir_all(&directory.0).unwrap();
+        std::fs::write(
+            directory.0.join("app-0123456789abcdef_bg.wasm"),
+            b"raw-wasm",
+        )
+        .unwrap();
+        std::fs::write(
+            directory.0.join("app-0123456789abcdef_bg.wasm.br"),
+            b"br-wasm",
+        )
+        .unwrap();
+        std::fs::write(
+            directory.0.join("app-0123456789abcdef_bg.wasm.gz"),
+            b"gz-wasm",
+        )
+        .unwrap();
+        std::fs::write(directory.0.join("index.html"), "<html>app</html>").unwrap();
+
+        let mut br_headers = axum::http::HeaderMap::new();
+        br_headers.insert(
+            axum::http::header::ACCEPT_ENCODING,
+            axum::http::HeaderValue::from_static("gzip, deflate, br"),
+        );
+        let res = serve_spa(
+            &directory.0,
+            "/app-0123456789abcdef_bg.wasm".parse().unwrap(),
+            &br_headers,
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()[CONTENT_TYPE], "application/wasm");
+        assert_eq!(res.headers()[axum::http::header::CONTENT_ENCODING], "br");
+        assert_eq!(res.headers()[axum::http::header::VARY], "Accept-Encoding");
+        assert_eq!(
+            res.headers()[axum::http::header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable"
+        );
+        let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        assert_eq!(body.as_ref(), b"br-wasm");
+
+        let mut gz_headers = axum::http::HeaderMap::new();
+        gz_headers.insert(
+            axum::http::header::ACCEPT_ENCODING,
+            axum::http::HeaderValue::from_static("gzip, br;q=0"),
+        );
+        let res = serve_spa(
+            &directory.0,
+            "/app-0123456789abcdef_bg.wasm".parse().unwrap(),
+            &gz_headers,
+        )
+        .await;
+        assert_eq!(res.headers()[axum::http::header::CONTENT_ENCODING], "gzip");
+        let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        assert_eq!(body.as_ref(), b"gz-wasm");
+
+        let fallback = serve_spa(&directory.0, "/dashboard".parse().unwrap(), &br_headers).await;
+        assert_eq!(
+            fallback.headers()[axum::http::header::CACHE_CONTROL],
+            "no-cache"
+        );
     }
 }
 

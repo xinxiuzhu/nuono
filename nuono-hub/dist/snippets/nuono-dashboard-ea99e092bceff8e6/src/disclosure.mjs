@@ -132,9 +132,31 @@ export function attachDisclosures() {
   function reduceMotion() {
     if (reduced.matches) for (const [details, state] of active) release(details, state, true);
   }
-  const removals = new MutationObserver(() => {
-    for (const [details, state] of active) if (!details.isConnected) release(details, state, false);
-    syncResponsive();
+  let syncFrame = 0;
+  function scheduleSync() {
+    if (!syncFrame) syncFrame = win.requestAnimationFrame(() => { syncFrame = 0; syncResponsive(); });
+  }
+  function nodeHasBreakpoint(node) {
+    return node.nodeType === 1 && (node.hasAttribute('data-disclosure-breakpoint') || (node.childElementCount > 0 && node.querySelector('[data-disclosure-breakpoint]') !== null));
+  }
+  const removals = new MutationObserver(records => {
+    let needActiveCheck = false, needSync = false;
+    for (const record of records) {
+      if (record.type === 'attributes') { needSync = true; continue; }
+      if (record.removedNodes.length) {
+        if (active.size > 0) needActiveCheck = true;
+        if (!needSync && responsive.size > 0) {
+          for (const panel of responsive.keys()) if (!panel.isConnected) { needSync = true; break; }
+        }
+      }
+      if (!needSync && record.addedNodes.length) {
+        for (const node of record.addedNodes) if (nodeHasBreakpoint(node)) { needSync = true; break; }
+      }
+    }
+    if (needActiveCheck) {
+      for (const [details, state] of active) if (!details.isConnected) release(details, state, false);
+    }
+    if (needSync) scheduleSync();
   });
   removals.observe(doc.body, {childList:true, subtree:true, attributes:true, attributeFilter:['data-disclosure-open']});
   syncResponsive();
@@ -142,6 +164,7 @@ export function attachDisclosures() {
   doc.addEventListener('toggle', toggle, true);
   reduced.addEventListener('change', reduceMotion);
   return {destroy() {
+    win.cancelAnimationFrame(syncFrame);
     doc.removeEventListener('click', click);
     doc.removeEventListener('toggle', toggle, true);
     reduced.removeEventListener('change', reduceMotion);
