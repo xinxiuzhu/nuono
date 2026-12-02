@@ -235,23 +235,21 @@ mod tests {
     #[test]
     fn resolution_preserves_all_three_exact_native_strings() {
         let settings = MessageInteractionSettings {
-            routes: vec![route("onebot_v11", "instance/甲", "00042")],
+            routes: vec![route("onebot", "instance/甲", "00042")],
             ..MessageInteractionSettings::default()
         };
         assert_eq!(
-            settings
-                .resolve("onebot_v11", "instance/甲", "00042")
-                .markdown,
+            settings.resolve("onebot", "instance/甲", "00042").markdown,
             MarkdownMode::Plain
         );
         for (platform, instance, bot) in [
-            ("onebot_v11", "instance/甲", "42"),
+            ("onebot", "instance/甲", "42"),
             ("onebot_v12", "instance/甲", "00042"),
-            ("onebot_v11", "instance/乙", "00042"),
+            ("onebot", "instance/乙", "00042"),
         ] {
             assert_eq!(settings.resolve(platform, instance, bot), settings.default);
         }
-        let mut copy = settings.resolve("onebot_v11", "instance/甲", "00042");
+        let mut copy = settings.resolve("onebot", "instance/甲", "00042");
         copy.markdown_template_id = "owned copy".into();
         assert!(settings.routes[0].policy.markdown_template_id.is_empty());
     }
@@ -259,15 +257,15 @@ mod tests {
     #[test]
     fn duplicate_routes_invalid_values_and_excess_overrides_reject() {
         let mut settings = MessageInteractionSettings {
-            routes: vec![route("onebot_v11", "a", "1"), route("onebot_v11", "a", "1")],
+            routes: vec![route("onebot", "a", "1"), route("onebot", "a", "1")],
             ..MessageInteractionSettings::default()
         };
         assert!(settings.validate().is_err());
         settings.routes = (0..129)
-            .map(|index| route("onebot_v11", "a", &index.to_string()))
+            .map(|index| route("onebot", "a", &index.to_string()))
             .collect();
         assert!(settings.validate().is_err());
-        settings.routes = vec![route("onebot_v11", "a", "\n")];
+        settings.routes = vec![route("onebot", "a", "\n")];
         assert!(settings.validate().is_err());
         settings.routes.clear();
         for columns in [0, 6] {
@@ -322,7 +320,7 @@ mod tests {
     #[test]
     fn route_policy_defaults_stay_shared_and_invalid_flat_fields_reject() {
         let base = json!({
-            "platform": "onebot_v11", "instance_id": "实例/甲", "bot_self_id": "00042"
+            "platform": "onebot", "instance_id": "实例/甲", "bot_self_id": "00042"
         });
         let parsed: MessageRoutePolicy = serde_json::from_value(base.clone()).unwrap();
         assert_eq!(parsed.policy, MessagePolicy::default());

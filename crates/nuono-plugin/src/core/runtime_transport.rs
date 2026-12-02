@@ -392,14 +392,7 @@ fn feishu_recipient(target: &DeliveryTarget) -> &IdentityRef {
     }
 }
 pub fn route_identity(route: &RuntimeBotRoute) -> Result<BotIdentity, DomainModelError> {
-    let platform = match route.platform.as_str() {
-        "onebot" | "OneBot v11" => Platform::OneBot,
-        "telegram" => Platform::Telegram,
-        "discord" => Platform::Discord,
-        "feishu" => Platform::Feishu,
-        "qq" | "qq_official" => Platform::QqOfficial,
-        name => Platform::Other(name.into()),
-    };
+    let platform = Platform::parse(&route.platform);
     BotIdentity::new(
         &route.instance_id,
         IdentityRef::new(

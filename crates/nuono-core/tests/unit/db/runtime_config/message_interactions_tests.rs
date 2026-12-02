@@ -54,18 +54,16 @@ async fn old_settings_default_then_exact_routes_and_partial_policy_persist_witho
         message_interactions_revision(&manager.snapshot().await.message_interactions).unwrap();
     manager.update_message_interactions_patch(patch(json!({"message_interactions":{
         "default":{"button_columns":4},
-        "routes":[{"platform":"onebot_v11","instance_id":"adapter/甲","bot_self_id":"00042","markdown":"plain"}]
+        "routes":[{"platform":"onebot","instance_id":"adapter/甲","bot_self_id":"00042","markdown":"plain"}]
     }})), &revision).await.unwrap();
     let settings = manager.snapshot().await.message_interactions.clone();
     assert_eq!(settings.default.button_columns, 4);
     assert_eq!(
-        settings
-            .resolve("onebot_v11", "adapter/甲", "00042")
-            .markdown,
+        settings.resolve("onebot", "adapter/甲", "00042").markdown,
         MarkdownMode::Plain
     );
     assert_eq!(
-        settings.resolve("onebot_v11", "adapter/甲", "42").markdown,
+        settings.resolve("onebot", "adapter/甲", "42").markdown,
         MarkdownMode::Auto
     );
     let rich_saved =

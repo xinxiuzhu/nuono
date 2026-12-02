@@ -108,11 +108,9 @@ fn extract_platform(event: &Value) -> Option<String> {
         .map(str::trim)
         .filter(|p| !p.is_empty())
     {
-        let lower = raw.to_ascii_lowercase();
-        return Some(match lower.as_str() {
-            "qq" => "qq_official".to_owned(),
-            "onebot_v11" => "onebot".to_owned(),
-            _ => lower,
+        return Some(match nuono_domain::Platform::parse(raw) {
+            nuono_domain::Platform::Other(other) => other.to_ascii_lowercase(),
+            canonical => canonical.as_str().to_owned(),
         });
     }
     // 原始 OneBot v11 WebSocket 入站报文不携带 platform 字段，由 post_type 与 self_id 识别为 onebot。

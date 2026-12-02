@@ -1112,7 +1112,7 @@ async fn runtime_route_reaches_command_handler() {
         "raw_message": "login",
         "sender": {"user_id": 7, "nickname": "tester"}
     });
-    let route = RuntimeBotRoute::new("onebot_v11", "42", "42");
+    let route = RuntimeBotRoute::new("onebot", "42", "42");
     let (tx, _rx) = mpsc::channel(1);
 
     let result = fixture

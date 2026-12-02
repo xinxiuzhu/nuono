@@ -765,7 +765,12 @@ impl ConnectionManager {
         let bot_id_state = Arc::new(AtomicI64::new(0));
         let bot_id_state_send = bot_id_state.clone();
         let config_send = self.config.clone();
-        let platform_send = self.adapter.platform_name().to_string();
+        let connection_platform = nuono_adapter::running()
+            .legacy_codec_provider()
+            .map(|provider| provider.descriptor().platform)
+            .filter(|platform| !platform.trim().is_empty())
+            .unwrap_or_else(|| nuono_domain::Platform::OneBot.as_str().to_owned());
+        let platform_send = connection_platform.clone();
         let api_client_send = self.api_client.clone();
         let ip_send = ip.clone();
         let mut connection_tasks = JoinSet::new();
@@ -906,7 +911,7 @@ impl ConnectionManager {
                         bot_id = id;
                         bot_id_state_recv.store(bot_id, Ordering::SeqCst);
                         let route = RuntimeBotRoute::new(
-                            adapter.platform_name(),
+                            &connection_platform,
                             id.to_string(),
                             id.to_string(),
                         );
@@ -916,7 +921,7 @@ impl ConnectionManager {
                             bot_id,
                             msg_tx_recv.clone(),
                         ));
-                        actor.set_platform(adapter.platform_name()).await;
+                        actor.set_platform(&connection_platform).await;
                         actor.set_ip(&ip_clone).await;
                         actor
                             .set_status(crate::core::bot_session::SessionStatus::Online)
@@ -951,7 +956,7 @@ impl ConnectionManager {
 
                         let db2 = db.clone();
                         let bid = bot_id.to_string();
-                        let platform = adapter.platform_name().to_string();
+                        let platform = connection_platform.clone();
                         let ip = ip_clone.clone();
                         tokio::spawn(async move {
                             let _ = db2.update_bot_status(&bid, "online").await;
@@ -964,7 +969,7 @@ impl ConnectionManager {
                                 .await;
                         });
 
-                        info!(bot_id = %bot_id, self_id = %bot_id, ip = %ip_clone, platform = %adapter.platform_name(), "[BotConnected] Bot 连接已接入");
+                        info!(bot_id = %bot_id, self_id = %bot_id, ip = %ip_clone, platform = %connection_platform, "[BotConnected] Bot 连接已接入");
                     }
                     0 => {
                         warn!(

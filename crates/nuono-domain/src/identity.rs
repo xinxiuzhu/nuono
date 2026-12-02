@@ -66,6 +66,20 @@ pub enum Platform {
 }
 
 impl Platform {
+    /// 将平台标识解析为标准平台枚举（OneBot 统一为 `onebot`）。
+    #[must_use]
+    pub fn parse(raw: &str) -> Self {
+        let trimmed = raw.trim();
+        match trimmed.to_ascii_lowercase().as_str() {
+            "onebot" => Self::OneBot,
+            "telegram" => Self::Telegram,
+            "discord" => Self::Discord,
+            "feishu" => Self::Feishu,
+            "qq" | "qq_official" => Self::QqOfficial,
+            _ => Self::Other(trimmed.to_owned()),
+        }
+    }
+
     pub fn as_str(&self) -> &str {
         match self {
             Self::OneBot => "onebot",

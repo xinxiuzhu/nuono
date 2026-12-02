@@ -179,7 +179,7 @@ fn write_styled(
 
 fn platform_name(platform: &str) -> &str {
     match platform {
-        "onebot" | "onebot_v11" | "OneBot v11" => "OneBot v11",
+        "onebot" => "OneBot v11",
         "qq" | "qq_official" => "QQ 官方",
         "web" | "web_chat" | "webui" => "网页对话",
         "telegram" => "Telegram",
@@ -739,8 +739,8 @@ mod tests {
             tracing::info!(target: "nuono_plugin::host_log", plugin = "DemoPlugin",
                 plugin_target = "download.internal", "媒体已准备好");
             tracing::warn!(target: "message_flow", plugin = "DemoPlugin", direction = "send",
-                platform = "onebot_v11", send_state = "timeout", request_id = "request-1",
-                error = "等待平台回执超时", "[发送][onebot_v11] 群(100) => [视频]");
+                platform = "onebot", send_state = "timeout", request_id = "request-1",
+                error = "等待平台回执超时", "[发送][onebot] 群(100) => [视频]");
         });
         let text = output.text();
         let rows: Vec<_> = text.lines().collect();
@@ -778,8 +778,8 @@ mod tests {
             .with_writer(move || writer.clone())
             .finish();
         tracing::subscriber::with_default(subscriber, || {
-            tracing::info!(target: "message_flow", direction = "receive", "[接收][onebot_v11] 群(1) <= 小明(2): a => b <= c");
-            tracing::info!(target: "message_flow", direction = "send", "[发送][onebot_v11] 群(1) => a <= b => c");
+            tracing::info!(target: "message_flow", direction = "receive", "[接收][onebot] 群(1) <= 小明(2): a => b <= c");
+            tracing::info!(target: "message_flow", direction = "send", "[发送][onebot] 群(1) => a <= b => c");
             tracing::info!(target: "demo_plugin::handler", "插件业务处理");
         });
         let output = capture.text();
@@ -804,7 +804,7 @@ mod tests {
         )
         .unwrap();
         let sent = outbound_summary(
-            "onebot_v11",
+            "onebot",
             &json!({"action":"send_group_msg", "params":{"group_id":100,"message":"收到"}}),
             400,
         )
@@ -875,7 +875,7 @@ mod tests {
             assert_eq!(records[0]["fields"]["message"], received.line);
             assert_eq!(records[0]["fields"]["bot_id"], "42");
             assert_eq!(records[0]["fields"]["direction"], "receive");
-            assert_eq!(records[0]["fields"]["platform"], "onebot_v11");
+            assert_eq!(records[0]["fields"]["platform"], "onebot");
             assert_eq!(records[0]["fields"]["conversation_id"], "100");
             assert_eq!(records[0]["fields"]["sender_id"], "7");
             assert_eq!(records[0]["fields"]["message_id"], "m-1");
@@ -911,7 +911,7 @@ mod tests {
         use serde_json::json;
 
         let summary = outbound_summary(
-            "onebot_v11",
+            "onebot",
             &json!({
                 "action": "send_private_msg",
                 "params": {
@@ -1036,17 +1036,17 @@ mod tests {
             .finish();
         tracing::subscriber::with_default(subscriber, || {
             tracing::info!(target: "message_flow", bot_id = "42", direction = "receive",
-                platform = "onebot_v11", duration_ms = 12, error = "附加说明",
-                "[接收][onebot_v11] 群(100) <= 小明(7): 你好");
+                platform = "onebot", duration_ms = 12, error = "附加说明",
+                "[接收][onebot] 群(100) <= 小明(7): 你好");
             tracing::warn!(target: "message_flow", bot_id = "42", direction = "send",
                 message_id = "m-1", error = "连接已关闭",
-                "[发送][onebot_v11] 群(100) => 重试");
+                "[发送][onebot] 群(100) => 重试");
             tracing::error!(target: "message_flow", bot_id = "42", direction = "send",
                 message_id = "m-1", error = "连接已关闭", "消息发送失败");
             tracing::debug!(target: "message_flow", bot_id = "42", direction = "receive",
-                message_id = "m-1", "[接收][onebot_v11] 群(100) <= 小明(7): 你好");
+                message_id = "m-1", "[接收][onebot] 群(100) <= 小明(7): 你好");
             tracing::trace!(target: "message_flow", bot_id = "42", direction = "send",
-                message_id = "m-1", "[发送][onebot_v11] 群(100) => 收到");
+                message_id = "m-1", "[发送][onebot] 群(100) => 收到");
             tracing::info!(target: "message_flow", bot_id = "42", direction = "receive",
                 message_id = "m-1", "其他消息流事件");
             tracing::info!(target: "plugin_custom", bot_id = "42", direction = "send",

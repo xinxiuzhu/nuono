@@ -55,12 +55,8 @@ impl ManagedMessage {
         self.target
             .validate()
             .map_err(|error| NuonoError::Validation(error.to_string()))?;
-        let platform = match self.route.platform.as_str() {
-            "qq" => "qq_official",
-            "OneBot v11" => "onebot",
-            value => value,
-        };
-        if self.target.platform().as_str() != platform {
+        let platform = nuono_domain::Platform::parse(&self.route.platform);
+        if self.target.platform().as_str() != platform.as_str() {
             return Err(NuonoError::Validation("消息目标与机器人平台不一致".into()));
         }
         Ok(())

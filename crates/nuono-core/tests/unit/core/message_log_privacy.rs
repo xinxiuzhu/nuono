@@ -6,7 +6,7 @@ fn private_input_and_reply_content_never_enter_diagnostic_trace() {
     let secret = "我最私人的经历和长期记忆";
     let summary = inbound_summary(
         &json!({
-            "post_type": "message", "message_type": "private", "platform": "onebot_v11",
+            "post_type": "message", "message_type": "private", "platform": "onebot",
             "user_id": 17, "message_id": "m-23", "raw_message": secret,
         }),
         400,
@@ -19,7 +19,7 @@ fn private_input_and_reply_content_never_enter_diagnostic_trace() {
         json!({"action":"send_private_msg", "params":{"user_id":17,"message":secret}}),
         json!({"action":"send_msg", "params":{"user_id":17,"message":secret}}),
     ] {
-        let summary = outbound_summary("onebot_v11", &action, 400).unwrap();
+        let summary = outbound_summary("onebot", &action, 400).unwrap();
         assert!(!summary.line.contains(secret));
         assert_eq!(summary.conversation_id, "17");
     }
@@ -48,7 +48,7 @@ fn private_summary_hides_body_for_info_but_keeps_redacted_preview_for_warn_and_e
             "message": "私聊报错复现 https://secret.test/x password=top-secret"
         }
     });
-    let summary = outbound_summary("onebot_v11", &action, 400).unwrap();
+    let summary = outbound_summary("onebot", &action, 400).unwrap();
 
     // INFO 路径保持私聊隐藏。
     let info_line = summary.line_for_level(false);

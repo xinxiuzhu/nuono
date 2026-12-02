@@ -1483,13 +1483,11 @@ impl EventKernel {
             .event
             .get("platform")
             .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
         {
-            Some("telegram") => nuono_domain::Platform::Telegram,
-            Some("discord") => nuono_domain::Platform::Discord,
-            Some("feishu") => nuono_domain::Platform::Feishu,
-            Some("qq_official") => nuono_domain::Platform::QqOfficial,
-            Some("onebot") | None => nuono_domain::Platform::OneBot,
-            Some(other) => nuono_domain::Platform::Other(other.to_owned()),
+            Some(raw) => nuono_domain::Platform::parse(raw),
+            None => nuono_domain::Platform::OneBot,
         };
         let identity = nuono_domain::IdentityRef::new(
             platform,

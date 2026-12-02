@@ -44,8 +44,7 @@ impl Bot {
                     && source.as_bytes()[0].is_ascii_alphabetic()),
             "入站图片不接受本机文件路径"
         );
-        let onebot = route.platform.eq_ignore_ascii_case("onebot")
-            || route.platform.eq_ignore_ascii_case("OneBot v11");
+        let onebot = route.platform == "onebot";
         let action = if onebot {
             json!({"action":"get_image", "params":{"file":source}})
         } else {

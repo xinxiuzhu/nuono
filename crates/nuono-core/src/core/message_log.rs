@@ -241,7 +241,7 @@ pub(crate) fn inbound_summary(event: &Value, max_chars: usize) -> Option<Message
         event
             .get("platform")
             .and_then(Value::as_str)
-            .unwrap_or("onebot_v11"),
+            .unwrap_or("onebot"),
     );
     let message_type = event
         .get("message_type")
@@ -673,7 +673,7 @@ impl LoggingRuntimeActionSink {
     /// 调用方在将动作所有权移交给发送通道前先传引用生成摘要，避免为了打一行日志而克隆大体积媒体载荷。
     async fn outbound_summary_for(&self, action: &Value) -> Option<MessageLogSummary> {
         let config = self.config.snapshot().await;
-        if !config.log.show_send || normalize_platform(&self.platform) == "onebot_v11" {
+        if !config.log.show_send || normalize_platform(&self.platform) == "onebot" {
             return None;
         }
         let mut summary =
@@ -894,12 +894,9 @@ fn log_transport_result(
 }
 
 fn normalize_platform(platform: &str) -> String {
-    let normalized = platform
-        .trim()
-        .to_ascii_lowercase()
-        .replace([' ', '-'], "_");
+    let normalized = platform.trim().to_ascii_lowercase();
     match normalized.as_str() {
-        "onebot" | "onebot_v11" => "onebot_v11".to_string(),
+        "onebot" => "onebot".to_string(),
         "qq" | "qq_official" => "qq_official".to_string(),
         "web" | "web_chat" | "webui" => "web".to_string(),
         "" => "unknown".to_string(),
@@ -1279,15 +1276,15 @@ mod tests {
             "oversized frames must not build a JSON tree"
         );
 
-        let summary = oversized_outbound_summary("OneBot v11", &frame, 400).unwrap();
+        let summary = oversized_outbound_summary("onebot", &frame, 400).unwrap();
         assert_eq!(summary.scene, "group");
         assert_eq!(summary.conversation_id, "100001");
-        assert_eq!(summary.line, "[发送][onebot_v11] 群(100001) => [视频]");
+        assert_eq!(summary.line, "[发送][onebot] 群(100001) => [视频]");
         assert_eq!(
             summary.request_id.as_deref(),
             Some("outbound-video-request")
         );
-        assert_eq!(summary.platform, "onebot_v11");
+        assert_eq!(summary.platform, "onebot");
     }
 
     #[test]
@@ -1298,7 +1295,7 @@ mod tests {
             "params": {"user_id": 42, "message": [{"type": "text", "data": {"text": text}}]}
         })
         .to_string();
-        let summary = oversized_outbound_summary("onebot_v11", &frame, 20).unwrap();
+        let summary = oversized_outbound_summary("onebot", &frame, 20).unwrap();
         assert_eq!(summary.scene, "private");
         assert_eq!(summary.conversation_id, "42");
         assert!(!summary.line.contains("长文本"));
@@ -1310,7 +1307,7 @@ mod tests {
         let frame =
             json!({"action":"get_group_list","params":{"pad":"A".repeat(OUTBOUND_PARSE_LIMIT)}})
                 .to_string();
-        assert!(oversized_outbound_summary("onebot_v11", &frame, 400).is_none());
+        assert!(oversized_outbound_summary("onebot", &frame, 400).is_none());
     }
 
     struct RecordingSink {
@@ -1407,7 +1404,7 @@ mod tests {
     fn group_receive_is_single_line_and_prefers_card() {
         let event = json!({
             "post_type": "message",
-            "platform": "onebot_v11",
+            "platform": "onebot",
             "message_type": "group",
             "self_id": 42,
             "group_id": 100,
@@ -1420,7 +1417,7 @@ mod tests {
         let summary = inbound_summary(&event, 400).unwrap();
         assert_eq!(
             summary.line,
-            "[接收][onebot_v11] 群(100) <= 群名片(7): 第一行\\n第二行"
+            "[接收][onebot] 群(100) <= 群名片(7): 第一行\\n第二行"
         );
         assert!(!summary.line.contains('\n'));
     }
@@ -1494,10 +1491,8 @@ mod tests {
 
     #[test]
     fn outgoing_classifier_ignores_non_message_actions() {
-        assert!(outbound_summary("onebot_v11", &json!({"action": "delete_msg"}), 400).is_none());
-        assert!(
-            outbound_summary("onebot_v11", &json!({"action": "get_group_list"}), 400).is_none()
-        );
+        assert!(outbound_summary("onebot", &json!({"action": "delete_msg"}), 400).is_none());
+        assert!(outbound_summary("onebot", &json!({"action": "get_group_list"}), 400).is_none());
     }
 
     #[test]
@@ -1514,10 +1509,10 @@ mod tests {
             }
         });
 
-        let summary = outbound_summary("onebot_v11", &action, 400).unwrap();
+        let summary = outbound_summary("onebot", &action, 400).unwrap();
         assert_eq!(
             summary.line,
-            "[发送][onebot_v11] 群(100) => 结果@全体成员[图片]"
+            "[发送][onebot] 群(100) => 结果@全体成员[图片]"
         );
         assert!(!summary.line.contains("https://"));
     }
@@ -1568,7 +1563,7 @@ mod tests {
         let base64 = "A".repeat(128);
         let event = json!({
             "post_type": "message",
-            "platform": "OneBot v11",
+            "platform": "onebot",
             "message_type": "group",
             "group_id": 42,
             "user_id": 7,
@@ -1579,7 +1574,7 @@ mod tests {
         });
 
         let summary = inbound_summary(&event, 400).unwrap();
-        assert_eq!(summary.platform, "onebot_v11");
+        assert_eq!(summary.platform, "onebot");
         assert!(
             summary
                 .line
@@ -1677,7 +1672,7 @@ mod tests {
         // 3. OneBot 群内 @ 机器人且正文紧贴无空格时自动补一个空格
         let onebot_at_bot = json!({
             "post_type": "message",
-            "platform": "onebot_v11",
+            "platform": "onebot",
             "message_type": "group",
             "self_id": 10000,
             "group_id": 200,
@@ -1693,7 +1688,7 @@ mod tests {
         assert!(ob_summary.at_bot);
         assert_eq!(
             ob_summary.line,
-            "[接收][onebot_v11] 群(200) <= 小明(42): @机器人 帮助"
+            "[接收][onebot] 群(200) <= 小明(42): @机器人 帮助"
         );
     }
 }

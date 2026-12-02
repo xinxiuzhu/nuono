@@ -166,10 +166,9 @@ fn normalize_message(
                 .filter(|id| *id > 0)
                 .ok_or_else(|| NuonoError::Validation("target_id 必须是有效数字".into()))?
                 .to_string();
-            let mut matches = routes.iter().filter(|route| {
-                matches!(route.platform.as_str(), "onebot" | "OneBot v11")
-                    && route.bot_self_id == bot_id
-            });
+            let mut matches = routes
+                .iter()
+                .filter(|route| route.platform == "onebot" && route.bot_self_id == bot_id);
             let route = matches
                 .next()
                 .ok_or_else(|| NuonoError::Connection("Bot 未在线".into()))?

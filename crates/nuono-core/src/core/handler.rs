@@ -1881,7 +1881,7 @@ mod tests {
         // OneBot 群聊 @机器人 + 插件前缀 + 指令
         let onebot_at = serde_json::json!({
             "post_type": "message",
-            "platform": "onebot_v11",
+            "platform": "onebot",
             "message_type": "group",
             "self_id": 10000,
             "group_id": 200,
@@ -1900,7 +1900,7 @@ mod tests {
         // 纯文本伪造 @机器人ID（无真实 at 段）不能剥离也不能命中 to_me
         let spoofed = serde_json::json!({
             "post_type": "message",
-            "platform": "onebot_v11",
+            "platform": "onebot",
             "message_type": "group",
             "self_id": 10000,
             "group_id": 200,

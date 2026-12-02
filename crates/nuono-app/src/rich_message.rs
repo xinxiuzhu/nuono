@@ -200,7 +200,7 @@ pub fn capabilities(platform: &str) -> RichCapabilities {
         button_template: qq,
         callbacks: native,
         requires_button_permission: qq,
-        extension_only: matches!(platform, "onebot" | "onebot_v11" | "onebot11"),
+        extension_only: platform == "onebot",
         inline_images: qq,
     }
 }
