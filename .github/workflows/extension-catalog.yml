@@ -9,6 +9,8 @@ on:
     types: [labeled]
   schedule:
     - cron: "0 2 * * *"
+  repository_dispatch:
+    types: [extension-updated]
   workflow_dispatch:
 
 permissions:
