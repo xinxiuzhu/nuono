@@ -193,7 +193,7 @@ impl ServicePolicy {
     pub fn check_access(&self, user_id: &str, group_id: Option<&str>) -> bool {
         let contains_user_or_group = |list: &[String]| {
             list.iter()
-                .any(|id| id == user_id || group_id == Some(id.as_str()))
+                .any(|id| (!user_id.is_empty() && id == user_id) || group_id == Some(id.as_str()))
         };
         if contains_user_or_group(&self.black_list) {
             return false;

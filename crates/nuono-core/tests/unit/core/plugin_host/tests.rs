@@ -388,6 +388,10 @@ impl CommandTextPlugin {
 impl Plugin for CommandTextPlugin {
     fn describe(&self) -> nuono_plugin::PluginDescriptor {
         nuono_plugin::PluginDescriptor::new(&self.name, "1.0.0", "记录宿主路由的原消息及命令正文")
+            .event_filter(
+                crate::plugin::PluginEventFilter::MESSAGES
+                    | crate::plugin::PluginEventFilter::NOTICES,
+            )
     }
 
     async fn mount(
@@ -3220,7 +3224,7 @@ async fn managed_plugin_state_validates_input_and_keeps_owner_collection_and_sco
         "conversation":{"type":"group","group":{
             "platform":"qq_official","kind":"group","scheme":"open_id","value":"group","namespace":"test-app"
         }},
-        "kind":{"type":"notice","data":{"notice_type":"state-test"}}
+        "kind":{"type":"notice","data":{"type":"custom","data":{"kind":"state-test"}}}
     })).unwrap();
     let east = PluginStateScope::conversation(&event).unwrap();
     let user = PluginStateScope::user(&event).unwrap();

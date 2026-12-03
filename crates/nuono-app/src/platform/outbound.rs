@@ -23,8 +23,20 @@ pub fn compatibility_segments(segments: &[UnifiedSegment]) -> Value {
                 }
                 UnifiedSegment::AtAll => serde_json::json!({"type":"at","data":{"qq":"all"}}),
                 UnifiedSegment::Face { id } => serde_json::json!({"type":"face","data":{"id":id}}),
-                UnifiedSegment::Reply { message_id } => {
-                    serde_json::json!({"type":"reply","data":{"id":message_id}})
+                UnifiedSegment::Reply {
+                    message_id,
+                    text,
+                    sender_id,
+                } => {
+                    let mut data = serde_json::Map::new();
+                    data.insert("id".to_string(), serde_json::json!(message_id));
+                    if let Some(text) = text {
+                        data.insert("text".to_string(), serde_json::json!(text));
+                    }
+                    if let Some(sender_id) = sender_id {
+                        data.insert("sender_id".to_string(), serde_json::json!(sender_id));
+                    }
+                    serde_json::json!({"type":"reply","data":data})
                 }
                 UnifiedSegment::File { url, name } => {
                     serde_json::json!({"type":"file","data":{"file":url,"name":name}})

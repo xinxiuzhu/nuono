@@ -408,7 +408,7 @@ fn runtime_message_segments(
         value => vec![MessageSegment::text(value.to_string())],
     };
     let reply_to = match segments.first() {
-        Some(MessageSegment::Reply { message_id }) => {
+        Some(MessageSegment::Reply { message_id, .. }) => {
             let reply_to = NativeId::new(message_id.clone())
                 .map_err(|error| format!("invalid reply message_id: {error}"))?;
             segments.remove(0);
@@ -480,6 +480,8 @@ fn runtime_message_segment(
             message_id: string_field("id")
                 .or_else(|| string_field("message_id"))
                 .ok_or_else(|| "reply segment requires message_id".to_string())?,
+            text: string_field("text"),
+            sender_id: string_field("sender_id"),
         },
         "file" => {
             let file = string_field("file")
@@ -728,10 +730,11 @@ mod identity_tests {
             bot,
             None,
             None,
-            DomainEventKind::Notice {
-                notice_type: "fixture".into(),
-                sub_type: None,
-            },
+            DomainEventKind::Notice(crate::domain::NoticeKind::Custom {
+                kind: "fixture".into(),
+                data: serde_json::Value::Null,
+                raw: serde_json::Value::Null,
+            }),
             serde_json::Value::Null,
         )
         .unwrap()

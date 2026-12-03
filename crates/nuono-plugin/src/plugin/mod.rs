@@ -1274,8 +1274,8 @@ impl PluginWebResponse {
 /// 插件声明自己关心的入站事件类别。
 ///
 /// 宿主在派发前按此过滤：未声明类别的事件根本不会进入 `on_event`，插件无需再写
-/// `if event.post_type() != "message"` 这类前置判断。默认 [`PluginEventFilter::ALL`]
-/// 保持既有行为。类别可用 `|` 组合：
+/// `if event.post_type() != "message"` 这类前置判断。默认为 [`PluginEventFilter::MESSAGES`]，
+/// 确保纯消息插件不会意外收到通知/请求事件；需要接收通知时请显式组合 [`PluginEventFilter::NOTICES`]：
 ///
 /// ```rust
 /// use nuono_plugin::{PluginDescriptor, PluginEventFilter};
@@ -1301,7 +1301,7 @@ impl PluginEventFilter {
     pub const REQUESTS: Self = Self(0b0100);
     /// 元事件（lifecycle、heartbeat）。
     pub const META_EVENTS: Self = Self(0b1000);
-    /// 全部事件，即 [`crate::PluginDescriptor::event_filter`] 的默认值。
+    /// 全部事件（需在 [`crate::PluginDescriptor::event_filter`] 中显式开启）。
     pub const ALL: Self = Self(0b1111);
 
     /// 该类别的事件是否会被派发给插件。未知 `post_type` 只被 [`Self::ALL`] 接收。

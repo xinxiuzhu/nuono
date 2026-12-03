@@ -1,13 +1,13 @@
 //! 将适配器入站事件 `UnifiedEvent` 组装为领域层 `DomainEvent` 的公共归一化辅助函数。
 //!
 //! 各平台特有的身份规则与原始 JSON 字段提取路径由对应平台适配器 crate 提供。
-use crate::platform::{UnifiedEvent, UnifiedMessage, UnifiedSegment};
+use crate::platform::{UnifiedEvent, UnifiedMessage, UnifiedNotice, UnifiedSegment};
 use chrono::TimeZone;
 pub use chrono::{DateTime, Utc};
 pub use nuono_domain::{
     BotIdentity, ConversationRef, DeliveryTarget, DomainEvent, DomainEventKind, DomainMessage,
     DomainModelError, FileSource, IdentityKind, IdentityRef, IdentityScheme, MessageSegment,
-    Platform,
+    NoticeKind, Platform,
 };
 use serde_json::{Value, json};
 
@@ -19,15 +19,25 @@ pub struct EventMetadataPaths {
     pub occurred_at: &'static [&'static [&'static str]],
 }
 
-pub fn normalize_with<F>(
+/// 通知事件归一化后对应的强类型身份与会话上下文。
+#[derive(Debug, Clone, Default)]
+pub struct NoticeContext {
+    pub actor: Option<IdentityRef>,
+    pub target: Option<IdentityRef>,
+    pub conversation: Option<ConversationRef>,
+}
+
+pub fn normalize_with<FM, FN>(
     bot: &BotIdentity,
     event: &UnifiedEvent,
     received_at: DateTime<Utc>,
     paths: EventMetadataPaths,
-    message_context: F,
+    message_context: FM,
+    notice_context: FN,
 ) -> Result<DomainEvent, DomainModelError>
 where
-    F: FnOnce(&UnifiedMessage) -> Result<(IdentityRef, ConversationRef), DomainModelError>,
+    FM: FnOnce(&UnifiedMessage) -> Result<(IdentityRef, ConversationRef), DomainModelError>,
+    FN: FnOnce(&UnifiedNotice) -> Result<NoticeContext, DomainModelError>,
 {
     let raw = event.raw().cloned().unwrap_or(Value::Null);
     let message_id = match event {
@@ -36,10 +46,11 @@ where
     };
     let event_id = first_id(&raw, paths.event_id)
         .or_else(|| message_id.clone())
+        .or_else(|| synthesize_non_message_event_id(bot, event))
         .ok_or(missing("event_id"))?;
     let occurred_at = occurred_at(event, &raw, received_at, paths.occurred_at);
 
-    let (actor, conversation, kind) = match event {
+    let (actor, target, conversation, kind) = match event {
         UnifiedEvent::Message(message) => {
             let (actor, conversation) = message_context(message)?;
             let message = DomainMessage::new(
@@ -50,19 +61,22 @@ where
             )?;
             (
                 Some(actor),
+                None,
                 Some(conversation),
                 DomainEventKind::Message(message),
             )
         }
-        UnifiedEvent::Notice(notice) => (
-            None,
-            None,
-            DomainEventKind::Notice {
-                notice_type: notice.notice_type.clone(),
-                sub_type: optional_text(&notice.sub_type),
-            },
-        ),
+        UnifiedEvent::Notice(notice) => {
+            let ctx = notice_context(notice)?;
+            (
+                ctx.actor,
+                ctx.target,
+                ctx.conversation,
+                DomainEventKind::Notice(notice.kind.clone()),
+            )
+        }
         UnifiedEvent::Request(request) => (
+            None,
             None,
             None,
             DomainEventKind::Request {
@@ -73,6 +87,7 @@ where
         UnifiedEvent::Meta(meta) => (
             None,
             None,
+            None,
             DomainEventKind::Meta {
                 event_type: meta.meta_event_type.clone(),
                 sub_type: optional_text(&meta.sub_type),
@@ -80,7 +95,7 @@ where
         ),
     };
 
-    DomainEvent::new(
+    let domain_event = DomainEvent::new(
         event_id,
         occurred_at,
         received_at,
@@ -89,7 +104,46 @@ where
         conversation,
         kind,
         raw,
-    )
+    )?;
+    match target {
+        Some(target) => domain_event.with_target(target),
+        None => Ok(domain_event),
+    }
+}
+
+/// 许多平台的通知、请求或元事件（例如 OneBot 的群成员变动、戳一戳）本身不携带独立 event_id；
+/// 这里生成带平台与类型前缀的唯一标识，避免归一化在入口处直接失败。
+fn synthesize_non_message_event_id(bot: &BotIdentity, event: &UnifiedEvent) -> Option<String> {
+    let platform = bot.platform().as_str();
+    match event {
+        UnifiedEvent::Message(_) => None,
+        UnifiedEvent::Notice(notice) => Some(format!(
+            "notice:{}:{}:{}",
+            platform,
+            notice.kind.as_str(),
+            uuid::Uuid::new_v4()
+        )),
+        UnifiedEvent::Request(request) => Some(format!(
+            "request:{}:{}:{}",
+            platform,
+            if request.request_type.is_empty() {
+                "unknown"
+            } else {
+                request.request_type.as_str()
+            },
+            uuid::Uuid::new_v4()
+        )),
+        UnifiedEvent::Meta(meta) => Some(format!(
+            "meta:{}:{}:{}",
+            platform,
+            if meta.meta_event_type.is_empty() {
+                "unknown"
+            } else {
+                meta.meta_event_type.as_str()
+            },
+            uuid::Uuid::new_v4()
+        )),
+    }
 }
 
 pub fn identity(
@@ -127,6 +181,7 @@ fn occurred_at(
         .find_map(parse_timestamp)
         .or_else(|| match event {
             UnifiedEvent::Message(message) => timestamp_from_integer(message.time),
+            UnifiedEvent::Notice(notice) => timestamp_from_integer(notice.time),
             _ => None,
         })
         .filter(|occurred_at| *occurred_at <= received_at)
@@ -185,8 +240,14 @@ fn normalize_segment(segment: &UnifiedSegment) -> MessageSegment {
             kind: "face".to_string(),
             data: json!({ "id": id }),
         },
-        UnifiedSegment::Reply { message_id } => MessageSegment::Reply {
+        UnifiedSegment::Reply {
+            message_id,
+            text,
+            sender_id,
+        } => MessageSegment::Reply {
             message_id: message_id.clone(),
+            text: text.clone(),
+            sender_id: sender_id.clone(),
         },
         UnifiedSegment::File { url, name } => MessageSegment::File {
             name: name.clone(),

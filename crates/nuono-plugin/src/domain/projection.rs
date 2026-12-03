@@ -28,16 +28,28 @@ pub fn project_legacy_runtime_event(event: &DomainEvent, protocol: &str) -> Valu
             apply_conversation(&mut value, event.conversation.as_ref());
             value
         }
-        DomainEventKind::Notice {
-            notice_type,
-            sub_type,
-        } => json!({
-            "post_type": "notice",
-            "notice_type": notice_type,
-            "sub_type": sub_type.as_deref().unwrap_or(""),
-            "self_id": self_id,
-            "raw": event.raw,
-        }),
+        DomainEventKind::Notice(kind) => {
+            let mut value = json!({
+                "post_type": "notice",
+                "notice_type": kind.as_str(),
+                "notice_kind": kind,
+                "sub_type": "",
+                "self_id": self_id,
+                "raw": event.raw,
+            });
+            if let Some(actor) = &event.actor {
+                value["operator_id"] = json!(actor.value().as_str());
+                value["user_id"] = json!(actor.value().as_str());
+            }
+            if let Some(target) = &event.target {
+                value["target_id"] = json!(target.value().as_str());
+                if value.get("user_id").is_none() {
+                    value["user_id"] = json!(target.value().as_str());
+                }
+            }
+            apply_conversation(&mut value, event.conversation.as_ref());
+            value
+        }
         DomainEventKind::Request {
             request_type,
             sub_type,
@@ -169,8 +181,20 @@ pub(crate) fn segment_json(segment: &MessageSegment) -> Value {
         MessageSegment::At { user_id } => {
             json!({ "type": "at", "data": { "qq": user_id } })
         }
-        MessageSegment::Reply { message_id } => {
-            json!({ "type": "reply", "data": { "id": message_id } })
+        MessageSegment::Reply {
+            message_id,
+            text,
+            sender_id,
+        } => {
+            let mut data = serde_json::Map::new();
+            data.insert("id".to_string(), json!(message_id));
+            if let Some(text) = text {
+                data.insert("text".to_string(), json!(text));
+            }
+            if let Some(sender_id) = sender_id {
+                data.insert("sender_id".to_string(), json!(sender_id));
+            }
+            json!({ "type": "reply", "data": data })
         }
         MessageSegment::File { name, source } => json!({
             "type": "file",

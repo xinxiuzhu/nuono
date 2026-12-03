@@ -48,7 +48,7 @@ impl MessageInput {
                     }
                 }
                 MessageSegment::Image { .. } => unavailable = true,
-                MessageSegment::Reply { message_id } if reply_to_message_id.is_none() => {
+                MessageSegment::Reply { message_id, .. } if reply_to_message_id.is_none() => {
                     reply_to_message_id = Some(message_id.clone());
                 }
                 // 忽略原始协议负载、合并转发节点或未知消息段，避免未受控的数据混入模型输入。
@@ -492,9 +492,7 @@ mod tests {
                     user_id: "bot-A".into(),
                 },
                 image(FileSource::Url("https://example.com/image.png".into())),
-                MessageSegment::Reply {
-                    message_id: "previous-message".into(),
-                },
+                MessageSegment::reply("previous-message"),
                 MessageSegment::Unknown {
                     kind: "image".into(),
                     data: json!({"url": "https://example.com/hidden.png", "reply": "fake"}),
@@ -544,9 +542,7 @@ mod tests {
                 MessageSegment::At {
                     user_id: "bot-A".into(),
                 },
-                MessageSegment::Reply {
-                    message_id: "previous-message".into(),
-                },
+                MessageSegment::reply("previous-message"),
             ],
             true,
         );
@@ -603,9 +599,7 @@ mod tests {
             vec![
                 MessageSegment::text("hello"),
                 image(FileSource::Url("https://example.com/image.png".into())),
-                MessageSegment::Reply {
-                    message_id: "previous".into(),
-                },
+                MessageSegment::reply("previous"),
             ],
             true,
         );

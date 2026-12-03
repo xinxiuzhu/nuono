@@ -473,7 +473,7 @@ impl SandboxSink {
                     json!({"user_id":session.user_id,"nickname":session.options.sender_name,"sex":"unknown","age":0}),
                 )
             }
-            "get_msg" => {
+            "get_msg" | "get_message" => {
                 let id = params
                     .get("message_id")
                     .and_then(|v| {

@@ -457,7 +457,12 @@ impl RuntimeActionRouter {
             )
             .await
             .map(|receipt| receipt.raw)
-            .map_err(|e| NuonoError::Platform(e.to_string()));
+            .map_err(|e| match e.kind {
+                crate::domain::ActionErrorKind::UnsupportedCapability => {
+                    NuonoError::NotImplemented(e.message)
+                }
+                _ => NuonoError::Platform(e.to_string()),
+            });
         }
         authority
             .authorize()

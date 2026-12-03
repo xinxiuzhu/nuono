@@ -878,13 +878,7 @@ impl Bot {
         self.fire(action, params).await
     }
 
-    // ── 消息查询（标准 v11） ──
-
-    /// 获取消息详情：发送者、时间、消息段、引用关系等。
-    pub async fn get_msg(&self, message_id: i64) -> Result<Value> {
-        self.query("get_msg", json!({"message_id": message_id}))
-            .await
-    }
+    // ── 消息查询（标准 v11；跨平台消息反查请使用 `Bot::get_message`） ──
 
     /// 展开合并转发消息的内容。
     pub async fn get_forward_msg(&self, message_id: impl Into<String>) -> Result<Value> {

@@ -100,6 +100,12 @@ pub enum MessageSegment {
     },
     Reply {
         message_id: String,
+        /// 原包自带被引用消息正文时零开销填充（如 Telegram / Discord），否则为 `None`。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        /// 原包自带被引用消息发送者原生 ID 时填充，否则为 `None`。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sender_id: Option<String>,
     },
     File {
         name: String,
@@ -138,5 +144,14 @@ pub enum MessageSegment {
 impl MessageSegment {
     pub fn text(text: impl Into<String>) -> Self {
         Self::Text { text: text.into() }
+    }
+
+    /// 构造仅含消息 ID 的引用段；若入站原包附带快照，可直接按需填充 `text` 与 `sender_id`。
+    pub fn reply(message_id: impl Into<String>) -> Self {
+        Self::Reply {
+            message_id: message_id.into(),
+            text: None,
+            sender_id: None,
+        }
     }
 }

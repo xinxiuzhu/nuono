@@ -411,6 +411,34 @@ impl RuntimeActionSink for OneBotRuntimeActionSink {
             // 文件通知事件与协议端特有的文件 ID 需要结合上下文解析，不能将该框架级动作直接当作标准 OneBot API 转发。
             return Ok(serde_json::json!({"status":"unsupported"}));
         }
+        if action_name == "get_message" {
+            let raw_id = params
+                .get("message_id")
+                .and_then(|value| match value {
+                    serde_json::Value::String(s) if !s.trim().is_empty() => {
+                        Some(s.trim().to_owned())
+                    }
+                    serde_json::Value::Number(n) => Some(n.to_string()),
+                    _ => None,
+                })
+                .ok_or_else(|| {
+                    crate::error::NuonoError::Validation("反查消息缺少有效的 message_id".into())
+                })?;
+            // 兼容多数要求数字 message_id 的 OneBot v11 协议端，非纯数字 ID 原样透传。
+            let onebot_id = match raw_id.parse::<i64>() {
+                Ok(num) if num.to_string() == raw_id => serde_json::json!(num),
+                _ => serde_json::json!(raw_id),
+            };
+            return self
+                .api_client
+                .call(
+                    "get_msg",
+                    serde_json::json!({"message_id": onebot_id}),
+                    &self.sender,
+                )
+                .await
+                .map_err(crate::error::NuonoError::from);
+        }
         self.api_client
             .call(&action_name, params, &self.sender)
             .await

@@ -81,6 +81,7 @@ pub struct RuntimeEventProcessResult {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ProcessingState {
     pub is_message: bool,
+    pub is_notice: bool,
     pub consumed: bool,
 }
 
@@ -148,8 +149,21 @@ where
     E: StageExecutor<C> + ?Sized,
 {
     let before = ctx.processing_state();
-    let executed =
-        stage == RuntimeEventStage::WaitSession || (before.is_message && !before.consumed);
+    // 消息走完整管线；通知事件绕过等待会话、核心指令、触发器与 Agent，仅经 Filter -> PluginHost -> EventPublish；
+    // 其余未开放派发的事件保持原样不进入业务插件。
+    let executed = if before.is_message {
+        stage == RuntimeEventStage::WaitSession || !before.consumed
+    } else if before.is_notice {
+        !before.consumed
+            && matches!(
+                stage,
+                RuntimeEventStage::Filter
+                    | RuntimeEventStage::PluginHost
+                    | RuntimeEventStage::EventPublish
+            )
+    } else {
+        stage == RuntimeEventStage::WaitSession
+    };
     if executed {
         executor.execute_stage(stage, ctx).await.err()
     } else {

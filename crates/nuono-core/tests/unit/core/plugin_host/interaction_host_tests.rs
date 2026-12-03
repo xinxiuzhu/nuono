@@ -476,13 +476,13 @@ async fn discord_channel_chat_and_command_buttons_match_rules_without_changing_n
             })
             .await
             .unwrap();
-    let click = UnifiedEvent::Notice(UnifiedNotice {
-        self_id: 42,
-        notice_type: "interaction".into(),
-        sub_type: "button".into(),
-        raw: serde_json::json!({"post_type":"interaction","interaction_id":"channel-click","interaction_token":token,
+    let click = UnifiedEvent::Notice(UnifiedNotice::custom(
+        42,
+        "interaction",
+        "button",
+        serde_json::json!({"post_type":"interaction","interaction_id":"channel-click","interaction_token":token,
             "user_id":"7","message_type":"channel","channel_id":CHANNEL,"guild_id":GUILD}),
-    });
+    ));
     assert!(
         f.kernel
             .process_unified_event_with_route("discord", click, None, Some(&route))
@@ -828,12 +828,12 @@ async fn unified_wait_lane_delivers_registered_choices_without_running_business_
         })
         .await;
     let event = |token: &str| {
-        UnifiedEvent::Notice(UnifiedNotice {
-            self_id: 42,
-            notice_type: "interaction".into(),
-            sub_type: "button".into(),
-            raw: serde_json::json!({"post_type":"interaction","interaction_id":uuid::Uuid::new_v4().simple().to_string(),"interaction_token":token,"user_id":"7","message_type":"private"}),
-        })
+        UnifiedEvent::Notice(UnifiedNotice::custom(
+            42,
+            "interaction",
+            "button",
+            serde_json::json!({"post_type":"interaction","interaction_id":uuid::Uuid::new_v4().simple().to_string(),"interaction_token":token,"user_id":"7","message_type":"private"}),
+        ))
     };
     let callback = f
         .token(InteractionAction::Callback {
@@ -935,14 +935,14 @@ async fn run_telegram_message(f: &Fixture, sink: Arc<ReplyCapture>, text: &str) 
 }
 async fn reply_telegram_choice(f: &Fixture, sink: Arc<ReplyCapture>, token: &str) {
     use crate::core::platform::{UnifiedEvent, UnifiedNotice};
-    let event = UnifiedEvent::Notice(UnifiedNotice {
-        self_id: 42,
-        notice_type: "interaction".into(),
-        sub_type: "button".into(),
-        raw: serde_json::json!({
+    let event = UnifiedEvent::Notice(UnifiedNotice::custom(
+        42,
+        "interaction",
+        "button",
+        serde_json::json!({
             "post_type":"interaction","interaction_id":uuid::Uuid::new_v4().simple().to_string(),"interaction_token":token,"user_id":"7","message_type":"private","chat_id":"7"
         }),
-    });
+    ));
     assert!(
         f.kernel
             .try_deliver_waiting_unified_event(

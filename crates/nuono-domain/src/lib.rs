@@ -53,7 +53,9 @@ pub use action::{
     CapabilitySet, CapabilitySupport, CorrelationId, DeliveryTarget, ModerationOperation,
     OutboundAction, QueryOperation,
 };
-pub use event::{DomainEvent, DomainEventKind, DomainMessage, SessionKey, SessionScope};
+pub use event::{
+    DomainEvent, DomainEventKind, DomainMessage, NoticeKind, SessionKey, SessionScope,
+};
 pub use identity::{
     BotIdentity, ConversationRef, IdentityKind, IdentityRef, IdentityScheme, NativeId, Platform,
 };

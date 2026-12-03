@@ -37,6 +37,7 @@ impl nuono_app::pipeline::StageContext for RuntimeEventContext<'_> {
     fn processing_state(&self) -> nuono_app::pipeline::ProcessingState {
         nuono_app::pipeline::ProcessingState {
             is_message: self.is_message,
+            is_notice: self.is_notice,
             consumed: self.blocked,
         }
     }
@@ -125,13 +126,14 @@ impl<'a> nuono_app::pipeline::StageExecutor<RuntimeEventContext<'a>> for EventKe
                 result
             }
             RuntimeEventStage::PluginHost => {
-                let should_resolve = Self::is_private_message(&ctx.event)
-                    || super::interaction::is_command()
-                    || self
-                        .plugin_host
-                        .message_route(Self::command_route_text(ctx))
-                        .await
-                        .is_explicit();
+                let should_resolve = ctx.is_message
+                    && (Self::is_private_message(&ctx.event)
+                        || super::interaction::is_command()
+                        || self
+                            .plugin_host
+                            .message_route(Self::command_route_text(ctx))
+                            .await
+                            .is_explicit());
                 if should_resolve && !self.ensure_interactive_user_resolved(ctx).await {
                     return Ok(());
                 }
@@ -214,6 +216,7 @@ pub struct RuntimeEventContext<'a> {
     /// 自动置位，runtime 调度器会记录错误并按 fail-open 方式继续。
     pub blocked: bool,
     pub is_message: bool,
+    pub is_notice: bool,
     /// 当前会话被部署级服务准入策略拒绝，但消息命中了 `PluginRole::Service` 服务插件显式前缀，
     /// 仅允许该服务插件执行自助管理指令（如申请激活、查询状态），其他阶段与普通插件一律屏蔽。
     pub service_only: bool,
@@ -239,6 +242,7 @@ impl RuntimeEventContext<'_> {
             web_chat_account_id: self.web_chat_account_id,
             blocked: false,
             is_message: true,
+            is_notice: false,
             service_only: false,
             reply_attempts: std::sync::atomic::AtomicUsize::new(0),
             reply_ok: std::sync::atomic::AtomicUsize::new(0),
@@ -808,6 +812,7 @@ impl EventKernel {
             return Ok(RuntimeEventProcessResult::default());
         };
         let is_message = post_type == "message";
+        let is_notice = post_type == "notice";
         super::runtime_projection::inject_runtime_route(&mut event, route);
 
         let exact_route = route.cloned().unwrap_or_else(|| {
@@ -826,6 +831,12 @@ impl EventKernel {
                             .ok()
                     })
             });
+        if let Some(kind) = domain_event.as_ref().and_then(DomainEvent::notice)
+            && let Some(obj) = event.as_object_mut()
+        {
+            obj.entry("notice_kind".to_owned())
+                .or_insert_with(|| serde_json::json!(kind));
+        }
         let action_transport = super::runtime_transport::SinkTransport::new(
             &exact_route,
             0,
@@ -856,6 +867,7 @@ impl EventKernel {
             web_chat_account_id: None,
             blocked: false,
             is_message,
+            is_notice,
             service_only: false,
             reply_attempts: std::sync::atomic::AtomicUsize::new(0),
             reply_ok: std::sync::atomic::AtomicUsize::new(0),
@@ -939,6 +951,10 @@ impl EventKernel {
         );
         let raw_text = serde_json::to_string(&runtime_event)?;
         let is_message = event.is_message();
+        let is_notice = runtime_event
+            .get("post_type")
+            .and_then(serde_json::Value::as_str)
+            == Some("notice");
 
         let route = route.cloned().unwrap_or_else(|| {
             super::RuntimeBotRoute::new(
@@ -985,6 +1001,7 @@ impl EventKernel {
             web_chat_account_id,
             blocked: false,
             is_message,
+            is_notice,
             service_only: false,
             reply_attempts: std::sync::atomic::AtomicUsize::new(0),
             reply_ok: std::sync::atomic::AtomicUsize::new(0),
@@ -1021,6 +1038,7 @@ impl EventKernel {
         );
         let raw_text = serde_json::to_string(&runtime_event)?;
         let is_message = event.message().is_some();
+        let is_notice = event.notice().is_some();
         let bot_id = event
             .bot
             .account_id
@@ -1047,6 +1065,7 @@ impl EventKernel {
             web_chat_account_id: None,
             blocked: false,
             is_message,
+            is_notice,
             service_only: false,
             reply_attempts: std::sync::atomic::AtomicUsize::new(0),
             reply_ok: std::sync::atomic::AtomicUsize::new(0),
@@ -1794,6 +1813,7 @@ mod tests {
             web_chat_account_id: None,
             blocked: false,
             is_message: true,
+            is_notice: false,
             service_only: false,
             reply_attempts: std::sync::atomic::AtomicUsize::new(0),
             reply_ok: std::sync::atomic::AtomicUsize::new(0),

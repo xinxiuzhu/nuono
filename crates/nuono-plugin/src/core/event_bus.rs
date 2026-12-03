@@ -13,6 +13,7 @@ use uuid::Uuid;
 pub enum EventType {
     MessageReceived,
     MessageSent,
+    NoticeReceived,
     BotConnected,
     BotDisconnected,
     CommandTriggered,

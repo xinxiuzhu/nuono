@@ -207,7 +207,15 @@ fn from_legacy_segment(segment: UnifiedSegment) -> MessageSegment {
             kind: "face".to_string(),
             data: json!({ "id": id }),
         },
-        UnifiedSegment::Reply { message_id } => MessageSegment::Reply { message_id },
+        UnifiedSegment::Reply {
+            message_id,
+            text,
+            sender_id,
+        } => MessageSegment::Reply {
+            message_id,
+            text,
+            sender_id,
+        },
         UnifiedSegment::File { url, name } => MessageSegment::File {
             name,
             source: FileSource::from_wire(url),
@@ -246,7 +254,15 @@ fn to_legacy_segment(segment: MessageSegment) -> Result<UnifiedSegment, LegacyPr
                 },
             }
         }
-        MessageSegment::Reply { message_id } => UnifiedSegment::Reply { message_id },
+        MessageSegment::Reply {
+            message_id,
+            text,
+            sender_id,
+        } => UnifiedSegment::Reply {
+            message_id,
+            text,
+            sender_id,
+        },
         MessageSegment::File { name, source } => UnifiedSegment::File {
             url: source.as_str().to_owned(),
             name,
@@ -292,7 +308,7 @@ impl TryFrom<LegacyAction> for OutboundAction {
             LegacyAction::SendMessage { target, message } => {
                 let mut segments: Vec<_> = message.into_iter().map(from_legacy_segment).collect();
                 let reply_to = match segments.first() {
-                    Some(MessageSegment::Reply { message_id }) => {
+                    Some(MessageSegment::Reply { message_id, .. }) => {
                         let message_id = NativeId::new(message_id.clone()).map_err(|error| {
                             LegacyProjectionError::InvalidTarget {
                                 reason: error.to_string(),
@@ -447,6 +463,8 @@ impl TryFrom<OutboundAction> for LegacyAction {
                 if let Some(reply_to) = reply_to {
                     message.push(UnifiedSegment::Reply {
                         message_id: reply_to.into_inner(),
+                        text: None,
+                        sender_id: None,
                     });
                 }
                 message.extend(

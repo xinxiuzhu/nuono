@@ -6,15 +6,52 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
 
+/// 平台无关的强类型通知事件分类。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum NoticeKind {
+    /// 机器人加入群聊/频道，或被添加为好友。
+    BotJoined,
+    /// 机器人退出/被移出群聊/频道，或被删除好友。
+    BotLeft,
+    /// 群聊或频道有新成员加入。
+    MemberJoined,
+    /// 群聊或频道有成员退出或被移出。
+    MemberLeft,
+    /// 戳一戳、拍一拍等轻量互动提醒。
+    Poke,
+    /// 尚未纳入统一语义的长尾平台通知透传。
+    Custom {
+        kind: String,
+        #[serde(default)]
+        data: Value,
+        #[serde(default)]
+        raw: Value,
+    },
+}
+
+impl NoticeKind {
+    /// 返回稳定、跨平台一致的通知类型名。
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::BotJoined => "bot_joined",
+            Self::BotLeft => "bot_left",
+            Self::MemberJoined => "member_joined",
+            Self::MemberLeft => "member_left",
+            Self::Poke => "poke",
+            Self::Custom { kind, .. } => kind.as_str(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum DomainEventKind {
     Message(DomainMessage),
-    Notice {
-        notice_type: String,
-        sub_type: Option<String>,
-    },
+    Notice(NoticeKind),
     Request {
         request_type: String,
         sub_type: Option<String>,
@@ -62,8 +99,12 @@ pub struct DomainEvent {
     pub occurred_at: DateTime<Utc>,
     pub received_at: DateTime<Utc>,
     pub bot: BotIdentity,
+    /// 触发事件的操作人（如发言人、戳人者、拉人/踢人管理员）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor: Option<IdentityRef>,
+    /// 事件作用的被操作对象（如被戳者、进群/退群成员或机器人自身）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<IdentityRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<ConversationRef>,
     pub kind: DomainEventKind,
@@ -79,6 +120,8 @@ struct DomainEventWire {
     bot: BotIdentity,
     #[serde(default)]
     actor: Option<IdentityRef>,
+    #[serde(default)]
+    target: Option<IdentityRef>,
     #[serde(default)]
     conversation: Option<ConversationRef>,
     kind: DomainEventKind,
@@ -107,10 +150,18 @@ impl DomainEvent {
             received_at,
             bot,
             actor,
+            None,
             conversation,
             kind,
             raw,
         )
+    }
+
+    /// 附加并校验事件的被操作对象身份（仅允许与当前机器人同平台的用户或机器人身份）。
+    pub fn with_target(mut self, target: IdentityRef) -> Result<Self, DomainModelError> {
+        validate_target(&self.bot, &target)?;
+        self.target = Some(target);
+        Ok(self)
     }
 
     #[expect(clippy::too_many_arguments, reason = "与 new 对齐的内部构造辅助函数")]
@@ -120,6 +171,7 @@ impl DomainEvent {
         received_at: DateTime<Utc>,
         bot: BotIdentity,
         actor: Option<IdentityRef>,
+        target: Option<IdentityRef>,
         conversation: Option<ConversationRef>,
         kind: DomainEventKind,
         raw: Value,
@@ -140,6 +192,9 @@ impl DomainEvent {
             if actor.platform() != bot.platform() {
                 return Err(DomainModelError::PlatformMismatch { field: "actor" });
             }
+        }
+        if let Some(target) = &target {
+            validate_target(&bot, target)?;
         }
         if let Some(conversation) = &conversation {
             conversation.validate()?;
@@ -175,6 +230,7 @@ impl DomainEvent {
             received_at,
             bot,
             actor,
+            target,
             conversation,
             kind,
             raw,
@@ -187,6 +243,27 @@ impl DomainEvent {
             _ => None,
         }
     }
+
+    /// 当本事件为强类型通知时返回其通知分类。
+    pub fn notice(&self) -> Option<&NoticeKind> {
+        match &self.kind {
+            DomainEventKind::Notice(kind) => Some(kind),
+            _ => None,
+        }
+    }
+}
+
+fn validate_target(bot: &BotIdentity, target: &IdentityRef) -> Result<(), DomainModelError> {
+    if !matches!(target.kind(), IdentityKind::User | IdentityKind::Bot) {
+        return Err(DomainModelError::InvalidValue {
+            field: "target",
+            expected: "a user or bot identity",
+        });
+    }
+    if target.platform() != bot.platform() {
+        return Err(DomainModelError::PlatformMismatch { field: "target" });
+    }
+    Ok(())
 }
 
 impl<'de> Deserialize<'de> for DomainEvent {
@@ -201,6 +278,7 @@ impl<'de> Deserialize<'de> for DomainEvent {
             wire.received_at,
             wire.bot,
             wire.actor,
+            wire.target,
             wire.conversation,
             wire.kind,
             wire.raw,
@@ -454,5 +532,85 @@ mod tests {
         .unwrap();
         value["actor"] = Value::Null;
         assert!(serde_json::from_value::<DomainEvent>(value).is_err());
+    }
+
+    #[test]
+    fn notice_kind_and_target_roundtrip_and_validate_platform() {
+        let bot = bot("instance", Platform::OneBot);
+        let actor = identity(Platform::OneBot, IdentityKind::User, "1001");
+        let target_user = identity(Platform::OneBot, IdentityKind::User, "1002");
+        let group = ConversationRef::group(identity(Platform::OneBot, IdentityKind::Group, "9001"))
+            .unwrap();
+        let now = Utc::now();
+
+        let poke = DomainEvent::new(
+            "notice-1",
+            now,
+            now,
+            bot.clone(),
+            Some(actor.clone()),
+            Some(group.clone()),
+            DomainEventKind::Notice(NoticeKind::Poke),
+            serde_json::json!({"sub_type": "poke"}),
+        )
+        .unwrap()
+        .with_target(target_user.clone())
+        .unwrap();
+        assert_eq!(poke.notice(), Some(&NoticeKind::Poke));
+        assert_eq!(poke.target.as_ref(), Some(&target_user));
+        let restored: DomainEvent =
+            serde_json::from_str(&serde_json::to_string(&poke).unwrap()).unwrap();
+        assert_eq!(restored, poke);
+
+        let bot_joined = DomainEvent::new(
+            "notice-2",
+            now,
+            now,
+            bot.clone(),
+            Some(actor),
+            Some(group),
+            DomainEventKind::Notice(NoticeKind::BotJoined),
+            Value::Null,
+        )
+        .unwrap()
+        .with_target(bot.account_id.clone())
+        .unwrap();
+        assert_eq!(bot_joined.notice(), Some(&NoticeKind::BotJoined));
+        assert_eq!(bot_joined.target.as_ref(), Some(&bot.account_id));
+
+        let custom = NoticeKind::Custom {
+            kind: "group_recall".into(),
+            data: serde_json::json!({"message_id": "42"}),
+            raw: serde_json::json!({"notice_type": "group_recall"}),
+        };
+        assert_eq!(custom.as_str(), "group_recall");
+        let restored_custom: NoticeKind =
+            serde_json::from_str(&serde_json::to_string(&custom).unwrap()).unwrap();
+        assert_eq!(restored_custom, custom);
+
+        let wrong_platform = identity(Platform::Discord, IdentityKind::User, "1002");
+        assert!(poke.clone().with_target(wrong_platform).is_err());
+        let wrong_kind = identity(Platform::OneBot, IdentityKind::Group, "9001");
+        assert!(poke.with_target(wrong_kind).is_err());
+    }
+
+    #[test]
+    fn reply_segment_snapshot_roundtrips_with_optional_fields() {
+        let with_snapshot = MessageSegment::Reply {
+            message_id: "msg-1".into(),
+            text: Some("原消息内容".into()),
+            sender_id: Some("user-42".into()),
+        };
+        let encoded = serde_json::to_value(&with_snapshot).unwrap();
+        assert_eq!(encoded["data"]["message_id"], "msg-1");
+        assert_eq!(encoded["data"]["text"], "原消息内容");
+        assert_eq!(encoded["data"]["sender_id"], "user-42");
+        let restored: MessageSegment = serde_json::from_value(encoded).unwrap();
+        assert_eq!(restored, with_snapshot);
+
+        let minimal = MessageSegment::reply("msg-2");
+        let minimal_json = serde_json::to_value(&minimal).unwrap();
+        assert!(minimal_json["data"].get("text").is_none());
+        assert!(minimal_json["data"].get("sender_id").is_none());
     }
 }

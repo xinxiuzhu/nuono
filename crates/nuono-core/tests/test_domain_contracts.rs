@@ -96,8 +96,6 @@ fn onebot_conversion_produces_shared_domain_segments() {
     let segment: nuono_domain::MessageSegment = onebot.into();
     assert_eq!(
         segment,
-        nuono_domain::MessageSegment::Reply {
-            message_id: "18446744073709551615".to_owned()
-        }
+        nuono_domain::MessageSegment::reply("18446744073709551615")
     );
 }

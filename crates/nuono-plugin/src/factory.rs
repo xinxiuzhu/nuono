@@ -110,7 +110,7 @@ impl PluginDescriptor {
             database_tables: Vec::new(),
             database_management: Vec::new(),
             service_policy: None,
-            event_filter: PluginEventFilter::ALL,
+            event_filter: PluginEventFilter::MESSAGES,
             message_listener: None,
             web_pages: Vec::new(),
             web_routes: Vec::new(),

@@ -128,6 +128,7 @@ fn context(sender: mpsc::Sender<TransportFrame>) -> RuntimeEventContext<'static>
         web_chat_account_id: None,
         blocked: false,
         is_message: true,
+        is_notice: false,
         service_only: false,
         reply_attempts: AtomicUsize::new(0),
         reply_ok: AtomicUsize::new(0),

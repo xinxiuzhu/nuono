@@ -147,7 +147,11 @@ impl Plugin for AdmissionPlugin {
         };
         let mut descriptor =
             nuono_plugin::PluginDescriptor::new(&self.name, "1", "host admission fixture")
-                .service_policy(config);
+                .service_policy(config)
+                .event_filter(
+                    crate::plugin::PluginEventFilter::MESSAGES
+                        | crate::plugin::PluginEventFilter::NOTICES,
+                );
         if self.listener {
             descriptor = descriptor.message_listener(
                 PluginMessageListener::new("links")

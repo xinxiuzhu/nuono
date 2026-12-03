@@ -137,7 +137,7 @@ pub use crate::api::bot::{MessageTarget, SendableMessage};
 pub use crate::api::routed::{RuntimeMessageTarget, RuntimeTargetKind};
 pub use crate::api::segment::{MessageBuilder, MessageSegment};
 pub use crate::api::waiter::ReplyWaitMode;
-pub use crate::api::{Bot, NativeMessage, UserAvatar};
+pub use crate::api::{Bot, FetchedMessage, MessageLookup, NativeMessage, UserAvatar};
 pub use crate::assets::{AssetLimits, PluginAssets};
 pub use crate::browser::{
     BrowserContent, BrowserPage, BrowserRequest, BrowserWaitUntil, PluginBrowser,
@@ -195,6 +195,7 @@ pub use crate::web::{
 pub use anyhow::anyhow;
 pub use async_trait::async_trait;
 pub use nuono_app::media::{FileSendResponse, NativeFileSendRequest, UserAvatarRequest};
+pub use nuono_domain::NoticeKind;
 pub use nuono_error::{NuonoError, Result as NuonoResult};
 pub use nuono_plugin_macros::ConfigSchema;
 pub use schemars;
@@ -219,12 +220,13 @@ pub type HttpClient = PluginHttpClient;
 pub mod prelude {
     pub use crate::{
         Args, Bot, CmdState, Command, CommandContext, CommandGroup, CommandGuard, CommandRejection,
-        CommandResult, ConfigSchema, Event, EventSnapshot, FromCommandContext, GroupId, LiveConfig,
-        MatchData, MessageBuilder, MessageSegment, MessageTarget, MountedLifecycle, MountedPlugin,
-        NuonoError, NuonoResult, OptionalGroupId, ParsedArg, PermissionLevel, Plugin, PluginArea,
-        PluginContext, PluginDescriptor, PluginEventFilter, PluginResponse, PluginStateScope,
-        PluginStateStore, PluginStateValue, RawArgs, SenderId, ServicePolicy, TriggerType, Value,
-        async_trait, guard_fn, register_plugin,
+        CommandResult, ConfigSchema, Event, EventSnapshot, FetchedMessage, FromCommandContext,
+        GroupId, LiveConfig, MatchData, MessageBuilder, MessageLookup, MessageSegment,
+        MessageTarget, MountedLifecycle, MountedPlugin, NoticeKind, NuonoError, NuonoResult,
+        OptionalGroupId, ParsedArg, PermissionLevel, Plugin, PluginArea, PluginContext,
+        PluginDescriptor, PluginEventFilter, PluginResponse, PluginStateScope, PluginStateStore,
+        PluginStateValue, RawArgs, SenderId, ServicePolicy, TriggerType, Value, async_trait,
+        guard_fn, register_plugin,
     };
 }
 

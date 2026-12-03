@@ -189,23 +189,45 @@ impl RuntimeEventStageHandler for PluginHostRuntimeStage {
     }
 
     async fn handle(&self, ctx: &mut RuntimeEventContext<'_>) -> Result<()> {
-        let actor_permission = self.permission_manager.evaluate(&ctx.event).await;
+        let user_id = if ctx.is_message {
+            runtime_identity(&ctx.event, "user_id").ok_or_else(|| {
+                crate::error::NuonoError::PermissionValidation(
+                    "message event has no usable user identity".to_string(),
+                )
+            })?
+        } else {
+            runtime_identity(&ctx.event, "user_id")
+                .or_else(|| runtime_identity(&ctx.event, "operator_id"))
+                .unwrap_or_default()
+        };
+        // 系统级通知（如群名变更、无操作人事件）可能不含 user_id，不能按消息缺失发送者走封禁兜底；
+        // 只要携带了 user_id，仍严格走完整封禁与权限评估。
+        let actor_permission = if !ctx.is_message && user_id.is_empty() {
+            crate::core::permission::ActorPermission::everyone()
+        } else {
+            self.permission_manager.evaluate(&ctx.event).await
+        };
         if actor_permission.is_banned() {
             ctx.blocked = true;
             return Ok(());
         }
-        let user_id = runtime_identity(&ctx.event, "user_id").ok_or_else(|| {
-            crate::error::NuonoError::PermissionValidation(
-                "message event has no usable user identity".to_string(),
-            )
-        })?;
         let group_id = runtime_identity(&ctx.event, "group_id");
         let msg_type = ctx
             .event
             .get("message_type")
             .and_then(|m| m.as_str())
-            .unwrap_or("unknown")
-            .to_string();
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                if group_id.is_some() {
+                    "group".to_string()
+                } else if runtime_identity(&ctx.event, "channel_id").is_some() {
+                    "channel".to_string()
+                } else if !ctx.is_message {
+                    "private".to_string()
+                } else {
+                    "unknown".to_string()
+                }
+            });
         let filter_ctx = PluginFilterContext {
             user_id,
             group_id,
@@ -817,6 +839,16 @@ impl RuntimeEventStageHandler for EventPublishRuntimeStage {
     }
 
     async fn handle(&self, ctx: &mut RuntimeEventContext<'_>) -> Result<()> {
+        if ctx.is_notice && !ctx.is_message {
+            self.event_bus
+                .publish(Event::new(
+                    EventType::NoticeReceived,
+                    ctx.bot_id,
+                    ctx.event.clone(),
+                ))
+                .await;
+            return Ok(());
+        }
         let bid = ctx
             .domain_event
             .as_ref()

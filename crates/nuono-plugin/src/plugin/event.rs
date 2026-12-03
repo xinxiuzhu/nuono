@@ -201,6 +201,40 @@ impl<'a> Event<'a> {
         exact_string(self.inner.get("message_id"))
     }
 
+    /// 返回强类型通知事件分类（仅当本事件携带领域层 `Notice` 时有值）。
+    pub fn notice_kind(&self) -> Option<&'a nuono_domain::NoticeKind> {
+        self.domain.and_then(nuono_domain::DomainEvent::notice)
+    }
+
+    /// 返回事件操作人（如发言者、管理员、戳人者）的完整跨平台身份引用。
+    pub fn actor_identity(&self) -> Option<&'a nuono_domain::IdentityRef> {
+        self.domain.and_then(|event| event.actor.as_ref())
+    }
+
+    /// 返回事件被操作对象（如进群/退群成员、被戳者或机器人自身）的完整跨平台身份引用。
+    pub fn target_identity(&self) -> Option<&'a nuono_domain::IdentityRef> {
+        self.domain.and_then(|event| event.target.as_ref())
+    }
+
+    /// 返回事件所属会话（群聊/频道/私聊）的完整跨平台引用。
+    pub fn conversation_ref(&self) -> Option<&'a nuono_domain::ConversationRef> {
+        self.domain.and_then(|event| event.conversation.as_ref())
+    }
+
+    /// 获取通知事件中被操作对象的原生字符串 ID（优先读取领域层 `target`，回退运行时 JSON `target_id`）。
+    pub fn target_id_str(&self) -> Option<String> {
+        self.target_identity()
+            .map(|id| id.value().as_str().to_owned())
+            .or_else(|| exact_string(self.inner.get("target_id")))
+    }
+
+    /// 获取通知事件中操作人的原生字符串 ID（优先读取领域层 `actor`，回退运行时 JSON `operator_id`）。
+    pub fn operator_id_str(&self) -> Option<String> {
+        self.actor_identity()
+            .map(|id| id.value().as_str().to_owned())
+            .or_else(|| exact_string(self.inner.get("operator_id")))
+    }
+
     /// 获取消息文本内容
     pub fn text(&self) -> &'a str {
         self.inner

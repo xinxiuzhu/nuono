@@ -160,14 +160,14 @@ impl RuntimeActionSink for Acks {
     }
 }
 fn event(interaction: bool, answer: bool) -> UnifiedEvent {
-    UnifiedEvent::Notice(UnifiedNotice {
-        self_id: 9,
-        notice_type: if interaction { "interaction" } else { "test" }.into(),
-        sub_type: "button".into(),
-        raw: json!({"post_type":if interaction {"interaction"} else {"notice"},
+    UnifiedEvent::Notice(UnifiedNotice::custom(
+        9,
+        if interaction { "interaction" } else { "test" },
+        "button",
+        json!({"post_type":if interaction {"interaction"} else {"notice"},
             "interaction_id":"111","interaction_token":"host-opaque-token",
             "interaction_context":{"token":"native-credential"},"answer":answer}),
-    })
+    ))
 }
 async fn fill(pool: &RuntimeIngress, dispatch: &Arc<Controlled>) {
     for _ in 0..MAX_IN_FLIGHT {

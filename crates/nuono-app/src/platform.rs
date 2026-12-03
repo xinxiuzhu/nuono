@@ -168,6 +168,12 @@ pub enum UnifiedSegment {
     },
     Reply {
         message_id: String,
+        /// 原包自带被引用消息正文时填充，否则为 `None`。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        /// 原包自带被引用消息发送者原生 ID 时填充，否则为 `None`。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sender_id: Option<String>,
     },
     File {
         url: String,
@@ -185,12 +191,101 @@ pub enum UnifiedSegment {
     },
 }
 
+/// 与具体协议无关的统一通知事件载体。
 #[derive(Debug, Clone)]
 pub struct UnifiedNotice {
     pub self_id: i64,
+    /// 强类型跨平台通知语义分类。
+    pub kind: nuono_domain::NoticeKind,
+    /// 平台原始通知类型名（供日志、交互分支与兼容投影使用）。
     pub notice_type: String,
     pub sub_type: String,
+    /// 操作人原生 ID（如管理员、戳人者或事件发起人）。
+    pub actor_id: Option<String>,
+    /// 被操作对象原生 ID（如进群/退群成员、被戳者或机器人自身）。
+    pub target_id: Option<String>,
+    /// 所属群组原生 ID（群通知场景）。
+    pub group_id: Option<String>,
+    /// 所属频道原生 ID（频道通知场景）。
+    pub channel_id: Option<String>,
+    /// 所属父级组织/服务器原生 ID（频道通知场景）。
+    pub guild_id: Option<String>,
+    /// 事件发生时间（Unix 秒级时间戳，缺省为 0）。
+    pub time: i64,
     pub raw: Value,
+}
+
+impl UnifiedNotice {
+    /// 按强类型通知语义构造统一通知事件。
+    pub fn new(
+        self_id: i64,
+        kind: nuono_domain::NoticeKind,
+        notice_type: impl Into<String>,
+        sub_type: impl Into<String>,
+        raw: Value,
+    ) -> Self {
+        Self {
+            self_id,
+            kind,
+            notice_type: notice_type.into(),
+            sub_type: sub_type.into(),
+            actor_id: None,
+            target_id: None,
+            group_id: None,
+            channel_id: None,
+            guild_id: None,
+            time: 0,
+            raw,
+        }
+    }
+
+    /// 构造透传型自定义通知（用于尚未纳入统一语义的长尾平台通知与交互事件）。
+    pub fn custom(
+        self_id: i64,
+        notice_type: impl Into<String>,
+        sub_type: impl Into<String>,
+        raw: Value,
+    ) -> Self {
+        let notice_type = notice_type.into();
+        let sub_type = sub_type.into();
+        let kind_name = if sub_type.is_empty() {
+            notice_type.clone()
+        } else {
+            format!("{notice_type}.{sub_type}")
+        };
+        let kind = nuono_domain::NoticeKind::Custom {
+            kind: kind_name,
+            data: raw.clone(),
+            raw: raw.clone(),
+        };
+        Self::new(self_id, kind, notice_type, sub_type, raw)
+    }
+
+    pub fn with_actor(mut self, actor_id: Option<String>) -> Self {
+        self.actor_id = actor_id;
+        self
+    }
+
+    pub fn with_target(mut self, target_id: Option<String>) -> Self {
+        self.target_id = target_id;
+        self
+    }
+
+    pub fn with_group(mut self, group_id: Option<String>) -> Self {
+        self.group_id = group_id;
+        self
+    }
+
+    pub fn with_channel(mut self, channel_id: Option<String>, guild_id: Option<String>) -> Self {
+        self.channel_id = channel_id;
+        self.guild_id = guild_id;
+        self
+    }
+
+    pub fn with_time(mut self, time: i64) -> Self {
+        self.time = time;
+        self
+    }
 }
 
 #[derive(Debug, Clone)]

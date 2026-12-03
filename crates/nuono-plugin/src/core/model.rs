@@ -153,7 +153,7 @@ impl Event {
                         event.image_id_list.push(id.clone());
                     }
                 }
-                MessageSegment::Reply { message_id } => {
+                MessageSegment::Reply { message_id, .. } => {
                     event.reply = Some(message_id.clone());
                 }
                 MessageSegment::File { name, source } => {
@@ -358,6 +358,8 @@ impl From<crate::onebot::MessageSegment> for MessageSegment {
             },
             crate::onebot::MessageSegment::Reply { data } => Self::Reply {
                 message_id: data.id,
+                text: None,
+                sender_id: None,
             },
             crate::onebot::MessageSegment::Node { data } => Self::Node {
                 messages: data.content.into_iter().map(Self::from).collect(),

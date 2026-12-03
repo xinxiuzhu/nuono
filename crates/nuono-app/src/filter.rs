@@ -77,26 +77,32 @@ impl FilterHandler {
         event: &Value,
         bypass_entitlement: bool,
     ) -> Result<FilterResponse> {
-        if event.get("post_type").and_then(|t| t.as_str()) != Some("message") {
+        let post_type = event.get("post_type").and_then(|t| t.as_str());
+        if !matches!(post_type, Some("message" | "notice")) {
             return Ok(FilterResponse::Continue);
         }
+        let is_notice = post_type == Some("notice");
 
-        let bot_id = identity_string(event, "self_id")?;
-        let user_id = identity_string(event, "user_id")?;
+        let bot_id = if is_notice {
+            optional_identity_string(event, "self_id")?.unwrap_or_else(|| "0".to_string())
+        } else {
+            identity_string(event, "self_id")?
+        };
+        let user_id = if is_notice {
+            optional_identity_string(event, "user_id")?
+                .or(optional_identity_string(event, "operator_id")?)
+        } else {
+            Some(identity_string(event, "user_id")?)
+        };
         let group_id = optional_identity_string(event, "group_id")?;
-        let raw_text = event
-            .get("raw_message")
-            .and_then(|m| m.as_str())
-            .unwrap_or("")
-            .to_string();
 
-        let message_text = self.apply_prefix_protection(raw_text);
-
-        if self.db.is_blacklisted("user", &user_id).await? {
-            warn!("Blocked blacklisted user: {}", user_id);
+        if let Some(uid) = &user_id
+            && self.db.is_blacklisted("user", uid).await?
+        {
+            warn!("Blocked blacklisted user: {}", uid);
             let _ = self
                 .db
-                .add_log("WARN", &bot_id, &format!("🚫 拦截黑名单用户: {}", user_id))
+                .add_log("WARN", &bot_id, &format!("🚫 拦截黑名单用户: {}", uid))
                 .await;
             return Ok(FilterResponse::Stop);
         }
@@ -132,6 +138,18 @@ impl FilterHandler {
                 }
             }
         }
+
+        // 通知事件没有正文内容，完成黑名单与群启用检查后直接放行。
+        if is_notice {
+            return Ok(FilterResponse::Continue);
+        }
+
+        let raw_text = event
+            .get("raw_message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("")
+            .to_string();
+        let message_text = self.apply_prefix_protection(raw_text);
 
         let rules = self.db.get_filter_rules("receive").await?;
         for rule in rules {

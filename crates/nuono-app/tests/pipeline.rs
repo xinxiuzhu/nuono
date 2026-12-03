@@ -110,8 +110,59 @@ async fn failure_after_consumption_does_not_release_the_event() {
     assert_eq!(stages.calls.lock().unwrap().len(), 4);
 }
 
+fn notice() -> Context {
+    Context(ProcessingState {
+        is_notice: true,
+        ..Default::default()
+    })
+}
+
 #[tokio::test]
-async fn non_message_events_only_enter_wait_session() {
+async fn notice_events_route_only_through_filter_plugin_host_and_publish() {
+    let stages = Stages::default();
+    let mut ctx = notice();
+    let result = process_event(
+        &stages,
+        &RuntimeEventPipeline::default(),
+        &mut ctx,
+        |_, _| {},
+    )
+    .await;
+    assert!(!result.is_message);
+    assert!(!result.blocked);
+    assert_eq!(
+        *stages.calls.lock().unwrap(),
+        vec![
+            RuntimeEventStage::Filter,
+            RuntimeEventStage::PluginHost,
+            RuntimeEventStage::EventPublish,
+        ]
+    );
+}
+
+#[tokio::test]
+async fn blocked_notice_stops_before_plugin_host_and_publish() {
+    let stages = Stages {
+        consume_at: Some(RuntimeEventStage::Filter),
+        ..Default::default()
+    };
+    let mut ctx = notice();
+    let result = process_event(
+        &stages,
+        &RuntimeEventPipeline::default(),
+        &mut ctx,
+        |_, _| {},
+    )
+    .await;
+    assert!(result.blocked);
+    assert_eq!(
+        *stages.calls.lock().unwrap(),
+        vec![RuntimeEventStage::Filter]
+    );
+}
+
+#[tokio::test]
+async fn other_non_message_events_only_enter_wait_session() {
     let stages = Stages::default();
     let mut ctx = Context(ProcessingState::default());
     let result = process_event(

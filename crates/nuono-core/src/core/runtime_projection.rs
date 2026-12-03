@@ -3,6 +3,7 @@
 //! 见各函数文档：这是有损投影，平台原生 ID 只在 `raw` 等字段中完整保留。
 
 use crate::core::platform::{MessageType, UnifiedEvent, UnifiedSegment};
+use nuono_domain::NoticeKind;
 
 /// 将协议无关事件投影为运行时消息处理器使用的 OneBot 结构 JSON。
 ///
@@ -172,14 +173,80 @@ pub fn unified_event_to_runtime_json_with_route(
             value["self_id"] = serde_json::json!(notice.self_id);
             value
         }
-        UnifiedEvent::Notice(notice) => serde_json::json!({
-            "post_type": "notice",
-            "platform": platform,
-            "self_id": notice.self_id,
-            "notice_type": notice.notice_type,
-            "sub_type": notice.sub_type,
-            "raw": notice.raw,
-        }),
+        UnifiedEvent::Notice(notice) => {
+            let is_feishu = platform.eq_ignore_ascii_case("feishu");
+            let is_qq = matches!(platform.to_ascii_lowercase().as_str(), "qq" | "qq_official");
+            let is_discord = platform.eq_ignore_ascii_case("discord");
+            let use_native_identity = is_discord || is_feishu || is_qq;
+            let mut value = serde_json::json!({
+                "post_type": "notice",
+                "platform": platform,
+                "self_id": notice.self_id,
+                "notice_type": if notice.notice_type.is_empty() {
+                    notice.kind.as_str()
+                } else {
+                    notice.notice_type.as_str()
+                },
+                "notice_kind": notice.kind,
+                "sub_type": notice.sub_type,
+                "time": notice.time,
+                "raw": notice.raw,
+            });
+            if let Some(actor_id) = notice.actor_id.as_deref() {
+                value["operator_id"] = project_notice_id(use_native_identity, actor_id);
+            }
+            if let Some(target_id) = notice.target_id.as_deref() {
+                value["target_id"] = project_notice_id(use_native_identity, target_id);
+            }
+            let is_group_or_channel = notice.group_id.is_some() || notice.channel_id.is_some();
+            let raw_user_id = raw_notice_id(&notice.raw, "user_id");
+            let projected_user_id = match &notice.kind {
+                // 群/频道成员变动及群内机器人进退事件中，actor 是审批/踢人的管理员，target 才是当事成员或机器人。
+                NoticeKind::MemberJoined | NoticeKind::MemberLeft => notice
+                    .target_id
+                    .as_deref()
+                    .or(raw_user_id.as_deref())
+                    .or(notice.actor_id.as_deref()),
+                NoticeKind::BotJoined | NoticeKind::BotLeft if is_group_or_channel => notice
+                    .target_id
+                    .as_deref()
+                    .or(raw_user_id.as_deref())
+                    .or(notice.actor_id.as_deref()),
+                // 戳一戳与私聊好友变动以触发方（actor）作为顶层 user_id。
+                NoticeKind::Poke | NoticeKind::BotJoined | NoticeKind::BotLeft => notice
+                    .actor_id
+                    .as_deref()
+                    .or(raw_user_id.as_deref())
+                    .or(notice.target_id.as_deref()),
+                // 长尾自定义通知（如 group_recall）优先透传原始 raw["user_id"]，避免被 operator_id 覆盖。
+                _ => raw_user_id
+                    .as_deref()
+                    .or(notice.actor_id.as_deref())
+                    .or(notice.target_id.as_deref()),
+            };
+            if let Some(user_id) = projected_user_id {
+                value["user_id"] = project_notice_id(use_native_identity, user_id);
+            }
+            if let Some(group_id) = notice.group_id.as_deref() {
+                value["group_id"] = project_notice_id(use_native_identity, group_id);
+                if is_qq {
+                    value["group_openid"] = serde_json::json!(group_id);
+                }
+            }
+            if let Some(channel_id) = notice.channel_id.as_deref() {
+                value["channel_id"] = serde_json::json!(channel_id);
+            }
+            if let Some(guild_id) = notice.guild_id.as_deref() {
+                value["guild_id"] = serde_json::json!(guild_id);
+            }
+            if let Some(event_id) = notice.raw.get("event_id") {
+                value["event_id"] = event_id.clone();
+            }
+            if is_qq && let Some(actor_id) = notice.actor_id.as_deref() {
+                value["openid"] = serde_json::json!(actor_id);
+            }
+            value
+        }
         UnifiedEvent::Request(request) => serde_json::json!({
             "post_type": "request",
             "platform": platform,
@@ -213,6 +280,33 @@ pub fn inject_runtime_route(event: &mut serde_json::Value, route: Option<&super:
     {
         reply_context.insert("platform".to_string(), serde_json::json!(route.platform));
         reply_context.insert("route".to_string(), serde_json::json!(route));
+    }
+}
+
+/// 与 `UnifiedEvent::Message` 保持一致：非原生字符串平台（如 OneBot）将无损整数 ID 投影为 `i64`，
+/// 确保插件 SDK 的 `Event::user_id()` / `Event::group_id()` 与 `*_id_str()` 同时生效；
+/// Discord/飞书/QQ 官方等原生字符串平台及带前导零或超范围的 ID 一律保留字符串。
+fn project_notice_id(use_native_identity: bool, id: &str) -> serde_json::Value {
+    if !use_native_identity
+        && let Ok(num) = id.parse::<i64>()
+        && num.to_string() == id
+    {
+        return serde_json::json!(num);
+    }
+    serde_json::json!(id)
+}
+
+fn raw_notice_id(raw: &serde_json::Value, key: &str) -> Option<String> {
+    match raw.get(key) {
+        Some(serde_json::Value::String(text)) => {
+            let trimmed = text.trim();
+            (!trimmed.is_empty() && trimmed != "0").then(|| trimmed.to_owned())
+        }
+        Some(serde_json::Value::Number(num)) => {
+            let text = num.to_string();
+            (text != "0").then_some(text)
+        }
+        _ => None,
     }
 }
 
@@ -283,5 +377,131 @@ mod tests {
             event["reply_context"]["route"]["bot_self_id"],
             "app:not-numeric"
         );
+    }
+
+    #[test]
+    fn notice_projection_uses_event_specific_user_id_and_platform_id_types() {
+        use crate::core::platform::UnifiedNotice;
+        use crate::plugin::Event as PluginEvent;
+        use nuono_domain::NoticeKind;
+
+        // 1. 群成员进群：actor 是审批管理员，target 才是进群成员；OneBot 顶层 ID 与消息一致投影为 i64。
+        let member_join = UnifiedEvent::Notice(
+            UnifiedNotice::new(
+                10000,
+                NoticeKind::MemberJoined,
+                "group_increase",
+                "approve",
+                json!({
+                    "post_type": "notice",
+                    "notice_type": "group_increase",
+                    "sub_type": "approve",
+                    "group_id": 30001,
+                    "operator_id": 20001,
+                    "user_id": 20002,
+                }),
+            )
+            .with_actor(Some("20001".into()))
+            .with_target(Some("20002".into()))
+            .with_group(Some("30001".into())),
+        );
+        let projected = super::unified_event_to_runtime_json("onebot", &member_join);
+        assert_eq!(projected["user_id"], json!(20002));
+        assert_eq!(projected["operator_id"], json!(20001));
+        assert_eq!(projected["target_id"], json!(20002));
+        assert_eq!(projected["group_id"], json!(30001));
+        let sdk_event = PluginEvent::new(&projected);
+        assert_eq!(sdk_event.user_id(), 20002);
+        assert_eq!(sdk_event.user_id_str().as_deref(), Some("20002"));
+        assert_eq!(sdk_event.group_id(), Some(30001));
+        assert_eq!(sdk_event.group_id_str().as_deref(), Some("30001"));
+
+        // 2. 群内 Bot 退群（QQ 官方）：优先用 target_id，且原生字符串平台保持字符串类型。
+        let qq_bot_left = UnifiedEvent::Notice(
+            UnifiedNotice::new(
+                0,
+                NoticeKind::BotLeft,
+                "group_del_robot",
+                "",
+                json!({
+                    "group_openid": "GROUP_OPENID",
+                    "op_member_openid": "ADMIN_OPENID",
+                }),
+            )
+            .with_actor(Some("ADMIN_OPENID".into()))
+            .with_target(Some("102000001".into()))
+            .with_group(Some("GROUP_OPENID".into())),
+        );
+        let projected = super::unified_event_to_runtime_json("qq_official", &qq_bot_left);
+        assert_eq!(projected["user_id"], json!("102000001"));
+        assert_eq!(projected["operator_id"], json!("ADMIN_OPENID"));
+        assert_eq!(projected["target_id"], json!("102000001"));
+        assert_eq!(projected["group_id"], json!("GROUP_OPENID"));
+        assert_eq!(projected["group_openid"], json!("GROUP_OPENID"));
+        assert_eq!(projected["openid"], json!("ADMIN_OPENID"));
+
+        // 3. 私聊好友添加：无 group_id，优先用 actor_id（好友）。
+        let friend_add = UnifiedEvent::Notice(
+            UnifiedNotice::new(
+                10000,
+                NoticeKind::BotJoined,
+                "friend_add",
+                "",
+                json!({
+                    "post_type": "notice",
+                    "notice_type": "friend_add",
+                    "user_id": 20009,
+                }),
+            )
+            .with_actor(Some("20009".into()))
+            .with_target(Some("10000".into())),
+        );
+        let projected = super::unified_event_to_runtime_json("onebot", &friend_add);
+        assert_eq!(projected["user_id"], json!(20009));
+        assert_eq!(projected["target_id"], json!(10000));
+
+        // 4. 戳一戳：优先用 actor_id（戳人者），target_id 保持被戳者。
+        let poke = UnifiedEvent::Notice(
+            UnifiedNotice::new(
+                10000,
+                NoticeKind::Poke,
+                "notify",
+                "poke",
+                json!({
+                    "post_type": "notice",
+                    "notice_type": "notify",
+                    "sub_type": "poke",
+                    "group_id": 30001,
+                    "user_id": 20001,
+                    "target_id": 10000,
+                }),
+            )
+            .with_actor(Some("20001".into()))
+            .with_target(Some("10000".into()))
+            .with_group(Some("30001".into())),
+        );
+        let projected = super::unified_event_to_runtime_json("onebot", &poke);
+        assert_eq!(projected["user_id"], json!(20001));
+        assert_eq!(projected["target_id"], json!(10000));
+        assert_eq!(projected["group_id"], json!(30001));
+
+        // 5. Custom（如 group_recall）：优先透传 raw["user_id"]（原消息作者），不被 operator_id 覆盖。
+        let recall_raw = json!({
+            "post_type": "notice",
+            "notice_type": "group_recall",
+            "group_id": 30001,
+            "operator_id": 20001,
+            "user_id": 20002,
+            "message_id": 999,
+        });
+        let recall = UnifiedEvent::Notice(
+            UnifiedNotice::custom(10000, "group_recall", "", recall_raw)
+                .with_actor(Some("20001".into()))
+                .with_group(Some("30001".into())),
+        );
+        let projected = super::unified_event_to_runtime_json("onebot", &recall);
+        assert_eq!(projected["user_id"], json!(20002));
+        assert_eq!(projected["operator_id"], json!(20001));
+        assert_eq!(projected["group_id"], json!(30001));
     }
 }

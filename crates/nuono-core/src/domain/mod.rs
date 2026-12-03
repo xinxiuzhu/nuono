@@ -11,7 +11,7 @@ pub use nuono_domain::{
     Capability, CapabilitySet, CapabilitySupport, ConversationRef, CorrelationId, DeliveryTarget,
     DomainEvent, DomainEventKind, DomainMessage, DomainModelError, FileSource, IdentityKind,
     IdentityRef, IdentityScheme, MessageSegment, MessageTarget, ModerationOperation, NativeId,
-    OutboundAction, Platform, QueryOperation, SessionKey, SessionScope, UserType, event, identity,
-    message,
+    NoticeKind, OutboundAction, Platform, QueryOperation, SessionKey, SessionScope, UserType,
+    event, identity, message,
 };
 pub use projection::project_legacy_runtime_event;

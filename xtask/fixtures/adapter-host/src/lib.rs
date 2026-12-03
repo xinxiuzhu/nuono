@@ -28,14 +28,68 @@ impl PlatformAdapter for FixtureAdapter {
         let raw: Value = serde_json::from_str(raw)?;
         let text = |key: &str| raw[key].as_str().unwrap_or_default().to_owned();
         let num = |key: &str| raw[key].as_i64().unwrap_or_default();
+        let id_str = |key: &str| match raw.get(key) {
+            Some(Value::String(s)) if !s.trim().is_empty() && s.trim() != "0" => {
+                Some(s.trim().to_owned())
+            }
+            Some(Value::Number(n)) if n.to_string() != "0" => Some(n.to_string()),
+            _ => None,
+        };
         let self_id = num("self_id");
+        let self_id_str = id_str("self_id");
         match text("post_type").as_str() {
-            "notice" => Ok(UnifiedEvent::Notice(UnifiedNotice {
-                self_id,
-                notice_type: text("notice_type"),
-                sub_type: text("sub_type"),
-                raw,
-            })),
+            "notice" => {
+                use nuono_app::platform::normalization::NoticeKind;
+                let notice_type = text("notice_type");
+                let sub_type = text("sub_type");
+                let user_id = id_str("user_id");
+                let operator_id = id_str("operator_id");
+                let target_id = id_str("target_id");
+                let group_id = id_str("group_id");
+                let (kind, actor_id, resolved_target) =
+                    match (notice_type.as_str(), sub_type.as_str()) {
+                        ("group_increase", _) => {
+                            if self_id_str.is_some() && user_id == self_id_str {
+                                (NoticeKind::BotJoined, operator_id, self_id_str)
+                            } else {
+                                (NoticeKind::MemberJoined, operator_id, user_id)
+                            }
+                        }
+                        ("group_decrease", sub) => {
+                            if sub == "kick_me" || (self_id_str.is_some() && user_id == self_id_str)
+                            {
+                                (NoticeKind::BotLeft, operator_id, self_id_str)
+                            } else {
+                                (NoticeKind::MemberLeft, operator_id, user_id)
+                            }
+                        }
+                        ("friend_add", _) => (NoticeKind::BotJoined, user_id, self_id_str),
+                        ("notify", "poke") => (NoticeKind::Poke, user_id, target_id),
+                        _ => {
+                            let custom_kind = if sub_type.is_empty() {
+                                notice_type.clone()
+                            } else {
+                                format!("{notice_type}.{sub_type}")
+                            };
+                            (
+                                NoticeKind::Custom {
+                                    kind: custom_kind,
+                                    data: raw.clone(),
+                                    raw: raw.clone(),
+                                },
+                                operator_id.or(user_id),
+                                target_id,
+                            )
+                        }
+                    };
+                Ok(UnifiedEvent::Notice(
+                    UnifiedNotice::new(self_id, kind, notice_type, sub_type, raw.clone())
+                        .with_actor(actor_id)
+                        .with_target(resolved_target)
+                        .with_group(group_id)
+                        .with_time(num("time")),
+                ))
+            }
             "request" => Ok(UnifiedEvent::Request(UnifiedRequest {
                 self_id,
                 request_type: text("request_type"),

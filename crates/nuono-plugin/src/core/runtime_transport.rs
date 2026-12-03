@@ -520,6 +520,17 @@ fn error(error: crate::error::NuonoError) -> ActionError {
     ActionError::new(ActionErrorKind::TransientTransport, error.to_string())
 }
 
+/// 通用 `call_action` 响应允许平台适配器通过 `NotImplemented` 明确声明能力不支持，
+/// 而强类型文件上传仍走 [`error`]，严禁把传输层错误误判为无副作用降级信号。
+fn call_action_error(error: crate::error::NuonoError) -> ActionError {
+    match error {
+        crate::error::NuonoError::NotImplemented(message) => {
+            ActionError::new(ActionErrorKind::UnsupportedCapability, message)
+        }
+        other => ActionError::new(ActionErrorKind::TransientTransport, other.to_string()),
+    }
+}
+
 /// 提取出站审计阶段从 `RawPlatform` 动作中所需的最小接收方路由元数据。
 ///
 /// 严禁在此列表中加入 `message` 等正文字段，否则会把上面通过移动语义省下的大对象深拷贝重新引回来。
@@ -647,7 +658,12 @@ impl ActionTransport for SinkTransport {
             &action.authority,
             &action,
             self.audit.as_deref(),
-            async { self.sink.call_action(encoded).await.map_err(error) },
+            async {
+                self.sink
+                    .call_action(encoded)
+                    .await
+                    .map_err(call_action_error)
+            },
         )
         .await?;
         let receipt = super::RuntimeActionReceipt::from_value(raw.clone());
@@ -781,9 +797,7 @@ mod tests {
                     bot.clone(),
                     OutboundAction::SendMessage {
                         target,
-                        segments: vec![MessageSegment::Reply {
-                            message_id: "00011".into(),
-                        }],
+                        segments: vec![MessageSegment::reply("00011")],
                         reply_to: Some(NativeId::new("00099").unwrap()),
                     },
                 ),
