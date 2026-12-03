@@ -360,6 +360,7 @@ impl From<crate::onebot::MessageSegment> for MessageSegment {
                 message_id: data.id,
                 text: None,
                 sender_id: None,
+                images: Vec::new(),
             },
             crate::onebot::MessageSegment::Node { data } => Self::Node {
                 messages: data.content.into_iter().map(Self::from).collect(),

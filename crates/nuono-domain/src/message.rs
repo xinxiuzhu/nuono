@@ -100,12 +100,15 @@ pub enum MessageSegment {
     },
     Reply {
         message_id: String,
-        /// 原包自带被引用消息正文时零开销填充（如 Telegram / Discord），否则为 `None`。
+        /// 原包自带被引用消息正文时零开销填充（如 QQ 官方 `msg_elements` / Telegram / Discord），否则为 `None`。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
         /// 原包自带被引用消息发送者原生 ID 时填充，否则为 `None`。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sender_id: Option<String>,
+        /// 原包自带被引用消息图片附件时填充（与当前消息顶层 `Image` 段隔离），无图时为空。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<FileSource>,
     },
     File {
         name: String,
@@ -146,12 +149,13 @@ impl MessageSegment {
         Self::Text { text: text.into() }
     }
 
-    /// 构造仅含消息 ID 的引用段；若入站原包附带快照，可直接按需填充 `text` 与 `sender_id`。
+    /// 构造仅含消息 ID 的引用段；若入站原包附带快照，可直接按需填充 `text`、`sender_id` 与 `images`。
     pub fn reply(message_id: impl Into<String>) -> Self {
         Self::Reply {
             message_id: message_id.into(),
             text: None,
             sender_id: None,
+            images: Vec::new(),
         }
     }
 }

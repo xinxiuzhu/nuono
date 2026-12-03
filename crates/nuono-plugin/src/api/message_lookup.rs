@@ -206,6 +206,19 @@ fn parse_segment(value: &Value) -> Option<MessageSegment> {
             message_id: exact_string(data.get("id").or_else(|| data.get("message_id")))?,
             text: data.get("text").and_then(Value::as_str).map(str::to_owned),
             sender_id: exact_string(data.get("sender_id")),
+            images: data
+                .get("images")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(FileSource::from_wire)
+                        .collect()
+                })
+                .unwrap_or_default(),
         },
         "file" => MessageSegment::File {
             name: data

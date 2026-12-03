@@ -185,6 +185,7 @@ pub(crate) fn segment_json(segment: &MessageSegment) -> Value {
             message_id,
             text,
             sender_id,
+            images,
         } => {
             let mut data = serde_json::Map::new();
             data.insert("id".to_string(), json!(message_id));
@@ -193,6 +194,13 @@ pub(crate) fn segment_json(segment: &MessageSegment) -> Value {
             }
             if let Some(sender_id) = sender_id {
                 data.insert("sender_id".to_string(), json!(sender_id));
+            }
+            if !images.is_empty() {
+                let urls: Vec<&str> = images
+                    .iter()
+                    .map(nuono_domain::FileSource::as_str)
+                    .collect();
+                data.insert("images".to_string(), json!(urls));
             }
             json!({ "type": "reply", "data": data })
         }

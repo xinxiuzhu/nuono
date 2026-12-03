@@ -10,7 +10,8 @@
   - 管线分流：`Notice` 事件严格仅经过 `Filter`（群启用/黑名单）→ `PluginHost`（仅派发给显式订阅的插件）→ `EventPublish`（发布 `EventType::NoticeReceived`，不写入 `message_history`），绕过 `WaitSession`、`CoreCommands`、命令前缀路由、`TriggerDispatch` 与 `AgentRuntime`。
   - OneBot v11 适配器接入 `group_increase` / `group_decrease` / `friend_add` / `notify.poke`（其余长尾通知走 `Custom`）；QQ 官方适配器接入 `GROUP_ADD_ROBOT` / `GROUP_DEL_ROBOT` / `FRIEND_ADD` / `FRIEND_DEL`（映射为 `BotJoined` / `BotLeft`）。
 - **引用消息快照与跨平台消息反查**：
-  - 为 `MessageSegment::Reply` 与 `UnifiedSegment::Reply` 增加可选快照字段 `text: Option<String>` 与 `sender_id: Option<String>`，供原包自带引用正文的平台零开销填充。
+  - 为 `MessageSegment::Reply` 与 `UnifiedSegment::Reply` 增加可选快照字段 `text: Option<String>`、`sender_id: Option<String>` 与 `images: Vec<FileSource>`（运行时投影为 `reply.data.images`），供原包自带引用正文/图片的平台零开销填充，并与当前消息的顶层 `Image` 段隔离。
+  - QQ 官方适配器接入 `message_type=103` 引用消息解析（从 `message_scene.ext` 的 `ref_msg_idx`、`message_reference` 与 `msg_elements` 自动提取引用 ID、文本与被引用图片）。
   - 新增跨平台 `Bot::get_message(&route, message_id: &str) -> Result<MessageLookup>`（返回 `MessageLookup::Available(FetchedMessage)` 或 `MessageLookup::Unsupported`）：OneBot 自动映射至 `get_msg`，不支持反查的平台（如 QQ 官方）显式返回 `MessageLookup::Unsupported`。
 
 ### 破坏性变更（升级必读）

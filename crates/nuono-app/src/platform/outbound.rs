@@ -27,6 +27,7 @@ pub fn compatibility_segments(segments: &[UnifiedSegment]) -> Value {
                     message_id,
                     text,
                     sender_id,
+                    images,
                 } => {
                     let mut data = serde_json::Map::new();
                     data.insert("id".to_string(), serde_json::json!(message_id));
@@ -35,6 +36,9 @@ pub fn compatibility_segments(segments: &[UnifiedSegment]) -> Value {
                     }
                     if let Some(sender_id) = sender_id {
                         data.insert("sender_id".to_string(), serde_json::json!(sender_id));
+                    }
+                    if !images.is_empty() {
+                        data.insert("images".to_string(), serde_json::json!(images));
                     }
                     serde_json::json!({"type":"reply","data":data})
                 }

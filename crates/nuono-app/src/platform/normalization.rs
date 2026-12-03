@@ -244,10 +244,15 @@ fn normalize_segment(segment: &UnifiedSegment) -> MessageSegment {
             message_id,
             text,
             sender_id,
+            images,
         } => MessageSegment::Reply {
             message_id: message_id.clone(),
             text: text.clone(),
             sender_id: sender_id.clone(),
+            images: images
+                .iter()
+                .map(|url| FileSource::from_wire(url.clone()))
+                .collect(),
         },
         UnifiedSegment::File { url, name } => MessageSegment::File {
             name: name.clone(),

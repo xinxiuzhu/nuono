@@ -482,6 +482,19 @@ fn runtime_message_segment(
                 .ok_or_else(|| "reply segment requires message_id".to_string())?,
             text: string_field("text"),
             sender_id: string_field("sender_id"),
+            images: data_object
+                .get("images")
+                .and_then(serde_json::Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(FileSource::from_wire)
+                        .collect()
+                })
+                .unwrap_or_default(),
         },
         "file" => {
             let file = string_field("file")

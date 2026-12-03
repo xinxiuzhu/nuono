@@ -211,10 +211,12 @@ fn from_legacy_segment(segment: UnifiedSegment) -> MessageSegment {
             message_id,
             text,
             sender_id,
+            images,
         } => MessageSegment::Reply {
             message_id,
             text,
             sender_id,
+            images: images.into_iter().map(FileSource::from_wire).collect(),
         },
         UnifiedSegment::File { url, name } => MessageSegment::File {
             name,
@@ -258,10 +260,15 @@ fn to_legacy_segment(segment: MessageSegment) -> Result<UnifiedSegment, LegacyPr
             message_id,
             text,
             sender_id,
+            images,
         } => UnifiedSegment::Reply {
             message_id,
             text,
             sender_id,
+            images: images
+                .into_iter()
+                .map(|source| source.as_str().to_owned())
+                .collect(),
         },
         MessageSegment::File { name, source } => UnifiedSegment::File {
             url: source.as_str().to_owned(),
@@ -465,6 +472,7 @@ impl TryFrom<OutboundAction> for LegacyAction {
                         message_id: reply_to.into_inner(),
                         text: None,
                         sender_id: None,
+                        images: Vec::new(),
                     });
                 }
                 message.extend(

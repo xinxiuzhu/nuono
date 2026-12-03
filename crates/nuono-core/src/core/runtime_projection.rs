@@ -504,4 +504,55 @@ mod tests {
         assert_eq!(projected["operator_id"], json!(20001));
         assert_eq!(projected["group_id"], json!(30001));
     }
+
+    #[test]
+    fn reply_snapshot_projects_text_sender_and_images_into_runtime_message() {
+        use crate::core::platform::UnifiedSegment;
+
+        let event = UnifiedEvent::Message(UnifiedMessage {
+            message_id: "msg-1".to_string(),
+            self_id: 0,
+            user_id: 0,
+            group_id: None,
+            content: "看看这个".to_string(),
+            message_type: MessageType::Group,
+            sub_type: "group_at_message_create".to_string(),
+            sender: SenderInfo {
+                user_id: "member-1".to_string(),
+                nickname: None,
+                card: None,
+                role: None,
+            },
+            time: 1700000000,
+            raw: json!({
+                "group_openid": "group-open-1",
+                "native_user_openid": "member-1",
+            }),
+            segments: vec![
+                UnifiedSegment::Reply {
+                    message_id: "REFIDX_QUOTED==".to_string(),
+                    text: Some("原消息内容".to_string()),
+                    sender_id: Some("member-0".to_string()),
+                    images: vec!["https://cdn.example/quoted.jpg".to_string()],
+                },
+                UnifiedSegment::Text {
+                    text: "看看这个".to_string(),
+                },
+            ],
+        });
+
+        let projected = super::unified_event_to_runtime_json("qq_official", &event);
+        assert_eq!(
+            projected["message"][0],
+            json!({
+                "type": "reply",
+                "data": {
+                    "id": "REFIDX_QUOTED==",
+                    "text": "原消息内容",
+                    "sender_id": "member-0",
+                    "images": ["https://cdn.example/quoted.jpg"],
+                }
+            })
+        );
+    }
 }

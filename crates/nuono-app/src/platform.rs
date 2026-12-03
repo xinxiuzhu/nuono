@@ -174,6 +174,9 @@ pub enum UnifiedSegment {
         /// 原包自带被引用消息发送者原生 ID 时填充，否则为 `None`。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sender_id: Option<String>,
+        /// 原包自带被引用消息图片附件地址或标识时填充，与顶层当前消息图片隔离。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<String>,
     },
     File {
         url: String,

@@ -600,11 +600,18 @@ mod tests {
             message_id: "msg-1".into(),
             text: Some("原消息内容".into()),
             sender_id: Some("user-42".into()),
+            images: vec![crate::FileSource::Url(
+                "https://cdn.example/quoted.png".into(),
+            )],
         };
         let encoded = serde_json::to_value(&with_snapshot).unwrap();
         assert_eq!(encoded["data"]["message_id"], "msg-1");
         assert_eq!(encoded["data"]["text"], "原消息内容");
         assert_eq!(encoded["data"]["sender_id"], "user-42");
+        assert_eq!(
+            encoded["data"]["images"][0]["value"],
+            "https://cdn.example/quoted.png"
+        );
         let restored: MessageSegment = serde_json::from_value(encoded).unwrap();
         assert_eq!(restored, with_snapshot);
 
@@ -612,5 +619,6 @@ mod tests {
         let minimal_json = serde_json::to_value(&minimal).unwrap();
         assert!(minimal_json["data"].get("text").is_none());
         assert!(minimal_json["data"].get("sender_id").is_none());
+        assert!(minimal_json["data"].get("images").is_none());
     }
 }
