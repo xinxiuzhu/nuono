@@ -57,7 +57,7 @@ struct BindingContext {
 }
 
 /// 已验证的外部平台身份视图（整型 ID 与版本号均以无损十进制字符串序列化）。
-#[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct PlatformIdentityView {
     pub id: String,
     pub platform: String,
@@ -114,6 +114,19 @@ pub struct PlatformBindingIssued {
     pub command: String,
 }
 
+impl PlatformBindingIssued {
+    /// 按当前系统核心指令前缀重写一次性绑定口令（与纯聊天 `绑定` 指令保持同一前缀）。
+    pub fn with_command_prefix(mut self, prefix: &str) -> Self {
+        let prefix = prefix.trim();
+        if !prefix.is_empty()
+            && let Some(rest) = self.command.strip_prefix("nuono ")
+        {
+            self.command = format!("{prefix} {rest}");
+        }
+        self
+    }
+}
+
 pub(crate) fn identity_parts(identity: &IdentityRef) -> Result<(String, String, String, String)> {
     if *identity.kind() != IdentityKind::User {
         return Err(NuonoError::Validation("只能绑定平台用户身份".into()));
@@ -161,7 +174,7 @@ fn synthetic_candidate_view(identity: &IdentityRef) -> Result<PlatformIdentityVi
 
 /// 将某条已绑定的平台身份从原正式账号解绑并回退到一条全新独立的 `shadow` 占位账号，
 /// 既维持 `nuono_platform_identities.user_id NOT NULL` 强约束，又保留不可变的 `identity_id` 历史锚点。
-async fn detach_identity_to_fresh_shadow_on(
+pub(crate) async fn detach_identity_to_fresh_shadow_on(
     tx: &DatabaseTransaction,
     identity_id: i64,
     from_user_id: i64,
@@ -295,7 +308,7 @@ impl Database {
                 data_claim_plan: None,
                 data_claim_digest: None,
             },
-            command: format!("绑定 {code}"),
+            command: format!("nuono 绑定 {code}"),
         })
     }
 
@@ -595,7 +608,7 @@ impl Database {
                 data_claim_plan: None,
                 data_claim_digest: None,
             },
-            command: format!("绑定 {code}"),
+            command: format!("nuono 绑定 {code}"),
         })
     }
 
@@ -1547,7 +1560,7 @@ mod tests {
             .await
             .unwrap();
         let sender = qq_identity("234567").unwrap();
-        let code = issued.command.strip_prefix("绑定 ").unwrap();
+        let code = issued.command.strip_prefix("nuono 绑定 ").unwrap();
         assert!(
             db.observe_platform_binding(code, &bot(), &sender)
                 .await
@@ -1623,7 +1636,7 @@ mod tests {
         let other = qq_identity("345678").unwrap();
         let mut wrong_bot = bot();
         wrong_bot.instance_id = nuono_domain::NativeId::new("other-bot").unwrap();
-        let code = issued.command.strip_prefix("绑定 ").unwrap();
+        let code = issued.command.strip_prefix("nuono 绑定 ").unwrap();
         assert!(
             !db.observe_platform_binding(code, &wrong_bot, &sender)
                 .await
@@ -1657,7 +1670,7 @@ mod tests {
         let steal = issue(&db, bob, bot(), "b-session", None).await.unwrap();
         assert!(
             db.observe_platform_binding(
-                steal.command.strip_prefix("绑定 ").unwrap(),
+                steal.command.strip_prefix("nuono 绑定 ").unwrap(),
                 &bot(),
                 &sender
             )
@@ -1759,7 +1772,7 @@ mod tests {
 
         // 2. 分支 A：网站未登录发起平台验证注册并原地转正。
         let issued = db.begin_platform_registration(bot(), None).await.unwrap();
-        let code = issued.command.strip_prefix("绑定 ").unwrap();
+        let code = issued.command.strip_prefix("nuono 绑定 ").unwrap();
         assert!(
             db.observe_platform_binding(code, &bot(), &qq)
                 .await
@@ -1874,7 +1887,7 @@ mod tests {
         let issued = issue(&db, target, bot(), "branch-c-session", None)
             .await
             .unwrap();
-        let code = issued.command.strip_prefix("绑定 ").unwrap();
+        let code = issued.command.strip_prefix("nuono 绑定 ").unwrap();
         assert!(
             db.observe_platform_binding(code, &bot(), &qq)
                 .await
@@ -1999,7 +2012,7 @@ mod tests {
             .unwrap();
         let sender = qq_identity("234567").unwrap();
         db.observe_platform_binding(
-            issued.command.strip_prefix("绑定 ").unwrap(),
+            issued.command.strip_prefix("nuono 绑定 ").unwrap(),
             &bot(),
             &sender,
         )
@@ -2038,7 +2051,7 @@ mod tests {
             .unwrap();
         let sender = qq_identity("234567").unwrap();
         db.observe_platform_binding(
-            consumed.command.strip_prefix("绑定 ").unwrap(),
+            consumed.command.strip_prefix("nuono 绑定 ").unwrap(),
             &bot(),
             &sender,
         )
@@ -2077,7 +2090,7 @@ mod tests {
             .unwrap();
         let live = issue(&db, user, bot(), "live-session", None).await.unwrap();
         db.observe_platform_binding(
-            live.command.strip_prefix("绑定 ").unwrap(),
+            live.command.strip_prefix("nuono 绑定 ").unwrap(),
             &bot(),
             &qq_identity("345678").unwrap(),
         )

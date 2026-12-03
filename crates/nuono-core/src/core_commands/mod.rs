@@ -4,6 +4,7 @@
 //! 只有精确命中已注册的系统前缀子指令或已启用指令的自定义别名时才会认领消息，
 //! 普通聊天即使恰好以系统前缀开头也不会被拦截或回复报错。
 
+mod account;
 mod auth;
 mod help;
 mod restart;
@@ -28,6 +29,8 @@ use crate::error::{NuonoError, Result};
 pub enum CoreCommandId {
     Help,
     Status,
+    Bind,
+    Account,
     Restart,
     UpdateAll,
 }
@@ -37,6 +40,8 @@ impl CoreCommandId {
         match self {
             Self::Help => "help",
             Self::Status => "status",
+            Self::Bind => "bind",
+            Self::Account => "account",
             Self::Restart => "restart",
             Self::UpdateAll => "update_all",
         }
@@ -124,7 +129,7 @@ pub struct MatchedCoreCommand<'a> {
     pub via_prefix: bool,
 }
 
-const DEFINITIONS: [CoreCommandDefinition; 4] = [
+const DEFINITIONS: [CoreCommandDefinition; 6] = [
     CoreCommandDefinition {
         id: CoreCommandId::Help,
         key: "help",
@@ -148,6 +153,30 @@ const DEFINITIONS: [CoreCommandDefinition; 4] = [
         default_permission: CoreCommandPermission::Everyone,
         min_permission: CoreCommandPermission::Everyone,
         accepts_args: false,
+    },
+    CoreCommandDefinition {
+        id: CoreCommandId::Bind,
+        key: "bind",
+        name: "绑定",
+        english: "bind",
+        display_name: "账号绑定",
+        description: "发起或确认跨平台账号绑定（支持 Web 与多聊天平台）",
+        arg_hint: Some("[绑定码 | 确认 <确认码> | 取消]"),
+        default_permission: CoreCommandPermission::Everyone,
+        min_permission: CoreCommandPermission::Everyone,
+        accepts_args: true,
+    },
+    CoreCommandDefinition {
+        id: CoreCommandId::Account,
+        key: "account",
+        name: "账号",
+        english: "account",
+        display_name: "账号与解绑",
+        description: "查看当前账号已绑定平台或安全解绑指定平台",
+        arg_hint: Some("[解绑 <序号>]"),
+        default_permission: CoreCommandPermission::Everyone,
+        min_permission: CoreCommandPermission::Everyone,
+        accepts_args: true,
     },
     CoreCommandDefinition {
         id: CoreCommandId::Restart,
@@ -331,15 +360,17 @@ pub fn is_core_command(text: &str) -> bool {
     is_core_command_with_config(text, &CoreCommandsConfig::default())
 }
 
-/// 结合运行时配置判断消息是否由系统核心指令或账号绑定令牌认领。
+/// 结合运行时配置判断消息是否由系统核心指令认领。
 pub fn is_core_command_with_config(text: &str, config: &CoreCommandsConfig) -> bool {
-    binding_code(text).is_some() || match_command(text, config).is_some()
+    match_command(text, config).is_some()
 }
 
-/// 绑定令牌由框架处理，不能被插件的等待会话消费。
-pub(crate) fn binding_code(text: &str) -> Option<&str> {
-    let code = text.trim().strip_prefix("绑定 ")?;
-    (code.len() == 32 && code.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(code)
+/// 判断消息是否为当前配置下命中 `bind` 指令的 Web 控制台 32 位十六进制绑定/注册口令。
+pub(crate) fn is_webui_binding_command(text: &str, config: &CoreCommandsConfig) -> bool {
+    match_command(text, config).is_some_and(|matched| {
+        matched.resolved.definition.id == CoreCommandId::Bind
+            && account::is_webui_binding_token(matched.args)
+    })
 }
 
 pub(super) fn localized(locale: Locale, zh: &str, en: &str, ja: &str, ko: &str) -> String {
@@ -455,6 +486,7 @@ pub struct CoreCommands {
     update_all_service: RwLock<Option<Arc<dyn UpdateAllService>>>,
     command_updates: tokio::sync::Mutex<()>,
     action_router: Option<Arc<crate::core::RuntimeActionRouter>>,
+    db: Option<crate::db::Database>,
     status_source: Option<status::StatusSource>,
     status_started: std::time::Instant,
     status_requests: Arc<tokio::sync::Semaphore>,
@@ -470,6 +502,7 @@ impl CoreCommands {
     ) -> Self {
         Self {
             status_source: None,
+            db: None,
             status_started: std::time::Instant::now(),
             status_requests: Arc::new(tokio::sync::Semaphore::new(2)),
             status_command_slots: Arc::new(tokio::sync::Semaphore::new(64)),
@@ -489,14 +522,24 @@ impl CoreCommands {
         self
     }
 
+    pub fn with_database(mut self, db: crate::db::Database) -> Self {
+        self.db = Some(db);
+        self
+    }
+
     pub fn with_status_source(
         mut self,
         db: crate::db::Database,
         host: Arc<crate::core::plugin_host::PluginHost>,
         data_dir: std::path::PathBuf,
     ) -> Self {
+        self.db = Some(db.clone());
         self.status_source = Some(status::StatusSource { db, host, data_dir });
         self
+    }
+
+    pub(super) fn database(&self) -> Option<&crate::db::Database> {
+        self.db.as_ref()
     }
 
     pub fn set_restart_service(&self, service: Arc<dyn RestartService>) {
@@ -521,13 +564,16 @@ impl CoreCommands {
         (prefix, commands)
     }
 
-    /// 判断消息是否会被当前配置下的系统核心指令或账号绑定令牌认领（供等待会话避让使用）。
+    /// 判断消息是否会被当前配置下的系统核心指令认领（供等待会话避让使用）。
     pub async fn claims_message(&self, text: &str) -> bool {
-        if binding_code(text).is_some() {
-            return true;
-        }
         let snapshot = self.config.snapshot().await;
         match_command(text, &snapshot.core_commands).is_some()
+    }
+
+    /// 判断消息是否为 Web 控制台签发的 32 位十六进制一次性绑定/注册口令（避免在认领前提前懒建占位账号）。
+    pub async fn is_webui_binding_message(&self, text: &str) -> bool {
+        let snapshot = self.config.snapshot().await;
+        is_webui_binding_command(text, &snapshot.core_commands)
     }
 
     /// 单条核心指令开关即时持久化，保留该指令已有的权限与自定义别名配置。
@@ -698,6 +744,24 @@ impl CoreCommands {
             }
             CoreCommandId::Status => {
                 status::handle(self, ctx).await;
+            }
+            CoreCommandId::Bind => {
+                account::handle_bind(
+                    self,
+                    config.core_commands.effective_prefix(),
+                    matched.args,
+                    ctx,
+                )
+                .await;
+            }
+            CoreCommandId::Account => {
+                account::handle_account(
+                    self,
+                    config.core_commands.effective_prefix(),
+                    matched.args,
+                    ctx,
+                )
+                .await;
             }
             CoreCommandId::Restart => {
                 let service = self

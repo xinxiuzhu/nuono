@@ -43,36 +43,39 @@ async fn access_on<C: ConnectionTrait>(conn: &C, row: identities::Model) -> Resu
         .one(conn)
         .await?
         .ok_or_else(|| NuonoError::PermissionDenied("身份所绑定的账号不存在".into()))?;
-    let (account, bound_identities, bindings_revision) =
-        if account_row.account_kind == users::ACCOUNT_KIND_SHADOW {
-            (
-                IdentityAccountState::Shadow {
-                    user_id: canonical_user_id,
-                    status: account_row.status,
-                    auth_epoch: account_row.auth_epoch,
-                },
-                vec![native(&row)?],
-                String::new(),
-            )
-        } else {
-            let rows = identities::Entity::find()
-                .filter(identities::Column::UserId.eq(canonical_user_id))
-                .filter(identities::Column::VerifiedAtMs.is_not_null())
-                .order_by_asc(identities::Column::Id)
-                .all(conn)
-                .await?;
-            let stamp = rows.iter().map(|r| (r.id, r.revision)).collect::<Vec<_>>();
-            let refs = rows.iter().map(native).collect::<Result<Vec<_>>>()?;
-            (
-                IdentityAccountState::Account {
-                    user_id: canonical_user_id,
-                    status: account_row.status,
-                    auth_epoch: account_row.auth_epoch,
-                },
-                refs,
-                hex::encode(Sha256::digest(serde_json::to_vec(&stamp)?)),
-            )
-        };
+    let rows = if account_row.account_kind == users::ACCOUNT_KIND_SHADOW {
+        // 游客账号返回当前自身身份与名下所有已验证的跨平台绑定身份，确保双游客互绑后插件立即可见完整身份集。
+        let mut rows = identities::Entity::find()
+            .filter(identities::Column::UserId.eq(canonical_user_id))
+            .order_by_asc(identities::Column::Id)
+            .all(conn)
+            .await?;
+        rows.retain(|item| item.id == row.id || item.verified_at_ms.is_some());
+        rows
+    } else {
+        identities::Entity::find()
+            .filter(identities::Column::UserId.eq(canonical_user_id))
+            .filter(identities::Column::VerifiedAtMs.is_not_null())
+            .order_by_asc(identities::Column::Id)
+            .all(conn)
+            .await?
+    };
+    let stamp = rows.iter().map(|r| (r.id, r.revision)).collect::<Vec<_>>();
+    let bound_identities = rows.iter().map(native).collect::<Result<Vec<_>>>()?;
+    let bindings_revision = hex::encode(Sha256::digest(serde_json::to_vec(&stamp)?));
+    let account = if account_row.account_kind == users::ACCOUNT_KIND_SHADOW {
+        IdentityAccountState::Shadow {
+            user_id: canonical_user_id,
+            status: account_row.status,
+            auth_epoch: account_row.auth_epoch,
+        }
+    } else {
+        IdentityAccountState::Account {
+            user_id: canonical_user_id,
+            status: account_row.status,
+            auth_epoch: account_row.auth_epoch,
+        }
+    };
     Ok(IdentityAccess {
         identity_id: row.id,
         revision: row.revision,

@@ -39,7 +39,13 @@ mod registration_otp_challenges;
 mod runtime_settings;
 pub(crate) mod secrets;
 pub(crate) use secrets::set_secret_on;
+mod chat_binding;
 mod personal_profile;
+pub use chat_binding::{
+    CHAT_BIND_CODE_LEN, CHAT_BINDING_TTL_MS, CHAT_CONFIRM_CODE_LEN, ChatAccountOverview,
+    ChatBindDirection, ChatBindingClaimed, ChatBindingConfirmed, ChatBindingIssued,
+    ChatUnboundIdentity, normalize_chat_code,
+};
 pub(crate) mod platform_identities;
 pub use platform_identities::{
     AccountPlatformIdentityView, PlatformBindingIssued, PlatformBindingView, PlatformIdentityView,

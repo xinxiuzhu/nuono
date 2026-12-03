@@ -100,14 +100,18 @@ impl<'a> nuono_app::pipeline::StageExecutor<RuntimeEventContext<'a>> for EventKe
             RuntimeEventStage::WaitSession => self.wait_session_runtime_stage.handle(ctx).await,
             RuntimeEventStage::Filter => self.filter_runtime_stage.handle(ctx).await,
             RuntimeEventStage::CoreCommands => {
-                if ctx.web_chat_account_id.is_none()
-                    && self.assistant.handle_binding_event(ctx).await
-                {
-                    ctx.blocked = true;
-                    return Ok(());
-                }
-                let should_resolve = Self::is_private_message(&ctx.event)
-                    || Self::looks_like_core_or_explicit_command(Self::command_route_text(ctx));
+                let command_text = Self::command_route_text(ctx);
+                // Web 控制台 32 位绑定口令由 `CoreCommandId::Bind` 直接认领，避免在分支 B 提前懒建废弃占位账号。
+                let is_webui_binding = ctx.web_chat_account_id.is_none() && {
+                    let snapshot = self.config.snapshot().await;
+                    crate::core_commands::is_webui_binding_command(
+                        command_text,
+                        &snapshot.core_commands,
+                    )
+                };
+                let should_resolve = !is_webui_binding
+                    && (Self::is_private_message(&ctx.event)
+                        || Self::looks_like_core_or_explicit_command(command_text));
                 if should_resolve && !self.ensure_interactive_user_resolved(ctx).await {
                     return Ok(());
                 }

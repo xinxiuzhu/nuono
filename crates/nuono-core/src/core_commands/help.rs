@@ -294,6 +294,20 @@ fn localized_description(key: &str, locale: Locale) -> String {
             "Nuono のステータスカードと公開プラグイン統計を表示",
             "Nuono 상태 카드 및 공개 플러그인 통계 보기",
         ),
+        "bind" => localized(
+            locale,
+            "发起或确认跨平台账号绑定（支持 Web 与多聊天平台）",
+            "Start or confirm cross-platform account binding (Web & chat platforms)",
+            "クロスプラットフォームのアカウント連携を開始・確認",
+            "크로스 플랫폼 계정 연동 시작 또는 확인",
+        ),
+        "account" => localized(
+            locale,
+            "查看当前账号已绑定平台或安全解绑指定平台",
+            "View bound platforms or safely unbind a platform identity",
+            "連携済みプラットフォーム一覧の確認と安全な解除",
+            "연동된 플랫폼 목록 조회 및 안전한 연동 해제",
+        ),
         "restart" => localized(
             locale,
             "安全重启 Nuono 服务进程",

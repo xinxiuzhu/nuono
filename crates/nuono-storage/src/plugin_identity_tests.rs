@@ -103,7 +103,7 @@ async fn candidate(
         .unwrap();
     assert!(
         db.observe_platform_binding(
-            issued.command.strip_prefix("绑定 ").unwrap(),
+            issued.command.strip_prefix("nuono 绑定 ").unwrap(),
             &bot(),
             identity
         )
@@ -340,7 +340,7 @@ async fn branch_c_binding_requires_preview_and_rolls_back_plugin_and_shadow_toge
         .unwrap();
     assert!(
         db.observe_platform_binding(
-            issued.command.strip_prefix("绑定 ").unwrap(),
+            issued.command.strip_prefix("nuono 绑定 ").unwrap(),
             &bot(),
             &identity
         )

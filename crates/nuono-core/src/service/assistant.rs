@@ -674,48 +674,9 @@ impl Assistant {
         let issued = self
             .db
             .begin_platform_binding(account_id, bot_identity, session, Some(sender))
-            .await?;
+            .await?
+            .with_command_prefix(config.core_commands.effective_prefix());
         Ok((bot.to_owned(), issued))
-    }
-
-    pub(crate) async fn handle_binding_event(&self, ctx: &RuntimeEventContext<'_>) -> bool {
-        let Some(event) = &ctx.domain_event else {
-            return false;
-        };
-        let Some(message) = event.message() else {
-            return false;
-        };
-        if event.actor.as_ref() != Some(&message.sender) || event.conversation.is_none() {
-            return false;
-        }
-        let text: String = message
-            .segments
-            .iter()
-            .filter_map(|segment| match segment {
-                MessageSegment::Text { text } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        let Some(code) = crate::core_commands::binding_code(&text) else {
-            return false;
-        };
-        if !(-60..=300).contains(&(chrono::Utc::now() - event.occurred_at).num_seconds()) {
-            return true;
-        }
-        let reply = match self
-            .db
-            .observe_platform_binding(code, &event.bot, &message.sender)
-            .await
-        {
-            Ok(true) => "已收到身份验证，请回到发起绑定的控制台核对并确认。",
-            Ok(false) => "绑定请求无效、已被领取或平台范围不匹配，请回控制台查看。",
-            Err(error) => {
-                tracing::warn!(error_kind = error.kind(), "平台绑定验证失败");
-                "绑定暂时不可用，请稍后重试。"
-            }
-        };
-        ctx.send_reply_text(reply.into(), "AccountBinding").await;
-        true
     }
 
     pub async fn unlink_qq(&self, account_id: i64) -> Result<()> {

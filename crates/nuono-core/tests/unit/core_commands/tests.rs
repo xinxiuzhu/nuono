@@ -268,20 +268,29 @@ async fn custom_prefix_aliases_and_permission_floor_work() {
 }
 
 #[test]
-fn binding_tokens_bypass_plugin_waits_without_claiming_ordinary_text() {
+fn unified_bind_and_account_commands_claim_prefixed_triggers_without_touching_ordinary_text() {
     let token = "0123456789abcdef0123456789abcdef";
-    let command = format!(" 绑定 {token}\n");
-    assert!(is_core_command(&command));
-    assert_eq!(binding_code(&command), Some(token));
+    for command in [
+        "nuono 绑定",
+        "nuono绑定",
+        "/nuono 绑定 ABCD2345",
+        "nuono 绑定 确认 K7M9P2",
+        "nuono 绑定 取消",
+        &format!(" nuono 绑定 {token}\n"),
+        "nuono 账号",
+        "nuono 账号 解绑 2",
+    ] {
+        assert!(is_core_command(command), "expected core command: {command}");
+    }
     for text in [
         "绑定",
         "绑定 小明",
         "绑定 012345",
-        "绑定 0123456789abcdef0123456789abcdeg",
+        &format!("绑定 {token}"),
+        "账号 123",
         "请绑定 0123456789abcdef0123456789abcdef",
     ] {
         assert!(!is_core_command(text), "ordinary text was reserved: {text}");
-        assert!(binding_code(text).is_none());
     }
 }
 
@@ -747,4 +756,253 @@ async fn update_all_requires_bot_admin_matches_triggers_and_reports_progress() {
     let mut help = fixture.context("member", "nuono 帮助");
     fixture.commands.handle(&mut help).await.unwrap();
     assert!(fixture.replies.last_text().contains("nuono 全部更新"));
+}
+
+#[tokio::test]
+async fn chat_bind_and_account_commands_complete_cross_platform_handshake_and_webui_binding() {
+    let db = nuono_storage::test_support::test_db(4).await;
+    let config = Arc::new(ConfigManager::for_test(
+        NuonoConfig::default(),
+        "unused-bind-command-test.toml".into(),
+    ));
+    let permissions = Arc::new(PermissionManager::new(TestPermissions {
+        fail: Arc::new(AtomicBool::new(false)),
+    }));
+    let commands = CoreCommands::new(config.clone(), permissions, SystemMonitor::new())
+        .with_database(db.clone());
+    let replies = Arc::new(Replies::default());
+
+    let make_domain_ctx = |platform: nuono_domain::Platform,
+                           bot_id: &str,
+                           user_id: &str,
+                           scheme: nuono_domain::IdentityScheme,
+                           namespace: Option<&str>,
+                           text: &str|
+     -> RuntimeEventContext<'static> {
+        let sender = nuono_domain::IdentityRef::new(
+            platform.clone(),
+            nuono_domain::IdentityKind::User,
+            scheme,
+            user_id,
+            namespace,
+        )
+        .unwrap();
+        let bot = nuono_domain::BotIdentity::new(
+            "inst-1",
+            nuono_domain::IdentityRef::new(
+                platform.clone(),
+                nuono_domain::IdentityKind::Bot,
+                nuono_domain::IdentityScheme::Native,
+                bot_id,
+                namespace,
+            )
+            .unwrap(),
+            None,
+        )
+        .unwrap();
+        let conversation = nuono_domain::ConversationRef::Group {
+            group: nuono_domain::IdentityRef::new(
+                platform,
+                nuono_domain::IdentityKind::Group,
+                nuono_domain::IdentityScheme::Native,
+                "group-1",
+                namespace,
+            )
+            .unwrap(),
+        };
+        let domain_event = nuono_domain::DomainEvent {
+            event_id: nuono_domain::NativeId::new(uuid::Uuid::new_v4().to_string()).unwrap(),
+            bot,
+            occurred_at: chrono::Utc::now(),
+            received_at: chrono::Utc::now(),
+            actor: Some(sender.clone()),
+            target: None,
+            conversation: Some(conversation),
+            kind: nuono_domain::DomainEventKind::Message(
+                nuono_domain::DomainMessage::new(
+                    "m1",
+                    vec![nuono_domain::MessageSegment::Text {
+                        text: text.to_owned(),
+                    }],
+                    sender,
+                    json!({}),
+                )
+                .unwrap(),
+            ),
+            raw: json!({}),
+        };
+        RuntimeEventContext {
+            locale: nuono_app::localization::LocaleContext::default(),
+            bot_id: 1,
+            raw_text: "",
+            event: json!({
+                "post_type": "message",
+                "message_type": "group",
+                "raw_message": text,
+                "user_id": user_id,
+                "group_id": "group-1",
+                "message_id": "m1",
+                "sender": {"role": "member", "nickname": "测试用户"}
+            }),
+            bot_sender: None,
+            action_sink: Some(replies.clone()),
+            action_transport: None,
+            domain_event: Some(domain_event),
+            unified_event: None,
+            resolved_user_id: None,
+            resolved_identity_id: None,
+            web_chat_account_id: None,
+            blocked: false,
+            is_message: true,
+            is_notice: false,
+            service_only: false,
+            reply_attempts: AtomicUsize::new(0),
+            reply_ok: AtomicUsize::new(0),
+        }
+    };
+
+    // 1. 平台 A（OneBot）发起绑定。
+    let mut ctx_a1 = make_domain_ctx(
+        nuono_domain::Platform::OneBot,
+        "10001",
+        "123456789",
+        nuono_domain::IdentityScheme::Native,
+        None,
+        "nuono 绑定",
+    );
+    commands.handle(&mut ctx_a1).await.unwrap();
+    assert!(ctx_a1.blocked);
+    let issued_reply = replies.last_text();
+    let bind_line = issued_reply
+        .lines()
+        .find(|line| line.starts_with("nuono 绑定 "))
+        .expect("应返回可直接复制的绑定指令")
+        .to_owned();
+    assert!(issued_reply.contains("群聊也可放心使用"));
+
+    // 2. 平台 B（QQ 官方）复制发送绑定指令。
+    let mut ctx_b = make_domain_ctx(
+        nuono_domain::Platform::QqOfficial,
+        "app-100",
+        "OPENID_USER_0001",
+        nuono_domain::IdentityScheme::OpenId,
+        Some("app-100"),
+        &bind_line,
+    );
+    commands.handle(&mut ctx_b).await.unwrap();
+    let claim_reply = replies.last_text();
+    assert!(claim_reply.contains("OneBot (QQ)"));
+    assert!(claim_reply.contains("1234****6789"));
+    let confirm_line = claim_reply
+        .lines()
+        .find(|line| line.starts_with("nuono 绑定 确认 "))
+        .expect("应返回可直接复制的确认指令")
+        .to_owned();
+
+    // 3. 平台 A 发送确认指令完成原子合并。
+    let mut ctx_a2 = make_domain_ctx(
+        nuono_domain::Platform::OneBot,
+        "10001",
+        "123456789",
+        nuono_domain::IdentityScheme::Native,
+        None,
+        &confirm_line,
+    );
+    commands.handle(&mut ctx_a2).await.unwrap();
+    let confirmed_reply = replies.last_text();
+    assert!(confirmed_reply.contains("跨平台账号绑定完成"));
+    assert!(confirmed_reply.contains("共绑定 2 个平台身份"));
+
+    // 4. 查询账号与解绑。
+    let mut ctx_overview = make_domain_ctx(
+        nuono_domain::Platform::OneBot,
+        "10001",
+        "123456789",
+        nuono_domain::IdentityScheme::Native,
+        None,
+        "nuono 账号",
+    );
+    commands.handle(&mut ctx_overview).await.unwrap();
+    let overview_reply = replies.last_text();
+    assert!(overview_reply.contains("已绑定平台（共 2 个）"));
+    assert!(overview_reply.contains("QQ 官方"));
+
+    let mut ctx_unbind = make_domain_ctx(
+        nuono_domain::Platform::OneBot,
+        "10001",
+        "123456789",
+        nuono_domain::IdentityScheme::Native,
+        None,
+        "nuono 账号 解绑 2",
+    );
+    commands.handle(&mut ctx_unbind).await.unwrap();
+    let unbind_reply = replies.last_text();
+    assert!(unbind_reply.contains("已解除绑定：QQ 官方"));
+    assert!(unbind_reply.contains("剩余 1 个"));
+
+    // 5. 统一承接 Web 控制台 32 位十六进制绑定口令（与 nuono 绑定 同一入口）。
+    let web_user = db
+        .create_user(nuono_storage::db::NewUser {
+            username: "web_unify_user".into(),
+            email: None,
+            password: "web-unify-password".into(),
+            role: "user".into(),
+            status: "active".into(),
+            email_verified: false,
+        })
+        .await
+        .unwrap();
+    let session_token = "web-unify-session";
+    let session_key = format!(
+        "auth_session_{}",
+        hex::encode(<sha2::Sha256 as sha2::Digest>::digest(
+            session_token.as_bytes()
+        ))
+    );
+    db.create_session_for_verified_user(
+        &web_user,
+        &session_key,
+        (nuono_storage::clock::db_now() + chrono::Duration::hours(1)).into(),
+    )
+    .await
+    .unwrap();
+    let bot = nuono_domain::BotIdentity::new(
+        "inst-1",
+        nuono_domain::IdentityRef::new(
+            nuono_domain::Platform::OneBot,
+            nuono_domain::IdentityKind::Bot,
+            nuono_domain::IdentityScheme::Native,
+            "10001",
+            None::<String>,
+        )
+        .unwrap(),
+        None,
+    )
+    .unwrap();
+    let web_issued = db
+        .begin_platform_binding(web_user.id, bot, session_token, None)
+        .await
+        .unwrap();
+    assert!(web_issued.command.starts_with("nuono 绑定 "));
+    assert!(commands.is_webui_binding_message(&web_issued.command).await);
+
+    let mut ctx_web = make_domain_ctx(
+        nuono_domain::Platform::OneBot,
+        "10001",
+        "987654321",
+        nuono_domain::IdentityScheme::Native,
+        None,
+        &web_issued.command,
+    );
+    commands.handle(&mut ctx_web).await.unwrap();
+    assert_eq!(
+        replies.last_text(),
+        "已收到身份验证，请回到发起绑定的控制台核对并确认。"
+    );
+    let view = db
+        .platform_binding(web_user.id, &web_issued.request.id, session_token)
+        .await
+        .unwrap();
+    assert_eq!(view.state, "candidate");
+    let _ = db.shutdown().await;
 }

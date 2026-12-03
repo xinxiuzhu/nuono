@@ -37,10 +37,18 @@ pub(super) async fn begin_platform_binding(
     let result = async {
         let bot: nuono_core::domain::BotIdentity = serde_json::from_value(body.bot)
             .map_err(|_| nuono_core::error::NuonoError::Validation("机器人完整身份无效".into()))?;
+        let prefix = state
+            .config
+            .snapshot()
+            .await
+            .core_commands
+            .effective_prefix()
+            .to_owned();
         state
             .db
             .begin_platform_binding(caller.user_id, bot, &binding_session(&headers)?, None)
             .await
+            .map(|issued| issued.with_command_prefix(&prefix))
     }
     .await;
     ApiResponse::from_result(result)
