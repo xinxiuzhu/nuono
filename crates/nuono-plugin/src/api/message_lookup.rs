@@ -1,6 +1,6 @@
 //! 跨平台按消息 ID 反查历史消息详情。
 //!
-//! 适配器支持反查（如 OneBot `get_msg`）时返回规范化的 [`FetchedMessage`]；
+//! 适配器支持反查（如 `OneBot` `get_msg`）时返回规范化的 [`FetchedMessage`]；
 //! 明确不支持反查的平台（如 QQ 官方）返回 [`MessageLookup::Unsupported`]。
 
 use crate::api::Bot;
@@ -26,6 +26,7 @@ pub enum MessageLookup {
 
 /// 跨平台反查得到的消息详情。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct FetchedMessage {
     pub message_id: String,
     /// 提取出的纯文本内容（无文本时为空字符串，例如纯图片消息）。
@@ -47,8 +48,11 @@ pub struct FetchedMessage {
 impl Bot {
     /// 按精确的机器人路由与原生字符串消息 ID 反查历史消息（例如补齐引用消息正文）。
     ///
-    /// OneBot 平台内部自动映射到标准 `get_msg`；不支持消息反查的平台（如 QQ 官方）
+    /// `OneBot` 平台内部自动映射到标准 `get_msg`；不支持消息反查的平台（如 QQ 官方）
     /// 返回 `Ok(MessageLookup::Unsupported)`。
+    ///
+    /// # Errors
+    /// 若 `route` 缺少完整字段、`message_id` 为空、请求超时、目标路由未连接或适配器返回异常，则返回错误。
     pub async fn get_message(
         &self,
         route: &RuntimeBotRoute,
@@ -120,8 +124,7 @@ fn parse_fetched_message(requested_id: &str, value: Value) -> FetchedMessage {
         .get("segments")
         .or_else(|| payload.get("message"))
         .and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(parse_segment).collect::<Vec<_>>())
-        .unwrap_or_default();
+        .map_or_default(|items| items.iter().filter_map(parse_segment).collect::<Vec<_>>());
 
     let text = payload
         .get("text")
@@ -209,7 +212,7 @@ fn parse_segment(value: &Value) -> Option<MessageSegment> {
             images: data
                 .get("images")
                 .and_then(Value::as_array)
-                .map(|items| {
+                .map_or_default(|items| {
                     items
                         .iter()
                         .filter_map(Value::as_str)
@@ -217,8 +220,7 @@ fn parse_segment(value: &Value) -> Option<MessageSegment> {
                         .filter(|s| !s.is_empty())
                         .map(FileSource::from_wire)
                         .collect()
-                })
-                .unwrap_or_default(),
+                }),
         },
         "file" => MessageSegment::File {
             name: data

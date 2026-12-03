@@ -116,6 +116,7 @@ pub struct PlatformBindingIssued {
 
 impl PlatformBindingIssued {
     /// 按当前系统核心指令前缀重写一次性绑定口令（与纯聊天 `绑定` 指令保持同一前缀）。
+    #[must_use]
     pub fn with_command_prefix(mut self, prefix: &str) -> Self {
         let prefix = prefix.trim();
         if !prefix.is_empty()

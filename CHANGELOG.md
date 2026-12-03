@@ -1,6 +1,6 @@
 # 更新日志
 
-## 未发布（main）
+## v0.0.7（2026-12-03）
 
 ### 新增能力
 
@@ -29,3 +29,4 @@
    - 需要接收通知事件的插件，请在 `Plugin::describe()` 中显式声明 `.event_filter(PluginEventFilter::MESSAGES | PluginEventFilter::NOTICES)`（或 `PluginEventFilter::NOTICES`）。
 3. **`DomainEventKind::Notice` 升级为 `DomainEventKind::Notice(NoticeKind)`**：直接模式匹配领域事件 `Notice` 的内部代码或自定义适配器需同步适配新枚举（`#[non_exhaustive]`，建议保留 `_` 分支）。
 4. **Web 控制台绑定验证口令统一纳入系统前缀指令**：一次性绑定/注册口令格式由旧的 `绑定 <32位十六进制码>` 统一为 `<系统前缀> 绑定 <32位十六进制码>`（默认 `nuono 绑定 <32位十六进制码>`），旧裸前缀路径已移除。
+5. **`nuono-plugin` SDK 错误类型与演进收口**：`Event::delivery_locale_scope()` 与 `Event::message_target()` 返回值由 `anyhow::Result` 统一收口为 `NuonoResult`（调用处使用 `?` 向上传递到 `anyhow::Result` 时兼容，显式类型标注处需同步调整）；`FetchedMessage` 标记为 `#[non_exhaustive]`，外部模式匹配需保留 `..`。

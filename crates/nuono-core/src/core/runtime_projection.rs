@@ -11,10 +11,12 @@ use nuono_domain::NoticeKind;
 /// `group_id`，Feishu 把 `chat_id` 暂借为 `channel_id`；字符串 snowflake/open_id
 /// 仅在可安全解析时进入 i64 字段。平台原值必须从 `raw`、`channel_id`、`chat_id`
 /// 或 `guild_id` 读取，不能把投影字段当作可逆的协议 ID。
+#[must_use]
 pub fn unified_event_to_runtime_json(platform: &str, event: &UnifiedEvent) -> serde_json::Value {
     unified_event_to_runtime_json_with_route(platform, event, None)
 }
 
+#[must_use]
 pub fn unified_event_to_runtime_json_with_route(
     platform: &str,
     event: &UnifiedEvent,

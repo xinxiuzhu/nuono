@@ -113,7 +113,10 @@ impl<'a> Event<'a> {
     /// 提取供后台异步投递使用的语言偏好作用域：私聊目标使用接收方个人的语言偏好，
     /// 群聊或频道则使用群组/频道级语言偏好（不随当时操作订阅的个人而变）。
     /// 建议与 `RuntimeMessageTarget` 分开独立存储，以确保订阅目标的唯一键保持稳定。
-    pub fn delivery_locale_scope(&self) -> anyhow::Result<Option<crate::LocaleScope>> {
+    ///
+    /// # Errors
+    /// 若领域事件反序列化失败或无法从事件会话构建有效的语言作用域，则返回错误。
+    pub fn delivery_locale_scope(&self) -> crate::NuonoResult<Option<crate::LocaleScope>> {
         let Some(domain) = self.native_domain_event()? else {
             return Ok(None);
         };
@@ -157,12 +160,16 @@ impl<'a> Event<'a> {
 
     /// 取得当前会话的主动推送目标，保存后可在定时任务中使用。
     /// 缺少路由、会话类型或原生 ID 时返回错误，不默认发送到私聊。
-    pub fn message_target(&self) -> anyhow::Result<crate::RuntimeMessageTarget> {
+    ///
+    /// # Errors
+    /// 若事件缺少机器人路由、无法识别可推送的会话类型、缺少目标 ID 或校验不通过，则返回错误。
+    pub fn message_target(&self) -> crate::NuonoResult<crate::RuntimeMessageTarget> {
         let route = self
             .route()
-            .ok_or_else(|| anyhow::anyhow!("事件缺少机器人路由"))?;
+            .ok_or_else(|| crate::error::NuonoError::Validation("事件缺少机器人路由".into()))?;
         let required = |key| {
-            exact_string(self.inner.get(key)).ok_or_else(|| anyhow::anyhow!("事件缺少 {key}"))
+            exact_string(self.inner.get(key))
+                .ok_or_else(|| crate::error::NuonoError::Validation(format!("事件缺少 {key}")))
         };
         let target = match self.inner.get("message_type").and_then(Value::as_str) {
             Some("private") => crate::RuntimeMessageTarget::private(route, required("user_id")?),
@@ -172,7 +179,11 @@ impl<'a> Event<'a> {
                 required("channel_id")?,
                 exact_string(self.inner.get("guild_id")).or_else(|| self.group_id_str()),
             ),
-            _ => return Err(anyhow::anyhow!("此事件没有可推送的消息会话")),
+            _ => {
+                return Err(crate::error::NuonoError::Validation(
+                    "此事件没有可推送的消息会话".into(),
+                ));
+            }
         };
         target.validate()?;
         Ok(target)

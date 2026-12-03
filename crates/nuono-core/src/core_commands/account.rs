@@ -11,14 +11,23 @@ use super::{CoreCommands, record_outcome};
 use crate::core::event_kernel::RuntimeEventContext;
 use crate::error::NuonoError;
 
-/// 将存储层错误转换为适合聊天回复的用户可见原因，避免泄露内部数据库细节。
-fn user_facing_error(error: &NuonoError) -> &str {
+/// 将存储层错误转换为适合聊天回复的用户可见原因，并对非预期内部错误记录告警日志。
+fn reply_storage_error<'a>(action: &'static str, error: &'a NuonoError) -> &'a str {
     match error {
         NuonoError::Validation(msg)
         | NuonoError::Conflict(msg)
         | NuonoError::NotFound(msg)
         | NuonoError::PermissionDenied(msg) => msg.as_str(),
-        _ => "服务暂时不可用，请稍后重试",
+        _ => {
+            tracing::warn!(
+                target: "core_commands",
+                action,
+                error_kind = error.kind(),
+                error = %error,
+                "纯聊天账号指令存储操作失败"
+            );
+            "服务暂时不可用，请稍后重试"
+        }
     }
 }
 
@@ -73,14 +82,23 @@ pub(super) async fn handle_bind(
         match db.begin_chat_binding(&sender, nickname.as_deref()).await {
             Ok(issued) => {
                 record_outcome(ctx, "bind", "started");
-                let is_group = ctx.event.get("group_id").is_some_and(|v| !v.is_null());
-                ctx.send_reply_text(render_issued(prefix, &issued, is_group), "CoreCommands")
-                    .await;
+                let is_public_chat = !matches!(
+                    event.conversation,
+                    Some(nuono_domain::ConversationRef::Direct { .. })
+                );
+                ctx.send_reply_text(
+                    render_issued(prefix, &issued, is_public_chat),
+                    "CoreCommands",
+                )
+                .await;
             }
             Err(error) => {
                 record_outcome(ctx, "bind", "start_failed");
                 ctx.send_reply_text(
-                    format!("发起绑定失败：{}", user_facing_error(&error)),
+                    format!(
+                        "发起绑定失败：{}",
+                        reply_storage_error("bind.start", &error)
+                    ),
                     "CoreCommands",
                 )
                 .await;
@@ -104,7 +122,10 @@ pub(super) async fn handle_bind(
             Err(error) => {
                 record_outcome(ctx, "bind", "cancel_failed");
                 ctx.send_reply_text(
-                    format!("取消绑定失败：{}", user_facing_error(&error)),
+                    format!(
+                        "取消绑定失败：{}",
+                        reply_storage_error("bind.cancel", &error)
+                    ),
                     "CoreCommands",
                 )
                 .await;
@@ -132,7 +153,10 @@ pub(super) async fn handle_bind(
             Err(error) => {
                 record_outcome(ctx, "bind", "confirm_failed");
                 ctx.send_reply_text(
-                    format!("确认绑定失败：{}", user_facing_error(&error)),
+                    format!(
+                        "确认绑定失败：{}",
+                        reply_storage_error("bind.confirm", &error)
+                    ),
                     "CoreCommands",
                 )
                 .await;
@@ -179,7 +203,10 @@ pub(super) async fn handle_bind(
             Err(error) => {
                 record_outcome(ctx, "bind", "claim_failed");
                 ctx.send_reply_text(
-                    format!("认领绑定码失败：{}", user_facing_error(&error)),
+                    format!(
+                        "认领绑定码失败：{}",
+                        reply_storage_error("bind.claim", &error)
+                    ),
                     "CoreCommands",
                 )
                 .await;
@@ -252,7 +279,10 @@ pub(super) async fn handle_account(
             Err(error) => {
                 record_outcome(ctx, "account", "overview_failed");
                 ctx.send_reply_text(
-                    format!("查询账号信息失败：{}", user_facing_error(&error)),
+                    format!(
+                        "查询账号信息失败：{}",
+                        reply_storage_error("account.overview", &error)
+                    ),
                     "CoreCommands",
                 )
                 .await;
@@ -290,7 +320,10 @@ pub(super) async fn handle_account(
             Err(error) => {
                 record_outcome(ctx, "account", "unbind_failed");
                 ctx.send_reply_text(
-                    format!("解绑失败：{}", user_facing_error(&error)),
+                    format!(
+                        "解绑失败：{}",
+                        reply_storage_error("account.unbind", &error)
+                    ),
                     "CoreCommands",
                 )
                 .await;

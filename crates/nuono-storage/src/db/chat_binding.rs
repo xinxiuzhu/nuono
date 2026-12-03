@@ -134,6 +134,7 @@ struct ChatBindingContext {
 }
 
 /// 规范化用户输入或生成的绑定码/确认码（去空白与连字符、转大写并校验字符集与长度）。
+#[must_use]
 pub fn normalize_chat_code(raw: &str, expected_len: usize) -> Option<String> {
     let normalized: String = raw
         .chars()
@@ -248,10 +249,12 @@ async fn visible_identities_for_user_on<C: ConnectionTrait>(
 
 async fn cancel_active_chat_bindings_for_identity_on(
     tx: &DatabaseTransaction,
+    requester_user_id: i64,
     identity_id: i64,
     now: i64,
 ) -> Result<u64> {
     let rows = challenges::Entity::find()
+        .filter(challenges::Column::RequesterUserId.eq(requester_user_id))
         .filter(challenges::Column::Purpose.eq("platform_binding"))
         .filter(challenges::Column::SessionId.is_null())
         .filter(challenges::Column::State.is_in(["pending", "candidate"]))
@@ -310,6 +313,9 @@ async fn mark_identity_verified_on(
 
 impl Database {
     /// 发起纯聊天跨平台绑定，签发 8 位防混淆一次性绑定码（5 分钟有效）。
+    ///
+    /// # Errors
+    /// 若身份非法或非真人、账号已停用、短期内请求过于频繁或数据库事务失败，则返回错误。
     pub async fn begin_chat_binding(
         &self,
         initiator: &IdentityRef,
@@ -344,7 +350,8 @@ impl Database {
         }
 
         // 同一发起身份同时只保留一个待处理绑定请求，避免旧码与新码互相混淆。
-        cancel_active_chat_bindings_for_identity_on(&tx, resolved.identity_id, now).await?;
+        cancel_active_chat_bindings_for_identity_on(&tx, user.id, resolved.identity_id, now)
+            .await?;
 
         let clean_nickname = nickname
             .map(str::trim)
@@ -425,6 +432,9 @@ impl Database {
     }
 
     /// 在另一平台认领绑定码：只登记待确认对端并返回合并预览与 6 位确认码，绝不在此步骤直接合并。
+    ///
+    /// # Errors
+    /// 若绑定码格式无效、已过期、已被占用、属于同一账号、双方均为正式账号或数据库事务失败，则返回错误。
     pub async fn claim_chat_binding(
         &self,
         raw_bind_code: &str,
@@ -540,8 +550,7 @@ impl Database {
         let plan_digest = shadow_merge_plan_digest(&plugin_plan)?;
         let affected_plugins = plugin_plan
             .as_object()
-            .map(|items| items.keys().cloned().collect::<Vec<_>>())
-            .unwrap_or_default();
+            .map_or_default(|items| items.keys().cloned().collect::<Vec<_>>());
 
         let initiator_identities = visible_identities_for_user_on(
             &tx,
@@ -634,6 +643,9 @@ impl Database {
     }
 
     /// 发起端本人发送 6 位确认码，在同一事务内原子完成跨平台账号合并并标记双方平台身份已验证。
+    ///
+    /// # Errors
+    /// 若确认码无效/不匹配/超次作废、请求不存在或过期、发送者非原发起方、预览后插件数据已变化或合并事务失败，则返回错误。
     pub async fn confirm_chat_binding(
         &self,
         raw_confirm_code: &str,
@@ -653,8 +665,11 @@ impl Database {
                 "当前平台没有待确认的绑定请求，请先发起绑定".into(),
             ));
         };
+        let initiator_user_id =
+            resolve_canonical_user_id_on(&tx, sender_identity_row.user_id).await?;
 
         let mut query = challenges::Entity::find()
+            .filter(challenges::Column::RequesterUserId.eq(initiator_user_id))
             .filter(challenges::Column::Purpose.eq("platform_binding"))
             .filter(challenges::Column::SessionId.is_null())
             .filter(challenges::Column::State.eq("candidate"))
@@ -765,6 +780,16 @@ impl Database {
         let (source_user_id, target_user_id, direction) =
             resolve_merge_direction(&initiator_user, &candidate_user)?;
 
+        // 复核插件合并计划摘要，防止预览之后、确认之前插件数据发生变化。
+        let fresh_plan = shadow_merge_plan_on(&tx, source_user_id, target_user_id, &row.id).await?;
+        if let Some(expected_digest) = context.merge_plan_digest.as_deref()
+            && shadow_merge_plan_digest(&fresh_plan)? != expected_digest
+        {
+            return Err(NuonoError::Conflict(
+                "待合并数据在预览后已变化，请重新发起绑定".into(),
+            ));
+        }
+
         // 先以乐观锁将本次挑战标记为 consumed，再执行合并，避免合并流程内部取消源账号未完成挑战时误伤当前记录。
         let consumed = challenges::Entity::update_many()
             .col_expr(challenges::Column::State, Expr::value("consumed"))
@@ -783,8 +808,14 @@ impl Database {
             return Err(NuonoError::Conflict("绑定请求状态已变化，请重试".into()));
         }
 
-        let execution =
-            merge_shadow_into_user_on(&tx, source_user_id, target_user_id, &row.id, None).await?;
+        let execution = merge_shadow_into_user_on(
+            &tx,
+            source_user_id,
+            target_user_id,
+            &row.id,
+            Some(&fresh_plan),
+        )
+        .await?;
 
         // 双向握手已证实双端归属，统一补齐 verified_at_ms，确保游客多身份视图与后续 Web 原地转正自动继承全部平台。
         mark_identity_verified_on(&tx, sender_identity_row.id, target_user_id, now).await?;
@@ -842,6 +873,9 @@ impl Database {
     }
 
     /// 取消当前发起平台尚未完成的纯聊天绑定请求。
+    ///
+    /// # Errors
+    /// 若平台身份非法或数据库事务失败，则返回错误。
     pub async fn cancel_chat_binding(&self, sender: &IdentityRef) -> Result<u64> {
         identity_parts(sender)?;
         if is_non_human_identity(sender) {
@@ -852,10 +886,10 @@ impl Database {
         let Some(identity_row) = identity_query(sender)?.one(&tx).await? else {
             return Ok(0);
         };
+        let user_id = resolve_canonical_user_id_on(&tx, identity_row.user_id).await?;
         let cancelled =
-            cancel_active_chat_bindings_for_identity_on(&tx, identity_row.id, now).await?;
+            cancel_active_chat_bindings_for_identity_on(&tx, user_id, identity_row.id, now).await?;
         if cancelled > 0 {
-            let user_id = resolve_canonical_user_id_on(&tx, identity_row.user_id).await?;
             append_audit_on(
                 &tx,
                 AuditEvent {
@@ -879,6 +913,9 @@ impl Database {
     }
 
     /// 查看当前聊天用户的账号状态与已绑定平台身份列表。
+    ///
+    /// # Errors
+    /// 若平台身份非法、账号不存在或数据库查询失败，则返回错误。
     pub async fn chat_account_overview(
         &self,
         sender: &IdentityRef,
@@ -902,6 +939,7 @@ impl Database {
         )
         .await?;
         let pending_rows = challenges::Entity::find()
+            .filter(challenges::Column::RequesterUserId.eq(user.id))
             .filter(challenges::Column::Purpose.eq("platform_binding"))
             .filter(challenges::Column::SessionId.is_null())
             .filter(challenges::Column::State.is_in(["pending", "candidate"]))
@@ -925,6 +963,9 @@ impl Database {
     }
 
     /// 按 `chat_account_overview` 展示的 1-based 序号安全解绑指定平台身份。
+    ///
+    /// # Errors
+    /// 若序号无效/越界、账号已停用、游客仅剩最后一个平台身份、并发修改冲突或数据库事务失败，则返回错误。
     pub async fn chat_unbind_identity(
         &self,
         sender: &IdentityRef,
