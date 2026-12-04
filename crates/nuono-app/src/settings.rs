@@ -98,8 +98,6 @@ pub struct AIConfig {
     pub temperature: f32,
     pub max_tokens: u32,
     pub system_prompt: Option<String>,
-    #[serde(default = "default_provider_router_enabled")]
-    pub provider_router_enabled: bool,
     #[serde(default)]
     pub provider_fallback_chain: Vec<String>,
     #[serde(default = "default_provider_timeout_secs")]
@@ -112,12 +110,16 @@ pub struct AIConfig {
     pub provider_health_min_attempts: u64,
     #[serde(default = "default_provider_health_max_failure_rate")]
     pub provider_health_max_failure_rate: f32,
-    #[serde(default)]
-    pub model_alias: String,
+    /// 主力对话模型槽位（通常为 `id:<模型编号>`）。
     #[serde(default)]
     pub chat_model_alias: String,
+    /// 判断/整理模型槽位（用于工具后续轮次与闲时记忆整理，留空时沿用主力对话模型）。
     #[serde(default)]
-    pub tool_model_alias: String,
+    pub judge_model_alias: String,
+    /// 当前启用的嵌入模型 ID（用于语义记忆检索；为空时仅使用关键词检索）。
+    #[serde(with = "nuono_domain::scalar::optional_i64_string")]
+    #[serde(default)]
+    pub embedding_model_id: Option<i64>,
     /// 是否开启持久化长期记忆（与常规对话上下文历史相互独立）。
     #[serde(default = "default_agent_memory_auto_extract_enabled")]
     pub agent_memory_enabled: bool,
@@ -149,10 +151,6 @@ pub struct AIConfig {
 
 fn default_agent_autonomy() -> String {
     "reply_only".to_string()
-}
-
-fn default_provider_router_enabled() -> bool {
-    true
 }
 
 fn default_provider_timeout_secs() -> u64 {
@@ -194,16 +192,15 @@ impl Default for AIConfig {
             temperature: 0.7,
             max_tokens: 2048,
             system_prompt: None,
-            provider_router_enabled: default_provider_router_enabled(),
             provider_fallback_chain: Vec::new(),
             provider_timeout_secs: default_provider_timeout_secs(),
             provider_health_fuse_enabled: default_provider_health_fuse_enabled(),
             provider_health_window_events: default_provider_health_window_events(),
             provider_health_min_attempts: default_provider_health_min_attempts(),
             provider_health_max_failure_rate: default_provider_health_max_failure_rate(),
-            model_alias: String::new(),
             chat_model_alias: String::new(),
-            tool_model_alias: String::new(),
+            judge_model_alias: String::new(),
+            embedding_model_id: None,
             agent_memory_enabled: true,
             agent_memory_policy: Default::default(),
             agent_memory_auto_extract_enabled: default_agent_memory_auto_extract_enabled(),
@@ -306,6 +303,17 @@ pub trait RuntimeSettingsStore: Send + Sync {
         patch: &RuntimeConfigPatch,
         validator: &dyn RuntimeSettingsValidator,
     ) -> nuono_error::Result<Value>;
+    /// 将渠道变更、设置补丁合并与有效配置校验放在同一个数据库事务中原子执行。
+    async fn change_provider(
+        &self,
+        _change: crate::model_catalog::ProviderChange<'_>,
+        _patch: &RuntimeConfigPatch,
+        _validator: &dyn RuntimeSettingsValidator,
+    ) -> nuono_error::Result<(Value, Option<crate::model_catalog::AiProviderRecord>)> {
+        Err(nuono_error::NuonoError::Internal(
+            "运行设置存储不支持渠道原子修改".into(),
+        ))
+    }
     /// 将模型目录变更、设置补丁合并与有效配置校验放在同一个数据库事务中原子执行。
     async fn change_model(
         &self,
@@ -349,6 +357,16 @@ impl RuntimeSettingsService {
     pub async fn update(&self, patch: &RuntimeConfigPatch) -> nuono_error::Result<Value> {
         reject_startup_patch(&patch.settings)?;
         self.store.update(patch, self.validator.as_ref()).await
+    }
+    pub async fn change_provider(
+        &self,
+        change: crate::model_catalog::ProviderChange<'_>,
+        patch: &RuntimeConfigPatch,
+    ) -> nuono_error::Result<(Value, Option<crate::model_catalog::AiProviderRecord>)> {
+        reject_startup_patch(&patch.settings)?;
+        self.store
+            .change_provider(change, patch, self.validator.as_ref())
+            .await
     }
     pub async fn change_model(
         &self,

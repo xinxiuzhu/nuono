@@ -1,5 +1,32 @@
 # 更新日志
 
+## v0.0.9（2026-12-04）
+
+### 新增能力
+
+- **模型服务渠道/能力重构与群/个人多周期 Token 配额**：
+  - 拆分 `nuono_ai_providers`（渠道）与 `nuono_ai_models`（按对话/嵌入等能力分类），支持按能力分发连接测试，移除旧 `is_default` 与冗余开关，管理端集成 LobeHub 厂商图标并精简侧栏入口。
+  - `nuono_ai_usage_events` 新增账号、群组与计费维度，支持群组与个人独立的分钟/小时/日/月 Token 配额控制与排行统计，运行总览升级为消息/Token 双视角趋势图并优化信息层级，数据统计页统一至新 Bento 设计并新增「今天」时间维度。
+- **Nuono 框架 Git 版本切换（#17）**：
+  - 新增 `GET /api/store/framework/git`、`POST /api/store/framework/git/refresh`、`POST /api/store/framework/git/checkout`，复用统一构建任务账本、失败自动回滚与重启生效流程；管理端在「系统 → 常规设置」及运行环境提供直接入口。
+- **实时日志控制台消息过滤（#17）**：
+  - 日志流新增「全部日志 / 隐藏收到消息 / 仅触发与动作」过滤模式，可屏蔽未触发动作的普通用户消息噪音，聚焦排查命令、插件、发送回执与告警错误。
+- **插件 SDK 跨平台原生身份辅助**：
+  - `MessageContext` 新增 `native_sender_id()`，自动读取 `openid` / `user_id` 并回退数字 ID，简化插件跨平台 `@` 发送者写法。
+
+### 修复与优化
+
+- **防止插件更新误判与 `nuono 全部更新` 版本回退（#17）**：
+  - 商店更新检测与 `nuono 全部更新` 改为基于 Git 提交祖先关系及语义化版本号判断是否严格落后；本地已领先于商店固定版本的插件不再标记「可更新」，也不会被 `nuono 全部更新` 或在线更新回退到旧版本。
+- **移动端 Web 控制台交互修复（#17）**：
+  - `HelpTip` 说明气泡改用 Portal 浮层与显式开关状态（带关闭按钮与点击外部关闭），修复手机端浏览器/WebView 自动弹出且无法关闭的问题。
+  - 修复插件配置与系统设置保存栏在手机窄屏下不换行导致「保存配置」按钮被挤出视口不可见的问题。
+- **QQ 官方与 OneBot v11 协议对齐**：
+  - 官 Q 群聊被动回复自动对原发信人 `at`/`mention` 去重并清理前导空格，普通文本出站编码为 `<@!member_openid>`、Markdown 混排转为 `<qqbot-at-user>`；入站补齐 `mentions`、`author.member_nickname`/`member_role` 及消息推送开关事件（`GROUP_MSG_REJECT/RECEIVE`、`C2C_MSG_REJECT/RECEIVE`）。
+  - OneBot v11 入站补齐 `record`/`video`/`file` 媒体段规范化与宽容字符串 `message_id` 解析，开启 `send_video` 能力声明。
+- **QQ 官方身份绑定范围说明优化（#17）**：
+  - 明确提示官 Q 按私聊与群聊分别发放独立 OpenID 的平台机制，并说明同一 Nuono 账号支持绑定多个群聊与私聊。
+
 ## v0.0.7（2026-12-03）
 
 ### 新增能力

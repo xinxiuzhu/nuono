@@ -56,10 +56,11 @@ use totp::{
     totp_confirm, totp_disable, totp_enroll, totp_regenerate_recovery,
 };
 use users::{
-    __path_create_user, __path_delete_user_handler, __path_list_users, __path_request_email_change,
-    __path_set_user_ai_access_handler, __path_set_user_role_handler,
-    __path_set_user_status_handler, create_user, delete_user_handler, list_users,
-    request_email_change, set_user_ai_access_handler, set_user_role_handler,
+    __path_create_user, __path_delete_user_handler, __path_get_user_ai_quota_handler,
+    __path_list_users, __path_request_email_change, __path_set_user_ai_access_handler,
+    __path_set_user_ai_quota_handler, __path_set_user_role_handler, __path_set_user_status_handler,
+    create_user, delete_user_handler, get_user_ai_quota_handler, list_users, request_email_change,
+    set_user_ai_access_handler, set_user_ai_quota_handler, set_user_role_handler,
     set_user_status_handler,
 };
 
@@ -101,6 +102,10 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(set_user_role_handler))
         .routes(routes!(set_user_status_handler))
         .routes(routes!(set_user_ai_access_handler))
+        .routes(routes!(
+            get_user_ai_quota_handler,
+            set_user_ai_quota_handler
+        ))
         // 两步验证：只碰自己的账号（能力门槛见 middleware）。
         .routes(routes!(totp_enroll))
         .routes(routes!(totp_confirm))

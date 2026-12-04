@@ -1056,10 +1056,6 @@ impl NuonoConfig {
             errors.push("qq_official.environment 必须是 production 或 sandbox".to_string());
         }
 
-        if self.ai.any_live_channel_active() && !self.ai.provider_router_enabled {
-            require_non_empty("ai.provider", Some(&self.ai.provider), &mut errors);
-            require_non_empty("ai.model", Some(&self.ai.model), &mut errors);
-        }
         if let Some(endpoint) = self.ai.endpoint.as_deref().filter(|v| !v.trim().is_empty()) {
             validate_url_scheme("ai.endpoint", endpoint, &["http", "https"], &mut errors);
         }

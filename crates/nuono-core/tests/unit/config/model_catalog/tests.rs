@@ -1,7 +1,10 @@
 use super::*;
 use crate::{config::NuonoConfig, db::Database, test_support};
 use nuono_app::{
-    model_catalog::{CreateAiModel, UpdateAiModel},
+    model_catalog::{
+        CreateAiModel, CreateAiProvider, ModelCapability, ProviderChange, UpdateAiModel,
+        UpdateAiProvider,
+    },
     settings::{RuntimeConfigSnapshot, RuntimeSettingsStore, RuntimeSettingsValidator},
 };
 use sea_orm::{ConnectionTrait, DbBackend};
@@ -17,17 +20,29 @@ fn patch(settings: Value) -> RuntimeConfigPatch {
         secrets: vec![],
     }
 }
-fn input(name: &str, default: bool) -> CreateAiModel<'_> {
-    CreateAiModel {
-        name,
-        provider: "fixture",
-        provider_type: "openai_compatible",
-        model_id: name,
-        api_key: Some("fixture-secret"),
+
+async fn default_provider(db: &Database) -> i64 {
+    db.create_ai_provider(CreateAiProvider {
+        name: "fixture-provider",
+        vendor: "deepseek",
+        protocol: "openai_compatible",
         base_url: "https://example.invalid/v1",
-        is_default: default,
+        api_key: Some("fixture-secret"),
+    })
+    .await
+    .unwrap()
+    .id
+}
+
+fn input<'a>(provider_id: i64, name: &'a str, capability: ModelCapability) -> CreateAiModel<'a> {
+    CreateAiModel {
+        provider_id,
+        name,
+        model_id: name,
+        capability,
     }
 }
+
 async fn manager(db: &Database) -> ConfigManager {
     let manager = ConfigManager::for_test(
         NuonoConfig::default(),
@@ -36,17 +51,16 @@ async fn manager(db: &Database) -> ConfigManager {
     manager.attach_database(db.clone()).await.unwrap();
     manager
 }
+
 async fn settings(db: &Database) -> Value {
     db.get_global_config("runtime.settings.v1")
         .await
         .unwrap()
         .unwrap()
 }
+
 static REJECTION_SEQ: AtomicU64 = AtomicU64::new(1);
 
-// 多连接 SQLite 连接池中，一条连接删除触发器后，另一条空闲连接里的元数据缓存
-// 在下一次执行前尚未刷新；如果立刻复用同名触发器，建触发器语句会在解析阶段误报已存在。
-// 为每次故障注入分配独立名称，避免跨连接缓存撞名。
 async fn reject(db: &Database, table: &str, event: &str, condition: &str) -> u64 {
     let id = REJECTION_SEQ.fetch_add(1, Ordering::Relaxed);
     let sql = if db.backend() == DbBackend::Postgres {
@@ -61,6 +75,7 @@ async fn reject(db: &Database, table: &str, event: &str, condition: &str) -> u64
     db.orm().execute_unprepared(&sql).await.unwrap();
     id
 }
+
 async fn remove_rejection(db: &Database, table: &str, id: u64) {
     let sql = if db.backend() == DbBackend::Postgres {
         format!(
@@ -73,36 +88,35 @@ async fn remove_rejection(db: &Database, table: &str, id: u64) {
 }
 
 #[tokio::test]
-async fn failed_default_insert_and_update_preserve_the_previous_default() {
+async fn updating_provider_api_key_propagates_to_chat_and_embedding_models_immediately() {
     let db = test_support::test_db(4).await;
-    let old = db.create_ai_model(input("old", true)).await.unwrap();
-    let first_rejection = reject(&db, "nuono_ai_models", "INSERT", "NEW.name = 'reject'").await;
-    assert!(db.create_ai_model(input("reject", true)).await.is_err());
-    assert_eq!(db.get_default_ai_model().await.unwrap().unwrap().id, old.id);
-    assert_eq!(db.list_ai_models().await.unwrap().len(), 1);
-    remove_rejection(&db, "nuono_ai_models", first_rejection).await;
-    let target = db.create_ai_model(input("target", false)).await.unwrap();
-    reject(
-        &db,
-        "nuono_ai_models",
-        "UPDATE",
-        &format!("NEW.id = {} AND NEW.is_default = true", target.id),
-    )
-    .await;
-    assert!(
-        db.update_ai_model(
-            target.id,
-            UpdateAiModel {
-                is_default: Some(true),
-                name: Some("new name"),
-                ..Default::default()
-            }
-        )
+    let pid = default_provider(&db).await;
+    let chat = db
+        .create_ai_model(input(pid, "chat-a", ModelCapability::Chat))
         .await
-        .is_err()
-    );
-    assert_eq!(db.get_default_ai_model().await.unwrap().unwrap().id, old.id);
-    assert_eq!(db.get_ai_model(target.id).await.unwrap().unwrap(), target);
+        .unwrap();
+    let embed = db
+        .create_ai_model(input(pid, "embed-a", ModelCapability::Embedding))
+        .await
+        .unwrap();
+
+    db.update_ai_provider(
+        pid,
+        UpdateAiProvider {
+            api_key: Some("rotated-provider-key"),
+            base_url: Some("https://rotated.invalid/v1"),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let chat_after = db.get_ai_model(chat.id).await.unwrap().unwrap();
+    let embed_after = db.get_ai_model(embed.id).await.unwrap().unwrap();
+    assert_eq!(chat_after.api_key.as_deref(), Some("rotated-provider-key"));
+    assert_eq!(embed_after.api_key.as_deref(), Some("rotated-provider-key"));
+    assert_eq!(chat_after.base_url, "https://rotated.invalid/v1");
+    assert_eq!(embed_after.base_url, "https://rotated.invalid/v1");
     db.shutdown().await.unwrap();
 }
 
@@ -110,11 +124,12 @@ async fn failed_default_insert_and_update_preserve_the_previous_default() {
 async fn create_disabled_is_a_single_write_and_settings_failure_leaves_no_model() {
     let _environment_lock = test_support::env_lock().await;
     let db = test_support::test_db(4).await;
+    let pid = default_provider(&db).await;
     let manager = manager(&db).await;
     let row = manager
         .change_ai_model(
             ModelChange::Create {
-                input: input("disabled", false),
+                input: input(pid, "disabled", ModelCapability::Chat),
                 enabled: false,
             },
             Default::default(),
@@ -135,7 +150,7 @@ async fn create_disabled_is_a_single_write_and_settings_failure_leaves_no_model(
         manager
             .change_ai_model(
                 ModelChange::Create {
-                    input: input("reject", true),
+                    input: input(pid, "reject", ModelCapability::Chat),
                     enabled: false
                 },
                 Default::default()
@@ -152,8 +167,15 @@ async fn create_disabled_is_a_single_write_and_settings_failure_leaves_no_model(
 async fn delete_and_rebind_commit_together_and_failed_settings_write_rolls_back_everything() {
     let _environment_lock = test_support::env_lock().await;
     let db = test_support::test_db(4).await;
-    let old = db.create_ai_model(input("old", true)).await.unwrap();
-    let new = db.create_ai_model(input("new", false)).await.unwrap();
+    let pid = default_provider(&db).await;
+    let old = db
+        .create_ai_model(input(pid, "old", ModelCapability::Chat))
+        .await
+        .unwrap();
+    let new = db
+        .create_ai_model(input(pid, "new", ModelCapability::Chat))
+        .await
+        .unwrap();
     let manager = manager(&db).await;
     manager
         .update_patch(patch(
@@ -203,7 +225,11 @@ async fn delete_and_rebind_commit_together_and_failed_settings_write_rolls_back_
 async fn failed_delete_preserves_settings_secrets_and_memory() {
     let _environment_lock = test_support::env_lock().await;
     let db = test_support::test_db(4).await;
-    let old = db.create_ai_model(input("old", true)).await.unwrap();
+    let pid = default_provider(&db).await;
+    let old = db
+        .create_ai_model(input(pid, "old", ModelCapability::Chat))
+        .await
+        .unwrap();
     let manager = manager(&db).await;
     let before = settings(&db).await;
     let memory = manager.snapshot().await;
@@ -237,27 +263,76 @@ async fn failed_delete_preserves_settings_secrets_and_memory() {
 }
 
 #[tokio::test]
-async fn every_stable_binding_protects_deletion_disabling_and_key_removal_even_when_ai_is_off() {
+async fn bindings_enforce_capability_and_protect_model_and_provider_mutations() {
     let _environment_lock = test_support::env_lock().await;
     let db = test_support::test_db(4).await;
-    let row = db.create_ai_model(input("bound", false)).await.unwrap();
+    let pid = default_provider(&db).await;
+    let chat = db
+        .create_ai_model(input(pid, "bound-chat", ModelCapability::Chat))
+        .await
+        .unwrap();
+    let embed = db
+        .create_ai_model(input(pid, "bound-embed", ModelCapability::Embedding))
+        .await
+        .unwrap();
     let manager = manager(&db).await;
+
+    // 能力不匹配的绑定必须拒绝。
+    assert!(
+        manager
+            .update_patch(patch(
+                json!({"ai":{"chat_model_alias":format!("id:{}",embed.id)}})
+            ))
+            .await
+            .is_err()
+    );
+    assert!(
+        manager
+            .update_patch(patch(json!({"ai":{"embedding_model_id":chat.id}})))
+            .await
+            .is_err()
+    );
+
+    // 同一轻量对话模型可同时用于判断/整理与备用链。
+    manager
+        .update_patch(patch(json!({
+            "ai": {
+                "judge_model_alias": format!("id:{}", chat.id),
+                "provider_fallback_chain": [format!("id:{}", chat.id)]
+            }
+        })))
+        .await
+        .unwrap();
+    manager
+        .update_patch(patch(json!({
+            "ai": {
+                "judge_model_alias": "",
+                "provider_fallback_chain": []
+            }
+        })))
+        .await
+        .unwrap();
+
     for slot in [
         "chat_model_alias",
-        "tool_model_alias",
-        "model_alias",
+        "judge_model_alias",
         "provider_fallback_chain",
-        "agent_memory_policy",
+        "embedding_model_id",
     ] {
+        let target_id = if slot == "embedding_model_id" {
+            embed.id
+        } else {
+            chat.id
+        };
         let ai = match slot {
-            "provider_fallback_chain" => json!({slot:[format!("id:{}",row.id)]}),
-            "agent_memory_policy" => json!({slot:{"embedding_model_id":row.id}}),
-            _ => json!({slot:format!("id:{}",row.id)}),
+            "provider_fallback_chain" => json!({slot:[format!("id:{target_id}")]}),
+            "embedding_model_id" => json!({slot:target_id.to_string()}),
+            _ => json!({slot:format!("id:{target_id}")}),
         };
         manager.update_patch(patch(json!({"ai":ai}))).await.unwrap();
         assert!(matches!(
             manager
-                .change_ai_model(ModelChange::Delete { id: row.id }, Default::default())
+                .change_ai_model(ModelChange::Delete { id: target_id }, Default::default())
                 .await,
             Err(NuonoError::Conflict(_))
         ));
@@ -265,7 +340,7 @@ async fn every_stable_binding_protects_deletion_disabling_and_key_removal_even_w
             manager
                 .change_ai_model(
                     ModelChange::Update {
-                        id: row.id,
+                        id: target_id,
                         patch: UpdateAiModel {
                             enabled: Some(false),
                             ..Default::default()
@@ -276,21 +351,40 @@ async fn every_stable_binding_protects_deletion_disabling_and_key_removal_even_w
                 .await,
             Err(NuonoError::Conflict(_))
         ));
-        assert!(db.delete_ai_model(row.id).await.is_err());
-        assert!(
-            db.update_ai_model(
-                row.id,
-                UpdateAiModel {
-                    api_key: Some(""),
-                    ..Default::default()
-                }
-            )
-            .await
-            .is_err()
-        );
+        // 停用所属渠道或清空渠道密钥同样会被引用完整性拦截。
+        assert!(matches!(
+            manager
+                .change_ai_provider(
+                    ProviderChange::Update {
+                        id: pid,
+                        patch: UpdateAiProvider {
+                            enabled: Some(false),
+                            ..Default::default()
+                        }
+                    },
+                    Default::default()
+                )
+                .await,
+            Err(NuonoError::Conflict(_))
+        ));
+        assert!(matches!(
+            manager
+                .change_ai_provider(
+                    ProviderChange::Update {
+                        id: pid,
+                        patch: UpdateAiProvider {
+                            api_key: Some(""),
+                            ..Default::default()
+                        }
+                    },
+                    Default::default()
+                )
+                .await,
+            Err(NuonoError::Conflict(_))
+        ));
         let reset = match slot {
             "provider_fallback_chain" => json!({slot:[]}),
-            "agent_memory_policy" => json!({slot:{"embedding_model_id":null}}),
+            "embedding_model_id" => json!({slot:null}),
             _ => json!({slot:""}),
         };
         manager
@@ -298,7 +392,14 @@ async fn every_stable_binding_protects_deletion_disabling_and_key_removal_even_w
             .await
             .unwrap();
     }
-    assert!(db.get_ai_model(row.id).await.unwrap().unwrap().enabled);
+    assert!(db.get_ai_model(chat.id).await.unwrap().unwrap().enabled);
+    // 渠道下仍有模型时拒绝删除渠道。
+    assert!(matches!(
+        manager
+            .change_ai_provider(ProviderChange::Delete { id: pid }, Default::default())
+            .await,
+        Err(NuonoError::Conflict(_))
+    ));
     db.shutdown().await.unwrap();
 }
 
@@ -306,10 +407,14 @@ async fn every_stable_binding_protects_deletion_disabling_and_key_removal_even_w
 async fn competing_selection_and_deletion_have_one_winner_and_no_dangling_reference() {
     let _environment_lock = test_support::env_lock().await;
     let db = test_support::test_db(4).await;
+    let pid = default_provider(&db).await;
     let first = manager(&db).await;
     let second = manager(&db).await;
     for _ in 0..8 {
-        let model = db.create_ai_model(input("race", false)).await.unwrap();
+        let model = db
+            .create_ai_model(input(pid, "race", ModelCapability::Chat))
+            .await
+            .unwrap();
         let (selected, deleted) = tokio::join!(
             first.update_patch(patch(
                 json!({"ai":{"chat_model_alias":format!("id:{}",model.id)}})
@@ -333,49 +438,6 @@ async fn competing_selection_and_deletion_have_one_winner_and_no_dangling_refere
     db.shutdown().await.unwrap();
 }
 
-#[tokio::test]
-async fn concurrent_default_changes_and_disjoint_patches_do_not_lose_writes() {
-    let db = test_support::test_db(4).await;
-    let (left, right) = tokio::join!(
-        db.create_ai_model(input("left", true)),
-        db.create_ai_model(input("right", true))
-    );
-    let (left, right) = (left.unwrap(), right.unwrap());
-    assert_eq!(
-        db.list_ai_models()
-            .await
-            .unwrap()
-            .iter()
-            .filter(|row| row.is_default)
-            .count(),
-        1
-    );
-    let (a, b) = tokio::join!(
-        db.update_ai_model(
-            left.id,
-            UpdateAiModel {
-                name: Some("renamed"),
-                is_default: Some(true),
-                ..Default::default()
-            }
-        ),
-        db.update_ai_model(
-            left.id,
-            UpdateAiModel {
-                base_url: Some("https://changed.invalid/v1"),
-                ..Default::default()
-            }
-        )
-    );
-    a.unwrap();
-    b.unwrap();
-    let row = db.get_ai_model(left.id).await.unwrap().unwrap();
-    assert_eq!(row.name, "renamed");
-    assert_eq!(row.base_url, "https://changed.invalid/v1");
-    assert!(!db.get_ai_model(right.id).await.unwrap().unwrap().is_default);
-    db.shutdown().await.unwrap();
-}
-
 struct BlockedValidator(tokio::sync::Notify);
 #[async_trait::async_trait]
 impl RuntimeSettingsValidator for BlockedValidator {
@@ -384,12 +446,17 @@ impl RuntimeSettingsValidator for BlockedValidator {
         std::future::pending().await
     }
 }
+
 #[tokio::test]
 async fn cancelled_validation_rolls_back_the_model_and_releases_transaction_locks() {
     let _environment_lock = test_support::env_lock().await;
     let db = test_support::test_db(4).await;
+    let pid = default_provider(&db).await;
     let manager = manager(&db).await;
-    let model = db.create_ai_model(input("kept", true)).await.unwrap();
+    let model = db
+        .create_ai_model(input(pid, "kept", ModelCapability::Chat))
+        .await
+        .unwrap();
     let before = settings(&db).await;
     let validator = Arc::new(BlockedValidator(tokio::sync::Notify::new()));
     let worker_db = db.clone();
@@ -426,7 +493,11 @@ async fn cancelled_validation_rolls_back_the_model_and_releases_transaction_lock
 async fn secret_failure_after_settings_write_rolls_back_model_settings_and_snapshot() {
     let _environment_lock = test_support::env_lock().await;
     let db = test_support::test_db(3).await;
-    let model = db.create_ai_model(input("keep", true)).await.unwrap();
+    let pid = default_provider(&db).await;
+    let model = db
+        .create_ai_model(input(pid, "keep", ModelCapability::Chat))
+        .await
+        .unwrap();
     let manager = manager(&db).await;
     let before = settings(&db).await;
     let memory = manager.snapshot().await;
@@ -463,8 +534,11 @@ async fn secret_failure_after_settings_write_rolls_back_model_settings_and_snaps
 async fn effective_fallback_binding_is_checked_even_when_the_stored_tree_omits_it() {
     let _environment_lock = test_support::env_lock().await;
     let db = test_support::test_db(3).await;
-    let row = db.create_ai_model(input("fallback", false)).await.unwrap();
-    // 缺失字段的旧版配置会从启动基线中继承该模型绑定。
+    let pid = default_provider(&db).await;
+    let row = db
+        .create_ai_model(input(pid, "fallback", ModelCapability::Chat))
+        .await
+        .unwrap();
     db.set_global_config("runtime.settings.v1", json!({"ai":{}}))
         .await
         .unwrap();
@@ -479,7 +553,6 @@ async fn effective_fallback_binding_is_checked_even_when_the_stored_tree_omits_i
         Err(NuonoError::Conflict(_))
     ));
     assert!(db.get_ai_model(row.id).await.unwrap().is_some());
-    // 提交指向不存在模型的悬空绑定时必须直接报错，不能被其他有效值掩盖而写入存储。
     assert!(
         manager
             .update_patch(patch(json!({"ai":{"chat_model_alias":"id:2147483647"}})))

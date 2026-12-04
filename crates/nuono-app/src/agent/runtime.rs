@@ -80,6 +80,7 @@ pub(super) enum ModelRequestPolicy<'a> {
     Conversation {
         context: &'a AgentContext,
         uses_memory: bool,
+        check_quota: bool,
     },
     Maintenance {
         policy: &'a super::memory::MemoryPolicy,
@@ -188,59 +189,45 @@ impl AgentRuntime {
         let mut candidates = Vec::new();
         let mut seen = std::collections::HashSet::new();
 
-        if runtime_ai_cfg.provider_router_enabled {
-            match self.db.list_ai_models().await {
-                Ok(models) => {
-                    let enabled = models
-                        .into_iter()
-                        .filter(|model| model.enabled)
-                        .collect::<Vec<_>>();
-                    let aliases = provider_aliases(runtime_ai_cfg, scenario);
+        match self.db.list_ai_models().await {
+            Ok(models) => {
+                let enabled = models
+                    .into_iter()
+                    .filter(|model| {
+                        model.is_effective_enabled()
+                            && model.capability == crate::model_catalog::ModelCapability::Chat
+                    })
+                    .collect::<Vec<_>>();
+                let aliases = provider_aliases(runtime_ai_cfg, scenario);
 
-                    let use_default = runtime_ai_cfg.model_alias.trim().is_empty()
-                        && runtime_ai_cfg.chat_model_alias.trim().is_empty()
-                        && (matches!(scenario, ProviderRouteScenario::Chat)
-                            || runtime_ai_cfg.tool_model_alias.trim().is_empty());
-                    if use_default
-                        && let Ok(Some(default_model)) = self.db.get_default_ai_model().await
-                    {
+                if aliases.is_empty() {
+                    for model in enabled {
                         push_model_candidate(
                             self.providers.as_ref(),
                             &mut candidates,
                             &mut seen,
-                            default_model,
+                            model,
                             legacy_ai_cfg,
                         );
                     }
-                    if aliases.is_empty() {
-                        for model in enabled {
+                } else {
+                    for alias in aliases {
+                        for model in enabled
+                            .iter()
+                            .filter(|model| model_matches_alias(model, &alias))
+                        {
                             push_model_candidate(
                                 self.providers.as_ref(),
                                 &mut candidates,
                                 &mut seen,
-                                model,
+                                model.clone(),
                                 legacy_ai_cfg,
                             );
                         }
-                    } else {
-                        for alias in aliases {
-                            for model in enabled
-                                .iter()
-                                .filter(|model| model_matches_alias(model, &alias))
-                            {
-                                push_model_candidate(
-                                    self.providers.as_ref(),
-                                    &mut candidates,
-                                    &mut seen,
-                                    model.clone(),
-                                    legacy_ai_cfg,
-                                );
-                            }
-                        }
                     }
                 }
-                Err(e) => warn!(error = %e, "Agent provider router model list failed"),
             }
+            Err(e) => warn!(error = %e, "Agent provider router model list failed"),
         }
 
         if let Ok(provider) = self.providers.create(legacy_ai_cfg) {
@@ -254,11 +241,9 @@ impl AgentRuntime {
             }
         }
 
-        if runtime_ai_cfg.provider_router_enabled {
-            candidates = self
-                .filter_provider_candidates_by_health(runtime_ai_cfg, candidates)
-                .await;
-        }
+        candidates = self
+            .filter_provider_candidates_by_health(runtime_ai_cfg, candidates)
+            .await;
 
         candidates
     }
@@ -332,6 +317,7 @@ impl AgentRuntime {
         request: ChatRequest,
         timeout_secs: u64,
         memory_enabled: bool,
+        check_quota: bool,
         progress: Option<&tokio::sync::watch::Sender<super::output::OutputProgress>>,
     ) -> Result<(ChatResponse, AgentProviderCandidate), crate::ai::AiError> {
         let mut last_error = None;
@@ -349,6 +335,7 @@ impl AgentRuntime {
                 .acquire_model_request(ModelRequestPolicy::Conversation {
                     context: ctx,
                     uses_memory: memory_enabled,
+                    check_quota,
                 })
                 .await?;
             let started_at = std::time::Instant::now();
@@ -482,7 +469,7 @@ impl AgentRuntime {
         if !enabled {
             return Err(crate::ai::AiError::Other("AI 功能已停用".into()));
         }
-        match policy {
+        match &policy {
             ModelRequestPolicy::Conversation {
                 uses_memory: true, ..
             } if !current.agent_memory_enabled => {
@@ -490,14 +477,39 @@ impl AgentRuntime {
             }
             ModelRequestPolicy::Maintenance { policy, generation }
                 if !current.agent_memory_enabled
-                    || current.agent_memory_policy != *policy
-                    || self.memory_activity.generation() != generation
+                    || current.agent_memory_policy != **policy
+                    || self.memory_activity.generation() != *generation
                     || !self.runs.is_empty()
                     || self.memory_activity.has_conversations() =>
             {
                 return Err(crate::ai::AiError::Other("记忆整理已中断".into()));
             }
             _ => {}
+        }
+        if let ModelRequestPolicy::Conversation {
+            context,
+            check_quota: true,
+            ..
+        } = &policy
+        {
+            match self
+                .db
+                .check_ai_token_quota(context.effective_quota_account_id(), context.quota_group_id)
+                .await
+            {
+                Ok(Some(exceeded)) => {
+                    return Err(crate::ai::AiError::RateLimitExceeded(
+                        exceeded.user_message(),
+                    ));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    warn!(error = %error, "检查 AI Token 配额失败，保守拒绝本次调用");
+                    return Err(crate::ai::AiError::Other(
+                        "Token 配额校验失败，请稍后重试".into(),
+                    ));
+                }
+            }
         }
         Ok(permit)
     }
@@ -1047,17 +1059,13 @@ fn provider_aliases(config: &AIConfig, scenario: ProviderRouteScenario) -> Vec<S
     let mut aliases = Vec::new();
     let scenario_alias = match scenario {
         ProviderRouteScenario::Chat => config.chat_model_alias.trim(),
-        ProviderRouteScenario::Tool if config.tool_model_alias.trim().is_empty() => {
+        ProviderRouteScenario::Tool if config.judge_model_alias.trim().is_empty() => {
             config.chat_model_alias.trim()
         }
-        ProviderRouteScenario::Tool => config.tool_model_alias.trim(),
+        ProviderRouteScenario::Tool => config.judge_model_alias.trim(),
     };
     if !scenario_alias.is_empty() {
         aliases.push(scenario_alias.to_string());
-    }
-    let model_alias = config.model_alias.trim();
-    if !model_alias.is_empty() {
-        aliases.push(model_alias.to_string());
     }
     aliases.extend(
         config
@@ -1075,9 +1083,9 @@ fn model_matches_alias(model: &ProviderModel, alias: &str) -> bool {
         model.id,
         &model.name,
         &model.model_id,
-        &model.provider,
+        &model.provider_name,
         alias,
-    )
+    ) || (!model.vendor.is_empty() && model.vendor.eq_ignore_ascii_case(alias.trim()))
 }
 
 fn push_model_candidate(
@@ -1102,7 +1110,8 @@ fn push_model_candidate(
     };
 
     let mut config = AiConfig {
-        provider_type: model.provider_type.clone(),
+        provider: model.provider_name.clone(),
+        provider_type: model.protocol.clone(),
         api_key: api_key.to_owned(),
         base_url: model.base_url.clone(),
         model: model.model_id.clone(),
@@ -1116,13 +1125,13 @@ fn push_model_candidate(
         .insert("nuono.usage.name".into(), model.name.clone());
     config
         .extra
-        .insert("nuono.usage.provider".into(), model.provider.clone());
+        .insert("nuono.usage.provider".into(), model.provider_name.clone());
     let provider = match factory.create(&config) {
         Ok(provider) => provider,
         Err(e) => {
             warn!(
                 model_id = model.id,
-                provider_type = %model.provider_type,
+                protocol = %model.protocol,
                 error = %e,
                 "Agent provider router skipped unsupported model"
             );
@@ -1131,7 +1140,7 @@ fn push_model_candidate(
     };
 
     candidates.push(AgentProviderCandidate {
-        label: format!("{}:{}", model.provider, model.name),
+        label: format!("{}:{}", model.provider_name, model.name),
         model: model.model_id,
         provider,
     });
@@ -1274,9 +1283,9 @@ mod tests {
     }
 
     #[test]
-    fn provider_aliases_prefer_model_alias_then_fallback_chain() {
+    fn provider_aliases_prefer_chat_then_fallback_chain() {
         let cfg = AIConfig {
-            model_alias: "primary".to_string(),
+            chat_model_alias: "primary".to_string(),
             provider_fallback_chain: vec!["backup".to_string(), " ".to_string()],
             ..Default::default()
         };
@@ -1288,7 +1297,7 @@ mod tests {
     }
 
     #[test]
-    fn utility_inherits_advanced_only_when_unassigned() {
+    fn judge_inherits_chat_only_when_unassigned() {
         let mut cfg = AIConfig {
             chat_model_alias: "id:12".into(),
             provider_fallback_chain: vec!["id:14".into()],
@@ -1298,7 +1307,7 @@ mod tests {
             provider_aliases(&cfg, ProviderRouteScenario::Tool),
             vec!["id:12", "id:14"]
         );
-        cfg.tool_model_alias = "id:13".into();
+        cfg.judge_model_alias = "id:13".into();
         assert_eq!(
             provider_aliases(&cfg, ProviderRouteScenario::Tool),
             vec!["id:13", "id:14"]
@@ -1308,28 +1317,19 @@ mod tests {
     #[test]
     fn provider_aliases_prefer_scenario_alias() {
         let cfg = AIConfig {
-            model_alias: "primary".to_string(),
             chat_model_alias: "chat".to_string(),
-            tool_model_alias: "tool".to_string(),
+            judge_model_alias: "judge".to_string(),
             provider_fallback_chain: vec!["backup".to_string()],
             ..Default::default()
         };
 
         assert_eq!(
             provider_aliases(&cfg, ProviderRouteScenario::Chat),
-            vec![
-                "chat".to_string(),
-                "primary".to_string(),
-                "backup".to_string()
-            ]
+            vec!["chat".to_string(), "backup".to_string()]
         );
         assert_eq!(
             provider_aliases(&cfg, ProviderRouteScenario::Tool),
-            vec![
-                "tool".to_string(),
-                "primary".to_string(),
-                "backup".to_string()
-            ]
+            vec!["judge".to_string(), "backup".to_string()]
         );
     }
 
@@ -1337,13 +1337,16 @@ mod tests {
     fn provider_router_alias_matches_name_model_or_provider() {
         let model = ProviderModel {
             id: 1,
-            name: "Fast Lane".to_string(),
-            provider: "openai".to_string(),
-            provider_type: "openai_compatible".to_string(),
-            model_id: "gpt-4o-mini".to_string(),
-            api_key: Some("secret".to_string()),
+            provider_id: 10,
+            provider_name: "OpenAI 官方".to_string(),
+            vendor: "openai".to_string(),
+            protocol: "openai_compatible".to_string(),
             base_url: "https://api.openai.com/v1".to_string(),
-            is_default: true,
+            api_key: Some("secret".to_string()),
+            provider_enabled: true,
+            name: "Fast Lane".to_string(),
+            model_id: "gpt-4o-mini".to_string(),
+            capability: crate::model_catalog::ModelCapability::Chat,
             enabled: true,
             created_at: None,
             updated_at: None,

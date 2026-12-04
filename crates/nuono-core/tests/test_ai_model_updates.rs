@@ -1,32 +1,48 @@
-//! 验证 PostgreSQL 与 SQLite 下 AI 模型的创建与增量更新行为是否一致。
+//! 验证 PostgreSQL 与 SQLite 下 AI 渠道与模型的创建与增量更新行为是否一致。
 
-use nuono_core::db::{CreateAiModel, UpdateAiModel};
+use nuono_core::db::{
+    CreateAiModel, CreateAiProvider, ModelCapability, UpdateAiModel, UpdateAiProvider,
+};
 
 #[tokio::test]
-async fn model_patches_preserve_omitted_fields_and_support_explicit_clears() {
+async fn provider_and_model_patches_preserve_omitted_fields_and_support_explicit_clears() {
     let db = nuono_core::test_support::test_db(2).await;
+    let first_provider = db
+        .create_ai_provider(CreateAiProvider {
+            name: "fixture-provider",
+            vendor: "deepseek",
+            protocol: "openai_compatible",
+            base_url: "https://example.invalid/v1",
+            api_key: Some("fixture-key"),
+        })
+        .await
+        .unwrap();
+    let second_provider = db
+        .create_ai_provider(CreateAiProvider {
+            name: "second-provider",
+            vendor: "openai",
+            protocol: "responses",
+            base_url: "https://example.invalid/v1",
+            api_key: None,
+        })
+        .await
+        .unwrap();
     let first = db
         .create_ai_model(CreateAiModel {
+            provider_id: first_provider.id,
             name: "original",
-            provider: "fixture-provider",
-            provider_type: "openai_compatible",
             model_id: "fixture-model",
-            api_key: Some("fixture-key"),
-            base_url: "https://example.invalid/v1",
-            is_default: true,
+            capability: ModelCapability::Chat,
         })
         .await
         .unwrap();
     assert!(first.enabled);
     let second = db
         .create_ai_model(CreateAiModel {
+            provider_id: second_provider.id,
             name: "second",
-            provider: "fixture-provider",
-            provider_type: "responses",
             model_id: "second-model",
-            api_key: None,
-            base_url: "https://example.invalid/v1",
-            is_default: false,
+            capability: ModelCapability::Embedding,
         })
         .await
         .unwrap();
@@ -37,14 +53,13 @@ async fn model_patches_preserve_omitted_fields_and_support_explicit_clears() {
         .unwrap();
     assert_eq!(unchanged.name, first.name);
     assert_eq!(unchanged.api_key.as_deref(), Some("fixture-key"));
-    assert!(unchanged.enabled && unchanged.is_default);
+    assert!(unchanged.enabled);
 
     let edited = db
         .update_ai_model(
             first.id,
             UpdateAiModel {
                 name: Some("renamed"),
-                api_key: Some(""),
                 enabled: Some(false),
                 ..UpdateAiModel::default()
             },
@@ -52,27 +67,37 @@ async fn model_patches_preserve_omitted_fields_and_support_explicit_clears() {
         .await
         .unwrap();
     assert_eq!(edited.name, "renamed");
-    assert_eq!(edited.api_key, None);
     assert!(!edited.enabled);
-    assert_eq!(edited.provider, first.provider);
-    assert_eq!(edited.provider_type, first.provider_type);
+    assert_eq!(edited.provider_name, first.provider_name);
+    assert_eq!(edited.protocol, first.protocol);
     assert_eq!(edited.model_id, first.model_id);
     assert_eq!(edited.base_url, first.base_url);
-    assert!(edited.is_default);
 
-    db.update_ai_model(
-        second.id,
-        UpdateAiModel {
-            api_key: Some("replacement-key"),
-            is_default: Some(true),
-            ..UpdateAiModel::default()
+    db.update_ai_provider(
+        first_provider.id,
+        UpdateAiProvider {
+            api_key: Some(""),
+            ..UpdateAiProvider::default()
         },
     )
     .await
     .unwrap();
-    let selected = db.get_default_ai_model().await.unwrap().unwrap();
-    assert_eq!(selected.id, second.id);
-    assert_eq!(selected.api_key.as_deref(), Some("replacement-key"));
-    assert!(!db.get_ai_model(first.id).await.unwrap().unwrap().is_default);
+    assert_eq!(
+        db.get_ai_model(first.id).await.unwrap().unwrap().api_key,
+        None
+    );
+
+    db.update_ai_provider(
+        second_provider.id,
+        UpdateAiProvider {
+            api_key: Some("replacement-key"),
+            ..UpdateAiProvider::default()
+        },
+    )
+    .await
+    .unwrap();
+    let refreshed = db.get_ai_model(second.id).await.unwrap().unwrap();
+    assert_eq!(refreshed.api_key.as_deref(), Some("replacement-key"));
+    assert_eq!(refreshed.capability, ModelCapability::Embedding);
     db.shutdown().await.unwrap();
 }

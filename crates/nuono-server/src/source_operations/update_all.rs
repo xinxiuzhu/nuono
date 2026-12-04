@@ -690,16 +690,41 @@ async fn check_extension_repo(
             if let Err(error) = git::verify_commit(target, pinned).await {
                 return skip(error);
             }
-            return ExtensionCheck::UpdateAvailable(ExtensionUpdate {
-                kind,
-                id: id.to_string(),
-                target: target.to_path_buf(),
-                from: current,
-                to: pinned.to_ascii_lowercase(),
-                from_version,
-                previous_branch,
-                mode: ExtensionCheckoutMode::Detach,
-            });
+            match ahead_behind(target, &current, pinned).await {
+                Ok((0, 0)) => {
+                    return ExtensionCheck::UpToDate {
+                        kind,
+                        id: id.to_string(),
+                    };
+                }
+                Ok((0, _)) => {
+                    return ExtensionCheck::UpdateAvailable(ExtensionUpdate {
+                        kind,
+                        id: id.to_string(),
+                        target: target.to_path_buf(),
+                        from: current,
+                        to: pinned.to_ascii_lowercase(),
+                        from_version,
+                        previous_branch,
+                        mode: ExtensionCheckoutMode::Detach,
+                    });
+                }
+                Ok((ahead, 0)) => {
+                    return ExtensionCheck::LocalAhead {
+                        kind,
+                        id: id.to_string(),
+                        ahead,
+                    };
+                }
+                Ok((ahead, behind)) => {
+                    return skip(format!(
+                        "本地提交与商店固定版本分叉（领先 {ahead} / 落后 {behind} 个提交），已跳过以避免自动回退"
+                    ));
+                }
+                Err(error) => {
+                    return skip(format!("比较商店固定版本提交历史失败（{error}）"));
+                }
+            }
         }
     }
 

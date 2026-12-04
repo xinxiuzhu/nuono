@@ -266,6 +266,8 @@ impl ToolExecutionService {
             content: claimed.reason.unwrap_or_default(),
             images: Vec::new(),
             reply_to_message_id: None,
+            quota_account_id: None,
+            quota_group_id: None,
         };
         let ctx = match claimed.context_json.as_deref() {
             Some(value) => match serde_json::from_str(value) {

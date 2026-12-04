@@ -79,13 +79,17 @@ pub struct AgentMemoryUpdateRecord {
 pub struct ProviderModel {
     #[serde(with = "nuono_domain::scalar::i64_string")]
     pub id: i64,
-    pub name: String,
-    pub provider: String,
-    pub provider_type: String,
-    pub model_id: String,
-    pub api_key: Option<String>,
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    pub provider_id: i64,
+    pub provider_name: String,
+    pub vendor: String,
+    pub protocol: String,
     pub base_url: String,
-    pub is_default: bool,
+    pub api_key: Option<String>,
+    pub provider_enabled: bool,
+    pub name: String,
+    pub model_id: String,
+    pub capability: crate::model_catalog::ModelCapability,
     pub enabled: bool,
     #[serde(with = "nuono_domain::scalar::optional_utc_millis")]
     #[serde(default)]
@@ -95,15 +99,45 @@ pub struct ProviderModel {
     pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+impl ProviderModel {
+    pub fn is_effective_enabled(&self) -> bool {
+        self.enabled && self.provider_enabled
+    }
+}
+
+impl From<crate::model_catalog::AiModelRecord> for ProviderModel {
+    fn from(row: crate::model_catalog::AiModelRecord) -> Self {
+        Self {
+            id: row.id,
+            provider_id: row.provider_id,
+            provider_name: row.provider_name,
+            vendor: row.vendor,
+            protocol: row.protocol,
+            base_url: row.base_url,
+            api_key: row.api_key,
+            provider_enabled: row.provider_enabled,
+            name: row.name,
+            model_id: row.model_id,
+            capability: row.capability,
+            enabled: row.enabled,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        }
+    }
+}
+
 impl std::fmt::Debug for ProviderModel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ProviderModel")
             .field("id", &self.id)
+            .field("provider_id", &self.provider_id)
+            .field("provider_name", &self.provider_name)
+            .field("vendor", &self.vendor)
+            .field("protocol", &self.protocol)
             .field("name", &self.name)
-            .field("provider", &self.provider)
-            .field("provider_type", &self.provider_type)
             .field("model_id", &self.model_id)
-            .field("is_default", &self.is_default)
+            .field("capability", &self.capability)
+            .field("provider_enabled", &self.provider_enabled)
             .field("enabled", &self.enabled)
             .field("api_key", &"[REDACTED]")
             .finish_non_exhaustive()
@@ -248,7 +282,6 @@ pub trait AgentStore: Send + Sync + std::fmt::Debug {
         execution_json: String,
     ) -> Result<Option<ToolApproval>>;
     async fn list_ai_models(&self) -> Result<Vec<ProviderModel>>;
-    async fn get_default_ai_model(&self) -> Result<Option<ProviderModel>>;
     async fn recent_ai_conversations(
         &self,
         session_id: &str,
@@ -391,6 +424,14 @@ pub trait AgentStore: Send + Sync + std::fmt::Debug {
         ))
     }
     async fn provider_health(&self, limit: u64) -> Result<Vec<ProviderHealthRecord>>;
+    /// 校验群组与个人 AI Token 周期配额（任一超限时返回超限明细，默认不限制）。
+    async fn check_ai_token_quota(
+        &self,
+        _account_id: Option<i64>,
+        _group_id: Option<i64>,
+    ) -> Result<Option<crate::entitlement::AiTokenQuotaExceeded>> {
+        Ok(None)
+    }
     async fn record_event(
         &self,
         event_type: &str,

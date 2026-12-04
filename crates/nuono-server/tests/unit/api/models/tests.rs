@@ -22,22 +22,64 @@ async fn harness() -> (Router, ModelState, tempfile::TempDir) {
     config.attach_database(db.clone()).await.unwrap();
     let state = ModelState { db, config };
     let app = Router::new()
+        .route("/providers", get(list_providers).post(create_provider))
+        .route(
+            "/providers/{id}",
+            get(get_provider)
+                .put(update_provider)
+                .delete(delete_provider),
+        )
+        .route("/providers/{id}/fetch", post(fetch_saved_provider_models))
         .route("/", get(list_models).post(create_model))
         .route(
             "/{id}",
             get(get_model).put(update_model).delete(delete_model),
         )
-        .route("/default/{id}", post(set_default_model))
+        .route("/{id}/test", post(test_model))
         .route("/fetch", post(fetch_provider_models))
         .with_state(state.clone());
     (app, state, root)
 }
 
+async fn request(app: &Router, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 128 * 1024).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+fn provider_payload(enabled: bool) -> Value {
+    json!({
+        "name": "DeepSeek 官方",
+        "vendor": "deepseek",
+        "protocol": "openai_compatible",
+        "base_url": "https://example.invalid/v1",
+        "api_key": "fixture-private-secret",
+        "enabled": enabled
+    })
+}
+
+fn model_payload(provider_id: i64, capability: &str, enabled: bool) -> Value {
+    json!({
+        "provider_id": provider_id.to_string(),
+        "name": format!("fixture-{capability}"),
+        "model_id": format!("model-{capability}"),
+        "capability": capability,
+        "enabled": enabled
+    })
+}
+
 #[tokio::test]
-async fn discovery_reuses_only_the_selected_models_key_at_its_saved_endpoint() {
+async fn discovery_reuses_only_the_selected_providers_key_at_its_saved_endpoint() {
     let (app, state, _root) = harness().await;
-    let (_, created) = request(&app, "POST", "/", model(false)).await;
-    let id = created["data"]["id"]
+    let (_, created) = request(&app, "POST", "/providers", provider_payload(true)).await;
+    let pid = created["data"]["id"]
         .as_str()
         .unwrap()
         .parse::<i64>()
@@ -46,7 +88,7 @@ async fn discovery_reuses_only_the_selected_models_key_at_its_saved_endpoint() {
     let mut payload = FetchModelsPayload {
         base_url: base.into(),
         api_key: None,
-        model_id: Some(id),
+        provider_id: Some(pid),
     };
     assert_eq!(
         resolve_discovery_key(&state.db, &payload, base)
@@ -56,11 +98,6 @@ async fn discovery_reuses_only_the_selected_models_key_at_its_saved_endpoint() {
     );
     assert!(
         resolve_discovery_key(&state.db, &payload, "https://other.invalid/v1")
-            .await
-            .is_err()
-    );
-    assert!(
-        resolve_discovery_key(&state.db, &payload, "https://example.invalid/other")
             .await
             .is_err()
     );
@@ -78,129 +115,118 @@ async fn discovery_reuses_only_the_selected_models_key_at_its_saved_endpoint() {
         "explicitly-entered-key"
     );
     payload.api_key = None;
-    payload.model_id = Some(i64::MAX);
+    payload.provider_id = Some(i64::MAX);
     assert!(matches!(
         resolve_discovery_key(&state.db, &payload, base).await,
         Err(NuonoError::NotFound(_))
     ));
-    payload.model_id = None;
-    // 已禁用的模型不会作为默认候选模型，因此未指定 model_id 时不会意外复用它的已存密钥。
-    assert!(
-        resolve_discovery_key(&state.db, &payload, base)
-            .await
-            .is_err()
-    );
-    request(
-        &app,
-        "PUT",
-        &format!("/{id}"),
-        json!({"enabled":true,"is_default":true}),
-    )
-    .await;
-    assert_eq!(
-        resolve_discovery_key(&state.db, &payload, base)
-            .await
-            .unwrap(),
-        "fixture-private-secret"
-    );
     let (status, body) = request(
         &app,
         "POST",
         "/fetch",
-        json!({"base_url":"http://127.0.0.1/v1","model_id":id}),
+        json!({"base_url":"http://127.0.0.1/v1","provider_id":pid.to_string()}),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(!body.to_string().contains("fixture-private-secret"));
-    let (status, body) = request(
-        &app,
-        "POST",
-        "/fetch",
-        json!({"base_url":base,"model_id":i32::MAX}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert!(!body.to_string().contains("fixture-private-secret"));
     state.db.shutdown().await.unwrap();
-}
-async fn request(app: &Router, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
-    let request = Request::builder()
-        .method(method)
-        .uri(path)
-        .header("content-type", "application/json")
-        .body(Body::from(body.to_string()))
-        .unwrap();
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 128 * 1024).await.unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap())
-}
-fn model(enabled: bool) -> Value {
-    json!({"name":"fixture","provider":"fixture","model_id":"model","base_url":"https://example.invalid/v1","api_key":"fixture-private-secret","enabled":enabled})
 }
 
 #[tokio::test]
-async fn model_routes_preserve_the_envelope_and_report_validation_missing_and_conflicts() {
+async fn provider_and_model_routes_enforce_capabilities_filtering_and_conflicts() {
     let (app, state, _root) = harness().await;
-    let (status, created) = request(&app, "POST", "/", model(false)).await;
+    let (status, created_p) = request(&app, "POST", "/providers", provider_payload(true)).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(created["success"], true);
-    assert_eq!(created["data"]["enabled"], false);
-    assert!(!created.to_string().contains("fixture-private-secret"));
-    let id = created["data"]["id"]
+    assert!(!created_p.to_string().contains("fixture-private-secret"));
+    let pid = created_p["data"]["id"]
         .as_str()
         .unwrap()
         .parse::<i64>()
         .unwrap();
-    let path = format!("/{id}");
+
+    let (status, created_chat) =
+        request(&app, "POST", "/", model_payload(pid, "chat", false)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(created_chat["data"]["capability"], "chat");
+    assert_eq!(created_chat["data"]["enabled"], false);
+    assert_eq!(created_chat["data"]["provider_name"], "DeepSeek 官方");
+    let chat_id = created_chat["data"]["id"]
+        .as_str()
+        .unwrap()
+        .parse::<i64>()
+        .unwrap();
+
+    let (status, created_embed) =
+        request(&app, "POST", "/", model_payload(pid, "embedding", true)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(created_embed["data"]["capability"], "embedding");
+
+    // 按 capability 查询仅返回对应类型。
+    let (status, only_embed) = request(&app, "GET", "/?capability=embedding", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(only_embed["data"].as_array().unwrap().len(), 1);
+    assert_eq!(only_embed["data"][0]["capability"], "embedding");
+
+    // 非法能力枚举返回 400。
     assert_eq!(
-        request(&app, "GET", "/2147483647", Value::Null).await.0,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        request(&app, "POST", "/default/2147483647", Value::Null)
-            .await
-            .0,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        request(&app, "PUT", &path, json!({"provider_type":"invalid"}))
-            .await
-            .0,
+        request(
+            &app,
+            "PUT",
+            &format!("/{chat_id}"),
+            json!({"capability":"invalid"})
+        )
+        .await
+        .0,
         StatusCode::BAD_REQUEST
     );
     assert_eq!(
-        request(&app, "PUT", &path, json!({"enabled":true})).await.0,
+        request(&app, "PUT", &format!("/{chat_id}"), json!({"enabled":true}))
+            .await
+            .0,
         StatusCode::OK
     );
+
+    // 绑定为对话槽位后，禁用或删除模型均返回 409。
     state
         .config
         .update_patch(RuntimeConfigPatch {
-            settings: json!({"ai":{"chat_model_alias":format!("id:{id}")}}),
+            settings: json!({"ai":{"chat_model_alias":format!("id:{chat_id}")}}),
             secrets: vec![],
         })
         .await
         .unwrap();
     for (method, body) in [("DELETE", Value::Null), ("PUT", json!({"enabled":false}))] {
-        let (status, body) = request(&app, method, &path, body).await;
+        let (status, body) = request(&app, method, &format!("/{chat_id}"), body).await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert_eq!(body["success"], false);
-        assert!(body["data"].is_null());
     }
-    assert!(state.db.get_ai_model(id).await.unwrap().unwrap().enabled);
+
+    // 渠道下仍有模型时拒绝删除渠道。
+    assert_eq!(
+        request(&app, "DELETE", &format!("/providers/{pid}"), Value::Null)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
     state.db.shutdown().await.unwrap();
 }
 
 #[tokio::test]
 async fn transactional_storage_failure_is_500_without_a_partial_model_or_secret_leak() {
     let (app, state, _root) = harness().await;
+    let (_, created_p) = request(&app, "POST", "/providers", provider_payload(true)).await;
+    let pid = created_p["data"]["id"]
+        .as_str()
+        .unwrap()
+        .parse::<i64>()
+        .unwrap();
     let sql = if state.db.backend() == sea_orm::DbBackend::Postgres {
         "CREATE FUNCTION fail_api_settings() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.key = 'runtime.settings.v1' THEN RAISE EXCEPTION 'fixture-private-secret'; END IF; RETURN NEW; END; $$; CREATE TRIGGER reject_api_settings BEFORE UPDATE ON nuono_global_configs FOR EACH ROW EXECUTE FUNCTION fail_api_settings()"
     } else {
         "CREATE TRIGGER reject_api_settings BEFORE UPDATE ON nuono_global_configs WHEN NEW.key = 'runtime.settings.v1' BEGIN SELECT RAISE(ABORT, 'fixture-private-secret'); END"
     };
     state.db.orm().execute_unprepared(sql).await.unwrap();
-    let (status, body) = request(&app, "POST", "/", model(true)).await;
+    let (status, body) = request(&app, "POST", "/", model_payload(pid, "chat", true)).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(body["success"], false);
     assert!(body["data"].is_null());

@@ -809,6 +809,13 @@ impl AgentRuntime {
             return Ok(None);
         };
         validate_input(&text)?;
+        if let Some(exceeded) = self
+            .db
+            .check_ai_token_quota(ctx.effective_quota_account_id(), ctx.quota_group_id)
+            .await?
+        {
+            return Err(NuonoError::PermissionDenied(exceeded.user_message()));
+        }
         let session = run_session(&ctx);
         let live = self.runs.get(&session).map(|entry| entry.clone());
         let existing = if let Some(control) = live {
@@ -1548,10 +1555,27 @@ impl AgentRuntime {
                         && state.rounds == 0
                         && run.parent_id.is_none()
                 });
+                let mut usage_ai_cfg = ai_cfg.clone();
+                usage_ai_cfg
+                    .extra
+                    .insert("nuono.usage.source".into(), "agent".into());
+                usage_ai_cfg
+                    .extra
+                    .insert("nuono.usage.quota_counted".into(), "1".into());
+                if let Some(account_id) = state.context.effective_quota_account_id() {
+                    usage_ai_cfg
+                        .extra
+                        .insert("nuono.usage.account_id".into(), account_id.to_string());
+                }
+                if let Some(group_id) = state.context.quota_group_id {
+                    usage_ai_cfg
+                        .extra
+                        .insert("nuono.usage.group_id".into(), group_id.to_string());
+                }
                 let candidates = self
                     .build_provider_candidates(
                         &cfg,
-                        &ai_cfg,
+                        &usage_ai_cfg,
                         if state.rounds == 0 {
                             ProviderRouteScenario::Chat
                         } else {
@@ -1567,7 +1591,7 @@ impl AgentRuntime {
                 let result = tokio::select! {
                     biased;
                     _ = cancel.changed() => { continue; }
-                    result = tokio::time::timeout(remaining, self.chat_with_fallback_output(&state.context, &history_session, candidates, request, cfg.provider_timeout_secs.clamp(1, 300), checkpoint_used_memory(&state), output)) => result,
+                    result = tokio::time::timeout(remaining, self.chat_with_fallback_output(&state.context, &history_session, candidates, request, cfg.provider_timeout_secs.clamp(1, 300), checkpoint_used_memory(&state), true, output)) => result,
                 };
                 state.active_ms = previously_active
                     .saturating_add(started.elapsed().as_millis().min(u64::MAX as u128) as u64);

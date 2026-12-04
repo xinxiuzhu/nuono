@@ -2,7 +2,9 @@
 use super::{Database, SECRET_KEYS};
 use crate::entity::{global_configs, runtime_secrets};
 use crate::error::{NuonoError, Result};
-use nuono_app::model_catalog::{AiModelRecord, ModelChange, validate_references};
+use nuono_app::model_catalog::{
+    AiModelRecord, AiProviderRecord, ModelChange, ProviderChange, validate_references,
+};
 use nuono_app::settings::{
     RuntimeConfigPatch, RuntimeConfigSnapshot, merge_runtime_values, reject_startup_patch,
 };
@@ -112,20 +114,22 @@ impl Database {
         self.update_runtime_settings_snapshot_checked(
             patch,
             None,
+            None,
             |snapshot, _| validate(snapshot),
             |current| check(&current.settings),
         )
         .await
-        .map(|(candidate, _)| candidate)
+        .map(|(candidate, _, _)| candidate)
     }
 
     async fn update_runtime_settings_snapshot_checked<T, F, Fut, Check>(
         &self,
         patch: &RuntimeConfigPatch,
         change: Option<ModelChange<'_>>,
+        provider_change: Option<ProviderChange<'_>>,
         validate: F,
         check: Check,
-    ) -> Result<(T, Option<AiModelRecord>)>
+    ) -> Result<(T, Option<AiModelRecord>, Option<AiProviderRecord>)>
     where
         F: FnOnce(RuntimeConfigSnapshot, Vec<AiModelRecord>) -> Fut + Send,
         Fut: std::future::Future<Output = Result<T>> + Send,
@@ -147,7 +151,7 @@ impl Database {
                         .and_then(Value::as_bool)
                         == Some(true)
             });
-        if change.is_some() || enables_ai {
+        if change.is_some() || provider_change.is_some() || enables_ai {
             self.ensure_ai_module().await?;
         }
         let tx = self.begin_write().await?;
@@ -201,16 +205,18 @@ impl Database {
                 }
             }
         }
-        let changing_model = change.is_some();
+        let changing_catalog = change.is_some() || provider_change.is_some();
+        let provider = match provider_change {
+            Some(change) => super::ai_models::apply_provider_change(&tx, change).await?,
+            None => None,
+        };
         let model = match change {
-            Some(change) => super::ai_models::apply_change(&tx, change)
-                .await?
-                .map(Into::into),
+            Some(change) => super::ai_models::apply_change(&tx, change).await?,
             None => None,
         };
         let models = super::ai_models::catalog(&tx).await?;
         validate_references(&stored, &models, false).map_err(|error| {
-            if changing_model {
+            if changing_catalog {
                 super::ai_models::reference_conflict(error)
             } else {
                 error
@@ -255,7 +261,7 @@ impl Database {
             }
         }
         tx.commit().await?;
-        Ok((candidate, model))
+        Ok((candidate, model, provider))
     }
 }
 
@@ -278,9 +284,15 @@ impl nuono_app::settings::RuntimeSettingsStore for Database {
         patch: &RuntimeConfigPatch,
         validator: &dyn nuono_app::settings::RuntimeSettingsValidator,
     ) -> Result<Value> {
-        self.update_runtime_settings_snapshot_checked(patch, None,
-            |candidate, models| async move { validator.validate_with_models(candidate, &models).await }, |_| Ok(())
-        ).await.map(|(candidate, _)| candidate)
+        self.update_runtime_settings_snapshot_checked(
+            patch,
+            None,
+            None,
+            |candidate, models| async move { validator.validate_with_models(candidate, &models).await },
+            |_| Ok(()),
+        )
+        .await
+        .map(|(candidate, _, _)| candidate)
     }
     async fn update_conditional(
         &self,
@@ -289,20 +301,24 @@ impl nuono_app::settings::RuntimeSettingsStore for Database {
         precondition: &dyn nuono_app::settings::RuntimeSettingsPrecondition,
     ) -> Result<Value> {
         self.update_runtime_settings_snapshot_checked(
-            patch, None,
+            patch,
+            None,
+            None,
             |candidate, models| async move { validator.validate_with_models(candidate, &models).await },
             |current| precondition.check_snapshot(current),
         )
-        .await.map(|(candidate, _)| candidate)
+        .await
+        .map(|(candidate, _, _)| candidate)
     }
-    async fn change_model(
+    async fn change_provider(
         &self,
-        change: ModelChange<'_>,
+        change: ProviderChange<'_>,
         patch: &RuntimeConfigPatch,
         validator: &dyn nuono_app::settings::RuntimeSettingsValidator,
-    ) -> Result<(Value, Option<AiModelRecord>)> {
+    ) -> Result<(Value, Option<AiProviderRecord>)> {
         self.update_runtime_settings_snapshot_checked(
             patch,
+            None,
             Some(change),
             |candidate, models| async move {
                 let effective = validator.validate(candidate).await?;
@@ -313,5 +329,27 @@ impl nuono_app::settings::RuntimeSettingsStore for Database {
             |_| Ok(()),
         )
         .await
+        .map(|(effective, _, provider)| (effective, provider))
+    }
+    async fn change_model(
+        &self,
+        change: ModelChange<'_>,
+        patch: &RuntimeConfigPatch,
+        validator: &dyn nuono_app::settings::RuntimeSettingsValidator,
+    ) -> Result<(Value, Option<AiModelRecord>)> {
+        self.update_runtime_settings_snapshot_checked(
+            patch,
+            Some(change),
+            None,
+            |candidate, models| async move {
+                let effective = validator.validate(candidate).await?;
+                validate_references(&effective, &models, true)
+                    .map_err(super::ai_models::reference_conflict)?;
+                Ok(effective)
+            },
+            |_| Ok(()),
+        )
+        .await
+        .map(|(effective, model, _)| (effective, model))
     }
 }

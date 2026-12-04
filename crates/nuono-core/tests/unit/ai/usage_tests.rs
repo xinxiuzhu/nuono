@@ -83,14 +83,21 @@ fn configuration(ai: AIConfig) -> Arc<ConfigManager> {
     ))
 }
 async fn model(db: &Database, name: &str, base: &str) -> i64 {
+    let provider = db
+        .create_ai_provider(nuono_core::db::CreateAiProvider {
+            name: &format!("fixture-{name}"),
+            vendor: "custom",
+            protocol: "openai_compatible",
+            base_url: base,
+            api_key: Some("local-fake-key"),
+        })
+        .await
+        .unwrap();
     db.create_ai_model(CreateAiModel {
+        provider_id: provider.id,
         name,
-        provider: "fixture",
-        provider_type: "openai_compatible",
         model_id: name,
-        api_key: Some("local-fake-key"),
-        base_url: base,
-        is_default: false,
+        capability: nuono_core::db::ModelCapability::Chat,
     })
     .await
     .unwrap()
@@ -175,7 +182,7 @@ async fn agent_fallback_and_tool_rounds_count_every_attempt_without_changing_tas
         enabled: true,
         reply_enabled: true,
         chat_model_alias: format!("id:{first}"),
-        tool_model_alias: format!("id:{backup}"),
+        judge_model_alias: format!("id:{backup}"),
         provider_fallback_chain: vec![format!("id:{backup}")],
         provider_health_fuse_enabled: false,
         agent_autonomy: "low_risk_tools".into(),

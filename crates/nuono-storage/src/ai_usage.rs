@@ -1,14 +1,20 @@
 //! 模型服务商上报的 AI 用量事件异步有界落盘队列，并在服务关闭时排空待写数据。
 use crate::{
     db::Database,
-    entity::ai_usage_events,
+    entity::{ai_usage_events, entitlements},
     error::{NuonoError, Result},
 };
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Datelike, Duration, FixedOffset, Timelike, Utc};
 use nuono_ai::usage::{UsageEvent, UsageObserver};
+use nuono_app::entitlement::{
+    AiTokenQuotaExceeded, AiTokenQuotaLimits, AiTokenQuotaSnapshot, AiTokenQuotaUsage,
+    EntitlementUpsert, FEATURE_AI_TOKEN_QUOTA, SOURCE_MANUAL, STATUS_ACTIVE, SUBJECT_GROUP,
+    SUBJECT_USER,
+};
 use sea_orm::{
-    AccessMode, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, IsolationLevel,
-    QueryResult, Set, Statement, TransactionTrait, sea_query::OnConflict,
+    AccessMode, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait,
+    IsolationLevel, QueryFilter, QueryResult, Set, Statement, TransactionTrait,
+    sea_query::OnConflict,
 };
 use serde::Serialize;
 use std::{
@@ -175,6 +181,9 @@ async fn insert(conn: &DatabaseConnection, event: UsageEvent) -> Result<()> {
         total_tokens: Set(usage.total_tokens.map(integer).transpose()?),
         cached_input_tokens: Set(usage.cached_input_tokens.map(integer).transpose()?),
         reasoning_output_tokens: Set(usage.reasoning_output_tokens.map(integer).transpose()?),
+        account_id: Set(event.context.account_id),
+        group_id: Set(event.context.group_id),
+        quota_counted: Set(event.context.quota_counted),
     };
     ai_usage_events::Entity::insert(row)
         .on_conflict(
@@ -227,6 +236,15 @@ pub struct ModelUsage {
     pub counts: UsageCounts,
 }
 #[derive(Clone, Debug, Serialize)]
+pub struct SubjectUsage {
+    pub subject_type: String,
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    pub subject_id: i64,
+    pub label: String,
+    #[serde(flatten)]
+    pub counts: UsageCounts,
+}
+#[derive(Clone, Debug, Serialize)]
 pub struct UsageSummary {
     pub days: u32,
     pub from: String,
@@ -234,6 +252,8 @@ pub struct UsageSummary {
     pub totals: UsageCounts,
     pub daily: Vec<DailyUsage>,
     pub models: Vec<ModelUsage>,
+    pub top_groups: Vec<SubjectUsage>,
+    pub top_accounts: Vec<SubjectUsage>,
     pub unrecorded_requests: u64,
 }
 fn parsed(row: &QueryResult, field: &str) -> Result<u64> {
@@ -271,17 +291,17 @@ fn counts(row: &QueryResult) -> Result<UsageCounts> {
         reasoning_output_reported_requests: parsed(row, "reasoning_output_reported_requests")?,
     })
 }
-fn aggregate_sql(group: &str) -> String {
+fn aggregate_columns(alias: &str) -> String {
     let any = TOKEN_FIELDS
         .iter()
-        .map(|field| format!("{field}_tokens IS NOT NULL"))
+        .map(|field| format!("{alias}{field}_tokens IS NOT NULL"))
         .collect::<Vec<_>>()
         .join(" OR ");
     let mut columns = vec!["CAST(COUNT(*) AS TEXT) AS requests".into()];
     for (name, predicate) in [
-        ("successes", "outcome='succeeded'".into()),
-        ("failures", "outcome='failed'".into()),
-        ("cancelled", "outcome='cancelled'".into()),
+        ("successes", format!("{alias}outcome='succeeded'")),
+        ("failures", format!("{alias}outcome='failed'")),
+        ("cancelled", format!("{alias}outcome='cancelled'")),
         ("known_usage_requests", format!("({any})")),
         ("unknown_usage_requests", format!("NOT ({any})")),
     ] {
@@ -291,12 +311,16 @@ fn aggregate_sql(group: &str) -> String {
     }
     for field in TOKEN_FIELDS {
         columns.push(format!(
-            "CAST(SUM({field}_tokens) AS TEXT) AS {field}_tokens"
+            "CAST(SUM({alias}{field}_tokens) AS TEXT) AS {field}_tokens"
         ));
         columns.push(format!(
-            "CAST(COUNT({field}_tokens) AS TEXT) AS {field}_reported_requests"
+            "CAST(COUNT({alias}{field}_tokens) AS TEXT) AS {field}_reported_requests"
         ));
     }
+    columns.join(", ")
+}
+fn aggregate_sql(group: &str) -> String {
+    let columns = aggregate_columns("");
     let prefix = if group.is_empty() {
         String::new()
     } else {
@@ -308,8 +332,7 @@ fn aggregate_sql(group: &str) -> String {
         format!(" GROUP BY {group}")
     };
     format!(
-        "SELECT {prefix}{} FROM nuono_ai_usage_events WHERE started_at_ms >= $1 AND started_at_ms <= $2{suffix}",
-        columns.join(", ")
+        "SELECT {prefix}{columns} FROM nuono_ai_usage_events WHERE started_at_ms >= $1 AND started_at_ms <= $2{suffix}"
     )
 }
 impl Database {
@@ -349,6 +372,8 @@ impl Database {
                 totals: UsageCounts::default(),
                 daily,
                 models: Vec::new(),
+                top_groups: Vec::new(),
+                top_accounts: Vec::new(),
                 unrecorded_requests: self.ai_usage.lost.load(Ordering::Relaxed),
             });
         }
@@ -406,7 +431,7 @@ impl Database {
                     "{} LIMIT 2001",
                     aggregate_sql("model_id, model, name, provider, operation, source")
                 ),
-                values,
+                values.clone(),
             ))
             .await?;
         if rows.len() > 2000 {
@@ -433,6 +458,65 @@ impl Database {
                 .then(a.source.cmp(&b.source))
                 .then(a.operation.cmp(&b.operation))
         });
+
+        let group_sql = format!(
+            "SELECT e.group_id AS subject_id, \
+                    COALESCE(NULLIF(g.display_name, ''), NULLIF(g.native_group_id, ''), CAST(e.group_id AS TEXT)) AS label, \
+                    {} \
+             FROM nuono_ai_usage_events e \
+             LEFT JOIN nuono_groups g ON g.id = e.group_id \
+             WHERE e.started_at_ms >= $1 AND e.started_at_ms <= $2 AND e.group_id IS NOT NULL \
+             GROUP BY e.group_id, g.display_name, g.native_group_id \
+             ORDER BY COALESCE(SUM(COALESCE(e.total_tokens, COALESCE(e.input_tokens, 0) + COALESCE(e.output_tokens, 0))), 0) DESC, COUNT(*) DESC \
+             LIMIT 20",
+            aggregate_columns("e.")
+        );
+        let mut top_groups = Vec::new();
+        for row in tx
+            .query_all_raw(Statement::from_sql_and_values(
+                self.backend(),
+                group_sql,
+                values.clone(),
+            ))
+            .await?
+        {
+            top_groups.push(SubjectUsage {
+                subject_type: SUBJECT_GROUP.into(),
+                subject_id: row.try_get("", "subject_id")?,
+                label: row.try_get("", "label")?,
+                counts: counts(&row)?,
+            });
+        }
+
+        let account_sql = format!(
+            "SELECT e.account_id AS subject_id, \
+                    COALESCE(NULLIF(u.username, ''), CAST(e.account_id AS TEXT)) AS label, \
+                    {} \
+             FROM nuono_ai_usage_events e \
+             LEFT JOIN nuono_users u ON u.id = e.account_id \
+             WHERE e.started_at_ms >= $1 AND e.started_at_ms <= $2 AND e.account_id IS NOT NULL \
+             GROUP BY e.account_id, u.username \
+             ORDER BY COALESCE(SUM(COALESCE(e.total_tokens, COALESCE(e.input_tokens, 0) + COALESCE(e.output_tokens, 0))), 0) DESC, COUNT(*) DESC \
+             LIMIT 20",
+            aggregate_columns("e.")
+        );
+        let mut top_accounts = Vec::new();
+        for row in tx
+            .query_all_raw(Statement::from_sql_and_values(
+                self.backend(),
+                account_sql,
+                values,
+            ))
+            .await?
+        {
+            top_accounts.push(SubjectUsage {
+                subject_type: SUBJECT_USER.into(),
+                subject_id: row.try_get("", "subject_id")?,
+                label: row.try_get("", "label")?,
+                counts: counts(&row)?,
+            });
+        }
+
         tx.commit().await?;
         Ok(UsageSummary {
             days,
@@ -444,9 +528,351 @@ impl Database {
                 .map(|(date, counts)| DailyUsage { date, counts })
                 .collect(),
             models,
+            top_groups,
+            top_accounts,
             unrecorded_requests: self.ai_usage.lost.load(Ordering::Relaxed),
         })
     }
+
+    /// 按自然时区边界聚合总览 Token 趋势（与消息趋势共用同一时间桶口径）。
+    pub async fn ai_token_trend_rows(
+        &self,
+        range: crate::statistics::MessageTrendRange,
+        tz_offset_minutes: i32,
+    ) -> Result<Vec<crate::statistics::TokenTrend>> {
+        self.ai_token_trend_rows_at(range, tz_offset_minutes, *crate::clock::db_now())
+            .await
+    }
+
+    pub(crate) async fn ai_token_trend_rows_at(
+        &self,
+        range: crate::statistics::MessageTrendRange,
+        tz_offset_minutes: i32,
+        now_utc: DateTime<Utc>,
+    ) -> Result<Vec<crate::statistics::TokenTrend>> {
+        let (start_ms, end_ms, step_ms, labels) =
+            crate::db::trend_time_buckets(range, tz_offset_minutes, now_utc)?;
+        self.flush_ai_usage().await?;
+        if !self.is_ai_module_installed().await? {
+            return Ok(labels
+                .into_iter()
+                .map(|time| crate::statistics::TokenTrend {
+                    time,
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    total_tokens: 0,
+                    requests: 0,
+                })
+                .collect());
+        }
+        let sql = match self.backend() {
+            DbBackend::Postgres => {
+                "SELECT ((started_at_ms - $1) / $3)::BIGINT AS bucket, \
+                        CAST(COALESCE(SUM(COALESCE(input_tokens, 0)), 0) AS TEXT) AS input_tokens, \
+                        CAST(COALESCE(SUM(COALESCE(output_tokens, 0)), 0) AS TEXT) AS output_tokens, \
+                        CAST(COALESCE(SUM(COALESCE(total_tokens, COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0))), 0) AS TEXT) AS total_tokens, \
+                        CAST(COUNT(*) AS TEXT) AS requests \
+                 FROM nuono_ai_usage_events \
+                 WHERE started_at_ms >= $1 AND started_at_ms < $2 \
+                 GROUP BY bucket ORDER BY bucket ASC"
+            }
+            DbBackend::Sqlite => {
+                "SELECT CAST(((started_at_ms - ?1) / ?3) AS INTEGER) AS bucket, \
+                        CAST(COALESCE(SUM(COALESCE(input_tokens, 0)), 0) AS TEXT) AS input_tokens, \
+                        CAST(COALESCE(SUM(COALESCE(output_tokens, 0)), 0) AS TEXT) AS output_tokens, \
+                        CAST(COALESCE(SUM(COALESCE(total_tokens, COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0))), 0) AS TEXT) AS total_tokens, \
+                        CAST(COUNT(*) AS TEXT) AS requests \
+                 FROM nuono_ai_usage_events \
+                 WHERE started_at_ms >= ?1 AND started_at_ms < ?2 \
+                 GROUP BY bucket ORDER BY bucket ASC"
+            }
+            other => {
+                return Err(NuonoError::NotImplemented(format!(
+                    "Token 趋势不支持后端 {other:?}"
+                )));
+            }
+        };
+        let rows = self
+            .orm()
+            .query_all_raw(Statement::from_sql_and_values(
+                self.backend(),
+                sql,
+                [start_ms.into(), end_ms.into(), step_ms.into()],
+            ))
+            .await?;
+        let mut buckets = vec![(0_i64, 0_i64, 0_i64, 0_i64); labels.len()];
+        for row in rows {
+            let bucket: i64 = row.try_get("", "bucket")?;
+            let input_tokens = i64::try_from(parsed(&row, "input_tokens")?).unwrap_or(i64::MAX);
+            let output_tokens = i64::try_from(parsed(&row, "output_tokens")?).unwrap_or(i64::MAX);
+            let total_tokens = i64::try_from(parsed(&row, "total_tokens")?).unwrap_or(i64::MAX);
+            let requests = i64::try_from(parsed(&row, "requests")?).unwrap_or(i64::MAX);
+            if let Ok(index) = usize::try_from(bucket)
+                && let Some(slot) = buckets.get_mut(index)
+            {
+                *slot = (input_tokens, output_tokens, total_tokens, requests);
+            }
+        }
+        Ok(labels
+            .into_iter()
+            .zip(buckets)
+            .map(
+                |(time, (input_tokens, output_tokens, total_tokens, requests))| {
+                    crate::statistics::TokenTrend {
+                        time,
+                        input_tokens,
+                        output_tokens,
+                        total_tokens,
+                        requests,
+                    }
+                },
+            )
+            .collect())
+    }
+
+    /// 读取群组或个人当前生效的 AI Token 周期配额上限（优先取站长手动配置，否则取其他生效来源）。
+    pub async fn get_ai_token_quota_limits(
+        &self,
+        subject_type: &str,
+        subject_id: i64,
+    ) -> Result<AiTokenQuotaLimits> {
+        if subject_id <= 0 {
+            return Ok(AiTokenQuotaLimits::default());
+        }
+        let now_ms = crate::clock::db_now().timestamp_millis();
+        let rows = entitlements::Entity::find()
+            .filter(entitlements::Column::SubjectType.eq(subject_type))
+            .filter(entitlements::Column::SubjectId.eq(subject_id))
+            .filter(entitlements::Column::FeatureKey.eq(FEATURE_AI_TOKEN_QUOTA))
+            .filter(entitlements::Column::Status.eq(STATUS_ACTIVE))
+            .all(self.orm())
+            .await?;
+        let active: Vec<_> = rows
+            .into_iter()
+            .filter(|row| {
+                row.starts_at_ms <= now_ms
+                    && row.expires_at_ms.is_none_or(|expires| expires > now_ms)
+            })
+            .collect();
+        let chosen = active
+            .iter()
+            .find(|row| row.source == SOURCE_MANUAL)
+            .or_else(|| active.first());
+        let Some(row) = chosen else {
+            return Ok(AiTokenQuotaLimits::default());
+        };
+        serde_json::from_str::<AiTokenQuotaLimits>(&row.limits_json)
+            .map_err(|_| NuonoError::DatabaseQuery("Token 配额配置格式异常".into()))
+    }
+
+    /// 查询群组或个人在当前「分钟 / 小时 / 日 / 月」内已计入配额的 Token 消耗。
+    pub async fn ai_token_quota_usage_at(
+        &self,
+        subject_type: &str,
+        subject_id: i64,
+        tz_offset_minutes: i32,
+        now_utc: DateTime<Utc>,
+    ) -> Result<AiTokenQuotaUsage> {
+        if subject_id <= 0 {
+            return Ok(AiTokenQuotaUsage::default());
+        }
+        self.flush_ai_usage().await?;
+        if !self.is_ai_module_installed().await? {
+            return Ok(AiTokenQuotaUsage::default());
+        }
+        let (minute_start, hour_start, day_start, month_start) =
+            quota_window_starts(tz_offset_minutes, now_utc)?;
+        let subject_col = match subject_type {
+            SUBJECT_GROUP => "group_id",
+            SUBJECT_USER => "account_id",
+            _ => {
+                return Err(NuonoError::Validation(
+                    "配额主体类型仅支持 group 或 user".into(),
+                ));
+            }
+        };
+        let token_expr =
+            "COALESCE(total_tokens, COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0))";
+        let sql = match self.backend() {
+            DbBackend::Postgres => format!(
+                "SELECT \
+                    CAST(COALESCE(SUM(CASE WHEN started_at_ms >= $2 THEN {token_expr} ELSE 0 END), 0) AS TEXT) AS minute_tokens, \
+                    CAST(COALESCE(SUM(CASE WHEN started_at_ms >= $3 THEN {token_expr} ELSE 0 END), 0) AS TEXT) AS hour_tokens, \
+                    CAST(COALESCE(SUM(CASE WHEN started_at_ms >= $4 THEN {token_expr} ELSE 0 END), 0) AS TEXT) AS day_tokens, \
+                    CAST(COALESCE(SUM({token_expr}), 0) AS TEXT) AS month_tokens \
+                 FROM nuono_ai_usage_events \
+                 WHERE {subject_col} = $1 AND quota_counted = TRUE AND started_at_ms >= $5"
+            ),
+            DbBackend::Sqlite => format!(
+                "SELECT \
+                    CAST(COALESCE(SUM(CASE WHEN started_at_ms >= ?2 THEN {token_expr} ELSE 0 END), 0) AS TEXT) AS minute_tokens, \
+                    CAST(COALESCE(SUM(CASE WHEN started_at_ms >= ?3 THEN {token_expr} ELSE 0 END), 0) AS TEXT) AS hour_tokens, \
+                    CAST(COALESCE(SUM(CASE WHEN started_at_ms >= ?4 THEN {token_expr} ELSE 0 END), 0) AS TEXT) AS day_tokens, \
+                    CAST(COALESCE(SUM({token_expr}), 0) AS TEXT) AS month_tokens \
+                 FROM nuono_ai_usage_events \
+                 WHERE {subject_col} = ?1 AND quota_counted = 1 AND started_at_ms >= ?5"
+            ),
+            other => {
+                return Err(NuonoError::NotImplemented(format!(
+                    "Token 配额查询不支持后端 {other:?}"
+                )));
+            }
+        };
+        let row = self
+            .orm()
+            .query_one_raw(Statement::from_sql_and_values(
+                self.backend(),
+                sql,
+                [
+                    subject_id.into(),
+                    minute_start.into(),
+                    hour_start.into(),
+                    day_start.into(),
+                    month_start.into(),
+                ],
+            ))
+            .await?
+            .ok_or_else(|| NuonoError::DatabaseQuery("Token 配额统计缺失".into()))?;
+        Ok(AiTokenQuotaUsage {
+            minute_tokens: parsed(&row, "minute_tokens")?,
+            hour_tokens: parsed(&row, "hour_tokens")?,
+            day_tokens: parsed(&row, "day_tokens")?,
+            month_tokens: parsed(&row, "month_tokens")?,
+        })
+    }
+
+    /// 获取群组或个人当前的 Token 配额配置与实测消耗快照。
+    pub async fn get_ai_token_quota(
+        &self,
+        subject_type: &str,
+        subject_id: i64,
+        tz_offset_minutes: i32,
+    ) -> Result<AiTokenQuotaSnapshot> {
+        let limits = self
+            .get_ai_token_quota_limits(subject_type, subject_id)
+            .await?;
+        let usage = self
+            .ai_token_quota_usage_at(
+                subject_type,
+                subject_id,
+                tz_offset_minutes,
+                *crate::clock::db_now(),
+            )
+            .await?;
+        Ok(AiTokenQuotaSnapshot { limits, usage })
+    }
+
+    /// 保存或清空群组/个人的手动 Token 配额（全部留空时自动撤销配额限制）。
+    pub async fn set_ai_token_quota(
+        &self,
+        subject_type: &str,
+        subject_id: i64,
+        limits: &AiTokenQuotaLimits,
+        tz_offset_minutes: i32,
+    ) -> Result<AiTokenQuotaSnapshot> {
+        limits.validate()?;
+        if limits.is_empty() {
+            let _ = self
+                .revoke_entitlement(
+                    subject_type,
+                    subject_id,
+                    FEATURE_AI_TOKEN_QUOTA,
+                    SOURCE_MANUAL,
+                )
+                .await?;
+        } else {
+            let limits_json = serde_json::to_string(limits)
+                .map_err(|_| NuonoError::Validation("Token 配额序列化失败".into()))?;
+            let now_ms = crate::clock::db_now().timestamp_millis();
+            self.upsert_entitlement(&EntitlementUpsert {
+                subject_type: subject_type.to_owned(),
+                subject_id,
+                feature_key: FEATURE_AI_TOKEN_QUOTA.to_owned(),
+                source: SOURCE_MANUAL.to_owned(),
+                source_ref: None,
+                starts_at_ms: now_ms,
+                expires_at_ms: None,
+                limits_json,
+            })
+            .await?;
+        }
+        self.get_ai_token_quota(subject_type, subject_id, tz_offset_minutes)
+            .await
+    }
+
+    /// 独立校验群组与个人 Token 周期配额；任一超限即返回具体超限信息，未配置配额时跳过统计查询。
+    pub async fn check_ai_token_quota(
+        &self,
+        account_id: Option<i64>,
+        group_id: Option<i64>,
+    ) -> Result<Option<AiTokenQuotaExceeded>> {
+        let tz_offset = chrono::Local::now().offset().local_minus_utc() / 60;
+        self.check_ai_token_quota_at(account_id, group_id, tz_offset, *crate::clock::db_now())
+            .await
+    }
+
+    pub(crate) async fn check_ai_token_quota_at(
+        &self,
+        account_id: Option<i64>,
+        group_id: Option<i64>,
+        tz_offset_minutes: i32,
+        now_utc: DateTime<Utc>,
+    ) -> Result<Option<AiTokenQuotaExceeded>> {
+        // 先校验群额度，再校验个人额度，两条轨道完全独立、任一超限即拦截。
+        for (subject_type, subject_id) in [(SUBJECT_GROUP, group_id), (SUBJECT_USER, account_id)] {
+            let Some(id) = subject_id.filter(|id| *id > 0) else {
+                continue;
+            };
+            let limits = self.get_ai_token_quota_limits(subject_type, id).await?;
+            if limits.is_empty() {
+                continue;
+            }
+            let usage = self
+                .ai_token_quota_usage_at(subject_type, id, tz_offset_minutes, now_utc)
+                .await?;
+            if let Some(exceeded) = limits.first_exceeded(subject_type, id, &usage) {
+                return Ok(Some(exceeded));
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn quota_window_starts(
+    tz_offset_minutes: i32,
+    now_utc: DateTime<Utc>,
+) -> Result<(i64, i64, i64, i64)> {
+    let clamped = tz_offset_minutes.clamp(-720, 840);
+    let offset = FixedOffset::east_opt(clamped * 60)
+        .ok_or_else(|| NuonoError::Validation("时区偏移无效".into()))?;
+    let local_now = now_utc.with_timezone(&offset);
+    let to_utc_ms = |naive: chrono::NaiveDateTime| -> Result<i64> {
+        let dt = naive
+            .and_local_timezone(offset)
+            .single()
+            .ok_or_else(|| NuonoError::Validation("本地时区换算失败".into()))?;
+        Ok(dt.with_timezone(&Utc).timestamp_millis())
+    };
+    let date = local_now.date_naive();
+    let minute_naive = date
+        .and_hms_opt(local_now.hour(), local_now.minute(), 0)
+        .ok_or_else(|| NuonoError::Validation("分钟边界无效".into()))?;
+    let hour_naive = date
+        .and_hms_opt(local_now.hour(), 0, 0)
+        .ok_or_else(|| NuonoError::Validation("小时边界无效".into()))?;
+    let day_naive = date
+        .and_hms_opt(0, 0, 0)
+        .ok_or_else(|| NuonoError::Validation("日期边界无效".into()))?;
+    let month_naive = date
+        .with_day(1)
+        .and_then(|first| first.and_hms_opt(0, 0, 0))
+        .ok_or_else(|| NuonoError::Validation("月份边界无效".into()))?;
+    Ok((
+        to_utc_ms(minute_naive)?,
+        to_utc_ms(hour_naive)?,
+        to_utc_ms(day_naive)?,
+        to_utc_ms(month_naive)?,
+    ))
 }
 
 #[cfg(test)]

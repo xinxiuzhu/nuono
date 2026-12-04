@@ -59,6 +59,12 @@ pub struct AgentContext {
     pub images: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to_message_id: Option<String>,
+    /// 解析后的宿主账号 ID（`nuono_users.id`），用于 Token 归属统计与个人配额校验。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_account_id: Option<i64>,
+    /// 解析后的宿主群组 ID（`nuono_groups.id`），用于 Token 归属统计与群组配额校验。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_group_id: Option<i64>,
 }
 
 /// 账号级对话的专用会话键前缀，与外部聊天平台身份完全隔离。
@@ -160,6 +166,11 @@ impl AgentContext {
             .and_then(|chat| account_chat_owner(&chat.key))
     }
 
+    /// 返回当前对话对应的宿主账号 ID（优先取显式解析的 `quota_account_id`，其次取账号对话归属者）。
+    pub fn effective_quota_account_id(&self) -> Option<i64> {
+        self.quota_account_id.or_else(|| self.account_chat_owner())
+    }
+
     pub fn for_assistant(account_id: i64, content: String) -> Self {
         let mut ctx = Self::for_account_chat(
             ASSISTANT_NAMESPACE,
@@ -214,6 +225,8 @@ impl AgentContext {
             content,
             images: Vec::new(),
             reply_to_message_id: None,
+            quota_account_id: Some(account_id),
+            quota_group_id: None,
         }
     }
 
@@ -268,6 +281,8 @@ impl AgentContext {
             content,
             images: Vec::new(),
             reply_to_message_id: None,
+            quota_account_id: None,
+            quota_group_id: None,
         })
     }
 
@@ -312,6 +327,8 @@ impl AgentContext {
             content,
             images: input.images,
             reply_to_message_id: input.reply_to_message_id,
+            quota_account_id: None,
+            quota_group_id: None,
         })
     }
     pub fn user_identity(&self) -> String {

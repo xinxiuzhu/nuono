@@ -89,7 +89,6 @@ impl Harness {
                 provider: "fixture".into(),
                 model: "fixture-model".into(),
                 api_key: Some("fixture".into()),
-                provider_router_enabled: false,
                 provider_health_fuse_enabled: false,
                 agent_autonomy: "admin_approved".into(),
                 agent_memory_enabled: false,
@@ -141,6 +140,8 @@ fn context(text: &str) -> AgentContext {
         content: text.into(),
         images: Vec::new(),
         reply_to_message_id: None,
+        quota_account_id: None,
+        quota_group_id: None,
     }
 }
 fn memory(key: &str, content: &str) -> AgentMemoryRecord {
@@ -402,34 +403,47 @@ async fn approval_cannot_bypass_memory_disabled_after_the_request() {
 #[tokio::test]
 async fn disabling_memory_after_primary_failure_prevents_forwarding_to_a_backup() {
     let h = Harness::new().await;
+    let primary_provider =
+        h.db.create_ai_provider(nuono_core::db::CreateAiProvider {
+            name: "fixture-primary",
+            vendor: "custom",
+            protocol: "openai_compatible",
+            base_url: "https://example.invalid/v1",
+            api_key: Some("fixture"),
+        })
+        .await
+        .unwrap();
+    let backup_provider =
+        h.db.create_ai_provider(nuono_core::db::CreateAiProvider {
+            name: "fixture-backup",
+            vendor: "custom",
+            protocol: "responses",
+            base_url: "https://example.invalid/v1",
+            api_key: Some("fixture"),
+        })
+        .await
+        .unwrap();
     let primary =
         h.db.create_ai_model(nuono_core::db::CreateAiModel {
+            provider_id: primary_provider.id,
             name: "Primary",
-            provider: "fixture",
-            provider_type: "openai_compatible",
             model_id: "primary-model",
-            api_key: Some("fixture"),
-            base_url: "https://example.invalid/v1",
-            is_default: true,
+            capability: nuono_core::db::ModelCapability::Chat,
         })
         .await
         .unwrap();
     let backup =
         h.db.create_ai_model(nuono_core::db::CreateAiModel {
+            provider_id: backup_provider.id,
             name: "Backup",
-            provider: "fixture",
-            provider_type: "responses",
             model_id: "backup-model",
-            api_key: Some("fixture"),
-            base_url: "https://example.invalid/v1",
-            is_default: false,
+            capability: nuono_core::db::ModelCapability::Chat,
         })
         .await
         .unwrap();
     {
         let mut cfg = h.config.0.write().await;
         cfg.agent_memory_enabled = true;
-        cfg.provider_router_enabled = true;
         cfg.chat_model_alias = format!("id:{}", primary.id);
         cfg.provider_fallback_chain = vec![format!("id:{}", backup.id)];
     }

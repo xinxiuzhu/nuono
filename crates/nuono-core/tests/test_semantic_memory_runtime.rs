@@ -169,14 +169,11 @@ impl Harness {
             provider: "fixture".into(),
             model: "fixture-chat".into(),
             api_key: Some("fixture".into()),
-            provider_router_enabled: false,
             provider_health_fuse_enabled: false,
+            embedding_model_id: model_id,
             agent_memory_enabled: true,
             agent_memory_auto_extract_enabled: false,
-            agent_memory_policy: MemoryPolicy {
-                embedding_model_id: model_id,
-                ..Default::default()
-            },
+            agent_memory_policy: MemoryPolicy::default(),
             ..Default::default()
         })));
         let chat = Arc::new(ChatRecorder::default());
@@ -259,6 +256,8 @@ fn context(query: &str) -> AgentContext {
         content: query.into(),
         images: Vec::new(),
         reply_to_message_id: None,
+        quota_account_id: None,
+        quota_group_id: None,
     }
 }
 async fn ask(runtime: AgentRuntime, query: &str) {

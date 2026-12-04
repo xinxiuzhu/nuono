@@ -881,20 +881,113 @@ fn empty_catalog_item(id: &str) -> StorePlugin {
     }
 }
 
+/// 比较两个 `major.minor.patch[-pre]` 语义化版本号（自动忽略前缀 `v` 与 `+build` 元数据）。
+fn compare_semver(left: &str, right: &str) -> Option<std::cmp::Ordering> {
+    fn parse(raw: &str) -> Option<([u64; 3], Option<&str>)> {
+        let trimmed = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
+        let without_build = trimmed.split('+').next()?;
+        let (core, pre) = match without_build.split_once('-') {
+            Some((core, pre)) => (core, Some(pre)),
+            None => (without_build, None),
+        };
+        let mut parts = core.split('.');
+        let major = parts.next()?.parse::<u64>().ok()?;
+        let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+        let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(([major, minor, patch], pre))
+    }
+
+    let (l_core, l_pre) = parse(left)?;
+    let (r_core, r_pre) = parse(right)?;
+    match l_core.cmp(&r_core) {
+        std::cmp::Ordering::Equal => match (l_pre, r_pre) {
+            (None, None) => Some(std::cmp::Ordering::Equal),
+            (None, Some(_)) => Some(std::cmp::Ordering::Greater),
+            (Some(_), None) => Some(std::cmp::Ordering::Less),
+            (Some(a), Some(b)) => Some(a.cmp(b)),
+        },
+        other => Some(other),
+    }
+}
+
+/// 通过本地 Git 历史同步查询 `local` 相对 `remote` 的领先/落后提交数。
+fn ahead_behind_sync(
+    target: &std::path::Path,
+    local: &str,
+    remote: &str,
+) -> Option<(usize, usize)> {
+    let output = nuono_tooling::git::run_with_network(
+        target,
+        &[
+            "rev-list".into(),
+            "--left-right".into(),
+            "--count".into(),
+            format!("{local}...{remote}"),
+        ],
+        std::time::Duration::from_secs(5),
+        &crate::source_build::SourceNetwork::default(),
+    )
+    .ok()?;
+    let mut parts = output.split_whitespace();
+    let ahead = parts.next()?.parse::<usize>().ok()?;
+    let behind = parts.next()?.parse::<usize>().ok()?;
+    Some((ahead, behind))
+}
+
+/// 判断已安装扩展相对商店固定版本是否真的存在可前向更新的新版本，避免把领先于商店的本地版本误判为「可更新」。
+fn has_store_update(
+    target: &std::path::Path,
+    installed_commit: Option<&str>,
+    pinned_commit: Option<&str>,
+    installed_version: Option<&str>,
+    store_version: &str,
+) -> bool {
+    let (Some(actual), Some(expected)) = (installed_commit, pinned_commit) else {
+        return false;
+    };
+    if actual.eq_ignore_ascii_case(expected) {
+        return false;
+    }
+    if let Some((ahead, behind)) = ahead_behind_sync(target, actual, expected) {
+        if ahead == 0 && behind > 0 {
+            return true;
+        }
+        if behind == 0 {
+            return false;
+        }
+        // 分叉提交时按语义化版本号判断是否严格落后，避免误导回退。
+        return installed_version
+            .and_then(|local_ver| compare_semver(local_ver, store_version))
+            .is_some_and(|ord| ord == std::cmp::Ordering::Less);
+    }
+    // 商店新提交尚未拉取到本地时，若本地版本号高于或等于商店版本号则不提示更新，避免版本号倒退。
+    match installed_version.and_then(|local_ver| compare_semver(local_ver, store_version)) {
+        Some(std::cmp::Ordering::Greater) => false,
+        Some(std::cmp::Ordering::Less) => true,
+        Some(std::cmp::Ordering::Equal) | None => true,
+    }
+}
+
 fn mark_installed(plugin: &mut StorePlugin, target: &std::path::Path) {
     plugin.installed = target.join("Cargo.toml").is_file();
     if !plugin.installed {
         return;
     }
     plugin.installed_commit = installed_commit(target);
-    plugin.update_available = match (&plugin.installed_commit, &plugin.pinned_commit) {
-        (Some(actual), Some(expected)) => !actual.eq_ignore_ascii_case(expected),
-        _ => false,
-    };
+    plugin.installed_version = read_manifest_version(target);
+    plugin.update_available = has_store_update(
+        target,
+        plugin.installed_commit.as_deref(),
+        plugin.pinned_commit.as_deref(),
+        plugin.installed_version.as_deref(),
+        &plugin.version,
+    );
     if plugin.updated_at.is_none() && !plugin.update_available {
         plugin.updated_at = readme::local_commit_time(target);
     }
-    plugin.installed_version = read_manifest_version(target);
     if let Some(local_profile) = nuono_tooling::sdk_profile::inspect_source_dir(plugin.kind, target)
     {
         plugin.sdk_profile = Some(local_profile);
@@ -1632,6 +1725,24 @@ mod tests {
             std::fs::read_to_string(root.join(".nuono-pin")).unwrap(),
             format!("{new}\n")
         );
+
+        // 本地提交领先于商店固定提交时，绝不能标记为「可更新」（否则会诱发版本回退）。
+        let mut older_store = sample_store_plugin();
+        older_store.version = "1.0.0".into();
+        older_store.pinned_commit = Some(old.clone());
+        mark_installed(&mut older_store, &root);
+        assert!(
+            !older_store.update_available,
+            "local commit ahead of store pinned commit must not be flagged as updatable"
+        );
+
+        // 商店提交尚未在本地缓存时，若本地 semver 已高于商店版本，也不得提示更新。
+        let mut uncached_older = sample_store_plugin();
+        uncached_older.version = "1.0.0".into();
+        uncached_older.pinned_commit = Some("1111111111111111111111111111111111111111".into());
+        mark_installed(&mut uncached_older, &root);
+        assert!(!uncached_older.update_available);
+
         std::fs::remove_dir_all(root).unwrap();
     }
 }

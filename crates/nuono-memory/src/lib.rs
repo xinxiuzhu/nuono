@@ -46,10 +46,6 @@ pub struct MemoryPolicy {
     pub idle_secs: u64,
     pub interval_secs: u64,
     pub batch_size: u32,
-    /// 宿主显式指定的向量化模型 ID；为 `None` 时仅使用关键词（BM25）检索。
-    #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[serde(default)]
-    pub embedding_model_id: Option<i64>,
     /// 仅靠语义相似度召回时所需的最低余弦相似度阈值。
     pub semantic_threshold: f64,
 }
@@ -62,7 +58,6 @@ impl Default for MemoryPolicy {
             idle_secs: 300,
             interval_secs: 3600,
             batch_size: 64,
-            embedding_model_id: None,
             semantic_threshold: 0.5,
         }
     }
@@ -79,12 +74,11 @@ impl MemoryPolicy {
                     .into(),
             );
         }
-        if self.embedding_model_id.is_some_and(|id| id <= 0)
-            || !self.semantic_threshold.is_finite()
+        if !self.semantic_threshold.is_finite()
             || !(0.0..=1.0).contains(&self.semantic_threshold)
             || self.semantic_threshold == 0.0
         {
-            return Err("记忆 embedding 模型 ID 须为正数，语义门槛须大于 0 且不超过 1".into());
+            return Err("语义匹配门槛须大于 0 且不超过 1".into());
         }
         Ok(())
     }

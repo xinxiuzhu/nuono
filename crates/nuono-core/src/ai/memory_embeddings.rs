@@ -27,14 +27,12 @@ fn invalid() -> NuonoError {
     NuonoError::Validation("记忆 Embedding 模型配置或响应无效".into())
 }
 
-fn describe(model: &crate::entity::ai_models::Model) -> Result<EmbeddingModel> {
-    if !model.enabled
+fn describe(model: &crate::db::AiModelRecord) -> Result<EmbeddingModel> {
+    if !model.is_effective_enabled()
+        || model.capability != crate::db::ModelCapability::Embedding
         || model.model_id.trim().is_empty()
         || model.model_id.len() > 256
-        || !matches!(
-            model.provider_type.as_str(),
-            "openai_compatible" | "responses"
-        )
+        || !matches!(model.protocol.as_str(), "openai_compatible" | "responses")
     {
         return Err(invalid());
     }

@@ -154,6 +154,7 @@ async fn provider_fallback_is_allowed_only_before_a_prefix_is_published() {
                 ChatRequest::new(vec![ChatMessage::user("hi")]),
                 1,
                 false,
+                false,
                 Some(&tx),
             )
             .await;

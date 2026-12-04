@@ -26,3 +26,20 @@ pub struct MessageTrend {
     #[schema(value_type = String)]
     pub sent: i64,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TokenTrend {
+    pub time: String,
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    #[schema(value_type = String)]
+    pub input_tokens: i64,
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    #[schema(value_type = String)]
+    pub output_tokens: i64,
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    #[schema(value_type = String)]
+    pub total_tokens: i64,
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    #[schema(value_type = String)]
+    pub requests: i64,
+}

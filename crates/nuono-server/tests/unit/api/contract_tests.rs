@@ -590,17 +590,26 @@ async fn upstream_failures_are_sanitized_in_json_and_in_committed_sse_streams() 
             let _ = socket.write_all(response.as_bytes()).await;
         }
     });
+    let provider = f
+        .state
+        .db
+        .create_ai_provider(nuono_core::db::CreateAiProvider {
+            name: "fixture",
+            vendor: "custom",
+            protocol: "openai_compatible",
+            base_url: &format!("http://{address}/v1"),
+            api_key: Some("fixture-request-private-key"),
+        })
+        .await
+        .unwrap();
     let model = f
         .state
         .db
         .create_ai_model(nuono_core::db::CreateAiModel {
+            provider_id: provider.id,
             name: "fixture",
-            provider: "fixture",
-            provider_type: "openai_compatible",
             model_id: "fixture",
-            api_key: Some("fixture-request-private-key"),
-            base_url: &format!("http://{address}/v1"),
-            is_default: false,
+            capability: nuono_core::db::ModelCapability::Chat,
         })
         .await
         .unwrap();

@@ -9,12 +9,15 @@ pub(crate) fn tracking(db: &Database, context: UsageContext) -> UsageTracking {
         context,
     }
 }
-pub(crate) fn model_context(model: &crate::entity::ai_models::Model, source: &str) -> UsageContext {
+pub(crate) fn model_context(model: &crate::db::AiModelRecord, source: &str) -> UsageContext {
     UsageContext {
         model_id: Some(model.id),
         name: model.name.clone(),
-        provider: model.provider.clone(),
+        provider: model.provider_name.clone(),
         source: source.into(),
+        account_id: None,
+        group_id: None,
+        quota_counted: false,
     }
 }
 pub(crate) fn legacy_context(ai: &AIConfig, source: &str) -> UsageContext {
@@ -23,6 +26,9 @@ pub(crate) fn legacy_context(ai: &AIConfig, source: &str) -> UsageContext {
         name: ai.model.clone(),
         provider: ai.provider.clone(),
         source: source.into(),
+        account_id: None,
+        group_id: None,
+        quota_counted: false,
     }
 }
 pub(crate) fn from_config(
@@ -44,7 +50,23 @@ pub(crate) fn from_config(
             .get("nuono.usage.provider")
             .cloned()
             .unwrap_or_else(|| config.provider.clone()),
-        source: "agent".into(),
+        source: config
+            .extra
+            .get("nuono.usage.source")
+            .cloned()
+            .unwrap_or_else(|| "agent".into()),
+        account_id: config
+            .extra
+            .get("nuono.usage.account_id")
+            .and_then(|id| id.parse().ok()),
+        group_id: config
+            .extra
+            .get("nuono.usage.group_id")
+            .and_then(|id| id.parse().ok()),
+        quota_counted: config
+            .extra
+            .get("nuono.usage.quota_counted")
+            .is_some_and(|flag| flag == "1" || flag == "true"),
     };
     OpenAiCompatibleProvider::from_config(config)
         .map(|provider| provider.with_usage_observer(tracking(db, context)))

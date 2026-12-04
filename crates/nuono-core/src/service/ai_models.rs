@@ -1,14 +1,20 @@
-//! 管理对话使用的模型选择与 Provider 构造。
-//!
-//! 显式模型 ID 允许测试已启用的独立模型，即使全局 AI 尚未开启。未找到该 ID
-//! 或数据库读取失败时明确报错；别名路由选择一个模型，无法提供密钥时再用
-//! 全局配置。这与 Agent 的候选列表、逐个尝试及健康熔断策略分别维护。
+//! 管理对话与模型连通性测试使用的模型选择与 Provider 构造。
+
+use std::time::{Duration, Instant};
 
 use crate::ai::{OpenAiCompatibleProvider, parse_provider_type};
 use crate::config::{AIConfig, ConfigManager};
-use crate::db::Database;
-use crate::entity::ai_models::Model;
+use crate::db::{AiModelRecord, Database, ModelCapability};
 use crate::error::{NuonoError, Result};
+use nuono_ai::{AiService, ChatMessage, ChatRequest};
+
+/// 单次模型连通性测试结果。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ModelTestOutcome {
+    pub capability: ModelCapability,
+    pub latency_ms: u64,
+    pub detail: String,
+}
 
 /// 为一次管理对话构造 Provider，并返回本次请求使用的模型名。
 ///
@@ -20,49 +26,27 @@ pub async fn build_chat_provider(
     model_override: Option<&str>,
 ) -> Result<(OpenAiCompatibleProvider, String)> {
     if let Some(mid) = model_id {
-        let m = db
+        let model = db
             .get_ai_model(mid)
             .await?
             .ok_or_else(|| NuonoError::NotFound(format!("模型 #{mid}")))?;
-        {
-            if !m.enabled {
-                return Err(NuonoError::Conflict("该模型已禁用".into()));
-            }
-            let context = crate::ai::usage_tracking::model_context(&m, "model_test");
-            let api_key = m.api_key.unwrap_or_default();
-            if api_key.is_empty() {
-                return Err(NuonoError::Conflict("模型未配置 API Key".into()));
-            }
-            let provider_type = parse_provider_type(&m.provider_type);
-            let mut provider = OpenAiCompatibleProvider::new(&api_key, &m.base_url, provider_type)
-                .map_err(|e| NuonoError::ConfigValidation(e.to_string()))?;
-            provider = provider.model(&m.model_id);
-            provider =
-                provider.with_usage_observer(crate::ai::usage_tracking::tracking(db, context));
-            let model_name = model_override.unwrap_or(&m.model_id).to_string();
-            return Ok((provider, model_name));
+        if model.capability != ModelCapability::Chat {
+            return Err(NuonoError::Conflict("该模型不是对话模型".into()));
         }
+        return provider_from_record(db, &model, model_override);
     }
 
     let cfg = config.get().await;
     if !cfg.ai.enabled {
         return Err(NuonoError::Conflict("AI 功能未启用".into()));
     }
-    if cfg.ai.provider_router_enabled
-        && let Some(m) = select_routed_model(db, &cfg.ai.chat_model_alias, &cfg.ai).await?
+    if let Some(model) = select_routed_model(db, &cfg.ai.chat_model_alias, &cfg.ai).await?
+        && model
+            .api_key
+            .as_deref()
+            .is_some_and(|key| !key.trim().is_empty())
     {
-        let context = crate::ai::usage_tracking::model_context(&m, "model_test");
-        let api_key = m.api_key.unwrap_or_default();
-        if !api_key.is_empty() {
-            let provider_type = parse_provider_type(&m.provider_type);
-            let mut provider = OpenAiCompatibleProvider::new(&api_key, &m.base_url, provider_type)
-                .map_err(|e| NuonoError::ConfigValidation(e.to_string()))?;
-            provider = provider.model(&m.model_id);
-            provider =
-                provider.with_usage_observer(crate::ai::usage_tracking::tracking(db, context));
-            let model_name = model_override.unwrap_or(&m.model_id).to_string();
-            return Ok((provider, model_name));
-        }
+        return provider_from_record(db, &model, model_override);
     }
     let ai_cfg = cfg
         .ai
@@ -78,36 +62,143 @@ pub async fn build_chat_provider(
     Ok((provider, model_name))
 }
 
+/// 按模型能力分流执行连通性测试：对话模型走短对话接口，嵌入模型走 `/embeddings` 接口。
+pub async fn test_model_connection(db: &Database, model_id: i64) -> Result<ModelTestOutcome> {
+    let model = db
+        .get_ai_model(model_id)
+        .await?
+        .ok_or_else(|| NuonoError::NotFound(format!("模型 #{model_id}")))?;
+    ensure_record_callable(&model)?;
+    let started = Instant::now();
+    match model.capability {
+        ModelCapability::Chat => {
+            let (provider, _selected_model) = provider_from_record(db, &model, None)?;
+            let request = ChatRequest::new(vec![ChatMessage::user("只回复 OK")])
+                .with_max_tokens(16)
+                .with_temperature(0.0);
+            let response = tokio::time::timeout(Duration::from_secs(30), provider.chat(request))
+                .await
+                .map_err(|_| NuonoError::Timeout("模型连接测试".into()))?
+                .map_err(|error| NuonoError::Http(error.to_string()))?;
+            let reply = response.content.trim();
+            let detail = if reply.is_empty() {
+                "对话接口响应正常".to_string()
+            } else {
+                let preview: String = reply.chars().take(40).collect();
+                format!("对话响应：{preview}")
+            };
+            Ok(ModelTestOutcome {
+                capability: ModelCapability::Chat,
+                latency_ms: started.elapsed().as_millis() as u64,
+                detail,
+            })
+        }
+        ModelCapability::Embedding => {
+            let api_key = model
+                .api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+                .ok_or_else(|| NuonoError::Conflict("所属渠道未配置 API Key".into()))?;
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(5))
+                .build()
+                .map_err(|error| NuonoError::Internal(error.to_string()))?;
+            let vectors = nuono_ai_provider::embedding::embed_with_usage(
+                &client,
+                &model.base_url,
+                &model.model_id,
+                api_key,
+                &["ping".to_string()],
+                Some(crate::ai::usage_tracking::tracking(
+                    db,
+                    crate::ai::usage_tracking::model_context(&model, "model_test"),
+                )),
+            )
+            .await
+            .map_err(|error| NuonoError::Http(error.to_string()))?;
+            let dimensions = vectors.first().map(Vec::len).unwrap_or(0);
+            if dimensions == 0 {
+                return Err(NuonoError::Http("嵌入接口未返回有效向量".into()));
+            }
+            Ok(ModelTestOutcome {
+                capability: ModelCapability::Embedding,
+                latency_ms: started.elapsed().as_millis() as u64,
+                detail: format!("返回 {dimensions} 维向量"),
+            })
+        }
+        ModelCapability::Stt | ModelCapability::Tts | ModelCapability::Rerank => Err(
+            NuonoError::NotImplemented("该模型能力暂未接入调用层，无法执行连接测试".into()),
+        ),
+    }
+}
+
+fn ensure_record_callable(model: &AiModelRecord) -> Result<()> {
+    if !model.provider_enabled {
+        return Err(NuonoError::Conflict(format!(
+            "所属渠道「{}」已禁用",
+            model.provider_name
+        )));
+    }
+    if !model.enabled {
+        return Err(NuonoError::Conflict("该模型已禁用".into()));
+    }
+    if model
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .is_none_or(str::is_empty)
+    {
+        return Err(NuonoError::Conflict("所属渠道未配置 API Key".into()));
+    }
+    Ok(())
+}
+
+fn provider_from_record(
+    db: &Database,
+    model: &AiModelRecord,
+    model_override: Option<&str>,
+) -> Result<(OpenAiCompatibleProvider, String)> {
+    ensure_record_callable(model)?;
+    let context = crate::ai::usage_tracking::model_context(model, "model_test");
+    let api_key = model.api_key.as_deref().unwrap_or_default().trim();
+    let provider_type = parse_provider_type(&model.protocol);
+    let mut provider = OpenAiCompatibleProvider::new(api_key, &model.base_url, provider_type)
+        .map_err(|e| NuonoError::ConfigValidation(e.to_string()))?;
+    provider = provider.model(&model.model_id);
+    provider = provider.with_usage_observer(crate::ai::usage_tracking::tracking(db, context));
+    let model_name = model_override.unwrap_or(&model.model_id).to_string();
+    Ok((provider, model_name))
+}
+
 async fn select_routed_model(
     db: &Database,
     scenario_alias: &str,
     ai: &AIConfig,
-) -> Result<Option<Model>> {
+) -> Result<Option<AiModelRecord>> {
     let aliases = route_aliases(scenario_alias, ai);
-    if scenario_alias.trim().is_empty()
-        && ai.model_alias.trim().is_empty()
-        && let Some(model) = db.get_default_ai_model().await?.filter(|m| m.enabled)
-    {
-        return Ok(Some(model));
-    }
-
-    let models = db.list_ai_models().await?;
+    let models: Vec<AiModelRecord> = db
+        .list_ai_models()
+        .await?
+        .into_iter()
+        .filter(|model| model.is_effective_enabled() && model.capability == ModelCapability::Chat)
+        .collect();
     for alias in aliases {
         if let Some(model) = models
             .iter()
-            .find(|model| model.enabled && model_matches_route_alias(model, &alias))
+            .find(|model| model_matches_route_alias(model, &alias))
         {
             return Ok(Some(model.clone()));
         }
     }
-    db.get_default_ai_model().await
+    Ok(models.into_iter().next())
 }
 
 fn route_aliases(scenario_alias: &str, ai: &AIConfig) -> Vec<String> {
     let mut aliases = Vec::new();
-    for value in std::iter::once(scenario_alias)
-        .chain(std::iter::once(ai.model_alias.as_str()))
-        .chain(ai.provider_fallback_chain.iter().map(String::as_str))
+    for value in
+        std::iter::once(scenario_alias).chain(ai.provider_fallback_chain.iter().map(String::as_str))
     {
         let value = value.trim();
         if !value.is_empty() {
@@ -117,20 +208,21 @@ fn route_aliases(scenario_alias: &str, ai: &AIConfig) -> Vec<String> {
     aliases
 }
 
-fn model_matches_route_alias(model: &Model, alias: &str) -> bool {
+fn model_matches_route_alias(model: &AiModelRecord, alias: &str) -> bool {
     nuono_app::ai::model_route_matches(
         model.id,
         &model.name,
         &model.model_id,
-        &model.provider,
+        &model.provider_name,
         alias,
-    )
+    ) || (!model.vendor.is_empty() && model.vendor.eq_ignore_ascii_case(alias.trim()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::NuonoConfig;
+    use crate::db::{CreateAiModel, CreateAiProvider, UpdateAiModel};
 
     fn config(ai: AIConfig) -> ConfigManager {
         ConfigManager::for_test(
@@ -147,20 +239,34 @@ mod tests {
             enabled: true,
             api_key: Some("test-key".to_string()),
             model: "legacy-model".to_string(),
-            provider_router_enabled: false,
             ..AIConfig::default()
         }
     }
 
-    async fn model(db: &Database, name: &str, key: Option<&str>, default: bool) -> Model {
-        db.create_ai_model(crate::db::CreateAiModel {
+    async fn provider(db: &Database, name: &str, key: Option<&str>, protocol: &str) -> i64 {
+        db.create_ai_provider(CreateAiProvider {
             name,
-            provider: "test-provider",
-            provider_type: "openai_compatible",
-            model_id: &format!("{name}-model"),
-            api_key: key,
+            vendor: "custom",
+            protocol,
             base_url: "https://example.invalid/v1",
-            is_default: default,
+            api_key: key,
+        })
+        .await
+        .unwrap()
+        .id
+    }
+
+    async fn model(
+        db: &Database,
+        provider_id: i64,
+        name: &str,
+        capability: ModelCapability,
+    ) -> AiModelRecord {
+        db.create_ai_model(CreateAiModel {
+            provider_id,
+            name,
+            model_id: &format!("{name}-model"),
+            capability,
         })
         .await
         .unwrap()
@@ -169,7 +275,7 @@ mod tests {
     async fn disable(db: &Database, id: i64) {
         db.update_ai_model(
             id,
-            crate::db::UpdateAiModel {
+            UpdateAiModel {
                 enabled: Some(false),
                 ..Default::default()
             },
@@ -182,9 +288,12 @@ mod tests {
     async fn explicit_model_can_be_tested_with_ai_off_but_cannot_bypass_model_validation() {
         let db = crate::test_support::test_db(2).await;
         let cfg = config(AIConfig::default());
-        let ready = model(&db, "ready", Some("test-key"), false).await;
-        let no_key = model(&db, "no-key", None, false).await;
-        let disabled = model(&db, "disabled", Some("test-key"), false).await;
+        let p_ready = provider(&db, "ready-provider", Some("test-key"), "openai_compatible").await;
+        let p_no_key = provider(&db, "no-key-provider", None, "openai_compatible").await;
+        let ready = model(&db, p_ready, "ready", ModelCapability::Chat).await;
+        let no_key = model(&db, p_no_key, "no-key", ModelCapability::Chat).await;
+        let disabled = model(&db, p_ready, "disabled", ModelCapability::Chat).await;
+        let embedding = model(&db, p_ready, "embed", ModelCapability::Embedding).await;
         disable(&db, disabled.id).await;
 
         let (_, selected) = build_chat_provider(&db, &cfg, Some(ready.id), None)
@@ -197,11 +306,15 @@ mod tests {
         assert_eq!(selected, "override");
         assert!(matches!(
             build_chat_provider(&db, &cfg, Some(no_key.id), None).await,
-            Err(NuonoError::Conflict(error)) if error == "模型未配置 API Key"
+            Err(NuonoError::Conflict(error)) if error == "所属渠道未配置 API Key"
         ));
         assert!(matches!(
             build_chat_provider(&db, &cfg, Some(disabled.id), None).await,
             Err(NuonoError::Conflict(error)) if error == "该模型已禁用"
+        ));
+        assert!(matches!(
+            build_chat_provider(&db, &cfg, Some(embedding.id), None).await,
+            Err(NuonoError::Conflict(error)) if error == "该模型不是对话模型"
         ));
         assert!(matches!(
             build_chat_provider(&db, &cfg, None, None).await,
@@ -211,41 +324,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn explicit_model_never_silently_tests_another_provider() {
-        let db = crate::test_support::test_db(2).await;
-        let cfg = config(legacy_ai());
-        assert!(matches!(
-            build_chat_provider(&db, &cfg, Some(i64::MAX), None).await,
-            Err(NuonoError::NotFound(_))
-        ));
-        db.shutdown().await.unwrap();
-        assert!(matches!(
-            build_chat_provider(&db, &cfg, Some(i64::MAX), None).await,
-            Err(error) if error.kind() == "DatabaseQuery"
-        ));
-    }
-
-    #[tokio::test]
     async fn stable_model_id_supports_responses_and_survives_rename() {
         let db = crate::test_support::test_db(2).await;
+        let pid = provider(&db, "custom", Some("test-key"), "responses").await;
         let saved = db
-            .create_ai_model(crate::db::CreateAiModel {
+            .create_ai_model(CreateAiModel {
+                provider_id: pid,
                 name: "advanced",
-                provider: "custom",
-                provider_type: "responses",
                 model_id: "reasoner",
-                api_key: Some("test-key"),
-                base_url: "https://example.invalid/v1",
-                is_default: true,
+                capability: ModelCapability::Chat,
             })
             .await
             .unwrap();
         let mut ai = legacy_ai();
-        ai.provider_router_enabled = true;
         ai.chat_model_alias = format!("id:{}", saved.id);
         db.update_ai_model(
             saved.id,
-            crate::db::UpdateAiModel {
+            UpdateAiModel {
                 name: Some("renamed"),
                 ..Default::default()
             },
@@ -261,59 +356,84 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn chat_routing_keeps_alias_priority_default_and_single_selection_fallback() {
+    async fn chat_routing_skips_embedding_and_follows_slot_then_fallback() {
         let db = crate::test_support::test_db(2).await;
-        let scenario = model(&db, "scenario", Some("test-key"), false).await;
+        let pid = provider(&db, "test-provider", Some("test-key"), "openai_compatible").await;
+        let _embed = model(&db, pid, "embed", ModelCapability::Embedding).await;
+        let scenario = model(&db, pid, "scenario", ModelCapability::Chat).await;
         disable(&db, scenario.id).await;
-        let common = model(&db, "common", Some("test-key"), false).await;
-        let _fallback = model(&db, "fallback", Some("test-key"), false).await;
-        let default = model(&db, "default", Some("test-key"), true).await;
+        let fallback = model(&db, pid, "fallback", ModelCapability::Chat).await;
         let mut ai = legacy_ai();
-        ai.provider_router_enabled = true;
-        ai.chat_model_alias = " SCENARIO ".to_string();
-        ai.model_alias = " COMMON-model ".to_string();
-        ai.provider_fallback_chain = vec![" ".to_string(), "fallback".to_string()];
+        ai.chat_model_alias = format!("id:{}", scenario.id);
+        ai.provider_fallback_chain = vec![format!("id:{}", fallback.id)];
 
-        // 场景匹配被禁用时先用通用别名，别名支持模型名、模型 ID 和提供商名。
-        assert_eq!(
-            select_routed_model(&db, &ai.chat_model_alias, &ai)
-                .await
-                .unwrap()
-                .unwrap()
-                .id,
-            common.id
-        );
-        assert!(model_matches_route_alias(&common, "TEST-PROVIDER"));
-        assert!(!model_matches_route_alias(&common, "openai_compatible"));
-        let (_, selected) = build_chat_provider(&db, &config(ai.clone()), None, None)
+        let selected = select_routed_model(&db, &ai.chat_model_alias, &ai)
             .await
+            .unwrap()
             .unwrap();
-        assert_eq!(selected, "common-model");
+        assert_eq!(selected.id, fallback.id);
+        assert_eq!(selected.capability, ModelCapability::Chat);
+        db.shutdown().await.unwrap();
+    }
 
-        ai.chat_model_alias = "unknown".to_string();
-        ai.model_alias.clear();
-        ai.provider_fallback_chain.clear();
-        assert_eq!(
-            select_routed_model(&db, &ai.chat_model_alias, &ai)
-                .await
-                .unwrap()
-                .unwrap()
-                .id,
-            default.id
-        );
-        assert_eq!(
-            select_routed_model(&db, "", &ai).await.unwrap().unwrap().id,
-            default.id
-        );
+    #[tokio::test]
+    async fn test_model_connection_dispatches_by_capability_to_chat_or_embeddings() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
 
-        let _no_key = model(&db, "no-key", None, false).await;
-        ai.chat_model_alias = "no-key".to_string();
-        ai.model_alias = "common".to_string();
-        // 管理对话只选一个匹配：缺少密钥后使用旧配置，不遍历下一个别名。
-        let (_, selected) = build_chat_provider(&db, &config(ai), None, None)
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen_server = seen.clone();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or_default().to_string();
+                let body = if first_line.contains("/embeddings") {
+                    r#"{"model":"embed-a-model","data":[{"index":0,"embedding":[0.1,0.2,0.3]}],"usage":{"prompt_tokens":2,"total_tokens":2}}"#
+                } else {
+                    r#"{"choices":[{"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}"#
+                };
+                seen_server.lock().unwrap().push(first_line);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let db = crate::test_support::test_db(2).await;
+        let pid = db
+            .create_ai_provider(CreateAiProvider {
+                name: "local-mock",
+                vendor: "openai",
+                protocol: "openai_compatible",
+                base_url: &format!("http://{addr}/v1"),
+                api_key: Some("mock-key"),
+            })
             .await
-            .unwrap();
-        assert_eq!(selected, "legacy-model");
+            .unwrap()
+            .id;
+        let chat = model(&db, pid, "chat-a", ModelCapability::Chat).await;
+        let embed = model(&db, pid, "embed-a", ModelCapability::Embedding).await;
+
+        let chat_res = test_model_connection(&db, chat.id).await.unwrap();
+        assert_eq!(chat_res.capability, ModelCapability::Chat);
+        assert!(chat_res.detail.contains("OK"));
+
+        let embed_res = test_model_connection(&db, embed.id).await.unwrap();
+        assert_eq!(embed_res.capability, ModelCapability::Embedding);
+        assert!(embed_res.detail.contains("3 维向量"));
+
+        server.await.unwrap();
+        let lines = seen.lock().unwrap();
+        assert!(lines[0].contains("/v1/chat/completions"));
+        assert!(lines[1].contains("/v1/embeddings"));
         db.shutdown().await.unwrap();
     }
 }

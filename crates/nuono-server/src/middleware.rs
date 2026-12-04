@@ -278,6 +278,11 @@ pub(crate) fn route_capability(method: &axum::http::Method, path: &str) -> Capab
             [gid, "ai-access"] if !gid.is_empty() && *method == Method::PATCH => {
                 return Capability::ManageAllGroups;
             }
+            [gid, "ai-quota"]
+                if !gid.is_empty() && matches!(*method, Method::GET | Method::PUT) =>
+            {
+                return Capability::ManageAllGroups;
+            }
             [gid, "subscriptions"] if !gid.is_empty() && *method == Method::GET => {
                 return Capability::ViewGroups;
             }

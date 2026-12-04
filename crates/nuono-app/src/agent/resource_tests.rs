@@ -243,9 +243,6 @@ impl AgentStore for Store {
     async fn list_ai_models(&self) -> Result<Vec<ProviderModel>> {
         Ok(Vec::new())
     }
-    async fn get_default_ai_model(&self) -> Result<Option<ProviderModel>> {
-        Ok(None)
-    }
     async fn recent_ai_conversations(
         &self,
         _session_id: &str,
@@ -380,7 +377,6 @@ impl Default for Config {
             api_key: Some("test".into()),
             agent_autonomy: "approved_tools".into(),
             agent_memory_enabled: false,
-            provider_router_enabled: false,
             agent_memory_auto_extract_enabled: false,
             ..Default::default()
         }))
@@ -821,6 +817,7 @@ async fn queued_model_requests_recheck_ai_and_memory_before_sending_context() {
                 .acquire_model_request(super::runtime::ModelRequestPolicy::Conversation {
                     context: &context(1, "saved memory"),
                     uses_memory: true,
+                    check_quota: false,
                 })
                 .await?;
             queued_runtime

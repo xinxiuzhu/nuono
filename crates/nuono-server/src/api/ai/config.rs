@@ -23,16 +23,17 @@ pub struct AiConfigResponse {
     pub enabled: bool,
     /// 机器人自动回复子开关。
     pub reply_enabled: bool,
-    pub provider_router_enabled: bool,
     pub provider_fallback_chain: Vec<String>,
     pub provider_timeout_secs: u64,
     pub provider_health_fuse_enabled: bool,
     pub provider_health_window_events: u64,
     pub provider_health_min_attempts: u64,
     pub provider_health_max_failure_rate: f32,
-    pub model_alias: String,
     pub chat_model_alias: String,
-    pub tool_model_alias: String,
+    pub judge_model_alias: String,
+    #[serde(with = "nuono_domain::scalar::optional_i64_string")]
+    #[schema(value_type = Option<String>)]
+    pub embedding_model_id: Option<i64>,
     pub agent_memory_enabled: bool,
     pub agent_memory_policy: serde_json::Value,
     pub agent_memory_auto_extract_enabled: bool,
@@ -89,16 +90,15 @@ pub(super) async fn get_ai_config(
         system_prompt: ai.system_prompt,
         enabled: ai.enabled,
         reply_enabled: ai.reply_enabled,
-        provider_router_enabled: ai.provider_router_enabled,
         provider_fallback_chain: ai.provider_fallback_chain,
         provider_timeout_secs: ai.provider_timeout_secs,
         provider_health_fuse_enabled: ai.provider_health_fuse_enabled,
         provider_health_window_events: ai.provider_health_window_events,
         provider_health_min_attempts: ai.provider_health_min_attempts,
         provider_health_max_failure_rate: ai.provider_health_max_failure_rate,
-        model_alias: ai.model_alias,
         chat_model_alias: ai.chat_model_alias,
-        tool_model_alias: ai.tool_model_alias,
+        judge_model_alias: ai.judge_model_alias,
+        embedding_model_id: ai.embedding_model_id,
         agent_memory_enabled: ai.agent_memory_enabled,
         agent_memory_policy: serde_json::to_value(ai.agent_memory_policy)
             .expect("policy serializes"),
@@ -132,16 +132,17 @@ pub struct UpdateAiConfigPayload {
     pub system_prompt: Option<String>,
     pub enabled: Option<bool>,
     pub reply_enabled: Option<bool>,
-    pub provider_router_enabled: Option<bool>,
     pub provider_fallback_chain: Option<Vec<String>>,
     pub provider_timeout_secs: Option<u64>,
     pub provider_health_fuse_enabled: Option<bool>,
     pub provider_health_window_events: Option<u64>,
     pub provider_health_min_attempts: Option<u64>,
     pub provider_health_max_failure_rate: Option<f32>,
-    pub model_alias: Option<String>,
     pub chat_model_alias: Option<String>,
-    pub tool_model_alias: Option<String>,
+    pub judge_model_alias: Option<String>,
+    /// 显式传入字符串编号以启用语义检索，传入 `null` 清空嵌入模型；省略则保持原值。
+    #[serde(default)]
+    pub embedding_model_id: Option<serde_json::Value>,
     pub agent_memory_enabled: Option<bool>,
     pub agent_memory_policy: Option<serde_json::Value>,
     pub agent_memory_auto_extract_enabled: Option<bool>,
@@ -174,16 +175,15 @@ pub(super) fn build_ai_config_patch(
         system_prompt,
         enabled,
         reply_enabled,
-        provider_router_enabled,
         provider_fallback_chain,
         provider_timeout_secs,
         provider_health_fuse_enabled,
         provider_health_window_events,
         provider_health_min_attempts,
         provider_health_max_failure_rate,
-        model_alias,
         chat_model_alias,
-        tool_model_alias,
+        judge_model_alias,
+        embedding_model_id,
         agent_memory_enabled,
         agent_memory_policy,
         agent_memory_auto_extract_enabled,
@@ -232,9 +232,6 @@ pub(super) fn build_ai_config_patch(
     if let Some(v) = reply_enabled {
         insert("reply_enabled", serde_json::json!(v));
     }
-    if let Some(v) = provider_router_enabled {
-        insert("provider_router_enabled", serde_json::json!(v));
-    }
     if let Some(v) = provider_fallback_chain {
         insert(
             "provider_fallback_chain",
@@ -265,14 +262,14 @@ pub(super) fn build_ai_config_patch(
             serde_json::json!(v.clamp(0.0, 1.0)),
         );
     }
-    if let Some(v) = model_alias {
-        insert("model_alias", serde_json::json!(v.trim()));
-    }
     if let Some(v) = chat_model_alias {
         insert("chat_model_alias", serde_json::json!(v.trim()));
     }
-    if let Some(v) = tool_model_alias {
-        insert("tool_model_alias", serde_json::json!(v.trim()));
+    if let Some(v) = judge_model_alias {
+        insert("judge_model_alias", serde_json::json!(v.trim()));
+    }
+    if let Some(v) = embedding_model_id {
+        insert("embedding_model_id", v);
     }
 
     if let Some(v) = agent_memory_enabled {

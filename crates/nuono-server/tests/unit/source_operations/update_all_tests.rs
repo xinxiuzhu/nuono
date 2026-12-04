@@ -458,3 +458,61 @@ async fn store_policy_mismatch_and_invalid_manifest_prevent_unsafe_extension_upd
         adapter_v1
     );
 }
+
+#[tokio::test]
+async fn store_pinned_older_commit_never_downgrades_newer_local_extension() {
+    let temp = tempfile::tempdir().unwrap();
+    let (plugin_bare, plugin_seed, v1) = init_bare_with_commit(
+        temp.path(),
+        "ahead-plugin",
+        &[("Cargo.toml", &plugin_manifest("ahead-plugin", "0.1.0"))],
+    )
+    .await;
+    let v2 = push_update(
+        &plugin_seed,
+        &[("Cargo.toml", &plugin_manifest("ahead-plugin", "0.2.0"))],
+        "release v0.2.0",
+    )
+    .await;
+    let work = temp.path().join("workspace");
+    let plugin_dir = work.join("plugins/ahead-plugin");
+    fs::create_dir_all(work.join("plugins")).unwrap();
+    git_ok(
+        temp.path(),
+        &[
+            "clone",
+            &plugin_bare.to_string_lossy(),
+            &plugin_dir.to_string_lossy(),
+        ],
+    )
+    .await;
+    assert_eq!(git::current_commit(&plugin_dir).await.unwrap(), v2);
+
+    // 商店目录仍停留在旧的 v1 提交，全量更新必须识别为本地领先而不是回退到 v1。
+    let stale_store = vec![StorePlugin {
+        kind: SourceKind::Plugin,
+        id: "ahead-plugin".into(),
+        name: "Ahead".into(),
+        version: "0.1.0".into(),
+        description: String::new(),
+        author: "nuono".into(),
+        repo_url: plugin_bare.to_string_lossy().into_owned(),
+        pinned_commit: Some(v1),
+        license: None,
+        updated_at: None,
+        installed: true,
+        installed_version: Some("0.2.0".into()),
+        installed_commit: Some(v2),
+        update_available: false,
+        running_version: None,
+        running_commit: None,
+        pending_restart: false,
+        sdk_profile: None,
+    }];
+    let network = source_build::SourceNetwork::default();
+    let checks = check_installed_extensions(&work, &stale_store, allow_any_remote, &network).await;
+    assert!(matches!(
+        checks.as_slice(),
+        [ExtensionCheck::LocalAhead { id, ahead: 1, .. }] if id == "ahead-plugin"
+    ));
+}

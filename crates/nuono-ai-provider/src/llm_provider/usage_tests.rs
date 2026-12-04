@@ -54,6 +54,7 @@ fn tracked(base: &str, protocol: ProviderType, capture: Arc<Capture>) -> OpenAiC
                 name: "Test model".into(),
                 provider: "Fixture".into(),
                 source: "model_test".into(),
+                ..Default::default()
             },
         });
     provider.client = reqwest::Client::builder()

@@ -158,6 +158,9 @@ async fn reconcile(state: &OperationContext) -> Result<(), String> {
     reconcile_locked(state).await
 }
 fn job_is_applied(job: &StoreJob, running: &[SourcePlugin]) -> bool {
+    if job.operation == "framework_checkout" {
+        return true;
+    }
     let actual = running
         .iter()
         .find(|p| p.kind == job.kind && p.id == job.plugin_id);
@@ -430,6 +433,133 @@ pub(crate) async fn submit_checkout(
     expected: String,
 ) -> OpResult<StoreJob> {
     submit(state, id, "update", None, Some(commit), Some(expected)).await
+}
+
+/// 提交 Nuono 框架源码 Git 版本切换与统一构建任务（复用持久化任务账本与失败自动回滚）。
+pub(crate) async fn submit_framework_checkout(
+    state: OperationContext,
+    commit: String,
+    expected: String,
+) -> OpResult<StoreJob> {
+    if crate::backup::transfer::is_pending(&state.data)
+        || state.data.join(crate::backup::RESTORE_MARKER).exists()
+    {
+        return Err(OpError::conflict(
+            "已有数据恢复安排，完成恢复前不能切换框架源码",
+        ));
+    }
+    let root = source_root()?;
+    if !tool_exists("cargo") || !tool_exists("git") {
+        return Err(OpError::conflict("缺少 Cargo 或 Git，无法切换框架版本"));
+    }
+    let Ok(guard) = source_build::operation_lock().try_lock_owned() else {
+        return Err(OpError::conflict(
+            "已有构建或缓存维护正在运行，请在任务列表查看进度",
+        ));
+    };
+    if crate::backup::transfer::is_pending(&state.data)
+        || state.data.join(crate::backup::RESTORE_MARKER).exists()
+    {
+        return Err(OpError::conflict(
+            "已有数据恢复安排，完成恢复前不能切换框架源码",
+        ));
+    }
+    reconcile_locked(&state).await?;
+    if read_jobs(&directory(&state))?
+        .iter()
+        .any(|job| job.active() && process_alive(job.owner_pid))
+    {
+        return Err(OpError::conflict("已有源码任务仍在运行，请等待该任务结束"));
+    }
+    let validation = async {
+        git::independent_repository(&root).await?;
+        if git::framework_dirty(&root).await? {
+            return Err("Nuono 框架源码有未提交的本地修改，请先提交或清理后再切换版本".to_string());
+        }
+        git::expected_head(&root, &expected).await?;
+        git::verify_commit(&root, &commit).await?;
+        Ok::<(), String>(())
+    }
+    .await;
+    validation.map_err(OpError::conflict)?;
+
+    let now = chrono::Utc::now().to_rfc3339();
+    let job = StoreJob {
+        kind: SourceKind::Plugin,
+        id: uuid::Uuid::new_v4().to_string(),
+        plugin_id: "nuono".into(),
+        operation: "framework_checkout".into(),
+        phase: "queued".into(),
+        message: "已创建 Nuono 框架版本切换任务，准备校验工作区".into(),
+        error: None,
+        created_at: now.clone(),
+        updated_at: now,
+        repo_url: None,
+        previous_commit: None,
+        target_commit: Some(commit.to_ascii_lowercase()),
+        expected_source_commit: Some(expected.to_ascii_lowercase()),
+        source_switched: Some(false),
+        staged_name: None,
+        runtime_name: None,
+        previously_enabled: false,
+        expected: None,
+        artifact: None,
+        owner_pid: std::process::id(),
+        log: String::new(),
+    };
+    persist(&directory(&state), &job)?;
+    let response = job.clone();
+    tokio::spawn(async move {
+        let _guard = guard;
+        let mut job = job;
+        let lock_root = root.clone();
+        let build_lock =
+            match tokio::task::spawn_blocking(move || source_build::application_lock(&lock_root))
+                .await
+            {
+                Ok(Ok(lock)) => Arc::new(lock),
+                Ok(Err(error)) => {
+                    job.error = Some(format!("无法获取构建锁: {error:#}"));
+                    let _ = phase(
+                        &directory(&state),
+                        &mut job,
+                        "failed",
+                        "无法开始框架版本切换，请稍后重试",
+                    );
+                    return;
+                }
+                Err(error) => {
+                    job.error = Some(format!("无法获取构建锁: {error}"));
+                    let _ = phase(
+                        &directory(&state),
+                        &mut job,
+                        "failed",
+                        "无法开始框架版本切换，请稍后重试",
+                    );
+                    return;
+                }
+            };
+        let result = run_job(&state, &root, &mut job, build_lock.clone(), true).await;
+        if let Err(error) = result {
+            let recovery = recover_source_locked(&root, &job, &build_lock).await;
+            let error = match recovery {
+                Ok(()) => format!("{error}；原有运行程序和框架源码已保留"),
+                Err(recovery) => {
+                    format!("{error}；恢复框架源码失败: {recovery}，请在终端检查仓库状态")
+                }
+            };
+            let (error, _) = nuono_core::telemetry::sanitize_file_line(&error);
+            job.error = Some(error.clone());
+            log_output(directory(&state), job.id.clone())(&error);
+            let _ = phase(
+                &directory(&state),
+                &mut job,
+                "failed",
+                "框架版本切换失败，请查看日志；修复后可重试",
+            );
+        }
+    });
+    Ok(response)
 }
 
 /// 解析 Git 链接安装使用的扩展 ID：用户显式填写时校验并沿用该 ID，留空则由仓库地址自动推导。
@@ -766,7 +896,43 @@ async fn run_job(
     let output = log_output(directory.clone(), job.id.clone());
     let config = state.config.snapshot().await;
     let network = super::source_network(&config.plugin_store);
-    if job.operation == "uninstall" {
+    if job.operation == "framework_checkout" {
+        let commit = job.target_commit.clone().ok_or("缺少目标 Nuono 框架版本")?;
+        git::independent_repository(root).await?;
+        if git::framework_dirty(root).await? {
+            return Err("Nuono 框架源码有未提交的本地修改，已停止切换".into());
+        }
+        if let Some(expected) = &job.expected_source_commit {
+            git::expected_head(root, expected).await?;
+        }
+        let previous = git::current_commit(root).await?;
+        job.previous_commit = Some(previous.clone());
+        phase(
+            &directory,
+            job,
+            "downloading",
+            "正在切换 Nuono 框架源码版本",
+        )?;
+        git::verify_commit(root, &commit).await?;
+        if job.expected_source_commit.is_none() {
+            job.expected_source_commit = Some(previous);
+        }
+        job.source_switched = Some(true);
+        persist(&directory, job)?;
+        logged_git(
+            root,
+            vec!["checkout".into(), "--detach".into(), commit.clone()],
+            output.clone(),
+            &network,
+        )
+        .await?;
+        if !git::current_commit(root)
+            .await?
+            .eq_ignore_ascii_case(&commit)
+        {
+            return Err("切换后框架 HEAD 与所选版本不一致，已停止构建".into());
+        }
+    } else if job.operation == "uninstall" {
         // 此阶段只停用并移走源码，不清理 DB 注册或群设置。新程序启动确认完整
         // 插件名单后再事务清理；构建失败或尚未重启时保留这些记录以供恢复。
         ensure_clean_source(&target).await?;
@@ -970,6 +1136,15 @@ async fn run_job(
             ensure_clean_source(&target).await?;
             git::expected_head(&target, job.previous_commit.as_deref().unwrap()).await?;
             git::verify_commit(&target, &commit).await?;
+            if !explicit
+                && let Some(previous) = job.previous_commit.as_deref()
+                && let Ok((ahead, 0)) = git::ahead_behind(&target, previous, &commit).await
+                && ahead > 0
+            {
+                return Err(format!(
+                    "当前已安装版本领先商店固定版本 {ahead} 个提交，已阻止自动回退；如需回退请在「Git 版本」页手动切换"
+                ));
+            }
             job.target_commit = Some(commit.clone());
             if job.expected_source_commit.is_none() {
                 job.expected_source_commit = job.previous_commit.clone();
@@ -1203,6 +1378,28 @@ async fn recover_source_locked(
         source_build::rollback_candidate(&build_lock.target, artifact)
             .map_err(|e| e.to_string())?;
     }
+    if job.operation == "framework_checkout" && job.source_switched != Some(false) {
+        if let Some(previous) = &job.previous_commit {
+            if !nuono_tooling::recovery::is_valid_commit(previous) {
+                return Err("框架恢复版本记录无效，已停止操作".into());
+            }
+            git::independent_repository(root).await?;
+            if git::framework_dirty(root).await? {
+                return Err("Nuono 框架工作区有未提交的本地修改，已保留当前文件".into());
+            }
+            let current = git::current_commit(root).await?;
+            let target = job.target_commit.as_deref();
+            if !current.eq_ignore_ascii_case(previous)
+                && target.is_none_or(|target| !current.eq_ignore_ascii_case(target))
+            {
+                return Err("Nuono 框架 HEAD 已被其他操作修改，已保留该版本".into());
+            }
+            if !current.eq_ignore_ascii_case(previous) {
+                git::run_git(root, &["checkout", "--detach", previous]).await?;
+            }
+        }
+        return Ok(());
+    }
     let target = root.join(job.kind.directory()).join(&job.plugin_id);
     if job.operation == "update" && job.source_switched != Some(false) {
         if let Some(previous) = &job.previous_commit {
@@ -1243,10 +1440,15 @@ pub(crate) fn health_attention(data: &FsPath) -> Result<Vec<(String, String, Str
             continue;
         }
         if job.phase == "failed" {
+            let title = if job.operation == "framework_checkout" {
+                "Nuono 框架版本切换失败".to_string()
+            } else {
+                format!("{} 的插件操作失败", job.plugin_id)
+            };
             result.push((
                 format!("plugin-job:{}", job.id),
-                format!("{} 的插件操作失败", job.plugin_id),
-                "原有程序继续运行，请打开插件商店查看任务日志，修复后重试。".into(),
+                title,
+                "原有程序继续运行，请打开插件商店或变更记录查看任务日志，修复后重试。".into(),
             ));
         } else if job.phase == "awaiting_restart"
             && !artifact_is_applied(
@@ -1255,10 +1457,15 @@ pub(crate) fn health_attention(data: &FsPath) -> Result<Vec<(String, String, Str
                 publication.as_ref(),
             )
         {
+            let title = if job.operation == "framework_checkout" {
+                "Nuono 框架等待重启生效".to_string()
+            } else {
+                format!("{} 等待重启生效", job.plugin_id)
+            };
             result.push((
                 format!("plugin-job:{}", job.id),
-                format!("{} 等待重启生效", job.plugin_id),
-                "源码已部署完成，等待重启服务后生效；可继续拉取其他插件后统一重启。".into(),
+                title,
+                "源码已部署完成，等待重启服务后生效；可继续调整后统一重启。".into(),
             ));
         }
     }

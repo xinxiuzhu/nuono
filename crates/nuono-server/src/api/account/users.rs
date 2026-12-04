@@ -480,3 +480,139 @@ pub(super) async fn set_user_ai_access_handler(
     }))
     .into_response()
 }
+
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+pub(super) struct UserQuotaQuery {
+    #[serde(default)]
+    pub tz_offset: Option<i32>,
+}
+
+#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
+pub(super) struct SetUserAiQuotaRequest {
+    #[serde(default)]
+    pub minute_tokens: Option<u64>,
+    #[serde(default)]
+    pub hour_tokens: Option<u64>,
+    #[serde(default)]
+    pub day_tokens: Option<u64>,
+    #[serde(default)]
+    pub month_tokens: Option<u64>,
+}
+
+/// GET /api/users/{id}/ai-quota
+///
+/// 查询指定账号的 AI Token 周期配额与当前各周期消耗。
+#[utoipa::path(
+    get,
+    path = "/users/{id}/ai-quota",
+    operation_id = "account_get_user_ai_quota",
+    tag = "account",
+    params(("id" = i64, Path, description = "账号 ID"), UserQuotaQuery),
+    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<crate::api::docs::AnyJson>))
+)]
+pub(super) async fn get_user_ai_quota_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(target_id): Path<i64>,
+    crate::api::input::ApiQuery(query): crate::api::input::ApiQuery<UserQuotaQuery>,
+) -> Response {
+    if let Err(denied) = require_user_management(&state, &headers).await {
+        return denied.into_response();
+    }
+    let target = match state.db.find_user_by_id(target_id).await {
+        Ok(Some(user)) => user,
+        Ok(None) => return error_response(StatusCode::NOT_FOUND, "账号不存在"),
+        Err(e) => return ApiResponse::<serde_json::Value>::from_err(&e).into_response(),
+    };
+    let tz_offset = query
+        .tz_offset
+        .unwrap_or_else(|| chrono::Local::now().offset().local_minus_utc() / 60)
+        .clamp(-720, 840);
+    match state
+        .db
+        .get_ai_token_quota(nuono_app::entitlement::SUBJECT_USER, target_id, tz_offset)
+        .await
+    {
+        Ok(snapshot) => ApiResponse::ok(serde_json::json!({
+            "user_id": target_id.to_string(),
+            "username": target.username,
+            "limits": snapshot.limits,
+            "usage": snapshot.usage,
+        }))
+        .into_response(),
+        Err(e) => ApiResponse::<serde_json::Value>::from_err(&e).into_response(),
+    }
+}
+
+/// PUT /api/users/{id}/ai-quota
+///
+/// 更新或清空指定账号的 AI Token 周期配额（分钟 / 小时 / 日 / 月）。
+#[utoipa::path(
+    put,
+    path = "/users/{id}/ai-quota",
+    operation_id = "account_set_user_ai_quota",
+    tag = "account",
+    params(("id" = i64, Path, description = "账号 ID"), UserQuotaQuery),
+    request_body = SetUserAiQuotaRequest,
+    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<crate::api::docs::AnyJson>))
+)]
+pub(super) async fn set_user_ai_quota_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(target_id): Path<i64>,
+    crate::api::input::ApiQuery(query): crate::api::input::ApiQuery<UserQuotaQuery>,
+    Json(body): Json<SetUserAiQuotaRequest>,
+) -> Response {
+    let actor = match require_user_management(&state, &headers).await {
+        Ok(user) => user,
+        Err(denied) => return denied.into_response(),
+    };
+    let target = match state.db.find_user_by_id(target_id).await {
+        Ok(Some(user)) => user,
+        Ok(None) => return error_response(StatusCode::NOT_FOUND, "账号不存在"),
+        Err(e) => return ApiResponse::<serde_json::Value>::from_err(&e).into_response(),
+    };
+    let tz_offset = query
+        .tz_offset
+        .unwrap_or_else(|| chrono::Local::now().offset().local_minus_utc() / 60)
+        .clamp(-720, 840);
+    let limits = nuono_app::entitlement::AiTokenQuotaLimits {
+        minute_tokens: body.minute_tokens,
+        hour_tokens: body.hour_tokens,
+        day_tokens: body.day_tokens,
+        month_tokens: body.month_tokens,
+    };
+    let snapshot = match state
+        .db
+        .set_ai_token_quota(
+            nuono_app::entitlement::SUBJECT_USER,
+            target_id,
+            &limits,
+            tz_offset,
+        )
+        .await
+    {
+        Ok(snapshot) => snapshot,
+        Err(e) => return ApiResponse::<serde_json::Value>::from_err(&e).into_response(),
+    };
+    let _ = nuono_core::audit::record_event(
+        &state.db,
+        "account.ai_quota_changed",
+        None,
+        Some(actor.username.as_str()),
+        serde_json::json!({
+            "target_id": target_id.to_string(),
+            "target_username": target.username,
+            "limits": snapshot.limits,
+            "actor": actor.username,
+        }),
+    )
+    .await;
+    ApiResponse::ok(serde_json::json!({
+        "user_id": target_id.to_string(),
+        "username": target.username,
+        "limits": snapshot.limits,
+        "usage": snapshot.usage,
+    }))
+    .into_response()
+}

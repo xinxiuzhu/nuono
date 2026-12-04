@@ -506,6 +506,21 @@ mod tests {
                 "post",
                 "/api/store/git/demo/checkout",
             ),
+            (
+                "/api/store/framework/git",
+                "get",
+                "/api/store/framework/git",
+            ),
+            (
+                "/api/store/framework/git/refresh",
+                "post",
+                "/api/store/framework/git/refresh",
+            ),
+            (
+                "/api/store/framework/git/checkout",
+                "post",
+                "/api/store/framework/git/checkout",
+            ),
         ] {
             let operation = &doc["paths"][path][method];
             assert!(operation.is_object(), "missing Git route: {method} {path}");
@@ -537,15 +552,20 @@ mod tests {
             for status in ["401", "403"] {
                 assert!(operation["responses"][status].is_object());
             }
-            let parameters = operation["parameters"].as_array().unwrap();
-            let path_parameter = if path.contains("{name}") {
-                "name"
-            } else {
-                "id"
-            };
-            assert!(parameters.iter().any(|p| p["name"] == path_parameter
-                && p["in"] == "path"
-                && p["required"] == true));
+            let parameters = operation["parameters"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            if path.contains('{') {
+                let path_parameter = if path.contains("{name}") {
+                    "name"
+                } else {
+                    "id"
+                };
+                assert!(parameters.iter().any(|p| p["name"] == path_parameter
+                    && p["in"] == "path"
+                    && p["required"] == true));
+            }
             if method == "get" {
                 for name in ["reference", "offset"] {
                     assert!(

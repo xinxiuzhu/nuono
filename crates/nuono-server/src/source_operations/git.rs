@@ -155,6 +155,42 @@ pub(crate) async fn verify_commit(target: &FsPath, commit: &str) -> Result<(), S
     Ok(())
 }
 
+pub(crate) async fn ahead_behind(
+    target: &FsPath,
+    local: &str,
+    remote: &str,
+) -> Result<(usize, usize), String> {
+    let output = run_git(
+        target,
+        &[
+            "rev-list",
+            "--left-right",
+            "--count",
+            &format!("{local}...{remote}"),
+        ],
+    )
+    .await?;
+    let mut parts = output.split_whitespace();
+    let ahead = parts
+        .next()
+        .and_then(|value| value.parse::<usize>().ok())
+        .ok_or("无法解析提交差异计数")?;
+    let behind = parts
+        .next()
+        .and_then(|value| value.parse::<usize>().ok())
+        .ok_or("无法解析提交差异计数")?;
+    Ok((ahead, behind))
+}
+
+pub(crate) async fn framework_dirty(root: &FsPath) -> Result<bool, String> {
+    Ok(
+        run_git(root, &["status", "--porcelain", "--untracked-files=no"])
+            .await?
+            .lines()
+            .any(|line| !line.trim().is_empty()),
+    )
+}
+
 pub(crate) async fn expected_head(target: &FsPath, expected: &str) -> Result<(), String> {
     if !is_valid_commit(expected) {
         return Err("当前版本必须是完整的 40 位 Git commit".into());
@@ -361,9 +397,15 @@ async fn local_history(
         .and_then(|s| toml::from_str::<toml::Value>(&s).ok())
         .and_then(|manifest| {
             manifest
-                .get("package")?
-                .get("version")?
-                .as_str()
+                .get("package")
+                .and_then(|pkg| pkg.get("version"))
+                .or_else(|| {
+                    manifest
+                        .get("workspace")
+                        .and_then(|ws| ws.get("package"))
+                        .and_then(|pkg| pkg.get("version"))
+                })
+                .and_then(toml::Value::as_str)
                 .map(str::to_string)
         });
     if let Err(error) = independent_repository(target).await {
@@ -557,4 +599,79 @@ pub(crate) async fn history_by_name(
         .find(|source| source.runtime_name.as_deref() == Some(name))
         .ok_or_else(|| OpError::missing("运行插件没有可对应的源码版本记录"))?;
     history_view(state, &source.id, query).await
+}
+
+/// 读取 Nuono 框架源码仓库自身的 Git 分支、标签与提交历史。
+pub(crate) async fn framework_history_view(
+    _state: &OperationContext,
+    query: &HistoryQuery,
+) -> OpResult<GitHistory> {
+    let root = match jobs::source_root() {
+        Ok(root) => root,
+        Err(error) => {
+            return Ok(GitHistory {
+                plugin_id: "nuono".into(),
+                available: false,
+                reason: Some(error.to_string()),
+                repo_url: None,
+                branch: None,
+                source_commit: None,
+                running_commit: None,
+                source_version: None,
+                running_version: Some(env!("CARGO_PKG_VERSION").to_string()),
+                pending_restart: false,
+                dirty: false,
+                can_switch: false,
+                switch_limitation: Some(error.to_string()),
+                refs: Vec::new(),
+                commits: Vec::new(),
+                offset: query.offset,
+                next_offset: None,
+                reference: None,
+            });
+        }
+    };
+    let mut view = local_history("nuono", &root, None, query).await?;
+    view.running_version = Some(env!("CARGO_PKG_VERSION").to_string());
+    if !view.available {
+        return Ok(view);
+    }
+    // 框架根目录会存放已安装插件/数据等未跟踪目录，因此脏检查仅关注已跟踪文件。
+    view.dirty = framework_dirty(&root).await?;
+    view.pending_restart = view
+        .source_version
+        .as_deref()
+        .is_some_and(|version| version != env!("CARGO_PKG_VERSION"));
+    let limitation = if !jobs::tool_exists("git") || !jobs::tool_exists("cargo") {
+        Some("切换框架版本需要 Git 和 Cargo".into())
+    } else if view.dirty {
+        Some("Nuono 源码存在未提交的本地修改，请先提交或清理后再切换版本".into())
+    } else {
+        None
+    };
+    view.can_switch = limitation.is_none();
+    view.switch_limitation = limitation;
+    Ok(view)
+}
+
+/// 刷新 Nuono 框架仓库的远程分支与标签，不改动当前工作区提交。
+pub(crate) async fn refresh_framework_git(state: &OperationContext) -> OpResult<String> {
+    let root = jobs::source_root()?;
+    let _guard = source_build::operation_lock()
+        .try_lock_owned()
+        .map_err(|_| OpError::conflict("已有源码操作正在运行，请稍后刷新"))?;
+    independent_repository(&root)
+        .await
+        .map_err(OpError::conflict)?;
+    let _ = origin(&root).await?;
+    let cfg = state.config.snapshot().await;
+    let network = super::source_network(&cfg.plugin_store);
+    run_git_with_network(
+        &root,
+        &["fetch", "--tags", "--no-recurse-submodules", "origin"],
+        &network,
+    )
+    .await
+    .map_err(OpError::upstream)?;
+    Ok("Nuono 框架远程分支与标签已刷新，当前源码未切换".to_string())
 }

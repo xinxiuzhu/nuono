@@ -256,11 +256,6 @@ fn semantic_evidence_requires_finite_threshold_and_does_not_change_old_fact_stre
         .len(),
         1
     );
-    for id in [Some(0), Some(-1)] {
-        policy.embedding_model_id = id;
-        assert!(policy.validate().is_err());
-    }
-    policy.embedding_model_id = Some(42);
     policy.semantic_threshold = f64::NAN;
     assert!(policy.validate().is_err());
 }
@@ -315,9 +310,7 @@ fn graph_evidence_and_record_fingerprints_preserve_existing_contract() {
     let mut changed = rows.clone();
     changed[0].content = "coffee".into();
     assert_ne!(fingerprint(&rows), fingerprint(&changed));
-    // 旧版配置没有语义检索相关字段，反序列化时默认回退到纯关键词检索模式。
     let policy: MemoryPolicy = serde_json::from_str("{\"half_life_days\":30}").unwrap();
-    assert_eq!(policy.embedding_model_id, None);
     assert_eq!(policy.semantic_threshold, 0.5);
 }
 

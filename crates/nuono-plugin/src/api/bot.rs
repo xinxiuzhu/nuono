@@ -36,6 +36,28 @@ impl MessageContext {
         })
     }
 
+    fn non_empty_json_id(v: Option<&Value>) -> Option<String> {
+        Self::json_id_to_string(v).and_then(|id| {
+            let trimmed = id.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        })
+    }
+
+    /// 返回当前消息发送者在原平台的字符串身份标识。
+    ///
+    /// 依次读取 `reply_context` 中的 `openid`、`user_id`（忽略空白），均不存在时回退为 `self.user_id`。
+    /// 适合直接传入 [`crate::MessageSegment::at_user`]，避免插件手写跨平台字段判断。
+    #[must_use]
+    pub fn native_sender_id(&self) -> String {
+        self.reply_context
+            .as_object()
+            .and_then(|context| {
+                Self::non_empty_json_id(context.get("openid"))
+                    .or_else(|| Self::non_empty_json_id(context.get("user_id")))
+            })
+            .unwrap_or_else(|| self.user_id.to_string())
+    }
+
     /// 从原始 JSON 构造（OneBot 格式）
     pub fn from_onebot_json(v: &Value) -> Option<Self> {
         let post_type = v.get("post_type").and_then(|p| p.as_str())?;
@@ -2207,5 +2229,44 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, crate::error::NuonoError::Connection(_)));
+    }
+
+    #[test]
+    fn native_sender_id_prefers_openid_then_reply_user_id_then_numeric_fallback() {
+        let qq_ctx = MessageContext::from_onebot_json(&json!({
+            "post_type": "message",
+            "self_id": 100,
+            "user_id": 999888,
+            "openid": "789BBEAE7C5853743BEDC07EEFF3B37E",
+            "message_type": "group",
+            "raw_message": "问候"
+        }))
+        .expect("qq context");
+        assert_eq!(
+            qq_ctx.native_sender_id(),
+            "789BBEAE7C5853743BEDC07EEFF3B37E"
+        );
+
+        let onebot_ctx = MessageContext::from_onebot_json(&json!({
+            "post_type": "message",
+            "self_id": 100,
+            "user_id": 23456789,
+            "message_type": "group",
+            "raw_message": "问候"
+        }))
+        .expect("onebot context");
+        assert_eq!(onebot_ctx.native_sender_id(), "23456789");
+
+        let blank_openid_ctx = MessageContext::from_onebot_json(&json!({
+            "post_type": "message",
+            "self_id": 100,
+            "user_id": 555,
+            "openid": "  ",
+            "reply_context": { "user_id": "0012345" },
+            "message_type": "private",
+            "raw_message": "hi"
+        }))
+        .expect("fallback context");
+        assert_eq!(blank_openid_ctx.native_sender_id(), "0012345");
     }
 }

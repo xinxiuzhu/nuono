@@ -5,7 +5,10 @@ mod ai_models;
 #[cfg(test)]
 #[path = "../../tests/unit/db/ai_usage_shutdown_tests.rs"]
 mod ai_usage_shutdown_tests;
-pub use ai_models::{CreateAiModel, UpdateAiModel};
+pub use ai_models::{
+    AiModelRecord, AiProviderRecord, CreateAiModel, CreateAiProvider, ModelCapability,
+    UpdateAiModel, UpdateAiProvider,
+};
 mod ai_personas;
 pub(crate) mod assistant;
 mod companion;
@@ -365,73 +368,9 @@ impl Database {
         tz_offset_minutes: i32,
         now_utc: chrono::DateTime<chrono::Utc>,
     ) -> Result<Vec<crate::statistics::MessageTrend>> {
-        use crate::statistics::MessageTrendRange;
-        use chrono::{Duration, FixedOffset, Timelike};
-
         self.timed("get_message_trend", "nuono_messages", async {
-            let clamped_minutes = tz_offset_minutes.clamp(-720, 840);
-            let offset = FixedOffset::east_opt(clamped_minutes * 60)
-                .ok_or_else(|| NuonoError::Validation("时区偏移无效".to_string()))?;
-            let local_now = now_utc.with_timezone(&offset);
-            let today = local_now.date_naive();
-            let to_utc_ms = |date: chrono::NaiveDate| -> Result<i64> {
-                let naive = date
-                    .and_hms_opt(0, 0, 0)
-                    .ok_or_else(|| NuonoError::Validation("日期边界无效".to_string()))?;
-                // FixedOffset 不存在夏令时跳变，单点映射必然唯一。
-                let local_dt = naive
-                    .and_local_timezone(offset)
-                    .single()
-                    .ok_or_else(|| NuonoError::Validation("本地时区换算失败".to_string()))?;
-                Ok(local_dt.with_timezone(&chrono::Utc).timestamp_millis())
-            };
-
-            let (start_ms, end_ms, step_ms, labels): (i64, i64, i64, Vec<String>) = match range {
-                MessageTrendRange::Yesterday => {
-                    let date = today
-                        .pred_opt()
-                        .ok_or_else(|| NuonoError::Validation("日期范围无效".to_string()))?;
-                    let start = to_utc_ms(date)?;
-                    let end = to_utc_ms(today)?;
-                    let labels = (0..24)
-                        .map(|hour| format!("{} {hour:02}:00", date.format("%Y-%m-%d")))
-                        .collect();
-                    (start, end, 3_600_000, labels)
-                }
-                MessageTrendRange::Today => {
-                    let start = to_utc_ms(today)?;
-                    let current_hour = local_now.hour() as i64;
-                    let end = start + (current_hour + 1) * 3_600_000;
-                    let labels = (0..=current_hour)
-                        .map(|hour| format!("{} {hour:02}:00", today.format("%Y-%m-%d")))
-                        .collect();
-                    (start, end, 3_600_000, labels)
-                }
-                MessageTrendRange::Week => {
-                    let start_date = today - Duration::days(6);
-                    let next_day = today
-                        .succ_opt()
-                        .ok_or_else(|| NuonoError::Validation("日期范围无效".to_string()))?;
-                    let start = to_utc_ms(start_date)?;
-                    let end = to_utc_ms(next_day)?;
-                    let labels = (0..7)
-                        .map(|day| (start_date + Duration::days(day)).format("%Y-%m-%d").to_string())
-                        .collect();
-                    (start, end, 86_400_000, labels)
-                }
-                MessageTrendRange::Month => {
-                    let start_date = today - Duration::days(29);
-                    let next_day = today
-                        .succ_opt()
-                        .ok_or_else(|| NuonoError::Validation("日期范围无效".to_string()))?;
-                    let start = to_utc_ms(start_date)?;
-                    let end = to_utc_ms(next_day)?;
-                    let labels = (0..30)
-                        .map(|day| (start_date + Duration::days(day)).format("%Y-%m-%d").to_string())
-                        .collect();
-                    (start, end, 86_400_000, labels)
-                }
-            };
+            let (start_ms, end_ms, step_ms, labels) =
+                trend_time_buckets(range, tz_offset_minutes, now_utc)?;
 
             let sql = match self.backend {
                 DbBackend::Postgres => {
@@ -732,3 +671,85 @@ mod tests {
 mod account_security;
 
 mod account_provisioning;
+
+/// 计算消息趋势与 Token 趋势共用的自然时区连续时间桶（返回起止 UTC 毫秒、步长毫秒及标签列表）。
+pub(crate) fn trend_time_buckets(
+    range: crate::statistics::MessageTrendRange,
+    tz_offset_minutes: i32,
+    now_utc: chrono::DateTime<chrono::Utc>,
+) -> Result<(i64, i64, i64, Vec<String>)> {
+    use crate::statistics::MessageTrendRange;
+    use chrono::{Duration, FixedOffset, Timelike};
+
+    let clamped_minutes = tz_offset_minutes.clamp(-720, 840);
+    let offset = FixedOffset::east_opt(clamped_minutes * 60)
+        .ok_or_else(|| NuonoError::Validation("时区偏移无效".to_string()))?;
+    let local_now = now_utc.with_timezone(&offset);
+    let today = local_now.date_naive();
+    let to_utc_ms = |date: chrono::NaiveDate| -> Result<i64> {
+        let naive = date
+            .and_hms_opt(0, 0, 0)
+            .ok_or_else(|| NuonoError::Validation("日期边界无效".to_string()))?;
+        // FixedOffset 不存在夏令时跳变，单点映射必然唯一。
+        let local_dt = naive
+            .and_local_timezone(offset)
+            .single()
+            .ok_or_else(|| NuonoError::Validation("本地时区换算失败".to_string()))?;
+        Ok(local_dt.with_timezone(&chrono::Utc).timestamp_millis())
+    };
+
+    match range {
+        MessageTrendRange::Yesterday => {
+            let date = today
+                .pred_opt()
+                .ok_or_else(|| NuonoError::Validation("日期范围无效".to_string()))?;
+            let start = to_utc_ms(date)?;
+            let end = to_utc_ms(today)?;
+            let labels = (0..24)
+                .map(|hour| format!("{} {hour:02}:00", date.format("%Y-%m-%d")))
+                .collect();
+            Ok((start, end, 3_600_000, labels))
+        }
+        MessageTrendRange::Today => {
+            let start = to_utc_ms(today)?;
+            let current_hour = local_now.hour() as i64;
+            let end = start + (current_hour + 1) * 3_600_000;
+            let labels = (0..=current_hour)
+                .map(|hour| format!("{} {hour:02}:00", today.format("%Y-%m-%d")))
+                .collect();
+            Ok((start, end, 3_600_000, labels))
+        }
+        MessageTrendRange::Week => {
+            let start_date = today - Duration::days(6);
+            let next_day = today
+                .succ_opt()
+                .ok_or_else(|| NuonoError::Validation("日期范围无效".to_string()))?;
+            let start = to_utc_ms(start_date)?;
+            let end = to_utc_ms(next_day)?;
+            let labels = (0..7)
+                .map(|day| {
+                    (start_date + Duration::days(day))
+                        .format("%Y-%m-%d")
+                        .to_string()
+                })
+                .collect();
+            Ok((start, end, 86_400_000, labels))
+        }
+        MessageTrendRange::Month => {
+            let start_date = today - Duration::days(29);
+            let next_day = today
+                .succ_opt()
+                .ok_or_else(|| NuonoError::Validation("日期范围无效".to_string()))?;
+            let start = to_utc_ms(start_date)?;
+            let end = to_utc_ms(next_day)?;
+            let labels = (0..30)
+                .map(|day| {
+                    (start_date + Duration::days(day))
+                        .format("%Y-%m-%d")
+                        .to_string()
+                })
+                .collect();
+            Ok((start, end, 86_400_000, labels))
+        }
+    }
+}

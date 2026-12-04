@@ -372,6 +372,9 @@ impl Assistant {
                 "管理员已暂停你的 AI 使用权限".into(),
             ));
         }
+        if let Some(exceeded) = self.db.check_ai_token_quota(Some(account_id), None).await? {
+            return Err(NuonoError::PermissionDenied(exceeded.user_message()));
+        }
         if self
             .db
             .assistant_request_replayed(

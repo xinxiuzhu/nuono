@@ -757,15 +757,22 @@ impl RuntimeEventStageHandler for AgentRuntimeStage {
     async fn handle(&self, ctx: &mut RuntimeEventContext<'_>) -> Result<()> {
         let config_snapshot = self.config.snapshot().await;
         let ai_cfg = &config_snapshot.ai;
-        if !ai_cfg.blocked_accounts.is_empty()
-            && let Some(identity) = sender_identity_from_context(ctx)
-            && let Ok(Some(account_id)) = self.db.account_for_platform_identity(&identity).await
+        let resolved_account_id = match sender_identity_from_context(ctx) {
+            Some(identity) => self
+                .db
+                .account_for_platform_identity(&identity)
+                .await
+                .ok()
+                .flatten(),
+            None => None,
+        };
+        if let Some(account_id) = resolved_account_id
             && ai_cfg.is_account_blocked(account_id)
         {
             return Ok(());
         }
-        if !ai_cfg.blocked_groups.is_empty()
-            && let Some(group_id) = group_id_from_context(&self.db, ctx).await
+        let resolved_group_id = group_id_from_context(&self.db, ctx).await;
+        if let Some(group_id) = resolved_group_id
             && ai_cfg.is_group_blocked(group_id)
         {
             return Ok(());
@@ -775,9 +782,11 @@ impl RuntimeEventStageHandler for AgentRuntimeStage {
         } else {
             nuono_app::agent::AgentContext::from_runtime_event(ctx.bot_id, &ctx.event)
         };
-        let Some(context) = context else {
+        let Some(mut context) = context else {
             return Ok(());
         };
+        context.quota_account_id = resolved_account_id;
+        context.quota_group_id = resolved_group_id;
         let policy = self.agent_runtime.output_policy(&context).await;
         let observe = policy.mode == nuono_app::agent::output::OutputMode::Segmented
             || (policy.mode == nuono_app::agent::output::OutputMode::Native
@@ -794,6 +803,11 @@ impl RuntimeEventStageHandler for AgentRuntimeStage {
         let task = match submitted {
             Ok(Some(task)) => task,
             Ok(None) => return Ok(()),
+            Err(nuono_error::NuonoError::PermissionDenied(message)) => {
+                ctx.send_reply_text(message, "AgentRuntime").await;
+                ctx.blocked = true;
+                return Ok(());
+            }
             Err(error) => {
                 ctx.send_reply_text(format!("Agent 任务失败：{error}"), "AgentRuntime")
                     .await;

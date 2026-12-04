@@ -1,26 +1,34 @@
-//! AI 模型目录及 provider 探测 API。
+//! AI 模型渠道、模型目录、远端探测与按能力分流的连通性测试 API。
 //!
-//! 返回值始终掩码 API key，更新请求中的掩码占位符也不会覆盖已存密钥。远端模型探测
+//! 返回值始终掩码 API Key，更新请求中的掩码占位符不会覆盖已存密钥。远端模型探测
 //! 只接受 HTTPS 且拒绝显式的本机/私网 IP；生产环境仍应通过出口代理、DNS 策略和网络
 //! ACL 防止域名重绑定或受控域名解析到内部地址。
+
+use std::net::IpAddr;
+use std::str::FromStr;
+use std::sync::Arc;
+
+use axum::extract::{FromRef, Query, State};
+use nuono_app::model_catalog::{
+    AiModelRecord, AiProviderRecord, CreateAiModel, CreateAiProvider, ModelCapability, ModelChange,
+    ProviderChange, UpdateAiModel, UpdateAiProvider,
+};
+use nuono_core::db::Database;
+use nuono_core::error::NuonoError;
+use nuono_core::service::ai_models::test_model_connection;
+use serde::{Deserialize, Serialize};
+use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::input::{ApiJson as Json, ApiPath as Path};
 use crate::AppState;
 use crate::api::{ApiReply, ApiResponse};
-use axum::extract::{FromRef, State};
-use nuono_app::model_catalog::{AiModelRecord, ModelChange};
-use nuono_core::db::{CreateAiModel, Database, UpdateAiModel};
-use nuono_core::error::NuonoError;
-use serde::{Deserialize, Serialize};
-use std::net::IpAddr;
-use std::sync::Arc;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 #[derive(Clone)]
 struct ModelState {
     db: nuono_core::db::Database,
     config: Arc<nuono_core::config::ConfigManager>,
 }
+
 impl FromRef<AppState> for ModelState {
     fn from_ref(state: &AppState) -> Self {
         Self {
@@ -32,11 +40,33 @@ impl FromRef<AppState> for ModelState {
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
+        .routes(routes!(list_providers, create_provider))
+        .routes(routes!(get_provider, update_provider, delete_provider))
+        .routes(routes!(fetch_saved_provider_models))
         .routes(routes!(list_models, create_model))
         .routes(routes!(list_provider_health))
-        .routes(routes!(get_model, update_model, delete_model))
         .routes(routes!(fetch_provider_models))
-        .routes(routes!(set_default_model))
+        .routes(routes!(get_model, update_model, delete_model))
+        .routes(routes!(test_model))
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[schema(as = api::models::AiProviderResponse)]
+pub struct AiProviderResponse {
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    #[schema(value_type = String)]
+    pub id: i64,
+    pub name: String,
+    pub vendor: String,
+    pub protocol: String,
+    pub base_url: String,
+    #[schema(write_only, format = Password)]
+    pub api_key: Option<String>,
+    pub has_api_key: bool,
+    pub enabled: bool,
+    pub model_count: i64,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -45,22 +75,34 @@ pub struct AiModelResponse {
     #[serde(with = "nuono_domain::scalar::i64_string")]
     #[schema(value_type = String)]
     pub id: i64,
-    pub name: String,
-    pub provider: String,
-    pub provider_type: String,
-    pub model_id: String,
-    #[schema(write_only, format = Password)]
-    pub api_key: Option<String>,
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    #[schema(value_type = String)]
+    pub provider_id: i64,
+    pub provider_name: String,
+    pub vendor: String,
+    pub protocol: String,
     pub base_url: String,
-    pub is_default: bool,
+    pub provider_enabled: bool,
+    pub has_api_key: bool,
+    pub name: String,
+    pub model_id: String,
+    pub capability: String,
     pub enabled: bool,
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
 }
 
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[schema(as = api::models::ModelTestResponse)]
+pub struct ModelTestResponse {
+    pub capability: String,
+    pub latency_ms: u64,
+    pub detail: String,
+}
+
 fn mask_api_key(key: &Option<String>) -> String {
     match key {
-        // 按字符切片，避免非 ASCII key 在字节边界 panic。
+        // 按字符切片，避免非 ASCII 密钥在字节边界 panic。
         Some(k) if k.chars().count() > 8 => {
             let head: String = k.chars().take(4).collect();
             let tail: String = k
@@ -71,27 +113,258 @@ fn mask_api_key(key: &Option<String>) -> String {
                 .into_iter()
                 .rev()
                 .collect();
-            format!("{}****{}", head, tail)
+            format!("{head}****{tail}")
         }
-        Some(_) => "****".to_string(),
-        None => String::new(),
+        Some(k) if !k.trim().is_empty() => "****".to_string(),
+        _ => String::new(),
+    }
+}
+
+fn provider_to_response(p: &AiProviderRecord) -> AiProviderResponse {
+    let has_api_key = p
+        .api_key
+        .as_deref()
+        .is_some_and(|key| !key.trim().is_empty());
+    AiProviderResponse {
+        id: p.id,
+        name: p.name.clone(),
+        vendor: p.vendor.clone(),
+        protocol: p.protocol.clone(),
+        base_url: p.base_url.clone(),
+        api_key: Some(mask_api_key(&p.api_key)),
+        has_api_key,
+        enabled: p.enabled,
+        model_count: p.model_count,
+        created_at: p.created_at.map(nuono_core::clock::format_wire_ts),
+        updated_at: p.updated_at.map(nuono_core::clock::format_wire_ts),
     }
 }
 
 fn model_to_response(m: &AiModelRecord) -> AiModelResponse {
     AiModelResponse {
         id: m.id,
-        name: m.name.clone(),
-        provider: m.provider.clone(),
-        provider_type: m.provider_type.clone(),
-        model_id: m.model_id.clone(),
-        api_key: Some(mask_api_key(&m.api_key)),
+        provider_id: m.provider_id,
+        provider_name: m.provider_name.clone(),
+        vendor: m.vendor.clone(),
+        protocol: m.protocol.clone(),
         base_url: m.base_url.clone(),
-        is_default: m.is_default,
+        provider_enabled: m.provider_enabled,
+        has_api_key: m
+            .api_key
+            .as_deref()
+            .is_some_and(|key| !key.trim().is_empty()),
+        name: m.name.clone(),
+        model_id: m.model_id.clone(),
+        capability: m.capability.as_str().to_string(),
         enabled: m.enabled,
         created_at: m.created_at.map(nuono_core::clock::format_wire_ts),
         updated_at: m.updated_at.map(nuono_core::clock::format_wire_ts),
     }
+}
+
+// ==================== 渠道管理 ====================
+
+#[utoipa::path(
+    get,
+    path = "/providers",
+    operation_id = "models_list_providers",
+    tag = "models",
+    responses((status = 200, description = "成功；失败使用对应的 4xx/5xx 状态码与相同 JSON 信封", body = ApiResponse<Vec<AiProviderResponse>>))
+)]
+async fn list_providers(State(state): State<ModelState>) -> ApiReply<Vec<AiProviderResponse>> {
+    match state.db.list_ai_providers().await {
+        Ok(providers) => ApiResponse::ok(providers.iter().map(provider_to_response).collect()),
+        Err(error) => ApiResponse::from_err(&error),
+    }
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[schema(as = api::models::CreateProviderPayload)]
+pub struct CreateProviderPayload {
+    pub name: String,
+    #[serde(default = "default_vendor")]
+    pub vendor: String,
+    #[serde(default = "default_protocol")]
+    pub protocol: String,
+    pub base_url: String,
+    #[schema(write_only, format = Password)]
+    pub api_key: Option<String>,
+    pub enabled: Option<bool>,
+}
+
+fn default_vendor() -> String {
+    "custom".to_string()
+}
+
+fn default_protocol() -> String {
+    "openai_compatible".to_string()
+}
+
+#[utoipa::path(
+    post,
+    path = "/providers",
+    operation_id = "models_create_provider",
+    tag = "models",
+    request_body = CreateProviderPayload,
+    responses((status = 200, description = "成功；失败使用对应的 4xx/5xx 状态码与相同 JSON 信封", body = ApiResponse<AiProviderResponse>))
+)]
+async fn create_provider(
+    State(state): State<ModelState>,
+    Json(body): Json<CreateProviderPayload>,
+) -> ApiReply<AiProviderResponse> {
+    match state
+        .config
+        .change_ai_provider(
+            ProviderChange::Create {
+                input: CreateAiProvider {
+                    name: &body.name,
+                    vendor: &body.vendor,
+                    protocol: &body.protocol,
+                    base_url: &body.base_url,
+                    api_key: body.api_key.as_deref(),
+                },
+                enabled: body.enabled.unwrap_or(true),
+            },
+            Default::default(),
+        )
+        .await
+    {
+        Ok(Some(provider)) => ApiResponse::ok(provider_to_response(&provider)),
+        Ok(None) => ApiResponse::from_err(&NuonoError::Internal("创建渠道未返回记录".into())),
+        Err(error) => ApiResponse::from_err(&error),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/providers/{id}",
+    operation_id = "models_get_provider",
+    tag = "models",
+    params(("id" = String, Path)),
+    responses((status = 200, description = "成功；失败使用对应的 4xx/5xx 状态码与相同 JSON 信封", body = ApiResponse<AiProviderResponse>))
+)]
+async fn get_provider(
+    State(state): State<ModelState>,
+    Path(id): Path<i64>,
+) -> ApiReply<AiProviderResponse> {
+    match state.db.get_ai_provider(id).await {
+        Ok(Some(provider)) => ApiResponse::ok(provider_to_response(&provider)),
+        Ok(None) => ApiResponse::from_err(&NuonoError::NotFound(format!("渠道 #{id}"))),
+        Err(error) => ApiResponse::from_err(&error),
+    }
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[schema(as = api::models::UpdateProviderPayload)]
+pub struct UpdateProviderPayload {
+    pub name: Option<String>,
+    pub vendor: Option<String>,
+    pub protocol: Option<String>,
+    pub base_url: Option<String>,
+    #[schema(write_only, format = Password)]
+    pub api_key: Option<String>,
+    pub enabled: Option<bool>,
+}
+
+#[utoipa::path(
+    put,
+    path = "/providers/{id}",
+    operation_id = "models_update_provider",
+    tag = "models",
+    request_body = UpdateProviderPayload,
+    params(("id" = String, Path)),
+    responses((status = 200, description = "成功；失败使用对应的 4xx/5xx 状态码与相同 JSON 信封", body = ApiResponse<AiProviderResponse>))
+)]
+async fn update_provider(
+    State(state): State<ModelState>,
+    Path(id): Path<i64>,
+    Json(body): Json<UpdateProviderPayload>,
+) -> ApiReply<AiProviderResponse> {
+    let api_key = body
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| !key.is_empty() && !key.contains("****"));
+    match state
+        .config
+        .change_ai_provider(
+            ProviderChange::Update {
+                id,
+                patch: UpdateAiProvider {
+                    name: body.name.as_deref(),
+                    vendor: body.vendor.as_deref(),
+                    protocol: body.protocol.as_deref(),
+                    base_url: body.base_url.as_deref(),
+                    api_key,
+                    enabled: body.enabled,
+                },
+            },
+            Default::default(),
+        )
+        .await
+    {
+        Ok(Some(provider)) => ApiResponse::ok(provider_to_response(&provider)),
+        Ok(None) => ApiResponse::from_err(&NuonoError::Internal("更新渠道未返回记录".into())),
+        Err(error) => ApiResponse::from_err(&error),
+    }
+}
+
+#[utoipa::path(
+    delete,
+    path = "/providers/{id}",
+    operation_id = "models_delete_provider",
+    tag = "models",
+    params(("id" = String, Path)),
+    responses((status = 200, description = "成功；失败使用对应的 4xx/5xx 状态码与相同 JSON 信封", body = ApiResponse<super::docs::Empty>))
+)]
+async fn delete_provider(State(state): State<ModelState>, Path(id): Path<i64>) -> ApiReply<()> {
+    match state
+        .config
+        .change_ai_provider(ProviderChange::Delete { id }, Default::default())
+        .await
+    {
+        Ok(_) => ApiResponse::ok(()),
+        Err(error) => ApiResponse::from_err(&error),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/providers/{id}/fetch",
+    operation_id = "models_fetch_saved_provider_models",
+    tag = "models",
+    params(("id" = String, Path)),
+    responses((status = 200, description = "成功；失败使用对应的 4xx/5xx 状态码与相同 JSON 信封", body = ApiResponse<Vec<ProviderModelItem>>))
+)]
+async fn fetch_saved_provider_models(
+    State(state): State<ModelState>,
+    Path(id): Path<i64>,
+) -> ApiReply<Vec<ProviderModelItem>> {
+    let provider = match state.db.get_ai_provider(id).await {
+        Ok(Some(provider)) => provider,
+        Ok(None) => return ApiResponse::from_err(&NuonoError::NotFound(format!("渠道 #{id}"))),
+        Err(error) => return ApiResponse::from_err(&error),
+    };
+    let base_url = match validate_provider_base_url(&provider.base_url) {
+        Ok(url) => url,
+        Err(error) => return ApiResponse::bad_request(error),
+    };
+    let Some(api_key) = provider
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+    else {
+        return ApiResponse::from_err(&NuonoError::Validation("该渠道尚未配置 API Key".into()));
+    };
+    fetch_remote_model_list(&base_url, api_key).await
+}
+
+// ==================== 模型目录与测试 ====================
+
+#[derive(Debug, Deserialize, Default)]
+struct ListModelsQuery {
+    capability: Option<String>,
 }
 
 #[utoipa::path(
@@ -99,14 +372,31 @@ fn model_to_response(m: &AiModelRecord) -> AiModelResponse {
     path = "/",
     operation_id = "models_list_models",
     tag = "models",
+    params(("capability" = Option<String>, Query, description = "按模型能力过滤：chat / embedding / stt / tts / rerank")),
     responses((status = 200, description = "成功；失败使用对应的 4xx/5xx 状态码与相同 JSON 信封", body = ApiResponse<Vec<AiModelResponse>>))
 )]
-async fn list_models(State(state): State<ModelState>) -> ApiReply<Vec<AiModelResponse>> {
+async fn list_models(
+    State(state): State<ModelState>,
+    Query(query): Query<ListModelsQuery>,
+) -> ApiReply<Vec<AiModelResponse>> {
+    let filter = match query
+        .capability
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => match ModelCapability::from_str(raw) {
+            Ok(cap) => Some(cap),
+            Err(error) => return ApiResponse::from_err(&error),
+        },
+        None => None,
+    };
     match state.db.list_ai_models().await {
         Ok(models) => ApiResponse::ok(
             models
-                .into_iter()
-                .map(|model| model_to_response(&model.into()))
+                .iter()
+                .filter(|model| filter.is_none_or(|cap| model.capability == cap))
+                .map(model_to_response)
                 .collect(),
         ),
         Err(error) => ApiResponse::from_err(&error),
@@ -142,7 +432,7 @@ async fn get_model(
     Path(id): Path<i64>,
 ) -> ApiReply<AiModelResponse> {
     match state.db.get_ai_model(id).await {
-        Ok(Some(model)) => ApiResponse::ok(model_to_response(&model.into())),
+        Ok(Some(model)) => ApiResponse::ok(model_to_response(&model)),
         Ok(None) => ApiResponse::from_err(&NuonoError::NotFound(format!("模型 #{id}"))),
         Err(error) => ApiResponse::from_err(&error),
     }
@@ -151,20 +441,18 @@ async fn get_model(
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[schema(as = api::models::CreateModelPayload)]
 pub struct CreateModelPayload {
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    #[schema(value_type = String)]
+    pub provider_id: i64,
     pub name: String,
-    pub provider: String,
-    #[serde(default = "default_provider_type")]
-    pub provider_type: Option<String>,
     pub model_id: String,
-    #[schema(write_only, format = Password)]
-    pub api_key: Option<String>,
-    pub base_url: String,
-    pub is_default: Option<bool>,
+    #[serde(default = "default_capability")]
+    pub capability: String,
     pub enabled: Option<bool>,
 }
 
-fn default_provider_type() -> Option<String> {
-    Some("openai_compatible".to_string())
+fn default_capability() -> String {
+    ModelCapability::Chat.as_str().to_string()
 }
 
 #[utoipa::path(
@@ -179,21 +467,19 @@ async fn create_model(
     State(state): State<ModelState>,
     Json(body): Json<CreateModelPayload>,
 ) -> ApiReply<AiModelResponse> {
-    let provider_type = body
-        .provider_type
-        .unwrap_or_else(|| "openai_compatible".into());
+    let capability = match ModelCapability::from_str(&body.capability) {
+        Ok(cap) => cap,
+        Err(error) => return ApiResponse::from_err(&error),
+    };
     match state
         .config
         .change_ai_model(
             ModelChange::Create {
                 input: CreateAiModel {
+                    provider_id: body.provider_id,
                     name: &body.name,
-                    provider: &body.provider,
-                    provider_type: &provider_type,
                     model_id: &body.model_id,
-                    api_key: body.api_key.as_deref(),
-                    base_url: &body.base_url,
-                    is_default: body.is_default.unwrap_or(false),
+                    capability,
                 },
                 enabled: body.enabled.unwrap_or(true),
             },
@@ -210,14 +496,13 @@ async fn create_model(
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[schema(as = api::models::UpdateModelPayload)]
 pub struct UpdateModelPayload {
+    #[serde(with = "nuono_domain::scalar::optional_i64_string")]
+    #[schema(value_type = Option<String>)]
+    #[serde(default)]
+    pub provider_id: Option<i64>,
     pub name: Option<String>,
-    pub provider: Option<String>,
-    pub provider_type: Option<String>,
     pub model_id: Option<String>,
-    #[schema(write_only, format = Password)]
-    pub api_key: Option<String>,
-    pub base_url: Option<String>,
-    pub is_default: Option<bool>,
+    pub capability: Option<String>,
     pub enabled: Option<bool>,
 }
 
@@ -235,24 +520,23 @@ async fn update_model(
     Path(id): Path<i64>,
     Json(body): Json<UpdateModelPayload>,
 ) -> ApiReply<AiModelResponse> {
-    let api_key = body
-        .api_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|key| !key.is_empty() && !key.contains("****"));
+    let capability = match body.capability.as_deref() {
+        Some(raw) => match ModelCapability::from_str(raw) {
+            Ok(cap) => Some(cap),
+            Err(error) => return ApiResponse::from_err(&error),
+        },
+        None => None,
+    };
     match state
         .config
         .change_ai_model(
             ModelChange::Update {
                 id,
                 patch: UpdateAiModel {
+                    provider_id: body.provider_id,
                     name: body.name.as_deref(),
-                    provider: body.provider.as_deref(),
-                    provider_type: body.provider_type.as_deref(),
                     model_id: body.model_id.as_deref(),
-                    api_key,
-                    base_url: body.base_url.as_deref(),
-                    is_default: body.is_default,
+                    capability,
                     enabled: body.enabled,
                 },
             },
@@ -287,31 +571,27 @@ async fn delete_model(State(state): State<ModelState>, Path(id): Path<i64>) -> A
 
 #[utoipa::path(
     post,
-    path = "/default/{id}",
-    operation_id = "models_set_default_model",
+    path = "/{id}/test",
+    operation_id = "models_test_model",
     tag = "models",
     params(("id" = String, Path)),
-    responses((status = 200, description = "成功；失败使用对应的 4xx/5xx 状态码与相同 JSON 信封", body = ApiResponse<super::docs::Empty>))
+    responses((status = 200, description = "成功；失败使用对应的 4xx/5xx 状态码与相同 JSON 信封", body = ApiResponse<ModelTestResponse>))
 )]
-async fn set_default_model(State(state): State<ModelState>, Path(id): Path<i64>) -> ApiReply<()> {
-    match state
-        .config
-        .change_ai_model(
-            ModelChange::Update {
-                id,
-                patch: UpdateAiModel {
-                    is_default: Some(true),
-                    ..Default::default()
-                },
-            },
-            Default::default(),
-        )
-        .await
-    {
-        Ok(_) => ApiResponse::ok(()),
+async fn test_model(
+    State(state): State<ModelState>,
+    Path(id): Path<i64>,
+) -> ApiReply<ModelTestResponse> {
+    match test_model_connection(&state.db, id).await {
+        Ok(outcome) => ApiResponse::ok(ModelTestResponse {
+            capability: outcome.capability.as_str().to_string(),
+            latency_ms: outcome.latency_ms,
+            detail: outcome.detail,
+        }),
         Err(error) => ApiResponse::from_err(&error),
     }
 }
+
+// ==================== 远端模型探测 ====================
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[schema(as = api::models::FetchModelsPayload)]
@@ -319,11 +599,11 @@ pub struct FetchModelsPayload {
     pub base_url: String,
     #[schema(write_only, format = Password)]
     pub api_key: Option<String>,
-    /// 留空 Key 时复用此模型的密钥；只允许发送到它已保存的服务地址。
+    /// 留空密钥时复用指定渠道已保存的密钥；仅允许发往该渠道原地址。
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
     #[schema(value_type = Option<String>)]
     #[serde(default)]
-    pub model_id: Option<i64>,
+    pub provider_id: Option<i64>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -336,8 +616,7 @@ pub struct ProviderModelItem {
 /// 对 provider 探测目标做最小 SSRF 防护。
 ///
 /// 检查 URL 语法、HTTPS、userinfo 和字面量 IP；fetch 客户端的每一跳重定向都会
-/// 重新经过这里（见 `fetch_provider_models` 的 redirect policy）。域名解析后的地址
-/// 不在此处复核（DNS rebinding），所以网络出口策略仍是生产环境的最终边界。
+/// 重新经过这里。域名解析后的地址不在此处复核（DNS rebinding），生产环境仍需出口策略。
 fn validate_provider_base_url(base_url: &str) -> Result<String, String> {
     let url = reqwest::Url::parse(base_url).map_err(|_| "base_url 不是有效 URL".to_string())?;
     if !matches!(url.scheme(), "https") {
@@ -394,14 +673,18 @@ async fn fetch_provider_models(
         Ok(url) => url,
         Err(e) => return ApiResponse::bad_request(e),
     };
-
     let api_key = match resolve_discovery_key(&state.db, &body, &base_url).await {
         Ok(key) => key,
         Err(error) => return ApiResponse::from_err(&error),
     };
+    fetch_remote_model_list(&base_url, &api_key).await
+}
 
-    // 重定向逐跳复检：初始 URL 过了校验不代表 302 的目标也安全 —— 公网地址一个
-    // 重定向就能把请求（连同 Bearer key）送进 169.254.169.254 或本机管理面。
+async fn fetch_remote_model_list(
+    base_url: &str,
+    api_key: &str,
+) -> ApiReply<Vec<ProviderModelItem>> {
+    // 重定向逐跳复检，防止通过 302 把 Bearer 密钥带到内网或本机管理面。
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() >= 5 {
@@ -417,11 +700,11 @@ async fn fetch_provider_models(
         Ok(c) => c,
         Err(e) => return ApiResponse::from_err(&NuonoError::Internal(e.to_string())),
     };
-    let url = format!("{}/models", base_url);
+    let url = format!("{base_url}/models");
 
     match client
         .get(&url)
-        .header("Authorization", format!("Bearer {}", api_key))
+        .header("Authorization", format!("Bearer {api_key}"))
         .timeout(std::time::Duration::from_secs(10))
         .send()
         .await
@@ -486,24 +769,23 @@ async fn resolve_discovery_key(
     {
         return Ok(key.to_owned());
     }
-    let model = match body.model_id {
-        Some(id) => Some(
-            db.get_ai_model(id)
-                .await?
-                .ok_or_else(|| NuonoError::NotFound("模型不存在".into()))?,
-        ),
-        None => db.get_default_ai_model().await?,
+    let Some(provider_id) = body.provider_id else {
+        return Err(NuonoError::Validation("需要提供 API Key".into()));
     };
-    // 复用的密钥只能发给原服务；修改地址后必须显式输入 Key。
-    let model = model
-        .filter(|model| validate_provider_base_url(&model.base_url).as_deref() == Ok(base_url))
-        .ok_or_else(|| {
-            NuonoError::Validation("服务地址与已保存的模型不一致，请填写 API Key 后重试".into())
-        })?;
-    model
+    let provider = db
+        .get_ai_provider(provider_id)
+        .await?
+        .ok_or_else(|| NuonoError::NotFound("渠道不存在".into()))?;
+    // 复用的密钥只能发给原服务地址；修改地址后必须显式输入密钥。
+    if validate_provider_base_url(&provider.base_url).as_deref() != Ok(base_url) {
+        return Err(NuonoError::Validation(
+            "服务地址与已保存的渠道不一致，请填写 API Key 后重试".into(),
+        ));
+    }
+    provider
         .api_key
         .filter(|key| !key.trim().is_empty())
-        .ok_or_else(|| NuonoError::Validation("需要提供 API Key".into()))
+        .ok_or_else(|| NuonoError::Validation("该渠道尚未配置 API Key".into()))
 }
 
 #[cfg(test)]

@@ -86,7 +86,6 @@ impl Harness {
             enabled: true,
             reply_enabled: true,
             agent_memory_enabled: true,
-            provider_router_enabled: false,
             provider_health_fuse_enabled: false,
             provider: "fixture".into(),
             model: "advanced".into(),
@@ -156,6 +155,8 @@ fn context() -> AgentContext {
         content: "ambient activity".into(),
         images: vec![],
         reply_to_message_id: None,
+        quota_account_id: None,
+        quota_group_id: None,
     }
 }
 
@@ -165,22 +166,28 @@ async fn organization_uses_utility_and_isolates_scopes_without_rewriting_sources
     let first = h.seed("a", "preference", "以前喜欢 Rust").await;
     h.seed("a", "new-preference", "现在喜欢 Python").await;
     h.seed("b", "secret", "foreign-scope-sentinel").await;
+    let provider =
+        h.db.create_ai_provider(nuono_core::db::CreateAiProvider {
+            name: "fixture",
+            vendor: "custom",
+            protocol: "responses",
+            base_url: "https://example.invalid/v1",
+            api_key: Some("fixture"),
+        })
+        .await
+        .unwrap();
     let utility =
         h.db.create_ai_model(nuono_core::db::CreateAiModel {
+            provider_id: provider.id,
             name: "Light",
-            provider: "fixture",
-            provider_type: "responses",
             model_id: "light-model",
-            api_key: Some("fixture"),
-            base_url: "https://example.invalid/v1",
-            is_default: true,
+            capability: nuono_core::db::ModelCapability::Chat,
         })
         .await
         .unwrap();
     {
         let mut c = h.config.0.write().await;
-        c.provider_router_enabled = true;
-        c.tool_model_alias = format!("id:{}", utility.id);
+        c.judge_model_alias = format!("id:{}", utility.id);
     }
     assert_eq!(
         h.runtime.maintain_memories(true).await.unwrap().status,

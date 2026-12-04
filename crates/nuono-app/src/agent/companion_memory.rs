@@ -550,7 +550,13 @@ impl AgentRuntime {
         if !ctx.enabled_in(&cfg) || !cfg.agent_memory_enabled {
             return Err(NuonoError::Conflict("个人记忆当前已停用".into()));
         }
-        let model = cfg.model_config();
+        let mut model = cfg.model_config();
+        model
+            .extra
+            .insert("nuono.usage.source".into(), "memory_maintenance".into());
+        model
+            .extra
+            .insert("nuono.usage.quota_counted".into(), "0".into());
         let candidates = self
             .build_provider_candidates(&cfg, &model, ProviderRouteScenario::Tool)
             .await;
@@ -571,6 +577,7 @@ impl AgentRuntime {
                 request,
                 timeout,
                 true,
+                false,
                 None,
             ),
         )

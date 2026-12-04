@@ -103,9 +103,6 @@ impl AgentStore for ReceiptStore {
     async fn list_ai_models(&self) -> Result<Vec<ProviderModel>> {
         self.db.list_ai_models().await
     }
-    async fn get_default_ai_model(&self) -> Result<Option<ProviderModel>> {
-        self.db.get_default_ai_model().await
-    }
     async fn recent_ai_conversations(
         &self,
         session_id: &str,
@@ -247,6 +244,8 @@ fn context() -> AgentContext {
         account_chat: None,
         images: Vec::new(),
         reply_to_message_id: None,
+        quota_account_id: None,
+        quota_group_id: None,
         persona: None,
         native: None,
         bot_id: 1,

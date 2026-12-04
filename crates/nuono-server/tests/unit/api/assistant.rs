@@ -292,16 +292,25 @@ async fn assistant_shares_context_and_quota_between_web_and_verified_qq() {
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
+    let provider = f
+        .state
+        .db
+        .create_ai_provider(nuono_core::db::CreateAiProvider {
+            name: "fixture",
+            vendor: "custom",
+            protocol: "openai_compatible",
+            base_url: &format!("http://{address}/v1"),
+            api_key: Some("fixture-key"),
+        })
+        .await
+        .unwrap();
     f.state
         .db
         .create_ai_model(nuono_core::db::CreateAiModel {
+            provider_id: provider.id,
             name: "assistant-fixture",
-            provider: "fixture",
-            provider_type: "openai_compatible",
             model_id: "fixture",
-            api_key: Some("fixture-key"),
-            base_url: &format!("http://{address}/v1"),
-            is_default: true,
+            capability: nuono_core::db::ModelCapability::Chat,
         })
         .await
         .unwrap();
@@ -508,16 +517,25 @@ async fn fault_model(f: &Fixture) -> (Arc<FaultModel>, tokio::task::JoinHandle<(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let provider = f
+        .state
+        .db
+        .create_ai_provider(nuono_core::db::CreateAiProvider {
+            name: "fixture",
+            vendor: "custom",
+            protocol: "openai_compatible",
+            base_url: &format!("http://{address}/v1"),
+            api_key: Some("fixture-key"),
+        })
+        .await
+        .unwrap();
     f.state
         .db
         .create_ai_model(nuono_core::db::CreateAiModel {
+            provider_id: provider.id,
             name: "fault-model",
-            provider: "fixture",
-            provider_type: "openai_compatible",
             model_id: "fixture",
-            api_key: Some("fixture-key"),
-            base_url: &format!("http://{address}/v1"),
-            is_default: true,
+            capability: nuono_core::db::ModelCapability::Chat,
         })
         .await
         .unwrap();
@@ -996,16 +1014,25 @@ async fn unified_assistant_account_management_keeps_access_and_persona_scoped() 
             .0,
         StatusCode::NOT_FOUND
     );
+    let provider = f
+        .state
+        .db
+        .create_ai_provider(nuono_core::db::CreateAiProvider {
+            name: "fixture",
+            vendor: "custom",
+            protocol: "openai_compatible",
+            base_url: "http://127.0.0.1:9/v1",
+            api_key: Some("fixture-key"),
+        })
+        .await
+        .unwrap();
     f.state
         .db
         .create_ai_model(nuono_core::db::CreateAiModel {
+            provider_id: provider.id,
             name: "assistant-admin-fixture",
-            provider: "fixture",
-            provider_type: "openai_compatible",
             model_id: "fixture",
-            api_key: Some("fixture-key"),
-            base_url: "http://127.0.0.1:9/v1",
-            is_default: true,
+            capability: nuono_core::db::ModelCapability::Chat,
         })
         .await
         .unwrap();
@@ -1116,16 +1143,25 @@ async fn user_ai_access_tools_catalog_and_user_group_authorizations_contract() {
     assert!(catalog["data"].is_array());
 
     // 2. 开启 AI 总开关与网页对话后，按账号暂停 AI 会同时反映在账号列表、个人对话状态与发消息拦截上。
+    let provider = f
+        .state
+        .db
+        .create_ai_provider(nuono_core::db::CreateAiProvider {
+            name: "fixture",
+            vendor: "custom",
+            protocol: "openai_compatible",
+            base_url: "http://127.0.0.1:9/v1",
+            api_key: Some("fixture-key"),
+        })
+        .await
+        .unwrap();
     f.state
         .db
         .create_ai_model(nuono_core::db::CreateAiModel {
+            provider_id: provider.id,
             name: "entity-fixture",
-            provider: "fixture",
-            provider_type: "openai_compatible",
             model_id: "fixture",
-            api_key: Some("fixture-key"),
-            base_url: "http://127.0.0.1:9/v1",
-            is_default: true,
+            capability: nuono_core::db::ModelCapability::Chat,
         })
         .await
         .unwrap();

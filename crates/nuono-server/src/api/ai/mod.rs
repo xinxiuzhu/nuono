@@ -147,7 +147,7 @@ mod tests {
             "provider_health_max_failure_rate": 2.0,
             "agent_autonomy": "yolo",
             "agent_allowed_tools": [" A ", "", "B"],
-            "model_alias": "  main  "
+            "judge_model_alias": "  main  "
         })));
         let ai = &patch.settings["ai"];
         assert_eq!(ai["temperature"], serde_json::json!(2.0));
@@ -161,7 +161,7 @@ mod tests {
         );
         assert_eq!(ai["agent_autonomy"], serde_json::json!("reply_only"));
         assert_eq!(ai["agent_allowed_tools"], serde_json::json!(["A", "B"]));
-        assert_eq!(ai["model_alias"], serde_json::json!("main"));
+        assert_eq!(ai["judge_model_alias"], serde_json::json!("main"));
         assert!(patch.secrets.is_empty());
     }
 

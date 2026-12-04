@@ -52,7 +52,7 @@ impl AgentRuntime {
         &self,
         scopes: &[(String, String)],
         query: &str,
-        policy: &MemoryPolicy,
+        _policy: &MemoryPolicy,
         limit: usize,
     ) -> Result<Vec<MemoryEntry>> {
         if limit == 0 || scopes.is_empty() || query.trim().is_empty() {
@@ -73,7 +73,8 @@ impl AgentRuntime {
                     .iter()
                     .any(|(kind, key)| *kind == row.scope_type && *key == row.scope_key)
         });
-        let semantic = if let Some(model_id) = policy.embedding_model_id {
+        let initial_embedding_model_id = self.config.ai_settings().await.embedding_model_id;
+        let semantic = if let Some(model_id) = initial_embedding_model_id {
             match tokio::time::timeout(
                 CALL_BUDGET,
                 self.cached_semantic_scores(&rows, query, model_id),
@@ -95,9 +96,8 @@ impl AgentRuntime {
             return Ok(Vec::new());
         }
         // 若异步请求期间全局配置的向量模型已切换，则丢弃基于旧模型计算的相似度分数。
-        let semantic = semantic.filter(|_| {
-            current.agent_memory_policy.embedding_model_id == policy.embedding_model_id
-        });
+        let semantic =
+            semantic.filter(|_| current.embedding_model_id == initial_embedding_model_id);
         let ranked = super::memory::rank_recall_candidates(
             self.db.as_ref(),
             scopes,
@@ -197,7 +197,7 @@ impl AgentRuntime {
         };
         let cfg = self.config.ai_settings().await;
         let policy = &cfg.agent_memory_policy;
-        let Some(model_id) = policy.embedding_model_id else {
+        let Some(model_id) = cfg.embedding_model_id else {
             return Ok(0);
         };
         let Some(embeddings) = &self.memory_embeddings else {
@@ -282,7 +282,7 @@ impl AgentRuntime {
         if self.memory_activity.generation() != generation
             || !current.enabled
             || !current.agent_memory_enabled
-            || current.agent_memory_policy.embedding_model_id != Some(model_id)
+            || current.embedding_model_id != Some(model_id)
         {
             return Ok(0);
         }
@@ -305,7 +305,7 @@ impl AgentRuntime {
             || self.memory_activity.generation() != generation
             || !latest.enabled
             || !latest.agent_memory_enabled
-            || latest.agent_memory_policy.embedding_model_id != Some(model_id)
+            || latest.embedding_model_id != Some(model_id)
         {
             return Ok(0);
         }

@@ -180,9 +180,10 @@ impl MessageSegment {
         MessageSegment::At { qq }
     }
 
-    /// 提及平台原生用户；ID 应来自当前平台事件，不转换为数字或稳定哈希。
+    /// 提及平台原生用户；ID 应来自当前平台事件（可直接传 [`crate::api::bot::MessageContext::native_sender_id`]），不转换为数字或稳定哈希。
     ///
-    /// 编码为兼容 `at` 段，由适配器选择平台格式。QQ 官方群聊当前会降级为用户标签；
+    /// 编码为兼容 `at` 段，由适配器选择平台原生格式：QQ 官方群聊普通消息会编码为 `<@!openid>`
+    /// 并在被动回复原发信人时自动去重避免重复 @，Markdown 消息会转为 `<qqbot-at-user id="..." />`；
     /// Telegram 需要有效的正数用户 ID，无法使用 openid 或 `all`。
     pub fn at_user(user_id: impl Into<String>) -> Self {
         MessageSegment::AtUser {

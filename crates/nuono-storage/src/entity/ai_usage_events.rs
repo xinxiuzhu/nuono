@@ -21,6 +21,9 @@ pub struct Model {
     pub total_tokens: Option<i64>,
     pub cached_input_tokens: Option<i64>,
     pub reasoning_output_tokens: Option<i64>,
+    pub account_id: Option<i64>,
+    pub group_id: Option<i64>,
+    pub quota_counted: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

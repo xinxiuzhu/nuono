@@ -146,6 +146,8 @@ mod tests {
             account_chat: None,
             images: Vec::new(),
             reply_to_message_id: None,
+            quota_account_id: None,
+            quota_group_id: None,
             persona: None,
             native: None,
             bot_id: 42,

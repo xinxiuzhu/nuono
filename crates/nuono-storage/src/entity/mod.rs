@@ -16,6 +16,7 @@ pub mod agent_tool_receipts;
 pub mod ai_models;
 pub mod ai_persona_bindings;
 pub mod ai_personas;
+pub mod ai_providers;
 pub mod ai_runs;
 pub mod ai_usage_events;
 pub mod assistant_turns;

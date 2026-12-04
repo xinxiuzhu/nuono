@@ -1,21 +1,34 @@
 -- Nuono 可选 AI / Agent / 陪伴模块表结构（SQLite）。
 -- 仅在启用 AI 或个人助手能力时按需安装。
 
-CREATE TABLE nuono_ai_models (
+CREATE TABLE nuono_ai_providers (
     id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (id > 0),
     name TEXT NOT NULL CHECK (length(name) <= 100),
-    provider TEXT NOT NULL CHECK (length(provider) <= 50),
-    model_id TEXT NOT NULL CHECK (length(model_id) <= 200),
-    api_key TEXT,
+    vendor TEXT NOT NULL DEFAULT 'custom' CHECK (length(vendor) <= 50),
+    protocol TEXT NOT NULL DEFAULT 'openai_compatible' CHECK (protocol IN ('openai_compatible', 'responses')),
     base_url TEXT NOT NULL CHECK (length(base_url) <= 500),
-    is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+    api_key TEXT,
     enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
     created_at INTEGER DEFAULT (CAST(unixepoch('subsec') * 1000 AS INTEGER)),
     updated_at INTEGER DEFAULT (CAST(unixepoch('subsec') * 1000 AS INTEGER)),
-    provider_type TEXT NOT NULL DEFAULT 'openai_compatible' CHECK (length(provider_type) <= 30),
-    CHECK (instr(name, char(0)) = 0 AND instr(provider, char(0)) = 0 AND instr(model_id, char(0)) = 0 AND instr(base_url, char(0)) = 0 AND instr(provider_type, char(0)) = 0),
+    CHECK (instr(name, char(0)) = 0 AND instr(vendor, char(0)) = 0 AND instr(protocol, char(0)) = 0 AND instr(base_url, char(0)) = 0),
     CHECK (api_key IS NULL OR instr(api_key, char(0)) = 0)
 ) STRICT;
+
+CREATE TABLE nuono_ai_models (
+    id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (id > 0),
+    provider_id INTEGER NOT NULL REFERENCES nuono_ai_providers(id) ON DELETE RESTRICT,
+    name TEXT NOT NULL CHECK (length(name) <= 100),
+    model_id TEXT NOT NULL CHECK (length(model_id) <= 200),
+    capability TEXT NOT NULL DEFAULT 'chat' CHECK (capability IN ('chat', 'embedding', 'stt', 'tts', 'rerank')),
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    created_at INTEGER DEFAULT (CAST(unixepoch('subsec') * 1000 AS INTEGER)),
+    updated_at INTEGER DEFAULT (CAST(unixepoch('subsec') * 1000 AS INTEGER)),
+    CHECK (instr(name, char(0)) = 0 AND instr(model_id, char(0)) = 0 AND instr(capability, char(0)) = 0)
+) STRICT;
+
+CREATE INDEX idx_nuono_ai_models_provider_id ON nuono_ai_models(provider_id);
+CREATE INDEX idx_nuono_ai_models_capability ON nuono_ai_models(capability);
 
 CREATE TABLE nuono_ai_usage_events (
     request_id TEXT PRIMARY KEY NOT NULL CHECK (length(request_id) <= 64),
@@ -34,6 +47,9 @@ CREATE TABLE nuono_ai_usage_events (
     total_tokens INTEGER,
     cached_input_tokens INTEGER,
     reasoning_output_tokens INTEGER,
+    account_id INTEGER,
+    group_id INTEGER,
+    quota_counted INTEGER NOT NULL DEFAULT 0 CHECK (quota_counted IN (0, 1)),
     CHECK (instr(request_id, char(0)) = 0 AND instr(day, char(0)) = 0 AND instr(model, char(0)) = 0 AND instr(name, char(0)) = 0 AND instr(provider, char(0)) = 0 AND instr(source, char(0)) = 0 AND instr(operation, char(0)) = 0 AND instr(outcome, char(0)) = 0)
 ) STRICT;
 
@@ -279,6 +295,8 @@ CREATE INDEX idx_assistant_turns_conversation ON nuono_assistant_turns (conversa
 CREATE INDEX idx_companion_sources_scope ON nuono_companion_memory_sources (scope_key, source_id);
 CREATE INDEX idx_ai_usage_started_at ON nuono_ai_usage_events (started_at_ms);
 CREATE INDEX idx_ai_usage_model_started_at ON nuono_ai_usage_events (model_id, started_at_ms);
+CREATE INDEX idx_ai_usage_group_started_at ON nuono_ai_usage_events (group_id, started_at_ms) WHERE group_id IS NOT NULL;
+CREATE INDEX idx_ai_usage_account_started_at ON nuono_ai_usage_events (account_id, started_at_ms) WHERE account_id IS NOT NULL;
 CREATE INDEX idx_agent_memories_enabled ON nuono_agent_memories (enabled);
 CREATE INDEX idx_agent_memories_expires_at ON nuono_agent_memories (expires_at);
 CREATE UNIQUE INDEX idx_agent_memories_unique_key ON nuono_agent_memories (scope_type, scope_key, memory_key);

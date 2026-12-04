@@ -1004,6 +1004,8 @@ mod tests {
             content: "hello".to_string(),
             images: Vec::new(),
             reply_to_message_id: None,
+            quota_account_id: None,
+            quota_group_id: None,
         }
     }
 

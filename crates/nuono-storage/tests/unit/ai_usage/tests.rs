@@ -11,6 +11,7 @@ fn event(id: &str, at: DateTime<Utc>, usage: ReportedUsage, outcome: UsageOutcom
             name: "Fixture model".into(),
             provider: "Local fixture".into(),
             source: "agent".into(),
+            ..Default::default()
         },
         model: "fixture-chat".into(),
         operation: UsageOperation::Chat,
@@ -219,6 +220,9 @@ async fn excessive_model_groups_are_rejected_explicitly_and_a_shorter_range_stil
             total_tokens: Set(Some(1)),
             cached_input_tokens: Set(None),
             reasoning_output_tokens: Set(None),
+            account_id: Set(None),
+            group_id: Set(None),
+            quota_counted: Set(false),
         });
     }
     for chunk in rows.chunks(200) {
@@ -231,6 +235,211 @@ async fn excessive_model_groups_are_rejected_explicitly_and_a_shorter_range_stil
         matches!(db.ai_usage_summary(30).await, Err(NuonoError::Validation(message)) if message.contains("2000") && message.contains("缩短"))
     );
     assert_eq!(db.ai_usage_summary(7).await.unwrap().totals.requests, 0);
+    db.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn token_trend_and_multi_period_group_user_quotas_work_independently() {
+    use chrono::TimeZone;
+    use nuono_app::entitlement::{
+        AiTokenQuotaLimits, AiTokenQuotaPeriod, SUBJECT_GROUP, SUBJECT_USER,
+    };
+
+    let db = crate::test_support::test_db(2).await;
+    db.ensure_ai_module().await.unwrap();
+    let cst = FixedOffset::east_opt(8 * 3600).unwrap();
+    let now_utc = cst
+        .with_ymd_and_hms(2026, 11, 22, 10, 35, 20)
+        .unwrap()
+        .with_timezone(&Utc);
+    let at_cst = |y, m, d, hh, mm, ss| {
+        cst.with_ymd_and_hms(y, m, d, hh, mm, ss)
+            .unwrap()
+            .with_timezone(&Utc)
+            .timestamp_millis() as u64
+    };
+
+    let observer = db.ai_usage_observer();
+    // 同分钟对话（计入群 10 与用户 20 配额）
+    observer.observe(UsageEvent {
+        request_id: "q-min".into(),
+        started_at_ms: at_cst(2026, 11, 22, 10, 35, 5),
+        elapsed_ms: 80,
+        context: UsageContext {
+            model_id: Some(1),
+            name: "Chat".into(),
+            provider: "DeepSeek".into(),
+            source: "agent".into(),
+            account_id: Some(20),
+            group_id: Some(10),
+            quota_counted: true,
+        },
+        model: "deepseek-chat".into(),
+        operation: UsageOperation::Chat,
+        outcome: UsageOutcome::Succeeded,
+        usage: ReportedUsage {
+            input_tokens: Some(120),
+            output_tokens: Some(80),
+            total_tokens: Some(200),
+            ..Default::default()
+        },
+    });
+    // 同小时上一分钟对话（计入群 10 与用户 20）
+    observer.observe(UsageEvent {
+        request_id: "q-hour".into(),
+        started_at_ms: at_cst(2026, 11, 22, 10, 12, 0),
+        elapsed_ms: 90,
+        context: UsageContext {
+            model_id: Some(1),
+            name: "Chat".into(),
+            provider: "DeepSeek".into(),
+            source: "agent".into(),
+            account_id: Some(20),
+            group_id: Some(10),
+            quota_counted: true,
+        },
+        model: "deepseek-chat".into(),
+        operation: UsageOperation::Chat,
+        outcome: UsageOutcome::Succeeded,
+        usage: ReportedUsage {
+            input_tokens: Some(300),
+            output_tokens: Some(200),
+            total_tokens: Some(500),
+            ..Default::default()
+        },
+    });
+    // 今日更早小时的后台记忆整理（不计入用户/群配额，但计入全局趋势）
+    observer.observe(UsageEvent {
+        request_id: "q-bg".into(),
+        started_at_ms: at_cst(2026, 11, 22, 8, 5, 0),
+        elapsed_ms: 50,
+        context: UsageContext {
+            model_id: Some(1),
+            name: "Chat".into(),
+            provider: "DeepSeek".into(),
+            source: "memory_maintenance".into(),
+            account_id: Some(20),
+            group_id: Some(10),
+            quota_counted: false,
+        },
+        model: "deepseek-chat".into(),
+        operation: UsageOperation::Chat,
+        outcome: UsageOutcome::Succeeded,
+        usage: ReportedUsage {
+            input_tokens: Some(800),
+            output_tokens: Some(200),
+            total_tokens: Some(1000),
+            ..Default::default()
+        },
+    });
+    // 本月更早一天的对话（仅计入月度）
+    observer.observe(UsageEvent {
+        request_id: "q-month".into(),
+        started_at_ms: at_cst(2026, 11, 5, 9, 0, 0),
+        elapsed_ms: 60,
+        context: UsageContext {
+            model_id: Some(1),
+            name: "Chat".into(),
+            provider: "DeepSeek".into(),
+            source: "agent".into(),
+            account_id: Some(20),
+            group_id: Some(10),
+            quota_counted: true,
+        },
+        model: "deepseek-chat".into(),
+        operation: UsageOperation::Chat,
+        outcome: UsageOutcome::Succeeded,
+        usage: ReportedUsage {
+            input_tokens: Some(700),
+            output_tokens: Some(300),
+            total_tokens: Some(1000),
+            ..Default::default()
+        },
+    });
+
+    // 1. 总览 Token 趋势应包含全部全局调用（含后台整理），按东八区今日分桶。
+    let trend = db
+        .ai_token_trend_rows_at(crate::statistics::MessageTrendRange::Today, 480, now_utc)
+        .await
+        .unwrap();
+    assert_eq!(trend.len(), 11); // 00:00 .. 10:00
+    assert_eq!(trend[8].time, "2026-11-22 08:00");
+    assert_eq!(trend[8].total_tokens, 1000);
+    assert_eq!(trend[10].time, "2026-11-22 10:00");
+    assert_eq!(trend[10].input_tokens, 420);
+    assert_eq!(trend[10].output_tokens, 280);
+    assert_eq!(trend[10].total_tokens, 700);
+
+    // 2. 群/个人计费口径不包含后台记忆整理。
+    let usage = db
+        .ai_token_quota_usage_at(SUBJECT_GROUP, 10, 480, now_utc)
+        .await
+        .unwrap();
+    assert_eq!(usage.minute_tokens, 200);
+    assert_eq!(usage.hour_tokens, 700);
+    assert_eq!(usage.day_tokens, 700);
+    assert_eq!(usage.month_tokens, 1700);
+
+    // 3. 个人分钟超限拦截，且不影响未超限的群成员。
+    db.set_ai_token_quota(
+        SUBJECT_USER,
+        20,
+        &AiTokenQuotaLimits {
+            minute_tokens: Some(200),
+            hour_tokens: None,
+            day_tokens: None,
+            month_tokens: None,
+        },
+        480,
+    )
+    .await
+    .unwrap();
+    let exceeded = db
+        .check_ai_token_quota_at(Some(20), Some(10), 480, now_utc)
+        .await
+        .unwrap()
+        .expect("个人分钟限额应触发拦截");
+    assert_eq!(exceeded.subject_type, SUBJECT_USER);
+    assert_eq!(exceeded.period, AiTokenQuotaPeriod::Minute);
+    assert!(
+        db.check_ai_token_quota_at(Some(21), Some(10), 480, now_utc)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // 4. 群月度超限会拦截群内所有成员。
+    db.set_ai_token_quota(
+        SUBJECT_GROUP,
+        10,
+        &AiTokenQuotaLimits {
+            minute_tokens: None,
+            hour_tokens: None,
+            day_tokens: None,
+            month_tokens: Some(1500),
+        },
+        480,
+    )
+    .await
+    .unwrap();
+    let group_exceeded = db
+        .check_ai_token_quota_at(Some(21), Some(10), 480, now_utc)
+        .await
+        .unwrap()
+        .expect("群月度限额应触发拦截");
+    assert_eq!(group_exceeded.subject_type, SUBJECT_GROUP);
+    assert_eq!(group_exceeded.period, AiTokenQuotaPeriod::Month);
+
+    // 5. 全清空即撤销限制。
+    db.set_ai_token_quota(SUBJECT_GROUP, 10, &AiTokenQuotaLimits::default(), 480)
+        .await
+        .unwrap();
+    assert!(
+        db.check_ai_token_quota_at(Some(21), Some(10), 480, now_utc)
+            .await
+            .unwrap()
+            .is_none()
+    );
     db.shutdown().await.unwrap();
 }
 

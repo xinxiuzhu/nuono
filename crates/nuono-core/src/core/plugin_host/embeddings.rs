@@ -37,14 +37,12 @@ fn invalid() -> NuonoError {
     NuonoError::Validation("Embedding model configuration or response is invalid".into())
 }
 
-fn describe(model: &crate::entity::ai_models::Model) -> Result<PluginEmbeddingModel> {
-    if !model.enabled
+fn describe(model: &crate::db::AiModelRecord) -> Result<PluginEmbeddingModel> {
+    if !model.is_effective_enabled()
+        || model.capability != crate::db::ModelCapability::Embedding
         || model.model_id.trim().is_empty()
         || model.model_id.len() > 256
-        || !matches!(
-            model.provider_type.as_str(),
-            "openai_compatible" | "responses"
-        )
+        || !matches!(model.protocol.as_str(), "openai_compatible" | "responses")
     {
         return Err(invalid());
     }
@@ -111,16 +109,19 @@ impl PluginEmbeddingPort for HostEmbeddings {
 mod tests {
     use super::*;
 
-    fn model() -> crate::entity::ai_models::Model {
-        crate::entity::ai_models::Model {
+    fn model() -> crate::db::AiModelRecord {
+        crate::db::AiModelRecord {
             id: 7,
-            name: "Embedding".into(),
-            provider: "Test provider".into(),
-            provider_type: "openai_compatible".into(),
-            model_id: "test-embedding".into(),
-            api_key: Some("private-key".into()),
+            provider_id: 1,
+            provider_name: "Test provider".into(),
+            vendor: "custom".into(),
+            protocol: "openai_compatible".into(),
             base_url: "https://example.com/v1".into(),
-            is_default: false,
+            api_key: Some("private-key".into()),
+            provider_enabled: true,
+            name: "Embedding".into(),
+            model_id: "test-embedding".into(),
+            capability: crate::db::ModelCapability::Embedding,
             enabled: true,
             created_at: None,
             updated_at: None,
@@ -156,9 +157,15 @@ mod tests {
         model.enabled = false;
         assert!(describe(&model).is_err());
         model.enabled = true;
-        model.provider_type = "anthropic".into();
+        model.provider_enabled = false;
         assert!(describe(&model).is_err());
-        model.provider_type = "responses".into();
+        model.provider_enabled = true;
+        model.capability = crate::db::ModelCapability::Chat;
+        assert!(describe(&model).is_err());
+        model.capability = crate::db::ModelCapability::Embedding;
+        model.protocol = "anthropic".into();
+        assert!(describe(&model).is_err());
+        model.protocol = "responses".into();
         assert!(describe(&model).is_ok());
         model.model_id = " ".into();
         assert!(describe(&model).is_err());

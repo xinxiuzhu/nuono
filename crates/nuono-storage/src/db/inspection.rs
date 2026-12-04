@@ -73,6 +73,7 @@ pub(super) fn table_owner(name: &str) -> TableOwner {
             | "nuono_agent_tool_approvals"
             | "nuono_agent_tool_receipts"
             | "nuono_ai_models"
+            | "nuono_ai_providers"
             | "nuono_ai_runs"
             | "nuono_ai_usage_events"
             | "nuono_activity_daily"
@@ -207,13 +208,21 @@ fn readable_columns(table: &str) -> &'static [&'static str] {
             "created_at_ms",
             "updated_at_ms",
         ],
-        "nuono_ai_models" => &[
+        "nuono_ai_providers" => &[
             "id",
             "name",
-            "provider",
-            "provider_type",
+            "vendor",
+            "protocol",
+            "enabled",
+            "created_at",
+            "updated_at",
+        ],
+        "nuono_ai_models" => &[
+            "id",
+            "provider_id",
+            "name",
             "model_id",
-            "is_default",
+            "capability",
             "enabled",
             "created_at",
             "updated_at",
@@ -1241,7 +1250,8 @@ mod tests {
         let db = test_db(2).await;
         db.ensure_ai_module().await.unwrap();
         execute(&db, "INSERT INTO nuono_users (username, username_key, password_hash, totp_secret, totp_recovery_json, created_at_ms, updated_at_ms) VALUES ('inspector', 'inspector', 'PASSWORD_MARKER', $1, $2, 0, 0)", vec![b"TOTP_MARKER".to_vec().into(),serde_json::json!(["RECOVERY_MARKER"]).to_string().into()]).await;
-        execute(&db, "INSERT INTO nuono_ai_models (name, provider, model_id, api_key, base_url) VALUES ('test', 'test', 'test', 'API_KEY_MARKER', 'https://user:URL_SECRET@example.com')", vec![]).await;
+        execute(&db, "INSERT INTO nuono_ai_providers (name, vendor, protocol, base_url, api_key) VALUES ('test', 'custom', 'openai_compatible', 'https://user:URL_SECRET@example.com', 'API_KEY_MARKER')", vec![]).await;
+        execute(&db, "INSERT INTO nuono_ai_models (provider_id, name, model_id, capability) VALUES (1, 'test', 'test', 'chat')", vec![]).await;
         execute(
             &db,
             "ALTER TABLE nuono_users ADD COLUMN inspection_new_secret TEXT",

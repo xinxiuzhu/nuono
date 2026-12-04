@@ -15,6 +15,166 @@ pub const FEATURE_GROUP_BOT_ACCESS: &str = "group:bot_access";
 pub const FEATURE_USER_WEB_AI: &str = "user:web_ai";
 /// 标准功能权益键：IM 平台私聊机器人权限。
 pub const FEATURE_USER_PRIVATE_BOT: &str = "user:private_bot";
+/// 标准功能权益键：群组或个人 AI Token 周期配额。
+pub const FEATURE_AI_TOKEN_QUOTA: &str = "ai:token_quota";
+
+/// AI Token 配额周期。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiTokenQuotaPeriod {
+    Minute,
+    Hour,
+    Day,
+    Month,
+}
+
+impl AiTokenQuotaPeriod {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Minute => "本分钟",
+            Self::Hour => "本小时",
+            Self::Day => "今日",
+            Self::Month => "本月",
+        }
+    }
+
+    pub fn retry_hint(self) -> &'static str {
+        match self {
+            Self::Minute => "请稍后再试",
+            Self::Hour => "请下小时再试",
+            Self::Day => "请明日再试",
+            Self::Month => "请下月再试",
+        }
+    }
+}
+
+/// 群组或个人可配置的 AI Token 周期上限（任意项留空表示该周期不限制）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AiTokenQuotaLimits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minute_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hour_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub month_tokens: Option<u64>,
+}
+
+/// 群组或个人在各周期内已消耗的计费 Token 数。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AiTokenQuotaUsage {
+    pub minute_tokens: u64,
+    pub hour_tokens: u64,
+    pub day_tokens: u64,
+    pub month_tokens: u64,
+}
+
+/// 群组或个人 AI Token 配额快照（含当前配置上限与各周期实测消耗）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AiTokenQuotaSnapshot {
+    pub limits: AiTokenQuotaLimits,
+    pub usage: AiTokenQuotaUsage,
+}
+
+/// 触发 Token 配额拦截时的具体超限明细。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AiTokenQuotaExceeded {
+    pub subject_type: String,
+    pub subject_id: i64,
+    pub period: AiTokenQuotaPeriod,
+    pub used: u64,
+    pub limit: u64,
+}
+
+impl AiTokenQuotaExceeded {
+    /// 生成面向聊天或网页用户的清晰限额提示文案。
+    pub fn user_message(&self) -> String {
+        let scope = if self.subject_type == SUBJECT_GROUP {
+            "本群"
+        } else {
+            "您的"
+        };
+        format!(
+            "{scope}{} AI Token 额度已用完（已用 {} / 上限 {}），{}",
+            self.period.label(),
+            self.used,
+            self.limit,
+            self.period.retry_hint()
+        )
+    }
+}
+
+impl AiTokenQuotaLimits {
+    /// 全部周期均为不限。
+    pub fn is_empty(&self) -> bool {
+        self.minute_tokens.is_none()
+            && self.hour_tokens.is_none()
+            && self.day_tokens.is_none()
+            && self.month_tokens.is_none()
+    }
+
+    /// 校验所有已填配额均为正整数且不超过数据库计数上限。
+    pub fn validate(&self) -> nuono_error::Result<()> {
+        const MAX_TOKEN_LIMIT: u64 = 1_000_000_000_000;
+        for (name, value) in [
+            ("每分钟 Token 上限", self.minute_tokens),
+            ("每小时 Token 上限", self.hour_tokens),
+            ("每日 Token 上限", self.day_tokens),
+            ("每月 Token 上限", self.month_tokens),
+        ] {
+            if let Some(limit) = value
+                && (limit == 0 || limit > MAX_TOKEN_LIMIT)
+            {
+                return Err(nuono_error::NuonoError::Validation(format!(
+                    "{name} 须为 1 至 {MAX_TOKEN_LIMIT} 之间的整数"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// 按「分钟 → 小时 → 日 → 月」顺序检查首个已达上限的周期。
+    pub fn first_exceeded(
+        &self,
+        subject_type: &str,
+        subject_id: i64,
+        usage: &AiTokenQuotaUsage,
+    ) -> Option<AiTokenQuotaExceeded> {
+        let checks = [
+            (
+                AiTokenQuotaPeriod::Minute,
+                self.minute_tokens,
+                usage.minute_tokens,
+            ),
+            (
+                AiTokenQuotaPeriod::Hour,
+                self.hour_tokens,
+                usage.hour_tokens,
+            ),
+            (AiTokenQuotaPeriod::Day, self.day_tokens, usage.day_tokens),
+            (
+                AiTokenQuotaPeriod::Month,
+                self.month_tokens,
+                usage.month_tokens,
+            ),
+        ];
+        for (period, limit, used) in checks {
+            if let Some(limit) = limit
+                && used >= limit
+            {
+                return Some(AiTokenQuotaExceeded {
+                    subject_type: subject_type.to_owned(),
+                    subject_id,
+                    period,
+                    used,
+                    limit,
+                });
+            }
+        }
+        None
+    }
+}
 
 /// 权益来源：计费插件自动同步。
 pub const SOURCE_BILLING: &str = "billing";

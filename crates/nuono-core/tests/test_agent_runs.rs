@@ -164,7 +164,6 @@ impl Harness {
             provider: "script".into(),
             model: "test-model".into(),
             api_key: Some("fixture".into()),
-            provider_router_enabled: false,
             provider_health_fuse_enabled: false,
             agent_memory_auto_extract_enabled: false,
             agent_autonomy: "approved_tools".into(),
@@ -252,6 +251,8 @@ fn context(text: &str) -> AgentContext {
         account_chat: None,
         images: Vec::new(),
         reply_to_message_id: None,
+        quota_account_id: None,
+        quota_group_id: None,
         persona: None,
         native: None,
         bot_id: 1,
@@ -4033,35 +4034,48 @@ async fn assigned_models_drive_advanced_and_tool_rounds_and_inherit_when_empty()
             step("done", vec![]),
         ])
         .await;
+        let advanced_provider =
+            h.db.create_ai_provider(nuono_core::db::CreateAiProvider {
+                name: "fixture-advanced",
+                vendor: "custom",
+                protocol: "responses",
+                base_url: "https://example.invalid/v1",
+                api_key: Some("fixture"),
+            })
+            .await
+            .unwrap();
+        let utility_provider =
+            h.db.create_ai_provider(nuono_core::db::CreateAiProvider {
+                name: "fixture-utility",
+                vendor: "custom",
+                protocol: "openai_compatible",
+                base_url: "https://example.invalid/v1",
+                api_key: Some("fixture"),
+            })
+            .await
+            .unwrap();
         let advanced =
             h.db.create_ai_model(nuono_core::db::CreateAiModel {
+                provider_id: advanced_provider.id,
                 name: "Advanced",
-                provider: "fixture",
-                provider_type: "responses",
                 model_id: "advanced-model",
-                api_key: Some("fixture"),
-                base_url: "https://example.invalid/v1",
-                is_default: true,
+                capability: nuono_core::db::ModelCapability::Chat,
             })
             .await
             .unwrap();
         let utility =
             h.db.create_ai_model(nuono_core::db::CreateAiModel {
+                provider_id: utility_provider.id,
                 name: "Utility",
-                provider: "fixture",
-                provider_type: "openai_compatible",
                 model_id: "utility-model",
-                api_key: Some("fixture"),
-                base_url: "https://example.invalid/v1",
-                is_default: false,
+                capability: nuono_core::db::ModelCapability::Chat,
             })
             .await
             .unwrap();
         {
             let mut config = h.config.0.write().await;
-            config.provider_router_enabled = true;
             config.chat_model_alias = format!("id:{}", advanced.id);
-            config.tool_model_alias = if dedicated_utility {
+            config.judge_model_alias = if dedicated_utility {
                 format!("id:{}", utility.id)
             } else {
                 String::new()

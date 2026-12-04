@@ -306,7 +306,7 @@ impl AgentRuntime {
         if source_json.len() > 128 * 1024 {
             return Err(NuonoError::Validation("本批记忆内容过大，暂缓整理".into()));
         }
-        let legacy = AiConfig {
+        let mut legacy = AiConfig {
             provider: cfg.provider.clone(),
             model: cfg.model.clone(),
             api_key: cfg.api_key.clone().unwrap_or_default(),
@@ -319,6 +319,12 @@ impl AgentRuntime {
             system_prompt: None,
             ..AiConfig::default()
         };
+        legacy
+            .extra
+            .insert("nuono.usage.source".into(), "memory_maintenance".into());
+        legacy
+            .extra
+            .insert("nuono.usage.quota_counted".into(), "0".into());
         let Some(candidate) = self
             .build_provider_candidates(&cfg, &legacy, ProviderRouteScenario::Tool)
             .await

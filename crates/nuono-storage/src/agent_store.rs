@@ -4,23 +4,6 @@ use crate::error::Result;
 use nuono_app::agent::memory as nuono_memory;
 use nuono_app::agent::store::*;
 
-impl From<crate::entity::ai_models::Model> for ProviderModel {
-    fn from(row: crate::entity::ai_models::Model) -> Self {
-        Self {
-            id: row.id,
-            name: row.name,
-            provider: row.provider,
-            provider_type: row.provider_type,
-            model_id: row.model_id,
-            api_key: row.api_key,
-            base_url: row.base_url,
-            is_default: row.is_default,
-            enabled: row.enabled,
-            created_at: crate::clock::load_time(row.created_at),
-            updated_at: crate::clock::load_time(row.updated_at),
-        }
-    }
-}
 impl From<crate::conversation_store::ConversationMessageRow> for ConversationEntry {
     fn from(row: crate::conversation_store::ConversationMessageRow) -> Self {
         Self {
@@ -154,11 +137,6 @@ impl AgentStore for Database {
         Database::list_ai_models(self)
             .await
             .map(|rows| rows.into_iter().map(Into::into).collect())
-    }
-    async fn get_default_ai_model(&self) -> Result<Option<ProviderModel>> {
-        Database::get_default_ai_model(self)
-            .await
-            .map(|row| row.map(Into::into))
     }
     async fn recent_ai_conversations(
         &self,
@@ -336,6 +314,13 @@ impl AgentStore for Database {
     }
     async fn provider_health(&self, limit: u64) -> Result<Vec<ProviderHealthRecord>> {
         crate::audit::list_provider_health(self, limit).await
+    }
+    async fn check_ai_token_quota(
+        &self,
+        account_id: Option<i64>,
+        group_id: Option<i64>,
+    ) -> Result<Option<nuono_app::entitlement::AiTokenQuotaExceeded>> {
+        Database::check_ai_token_quota(self, account_id, group_id).await
     }
     async fn record_event(
         &self,
