@@ -119,9 +119,13 @@ fn effective_assistant_settings(
     settings
 }
 
-/// 判断已绑定的平台身份是否属于当前支持跨端私聊同步的平台与私聊范围。
+/// 判断已绑定的平台身份是否属于当前支持跨端私聊同步的平台与有效应用范围。
 fn is_direct_sync_identity(platform: &str, namespace: &str) -> bool {
-    matches!(platform, "onebot" | "qq_official") && !namespace.contains("/groups/")
+    match platform {
+        "onebot" => true,
+        "qq_official" => !namespace.is_empty() && !namespace.contains('/'),
+        _ => false,
+    }
 }
 
 /// 判断入站私聊事件是否满足 OneBot 好友私聊或 QQ 官方 C2C 私聊的同步条件。

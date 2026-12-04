@@ -131,7 +131,7 @@ fn non_empty_value_str(value: Option<&Value>) -> Option<String> {
     }
 }
 
-/// 按平台身份约定提取发送者命名空间，确保官 Q 与飞书等按应用或群隔离的 `openid` 不会跨范围匹配。
+/// 按平台身份约定提取发送者命名空间，确保官 Q 与飞书等按应用隔离的 `openid` 不会跨应用匹配。
 fn extract_namespace(event: &Value, platform: Option<&str>) -> Option<String> {
     let platform = platform?;
     match platform {
@@ -147,36 +147,9 @@ fn extract_namespace(event: &Value, platform: Option<&str>) -> Option<String> {
                 )
             })
             .or_else(|| non_empty_value_str(event.get("self_id"))),
-        "qq_official" => {
-            let app_id = non_empty_value_str(event.get("route").and_then(|r| r.get("bot_self_id")))
-                .or_else(|| non_empty_value_str(event.get("raw").and_then(|r| r.get("app_id"))))
-                .or_else(|| non_empty_value_str(event.get("self_id")))?;
-            let is_group = event
-                .get("message_type")
-                .and_then(Value::as_str)
-                .is_some_and(|t| t == "group")
-                || event
-                    .get("qq_target_type")
-                    .and_then(Value::as_str)
-                    .is_some_and(|t| t == "group");
-            let group_openid = non_empty_value_str(event.get("group_openid"))
-                .or_else(|| {
-                    non_empty_value_str(event.get("raw").and_then(|r| r.get("group_openid")))
-                })
-                .or_else(|| {
-                    non_empty_value_str(event.get("raw").and_then(|r| r.get("native_group_openid")))
-                })
-                .or_else(|| {
-                    is_group
-                        .then(|| non_empty_value_str(event.get("group_id")))
-                        .flatten()
-                });
-            if is_group || group_openid.is_some() {
-                group_openid.map(|group| format!("{app_id}/groups/{group}"))
-            } else {
-                Some(app_id)
-            }
-        }
+        "qq_official" => non_empty_value_str(event.get("route").and_then(|r| r.get("bot_self_id")))
+            .or_else(|| non_empty_value_str(event.get("raw").and_then(|r| r.get("app_id"))))
+            .or_else(|| non_empty_value_str(event.get("self_id"))),
         _ => Some(
             event
                 .get("namespace")
@@ -248,7 +221,7 @@ mod tests {
         assert_eq!(extract_platform(&qq_group).as_deref(), Some("qq_official"));
         assert_eq!(
             extract_namespace(&qq_group, Some("qq_official")).as_deref(),
-            Some("1020001/groups/GROUP_OPENID")
+            Some("1020001")
         );
 
         let qq_missing_app = serde_json::json!({

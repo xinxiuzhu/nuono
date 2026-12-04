@@ -88,7 +88,7 @@ mod tests {
                 IdentityKind::User,
                 IdentityScheme::OpenId,
                 "native-member",
-                Some("app/groups/native-group"),
+                Some("app-a"),
             )
             .unwrap(),
             size: 256,
@@ -120,7 +120,7 @@ mod tests {
             IdentityKind::Group,
             IdentityScheme::OpenId,
             "native-group",
-            Some("app/groups/native-group"),
+            Some("app-a"),
         )
         .unwrap();
         assert!(invalid.validate().is_err());

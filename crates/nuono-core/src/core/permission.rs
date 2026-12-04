@@ -143,7 +143,7 @@ mod tests {
             ActorPermission::Allowed(PermissionLevel::Everyone)
         );
 
-        // 官 Q 私聊命名空间精确匹配；不同应用或群聊命名空间必须严格隔离。
+        // 官 Q 按机器人应用（app_id）隔离命名空间：同一应用下私聊与群聊共用 OpenID，不同应用严格隔离。
         let qq_c2c_event = serde_json::json!({
             "platform": "qq_official",
             "message_type": "private",
@@ -176,6 +176,18 @@ mod tests {
         });
         assert_eq!(
             manager.evaluate(&qq_group_event).await,
+            ActorPermission::Allowed(PermissionLevel::BotOwner)
+        );
+        let qq_other_app_group_event = serde_json::json!({
+            "platform": "qq_official",
+            "message_type": "group",
+            "route": { "platform": "qq_official", "bot_self_id": "1029999" },
+            "group_openid": "GROUP_1",
+            "user_id": "OPENID_OWNER",
+            "sender": { "role": "member" }
+        });
+        assert_eq!(
+            manager.evaluate(&qq_other_app_group_event).await,
             ActorPermission::Allowed(PermissionLevel::Everyone)
         );
 

@@ -26,7 +26,7 @@ pub(super) struct AdminBindPlatformIdentityRequest {
     pub platform: String,
     /// 平台原生用户 ID
     pub native_user_id: String,
-    /// 可选命名空间：官 Q 私聊为 `app_id`，群聊为 `app_id/groups/group_openid`；飞书为 `app_id`
+    /// 可选命名空间：官 Q 与飞书均为应用 `app_id`（同应用下私聊与群聊共用同一个 OpenID）
     #[serde(default)]
     pub namespace: Option<String>,
 }
@@ -79,7 +79,13 @@ fn parse_admin_identity(
 
     if required_namespace && namespace.is_none() {
         return Err(NuonoError::Validation(
-            "该平台需要填写应用或群聊命名空间，或改用聊天端指令自动绑定".into(),
+            "该平台需要填写应用 App ID，或改用聊天端指令自动绑定".into(),
+        ));
+    }
+    if platform == Platform::QqOfficial && namespace.is_some_and(|ns| ns.contains('/')) {
+        return Err(NuonoError::Validation(
+            "QQ 官方机器人命名空间仅需填写应用 App ID（同应用下私聊与群聊共用同一个 OpenID）"
+                .into(),
         ));
     }
     if !required_namespace && namespace.is_some() {
@@ -233,14 +239,19 @@ mod tests {
         let qq = parse_admin_identity(&AdminBindPlatformIdentityRequest {
             platform: "qq_official".into(),
             native_user_id: "MEMBER_OPENID".into(),
-            namespace: Some("1020001/groups/GROUP_1".into()),
+            namespace: Some("1020001".into()),
         })
         .unwrap();
         assert_eq!(*qq.platform(), Platform::QqOfficial);
         assert_eq!(*qq.scheme(), IdentityScheme::OpenId);
-        assert_eq!(
-            qq.namespace().map(|v| v.as_str()),
-            Some("1020001/groups/GROUP_1")
+        assert_eq!(qq.namespace().map(|v| v.as_str()), Some("1020001"));
+        assert!(
+            parse_admin_identity(&AdminBindPlatformIdentityRequest {
+                platform: "qq_official".into(),
+                native_user_id: "MEMBER_OPENID".into(),
+                namespace: Some("1020001/groups/GROUP_1".into()),
+            })
+            .is_err()
         );
     }
 }

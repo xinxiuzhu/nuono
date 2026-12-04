@@ -169,7 +169,7 @@ mod tests {
                 IdentityKind::User,
                 IdentityScheme::OpenId,
                 "same-openid",
-                Some("app/groups/group-a"),
+                Some("app-a"),
             )
             .unwrap(),
             size: 256,
@@ -201,7 +201,7 @@ mod tests {
             IdentityKind::User,
             IdentityScheme::OpenId,
             "same-openid",
-            Some("app/groups/group-b"),
+            Some("app-b"),
         )
         .unwrap();
         bot.read_user_avatar(&route, &second, &PluginHttpClient::new())
@@ -209,7 +209,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             sink.calls.lock().unwrap()[1]["params"]["identity"]["namespace"],
-            "app/groups/group-b"
+            "app-b"
         );
     }
     #[tokio::test]

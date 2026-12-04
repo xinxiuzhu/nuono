@@ -902,9 +902,10 @@ impl Bot {
 
     // ── 消息查询（标准 v11；跨平台消息反查请使用 `Bot::get_message`） ──
 
-    /// 展开合并转发消息的内容。
+    /// 展开合并转发消息的内容（同时携带标准 OneBot v11 `id` 与 NapCat/go-cqhttp `message_id`）。
     pub async fn get_forward_msg(&self, message_id: impl Into<String>) -> Result<Value> {
-        self.query("get_forward_msg", json!({"message_id": message_id.into()}))
+        let id = message_id.into();
+        self.query("get_forward_msg", json!({"id": id, "message_id": id}))
             .await
     }
 
@@ -1252,7 +1253,7 @@ impl Bot {
         .await
     }
 
-    /// 群荣誉信息。`honor_type`：talkative/performer/legend/strong_newer/emotion/all。
+    /// 群荣誉信息。`honor_type`：talkative/performer/legend/strong_newbie/emotion/all。
     pub async fn get_group_honor_info(&self, group_id: i64, honor_type: &str) -> Result<Value> {
         self.query(
             "get_group_honor_info",
@@ -1323,9 +1324,51 @@ impl Bot {
             .unwrap_or(false))
     }
 
-    /// 重启实现（延迟秒数）。断开连接属预期行为。
-    pub async fn set_restart(&self, delay_secs: i32) -> Result<()> {
-        self.fire("set_restart", json!({"delay": delay_secs})).await
+    /// 处理加好友请求（OneBot v11 标准 `set_friend_add_request`）。
+    pub async fn set_friend_add_request(
+        &self,
+        flag: impl Into<String>,
+        approve: bool,
+        remark: Option<&str>,
+    ) -> Result<()> {
+        let mut params = json!({
+            "flag": flag.into(),
+            "approve": approve,
+        });
+        if let Some(remark) = remark
+            && let Some(obj) = params.as_object_mut()
+        {
+            obj.insert("remark".into(), json!(remark));
+        }
+        self.fire("set_friend_add_request", params).await
+    }
+
+    /// 处理加群请求/邀请（兼容 OneBot v11 与 QQ 官方 `set_group_add_request`）。
+    ///
+    /// `sub_type` 通常为 `"add"`（加群申请）或 `"invite"`（邀请入群）；拒绝时可通过 `reason` 附带理由。
+    pub async fn set_group_add_request(
+        &self,
+        flag: impl Into<String>,
+        sub_type: &str,
+        approve: bool,
+        reason: Option<&str>,
+    ) -> Result<()> {
+        let mut params = json!({
+            "flag": flag.into(),
+            "sub_type": sub_type,
+            "approve": approve,
+        });
+        if let Some(reason) = reason
+            && let Some(obj) = params.as_object_mut()
+        {
+            obj.insert("reason".into(), json!(reason));
+        }
+        self.fire("set_group_add_request", params).await
+    }
+
+    /// 重启实现（延迟毫秒数，如 `2000`）。断开连接属预期行为。
+    pub async fn set_restart(&self, delay_ms: i32) -> Result<()> {
+        self.fire("set_restart", json!({"delay": delay_ms})).await
     }
 
     /// 清理缓存。
@@ -1832,6 +1875,14 @@ mod tests {
             .await
             .unwrap();
         bot.set_qq_avatar("file:///tmp/a.jpg").await.unwrap();
+        bot.get_forward_msg("fwd-99").await.unwrap();
+        bot.set_friend_add_request("req-f", true, Some("好友备注"))
+            .await
+            .unwrap();
+        bot.set_group_add_request("req-g", "add", false, Some("不符要求"))
+            .await
+            .unwrap();
+        bot.set_restart(2000).await.unwrap();
 
         let sent = captured(&sent);
         let by_action = |name: &str| {
@@ -1840,6 +1891,19 @@ mod tests {
                 .unwrap_or_else(|| panic!("action {name} not sent"))
                 .clone()
         };
+        assert_eq!(
+            by_action("get_forward_msg")["params"],
+            json!({"id": "fwd-99", "message_id": "fwd-99"})
+        );
+        assert_eq!(
+            by_action("set_friend_add_request")["params"],
+            json!({"flag": "req-f", "approve": true, "remark": "好友备注"})
+        );
+        assert_eq!(
+            by_action("set_group_add_request")["params"],
+            json!({"flag": "req-g", "sub_type": "add", "approve": false, "reason": "不符要求"})
+        );
+        assert_eq!(by_action("set_restart")["params"], json!({"delay": 2000}));
         assert_eq!(
             by_action("set_msg_emoji_like")["params"],
             json!({"message_id": -2147000001, "emoji_id": "76"})

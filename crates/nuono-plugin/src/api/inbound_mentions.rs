@@ -6,8 +6,7 @@ use std::{borrow::Cow, ops::Range};
 
 use anyhow::{Result, anyhow, bail, ensure};
 use nuono_domain::{
-    ConversationRef, DomainEvent, IdentityKind, IdentityRef, IdentityScheme, MessageSegment,
-    Platform,
+    DomainEvent, IdentityKind, IdentityRef, IdentityScheme, MessageSegment, Platform,
 };
 use serde_json::Value;
 
@@ -698,13 +697,13 @@ fn feishu_mentions(
     Ok(())
 }
 
-/// 解析 QQ 官方入站提及：群成员 OpenId 按 `{app_id}/groups/{group_openid}` 隔离作用域，
-/// 私聊用户按 `{app_id}` 隔离作用域；机器人自身提及会被标记为 `bot = true` 并从用户列表中排除，
-/// 但正文里的 `<@ID>` / `<@!ID>` 区间仍会被记录以便剥离。
+/// 解析 QQ 官方入站提及：同一机器人应用（`app_id`）下的群聊与私聊用户共用同一个 OpenId，
+/// 统一按 `{app_id}` 隔离作用域；机器人自身提及会被标记为 `bot = true` 并从用户列表中排除，
+/// 但正文里的 `<@ID>` / `<@!ID>` / `<qqbot-at-user id="ID" />` 区间仍会被记录以便剥离。
 fn qq_official_mentions(
     event: &Event<'_>,
-    domain: Option<&DomainEvent>,
-    raw: Option<&Value>,
+    _domain: Option<&DomainEvent>,
+    _raw: Option<&Value>,
     route: &RuntimeBotRoute,
     ats: &[String],
     mentions: &mut Mentions,
@@ -717,34 +716,6 @@ fn qq_official_mentions(
         .map(exact_id)
         .transpose()?
         .filter(|id| id != "0");
-
-    let user_namespace = if let Some(domain) = domain {
-        match domain.conversation.as_ref() {
-            Some(ConversationRef::Group { group }) => {
-                ensure!(
-                    *group.scheme() == IdentityScheme::OpenId,
-                    "QQ 官方群提及缺少 OpenId 群会话标识"
-                );
-                Some(format!("{app_id}/groups/{}", group.value().as_str()))
-            }
-            Some(ConversationRef::Direct { .. }) => Some(app_id.to_owned()),
-            _ => None,
-        }
-    } else if event.is_group() {
-        let group_openid = raw
-            .and_then(|raw| {
-                raw.get("group_openid")
-                    .or_else(|| raw.get("native_group_openid"))
-            })
-            .filter(|value| !value.is_null())
-            .map(exact_id)
-            .transpose()?;
-        group_openid.map(|group| format!("{app_id}/groups/{group}"))
-    } else if event.is_private() {
-        Some(app_id.to_owned())
-    } else {
-        None
-    };
 
     let mut proven = Vec::new();
     for id in ats {
@@ -766,15 +737,12 @@ fn qq_official_mentions(
                 proven.push(self_id.to_owned());
             }
         } else {
-            let namespace = user_namespace
-                .as_deref()
-                .ok_or_else(|| anyhow!("QQ 官方原生提及缺少可证明的群或私聊身份作用域"))?;
             mentions.record(
                 identity(
                     Platform::QqOfficial,
                     IdentityScheme::OpenId,
                     id,
-                    Some(namespace),
+                    Some(app_id),
                 )?,
                 false,
             )?;
@@ -784,7 +752,8 @@ fn qq_official_mentions(
         }
     }
 
-    // 扫描 QQ 官方正文中实际出现的 `<@ID>` / `<@!ID>` 标记，仅剔除已由消息段证实的身份区间。
+    // 扫描 QQ 官方正文中实际出现的 `<@ID>` / `<@!ID>` 与 `<qqbot-at-user id="ID" />` 标记，
+    // 仅剔除已由消息段证实的身份区间。
     if !proven.is_empty() {
         let text = event.text();
         let mut scan = 0;
@@ -802,6 +771,27 @@ fn qq_official_mentions(
             } else {
                 scan = start + 2;
             }
+        }
+        let mut tag_scan = 0;
+        while let Some(rel) = text[tag_scan..].find("<qqbot-at-user ") {
+            let start = tag_scan + rel;
+            let Some(close_rel) = text[start..].find('>') else {
+                break;
+            };
+            let end = start + close_rel + 1;
+            let inner = &text[start..end];
+            if let Some(id_start) = inner.find("id=\"") {
+                let after = &inner[id_start + 4..];
+                if let Some(id_end) = after.find('"') {
+                    let target = &after[..id_end];
+                    if proven.iter().any(|id| id == target) {
+                        mentions.ranges.push(start..end);
+                        tag_scan = end;
+                        continue;
+                    }
+                }
+            }
+            tag_scan = start + "<qqbot-at-user ".len();
         }
     }
 
@@ -1024,7 +1014,7 @@ mod tests {
             IdentityKind::User,
             IdentityScheme::OpenId,
             "SENDER_OPENID",
-            Some("102030/groups/GROUP_OPENID_1"),
+            Some("102030"),
         )
         .unwrap();
         let raw_payload = json!({
@@ -1091,10 +1081,7 @@ mod tests {
         assert_eq!(users.len(), 1);
         assert_eq!(users[0].platform(), &Platform::QqOfficial);
         assert_eq!(users[0].scheme(), &IdentityScheme::OpenId);
-        assert_eq!(
-            users[0].namespace().map(|ns| ns.as_str()),
-            Some("102030/groups/GROUP_OPENID_1")
-        );
+        assert_eq!(users[0].namespace().map(|ns| ns.as_str()), Some("102030"));
         assert_eq!(users[0].value().as_str(), "TARGET_OPENID");
         assert_eq!(
             event
@@ -1133,8 +1120,8 @@ mod tests {
     }
 
     #[test]
-    fn qq_official_group_member_mention_without_group_scope_fails_closed() {
-        let raw_event = json!({
+    fn qq_official_group_member_mention_uses_app_scope_and_fails_closed_without_route() {
+        let with_route = json!({
             "post_type": "message",
             "platform": "qq_official",
             "message_type": "group",
@@ -1149,6 +1136,22 @@ mod tests {
                 {"type": "text", "data": {"text": " hi"}}
             ]
         });
-        assert!(Event::new(&raw_event).native_user_mentions().is_err());
+        let users = Event::new(&with_route)
+            .native_user_mentions()
+            .expect("app-scoped mention");
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0].namespace().map(|ns| ns.as_str()), Some("102030"));
+
+        let without_route = json!({
+            "post_type": "message",
+            "platform": "qq_official",
+            "message_type": "group",
+            "raw_message": "<@TARGET_OPENID> hi",
+            "message": [
+                {"type": "at", "data": {"qq": "TARGET_OPENID"}},
+                {"type": "text", "data": {"text": " hi"}}
+            ]
+        });
+        assert!(Event::new(&without_route).native_user_mentions().is_err());
     }
 }
