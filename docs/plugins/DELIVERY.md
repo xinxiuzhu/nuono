@@ -26,7 +26,7 @@ bot.send_native_file_routed(
 
 | 平台 | 支持的原生目标 |
 | --- | --- |
-| QQ 官方 | app_id namespace 内的 OpenId 用户（C2C）或群；群成员 namespace `app_id/groups/group_openid` 不能作为 C2C 目的地 |
+| QQ 官方 | 当前 `app_id` namespace 内的 OpenId 用户（同一应用下私聊与群聊共用 OpenId）或群；跨应用 `app_id` 严格隔离 |
 | 飞书 | 当前 app_id 内 OpenId / UserId / UnionId 用户，或 ChatId 会话、群、频道；直接会话带 chat_id 时向该会话发送；收件类型由 scheme 显式选择 |
 | Telegram | 无 namespace、规范 i64 字符串的 Numeric 身份 |
 | Discord | 无 namespace、规范非零 u64 字符串的 Snowflake 身份 |
@@ -36,7 +36,7 @@ bot.send_native_file_routed(
 
 旧 `RuntimeMessageTarget`、`send_routed` 和 raw routed API 继续支持已有扁平协议入口。它们不能表达完整原生身份，新的有 namespace 的业务数据应使用本页的 typed 入口。插件与宿主同权限，typed 校验用于避免身份误用，不提供安全沙箱。
 
-文件使用同一完整目标校验和精确路由，领域操作为 `OutboundAction::SendFile`，由 `RuntimeActionSink::call_native_file(NativeFileSendRequest)` 执行；插件直接传入字节，无需拼接平台 JSON 或编码 base64。飞书按身份 scheme 选择 `open_id`、`user_id`、`union_id`、`chat_id`，已有私聊会话使用其 ChatId；Discord 已有私聊频道时直接发送，无频道时才解析用户的 DM。Telegram 的 User 与直接会话必须为正数 ID，群和频道保留规范的有符号 chat ID。QQ 群成员身份不能转换为 C2C 文件收件人。
+文件使用同一完整目标校验和精确路由，领域操作为 `OutboundAction::SendFile`，由 `RuntimeActionSink::call_native_file(NativeFileSendRequest)` 执行；插件直接传入字节，无需拼接平台 JSON 或编码 base64。飞书按身份 scheme 选择 `open_id`、`user_id`、`union_id`、`chat_id`，已有私聊会话使用其 ChatId；Discord 已有私聊频道时直接发送，无频道时才解析用户的 DM。Telegram 的 User 与直接会话必须为正数 ID，群和频道保留规范的有符号 chat ID。QQ 官方仅接受属于当前应用 `app_id` 命名空间的原生用户或群目标。
 
 仅当适配器明确返回无上传、无发送副作用的 `FileSendResponse::Unsupported` 时，才允许 `FileDelivery::Unsupported` 回退。目标或应用不匹配、权限、网络、大小、无效回执与超时均返回错误；上传成功但发送失败也不会重试或回退。文件须使用带回执的 `call`，`notify` 不接受 `SendFile`。SDK 上限为 32 MiB、整个调用限时 45 秒；平台可实施更严格的限制。详见[文件投递与官方协议依据](MEDIA.md#发送非图片附件)。
 
@@ -48,7 +48,7 @@ bot.send_native_file_routed(
 
 `Event::native_user_mentions()` 返回去重的原生 `IdentityRef`，包含平台、身份规则和应用作用域；明确识别为机器人的身份不会作为用户目标。`native_domain_event()` 同时支持借用 typed 领域事件与校验后的 runtime `domain_event` 投影，旧 `domain_event()` 借用接口保持可用。业务仍需按当前机器人路由验证身份，并重新核对自身数据归属。
 
-`text_without_native_mentions()` 清理完整消息中的已确认提及；`text_without_native_mentions_fragment(&data.args)` 清理原文中唯一出现的参数片段，保留其余空格与文本。片段截断提及、范围重叠或不唯一时会报错。OneBot 需要真实 At 段及对应 CQ/完整文本投影，Discord 需要原生提及元数据或领域 At，飞书需要原始 mentions 中明确的 ID 规则与应用证据，Telegram 使用原生 User 或用户链接实体并按 UTF-16 范围定位，QQ 官方支持从原生 `<@ID>` / `<@!ID>` 及 `GROUP_AT_MESSAGE_CREATE` 补齐的 At 段还原带作用域的 `OpenId`（群成员限定为 `{app_id}/groups/{group_openid}`，私聊 C2C 限定为 `{app_id}`，缺少有效作用域证据时仍按失败关闭拒绝）。裸 `@用户名` 不解析为用户身份。
+`text_without_native_mentions()` 清理完整消息中的已确认提及；`text_without_native_mentions_fragment(&data.args)` 清理原文中唯一出现的参数片段，保留其余空格与文本。片段截断提及、范围重叠或不唯一时会报错。OneBot 需要真实 At 段及对应 CQ/完整文本投影，Discord 需要原生提及元数据或领域 At，飞书需要原始 mentions 中明确的 ID 规则与应用证据，Telegram 使用原生 User 或用户链接实体并按 UTF-16 范围定位，QQ 官方支持从原生 `<@ID>` / `<@!ID>` / `<qqbot-at-user id="ID" />` 及 `GROUP_AT_MESSAGE_CREATE` 补齐的 At 段还原带应用作用域（`{app_id}`）的 `OpenId`（同一机器人应用下私聊与群聊共用 OpenId，缺少有效路由应用证据时仍按失败关闭拒绝）。裸 `@用户名` 不解析为用户身份。
 
 如果业务只需判断消息是否提及或指向当前机器人（以及剥离前导 `@机器人` 以便解析正文），请直接使用 `Event::is_at_me()`、`Event::is_to_me()` 和 `Event::text_without_leading_bot_mention()`，无需手工解析各平台原生提及结构。
 

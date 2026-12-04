@@ -123,7 +123,7 @@ match bot.read_user_avatar(&route, &request, &ctx.http).await? {
 | Discord | [Get User](https://github.com/discord/discord-api-docs/blob/main/developers/resources/user.mdx) 获取 avatar hash，再从 Discord CDN 下载；CDN 请求不携带 Bot token |
 | 飞书 | 按实际应用命名空间和用户 ID 类型查询用户资料，从原生 `avatar` 字段选择图片；头像下载不携带应用认证头 |
 | OneBot | 兼容旧插件的公开 QQ 头像服务，仅接受无命名空间的原生 QQ 用户编号；OneBot v11 没有统一头像读取 action |
-| QQ 官方机器人 | 兼容旧插件的 `qqapp` 头像服务，使用适配器的实际 app_id 与该应用/群作用域 openid；收到的提示地址也须对应同一应用与用户 |
+| QQ 官方机器人 | 兼容旧插件的 `qqapp` 头像服务，使用适配器的实际 `app_id` 与该应用作用域 openid；收到的提示地址也须对应同一应用与用户 |
 
 QQ/OneBot 的 CDN 路径属于旧插件兼容行为，不是官方 Bot API 的头像保证。飞书原生字段参见 [官方 SDK 的 AvatarInfo](https://github.com/larksuite/oapi-sdk-python/blob/v2_main/lark_oapi/api/contact/v3/model/avatar_info.py)。这些实现通过离线协议测试验证，真实权限、头像可见性和平台返回值仍需实际接入验收。
 
