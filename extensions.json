@@ -1,0 +1,53 @@
+{
+  "extensions": [
+    {
+      "author": "MoonShadow1976",
+      "commit": "43b268badd5a54da4bd2f8bae98cb0afcc066fde",
+      "description": "Nuono 与 GsCore（早柚核心）之间的 WebSocket 连接件：统一消息体上报、平台回复透传、断线自动重连",
+      "id": "nuono-plugin-gscore-connector",
+      "kind": "plugin",
+      "license": "GPL-3.0-only",
+      "name": "早柚核心连接",
+      "repo": "https://github.com/MoonShadow1976/nuono-plugin-gscore-connector.git",
+      "updated_at": "2026-12-05T16:20:21+08:00",
+      "version": "1.0.4"
+    },
+    {
+      "author": "MoonShadow1976",
+      "commit": "248c092a47c770f14e7b8969d9271c5e64dffc1c",
+      "description": "Nuono 表情包制作插件，对接 meme-generator-rs API，支持选项、快捷指令、图片与 GIF 操作",
+      "id": "nuono-plugin-memes-api",
+      "kind": "plugin",
+      "license": "GPL-3.0-only",
+      "name": "表情包制作",
+      "repo": "https://github.com/MoonShadow1976/nuono-plugin-memes-api.git",
+      "updated_at": "2026-12-05T16:20:21+08:00",
+      "version": "1.7.1"
+    },
+    {
+      "author": "Nuono Team",
+      "commit": "a813caeeba6c05bc363d22aecf470ca167a98f3f",
+      "description": "OneBot v11 协议适配器，为 Nuono 提供反向 WebSocket 连接、事件归一化与消息收发能力",
+      "id": "onebotv11",
+      "kind": "adapter",
+      "license": "Apache-2.0",
+      "name": "OneBot v11",
+      "repo": "https://github.com/xinxiuzhu/nuono-adapter-onebotv11.git",
+      "updated_at": "2026-12-04T23:40:41+08:00",
+      "version": "0.1.0"
+    },
+    {
+      "author": "Nuono Team",
+      "commit": "736f7b94258bd98330c8fe52d4eed351c9494cf2",
+      "description": "QQ 官方机器人协议适配器，为 Nuono 提供 WebSocket Gateway、HTTPS Webhook、扫码绑定、富媒体与流式回复能力",
+      "id": "qq_official",
+      "kind": "adapter",
+      "license": "Apache-2.0",
+      "name": "QQ 官方机器人",
+      "repo": "https://github.com/xinxiuzhu/nuono-adapter-qq.git",
+      "updated_at": "2026-12-05T16:20:59+08:00",
+      "version": "0.1.1"
+    }
+  ],
+  "schema_version": 1
+}
