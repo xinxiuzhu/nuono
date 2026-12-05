@@ -253,10 +253,7 @@ pub async fn detail(
             black_list: p.black_list.clone(),
             white_list: p.white_list.clone(),
             prefix: p.prefix.clone(),
-            force_prefix: p.force_prefix.clone(),
-            disable_force_prefix: p.disable_force_prefix,
             auto_listen_enabled: p.auto_listen_enabled.unwrap_or(false),
-            alias: p.alias.clone(),
         })
         .unwrap_or_default();
     apply_saved_service_values(
@@ -328,6 +325,7 @@ pub async fn detail(
         enabled,
         customer_toggleable: settings.customer_toggleable,
         allow_user_overrides: settings.allow_user_overrides,
+        override_field_policy: settings.override_field_policy.clone(),
         status: if enabled {
             "active".to_string()
         } else if !snapshot.status.field_errors.is_empty() || snapshot.status.error.is_some() {
@@ -352,11 +350,8 @@ pub async fn detail(
         config_status: snapshot.status,
         commands,
         prefix,
-        force_prefix: service_config.force_prefix.clone(),
-        alias: service_config.alias.clone(),
         min_permission: service_config.min_permission,
         area: service_config.area.clone(),
-        disable_force_prefix: service_config.disable_force_prefix,
         black_list: service_config.black_list.clone(),
         white_list: service_config.white_list.clone(),
         trigger_summary,
@@ -387,6 +382,10 @@ pub async fn runtime_overview(
     let service = plugin_service_config(&state, &name).await;
     let trigger_policy = state.manager.plugin_host.plugin_trigger_policy(&name);
     let diagnostics = state.manager.plugin_host.plugin_diagnostics(&name);
+    let override_field_policy = match state.db.plugin_override_field_policy(&name).await {
+        Ok(policy) => policy,
+        Err(error) => return ApiResponse::from_err(&error),
+    };
     ApiResponse::ok(PluginRuntimeOverview {
         plugin_id: name,
         service,
@@ -397,6 +396,7 @@ pub async fn runtime_overview(
             enabled: policy_row.enabled,
             allow_user_overrides: policy_row.allow_user_overrides,
             allow_group_overrides: policy_row.allow_group_overrides,
+            override_field_policy,
             revision: policy_row.revision.to_string(),
             config_version: policy_row.config_version.to_string(),
         },

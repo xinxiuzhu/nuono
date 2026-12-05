@@ -28,7 +28,22 @@ pub async fn policy(
     {
         return ApiResponse::forbidden("仅部署所有者可查看底层服务插件策略");
     }
-    ApiResponse::from_result(state.db.plugin_policy(&name).await.map(|row|serde_json::json!({"plugin_id":row.plugin_id,"plugin_role":row.plugin_role,"enabled":row.enabled,"allow_user_overrides":row.allow_user_overrides,"allow_group_overrides":row.allow_group_overrides,"revision":row.revision.to_string(),"config_version":row.config_version.to_string()})))
+    let result = async {
+        let row = state.db.plugin_policy(&name).await?;
+        let override_field_policy = state.db.plugin_override_field_policy(&name).await?;
+        Ok::<_, nuono_core::NuonoError>(serde_json::json!({
+            "plugin_id": row.plugin_id,
+            "plugin_role": row.plugin_role,
+            "enabled": row.enabled,
+            "allow_user_overrides": row.allow_user_overrides,
+            "allow_group_overrides": row.allow_group_overrides,
+            "override_field_policy": override_field_policy,
+            "revision": row.revision.to_string(),
+            "config_version": row.config_version.to_string(),
+        }))
+    }
+    .await;
+    ApiResponse::from_result(result)
 }
 #[utoipa::path(operation_id="plugin_settings_save_policy",post,path="/{name}/policy",tag="plugins",params(("name"=String,Path)),request_body=PluginPolicyPatch,responses((status=200,body=ApiResponse<super::docs::AnyJson>)))]
 pub async fn save_policy(
@@ -40,6 +55,23 @@ pub async fn save_policy(
     if let Err(error) = super::plugins::ensure_plugin_accessible(&state, &caller, &name).await {
         return ApiResponse::from_err(&error);
     }
+    let mut patch = patch;
+    if let Some(field_policy) = patch.override_field_policy.take() {
+        if let Err(error) = field_policy.validate() {
+            return ApiResponse::from_err(&error);
+        }
+        let mut normalized = field_policy.normalized();
+        if let Some(schema) = state.plugin_config.get_schema(&name).await {
+            // 只保留当前插件声明支持对应覆盖维度的有效字段键，顺带清理插件升级后残留的旧字段。
+            normalized
+                .disabled_user_fields
+                .retain(|key| schema.get(key).is_some_and(|field| field.user_scoped()));
+            normalized
+                .disabled_group_fields
+                .retain(|key| schema.get(key).is_some_and(|field| field.group_scoped()));
+        }
+        patch.override_field_policy = Some(normalized);
+    }
     match state
         .manager
         .plugin_host
@@ -47,9 +79,13 @@ pub async fn save_policy(
         .await
     {
         Ok(()) => match state.db.plugin_policy(&name).await {
-            Ok(current) => {
-                ApiResponse::ok(serde_json::json!({"revision":current.revision.to_string()}))
-            }
+            Ok(current) => match state.db.plugin_override_field_policy(&name).await {
+                Ok(override_field_policy) => ApiResponse::ok(serde_json::json!({
+                    "revision": current.revision.to_string(),
+                    "override_field_policy": override_field_policy,
+                })),
+                Err(error) => ApiResponse::from_err(&error),
+            },
             Err(error) => ApiResponse::from_err(&error),
         },
         Err(error) => ApiResponse::from_err(&error),

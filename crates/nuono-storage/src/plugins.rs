@@ -5,7 +5,9 @@ use crate::db::Database;
 use crate::entity::plugins;
 use crate::error::{NuonoError, Result};
 
+pub(crate) mod override_field_policy;
 mod trigger_policy;
+pub use override_field_policy::PluginOverrideFieldPolicy;
 pub use trigger_policy::PluginTriggerPolicy;
 
 /// 未配置的插件使用一秒阈值；0 明确表示关闭慢调用识别。
@@ -52,14 +54,17 @@ pub struct PluginInfo {
     /// 客户能否在自己管理的群里开关这个插件。false = 由管理员统一管理。
     pub customer_toggleable: bool,
     pub allow_user_overrides: bool,
+    pub override_field_policy: PluginOverrideFieldPolicy,
 }
 
 pub async fn get_plugins(db: &Database) -> Result<Vec<PluginInfo>> {
     let rows = plugins::Entity::find().all(db.orm()).await?;
+    let mut field_policies = override_field_policy::load_all_on(db.orm()).await?;
 
-    Ok(rows
-        .into_iter()
-        .map(|r| PluginInfo {
+    let mut result = Vec::with_capacity(rows.len());
+    for r in rows {
+        let override_field_policy = field_policies.remove(&r.plugin_id).unwrap_or_default();
+        result.push(PluginInfo {
             id: r.plugin_id.clone(),
             name: r.plugin_id,
             plugin_role: nuono_app::plugin_role::PluginRole::parse(&r.plugin_role)
@@ -67,8 +72,10 @@ pub async fn get_plugins(db: &Database) -> Result<Vec<PluginInfo>> {
             enabled: r.enabled,
             customer_toggleable: r.allow_group_overrides,
             allow_user_overrides: r.allow_user_overrides,
-        })
-        .collect())
+            override_field_policy,
+        });
+    }
+    Ok(result)
 }
 
 /// 同步插件信息到数据库（转发到 `Database::sync_plugin`）。

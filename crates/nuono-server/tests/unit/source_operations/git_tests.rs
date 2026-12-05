@@ -325,7 +325,12 @@ async fn framework_history_skips_untracked_dirs_and_reports_behind_count() {
     let base = repo.command(&["rev-parse", "HEAD"]);
     let second = repo.commit("feat: 新特性");
     let third = repo.commit("fix: 关键修复");
-    repo.command(&["remote", "add", "origin", "https://example.invalid/nuono.git"]);
+    repo.command(&[
+        "remote",
+        "add",
+        "origin",
+        "https://example.invalid/nuono.git",
+    ]);
     repo.command(&["update-ref", "refs/remotes/origin/main", &third]);
     repo.command(&["checkout", "-B", "main", &base]);
     // 在框架根目录模拟存在 data/ 未跟踪数据，不应被判定为脏工作区。

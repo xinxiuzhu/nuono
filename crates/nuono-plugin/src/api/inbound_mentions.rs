@@ -703,7 +703,7 @@ fn feishu_mentions(
 fn qq_official_mentions(
     event: &Event<'_>,
     _domain: Option<&DomainEvent>,
-    _raw: Option<&Value>,
+    raw: Option<&Value>,
     route: &RuntimeBotRoute,
     ats: &[String],
     mentions: &mut Mentions,
@@ -717,12 +717,28 @@ fn qq_official_mentions(
         .transpose()?
         .filter(|id| id != "0");
 
+    let mut bot_aliases: Vec<String> = Vec::new();
+    for item in array_field(raw, "mentions")? {
+        if optional_bot(item, "is_you")? {
+            for key in ["member_openid", "user_openid", "id"] {
+                if let Some(value) = item.get(key).filter(|value| !value.is_null()) {
+                    let alias = exact_id(value)?;
+                    if !bot_aliases.contains(&alias) {
+                        bot_aliases.push(alias);
+                    }
+                }
+            }
+        }
+    }
+
     let mut proven = Vec::new();
     for id in ats {
         if id == "all" {
             continue;
         }
-        let is_bot = id == app_id || numeric_self_id.as_deref() == Some(id.as_str());
+        let is_bot = id == app_id
+            || numeric_self_id.as_deref() == Some(id.as_str())
+            || bot_aliases.iter().any(|alias| alias == id);
         if is_bot {
             mentions.record(
                 identity(Platform::QqOfficial, IdentityScheme::AppId, app_id, None)?,
@@ -735,6 +751,11 @@ fn qq_official_mentions(
                 && !proven.iter().any(|existing| existing == self_id)
             {
                 proven.push(self_id.to_owned());
+            }
+            for alias in &bot_aliases {
+                if !proven.contains(alias) {
+                    proven.push(alias.clone());
+                }
             }
         } else {
             mentions.record(
@@ -1153,5 +1174,41 @@ mod tests {
             ]
         });
         assert!(Event::new(&without_route).native_user_mentions().is_err());
+    }
+
+    #[test]
+    fn qq_official_button_is_you_openid_is_treated_as_bot_mention_and_stripped() {
+        let raw_event = json!({
+            "post_type": "message",
+            "platform": "qq_official",
+            "message_type": "group",
+            "sub_type": "group_message_create",
+            "self_id": 8447102277510368683_i64,
+            "raw_message": "<@!7BDBDEFE9B64FF9B4F3D4A8200C97B8F> 取消订阅up97075349",
+            "route": {
+                "platform": "qq_official",
+                "instance_id": "qq-1",
+                "bot_self_id": "102030"
+            },
+            "message": [
+                {"type": "at", "data": {"qq": "7BDBDEFE9B64FF9B4F3D4A8200C97B8F"}},
+                {"type": "text", "data": {"text": " 取消订阅up97075349"}}
+            ],
+            "raw": {
+                "mentions": [
+                    {
+                        "id": "7BDBDEFE9B64FF9B4F3D4A8200C97B8F",
+                        "member_openid": "7BDBDEFE9B64FF9B4F3D4A8200C97B8F",
+                        "is_you": true
+                    }
+                ]
+            }
+        });
+        let event = Event::new(&raw_event);
+        assert!(event.native_user_mentions().expect("only bot").is_empty());
+        assert_eq!(
+            event.text_without_native_mentions().expect("stripped"),
+            " 取消订阅up97075349"
+        );
     }
 }

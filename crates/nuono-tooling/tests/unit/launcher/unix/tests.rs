@@ -89,6 +89,7 @@ fn fixture_entry() {
                 manifest: root.join("Cargo.toml"),
                 profile: "dev".into(),
                 target: None,
+                workspace_fingerprint: None,
             },
         };
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -341,6 +342,7 @@ fn cargo_recipe_keeps_paths_arguments_profile_and_target_without_shell_parsing()
             manifest: "/repo/Cargo.toml".into(),
             profile: "release".into(),
             target: Some("x86_64-unknown-linux-gnu".into()),
+            workspace_fingerprint: None,
         },
     };
     let initial = recipe.command(true).unwrap();
@@ -371,6 +373,73 @@ fn cargo_recipe_keeps_paths_arguments_profile_and_target_without_shell_parsing()
         ]
     );
     assert_eq!(restart.get_current_dir(), Some(recipe.directory.as_path()));
+}
+
+#[test]
+fn restart_reuses_launcher_when_workspace_is_unchanged_and_falls_back_on_change() {
+    let root = tempfile::tempdir().unwrap();
+    let crate_src = root.path().join("crates/nuono-tooling/src");
+    fs::create_dir_all(&crate_src).unwrap();
+    fs::write(
+        root.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/nuono-tooling\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"1.100.1\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("crates/nuono-tooling/Cargo.toml"),
+        "[package]\nname = \"nuono-tooling\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(crate_src.join("lib.rs"), "pub fn v() -> u32 { 1 }\n").unwrap();
+    let executable = root.path().join("nuono");
+    fs::write(&executable, b"launcher-binary").unwrap();
+
+    let fingerprint = crate::source_build::workspace_source_fingerprint(root.path())
+        .unwrap()
+        .expect("closed workspace fingerprint");
+    let recipe = Recipe {
+        executable: executable.clone(),
+        directory: root.path().to_path_buf(),
+        arguments: vec!["--port".into(), "9934".into()],
+        restart: RestartCommand::Cargo {
+            program: "/toolchain/cargo".into(),
+            manifest: root.path().join("Cargo.toml"),
+            profile: "release".into(),
+            target: None,
+            workspace_fingerprint: Some(fingerprint),
+        },
+    };
+
+    // 仅新增或修改插件目录时，工作区框架指纹不变，重启直接复用当前启动器。
+    fs::create_dir_all(root.path().join("plugins/demo/src")).unwrap();
+    fs::write(root.path().join("plugins/demo/src/lib.rs"), "// plugin").unwrap();
+    let fast_restart = recipe.command(false).unwrap();
+    assert_eq!(fast_restart.get_program(), executable.as_os_str());
+    let fast_args: Vec<_> = fast_restart
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(fast_args, ["--port", "9934"]);
+
+    // 框架源码变更后，必须回退到 `cargo run` 重建启动器。
+    fs::write(crate_src.join("lib.rs"), "pub fn v() -> u32 { 2 }\n").unwrap();
+    let rebuilt_after_code = recipe.command(false).unwrap();
+    assert_eq!(rebuilt_after_code.get_program(), "/toolchain/cargo");
+
+    // 恢复框架源码但切换工具链配置时，也必须回退到 `cargo run`。
+    fs::write(crate_src.join("lib.rs"), "pub fn v() -> u32 { 1 }\n").unwrap();
+    fs::write(
+        root.path().join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"1.101.0\"\n",
+    )
+    .unwrap();
+    let rebuilt_after_toolchain = recipe.command(false).unwrap();
+    assert_eq!(rebuilt_after_toolchain.get_program(), "/toolchain/cargo");
 }
 
 #[test]

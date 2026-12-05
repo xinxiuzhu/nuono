@@ -16,6 +16,25 @@ impl Fixture {
         fs::write(&binary, content).unwrap();
         freeze_candidate(&self.target(), "debug", &binary, sources).unwrap()
     }
+    fn candidate_with_fingerprint(
+        &self,
+        content: &str,
+        sources: Vec<SourcePlugin>,
+        build_fingerprint: Option<String>,
+    ) -> BuildArtifact {
+        let binary = self.0.join("cargo-candidate");
+        fs::write(&binary, content).unwrap();
+        freeze_candidate_validated(
+            &self.target(),
+            "debug",
+            &binary,
+            sources,
+            build_fingerprint,
+            false,
+        )
+        .unwrap()
+        .into_artifact()
+    }
     fn validated_candidate(
         &self,
         content: &str,
@@ -24,7 +43,7 @@ impl Fixture {
     ) -> ValidatedCandidate {
         let binary = self.0.join("cargo-candidate");
         fs::write(&binary, content).unwrap();
-        freeze_candidate_validated(&self.target(), "debug", &binary, sources, reuse).unwrap()
+        freeze_candidate_validated(&self.target(), "debug", &binary, sources, None, reuse).unwrap()
     }
     fn public_contents(&self) -> String {
         fs::read_to_string(public_binary(&self.target(), "debug").unwrap()).unwrap()
@@ -459,6 +478,7 @@ fn reuse_requires_binary_profile_and_complete_source_identity() {
         "release",
         &fixture.0.join("cargo-candidate"),
         changed_artifact.sources.clone(),
+        None,
         true,
     )
     .unwrap();
@@ -488,7 +508,8 @@ fn reuse_rejects_stored_candidate_and_public_entry_tampering() {
         fs::write(&path, "tampered program").unwrap();
         let binary = fixture.0.join("cargo-candidate");
         fs::write(&binary, "verified program").unwrap();
-        let attempt = freeze_candidate_validated(&fixture.target(), "debug", &binary, vec![], true);
+        let attempt =
+            freeze_candidate_validated(&fixture.target(), "debug", &binary, vec![], None, true);
         if corrupt_candidate {
             assert!(attempt.is_err());
         } else {
@@ -798,6 +819,86 @@ fn restore_skips_redundant_overwrite_when_unchanged_and_preserves_both_errors_on
         "缺少恢复失败原因: {error}"
     );
     let _ = prepared;
+}
+
+#[test]
+fn fast_path_reuses_verified_publication_materializes_deferred_and_rejects_mismatch_or_tampering() {
+    let fixture = Fixture::new();
+    let fp = "a".repeat(64);
+    let other_fp = "b".repeat(64);
+    let plugins = vec![source("demo", "v1")];
+
+    // 缺少构建指纹的旧发布回执不能命中快速直启，应回退走完整构建。
+    let legacy = fixture.candidate("legacy program", plugins.clone());
+    publish_candidate(&fixture.target(), &legacy, None).unwrap();
+    assert!(
+        try_reuse_published_binary(&fixture.target(), "debug", &plugins, &fp)
+            .unwrap()
+            .is_none()
+    );
+
+    // 带匹配构建指纹与扩展清单的已发布产物应直接命中快速复用，且不覆写公开入口。
+    let current =
+        fixture.candidate_with_fingerprint("prebuilt program", plugins.clone(), Some(fp.clone()));
+    publish_candidate(&fixture.target(), &current, Some("install-job")).unwrap();
+    let reused = try_reuse_published_binary(&fixture.target(), "debug", &plugins, &fp)
+        .unwrap()
+        .expect("matching fingerprint and sources must hit fast path");
+    assert!(!reused.deferred_materialized);
+    assert_eq!(
+        reused.binary,
+        public_binary(&fixture.target(), "debug").unwrap()
+    );
+    assert_eq!(fixture.public_contents(), "prebuilt program");
+
+    // 构建指纹变化（例如框架源码或编译环境改变）或扩展变化时必须未命中。
+    assert!(
+        try_reuse_published_binary(&fixture.target(), "debug", &plugins, &other_fp)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        try_reuse_published_binary(&fixture.target(), "debug", &[source("demo", "v2")], &fp)
+            .unwrap()
+            .is_none()
+    );
+
+    // 延迟发布回执命中快速复用时，应原子落盘新二进制并清除延迟标记。
+    let next_plugins = vec![source("demo", "v2")];
+    let deferred = fixture.candidate_with_fingerprint(
+        "deferred prebuilt program",
+        next_plugins.clone(),
+        Some(other_fp.clone()),
+    );
+    let prepared = prepare_publication(&fixture.target(), &deferred, Some("job-deferred")).unwrap();
+    finish_publication_with_policy(&fixture.target(), &prepared, PublishPolicy::SimulateLocked)
+        .unwrap();
+    assert_eq!(fixture.public_contents(), "prebuilt program");
+    let materialized =
+        try_reuse_published_binary(&fixture.target(), "debug", &next_plugins, &other_fp)
+            .unwrap()
+            .expect("matching deferred publication must materialize on fast path");
+    assert!(materialized.deferred_materialized);
+    assert_eq!(fixture.public_contents(), "deferred prebuilt program");
+    assert!(
+        !read_publication(&fixture.target(), "debug")
+            .unwrap()
+            .unwrap()
+            .deferred_binary
+    );
+
+    // 公开程序被删除时回退重建；被外部篡改时直接报错拒绝复用。
+    let public = public_binary(&fixture.target(), "debug").unwrap();
+    fs::write(&public, "tampered").unwrap();
+    assert!(
+        try_reuse_published_binary(&fixture.target(), "debug", &next_plugins, &other_fp).is_err()
+    );
+    fs::remove_file(&public).unwrap();
+    assert!(
+        try_reuse_published_binary(&fixture.target(), "debug", &next_plugins, &other_fp)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[cfg(windows)]

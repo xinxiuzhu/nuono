@@ -111,6 +111,8 @@ pub(crate) struct BuildArtifactSchema {
     pub sha256: String,
     #[schema(value_type = Vec<SourcePluginSchema>)]
     pub sources: Vec<SourcePlugin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_fingerprint: Option<String>,
 }
 const _: fn(&BuildArtifact) = |source| {
     let BuildArtifact {
@@ -118,11 +120,13 @@ const _: fn(&BuildArtifact) = |source| {
         profile,
         sha256,
         sources,
+        build_fingerprint,
     } = source;
     let _: &String = id;
     let _: &String = profile;
     let _: &String = sha256;
     let _: &Vec<SourcePlugin> = sources;
+    let _: &Option<String> = build_fingerprint;
 };
 
 #[derive(serde::Serialize, utoipa::ToSchema)]

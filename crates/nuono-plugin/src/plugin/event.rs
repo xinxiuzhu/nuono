@@ -341,9 +341,10 @@ impl<'a> Event<'a> {
         }
     }
 
-    /// 收集本事件上可用于识别机器人自身的全部原生标识（领域账号 ID、路由 bot_self_id、数字 self_id）。
+    /// 收集本事件上可用于识别机器人自身的全部原生标识（领域账号 ID、路由 bot_self_id、数字 self_id
+    /// 及 QQ 官方原始 mentions 中 `is_you: true` 携带的群内 member_openid / id）。
     fn bot_identity_ids(&self) -> Vec<String> {
-        let mut ids = Vec::with_capacity(3);
+        let mut ids = Vec::with_capacity(4);
         let mut push_unique = |candidate: String| {
             if !candidate.is_empty() && candidate != "0" && !ids.contains(&candidate) {
                 ids.push(candidate);
@@ -361,6 +362,25 @@ impl<'a> Event<'a> {
         }
         if let Some(self_id) = exact_string(self.inner.get("self_id")) {
             push_unique(self_id);
+        }
+        let raw_sources = [
+            self.domain
+                .and_then(nuono_domain::DomainEvent::message)
+                .map(|message| &message.raw),
+            self.raw_event(),
+        ];
+        for raw in raw_sources.into_iter().flatten() {
+            if let Some(mentions) = raw.get("mentions").and_then(Value::as_array) {
+                for item in mentions {
+                    if item.get("is_you").and_then(Value::as_bool).unwrap_or(false) {
+                        for key in ["member_openid", "user_openid", "id"] {
+                            if let Some(alias) = exact_string(item.get(key)) {
+                                push_unique(alias);
+                            }
+                        }
+                    }
+                }
+            }
         }
         ids
     }
@@ -614,14 +634,28 @@ fn strip_leading_cq_bot_mention<'a>(text: &'a str, bot_ids: &[String]) -> Option
 }
 
 fn strip_leading_angle_bot_mention<'a>(text: &'a str, bot_ids: &[String]) -> Option<&'a str> {
-    let rest = text.strip_prefix("<@")?;
-    let end = rest.find('>')?;
-    let raw_target = &rest[..end];
-    let target = raw_target.strip_prefix('!').unwrap_or(raw_target);
-    bot_ids
-        .iter()
-        .any(|id| id == target)
-        .then(|| &rest[end + 1..])
+    if let Some(rest) = text.strip_prefix("<@") {
+        let end = rest.find('>')?;
+        let raw_target = &rest[..end];
+        let target = raw_target.strip_prefix('!').unwrap_or(raw_target);
+        return bot_ids
+            .iter()
+            .any(|id| id == target)
+            .then(|| &rest[end + 1..]);
+    }
+    if let Some(rest) = text.strip_prefix("<qqbot-at-user ") {
+        let end = rest.find('>')?;
+        let inner = &rest[..end];
+        let id_start = inner.find("id=\"")?;
+        let after = &inner[id_start + 4..];
+        let id_end = after.find('"')?;
+        let target = &after[..id_end];
+        return bot_ids
+            .iter()
+            .any(|id| id == target)
+            .then(|| &rest[end + 1..]);
+    }
+    None
 }
 
 fn strip_leading_plain_at_bot_mention<'a>(text: &'a str, bot_ids: &[String]) -> Option<&'a str> {
@@ -900,7 +934,41 @@ mod tests {
             "签到"
         );
 
-        // 5. 私聊消息：is_to_me 为真，is_at_me 为假
+        // 5. QQ 官方按钮触发的 GROUP_MESSAGE_CREATE：正文携带机器人群内 openid，mentions 标记 is_you: true
+        let qq_button = json!({
+            "post_type": "message",
+            "platform": "qq_official",
+            "message_type": "group",
+            "sub_type": "group_message_create",
+            "self_id": 8447102277510368683_i64,
+            "raw_message": "@7BDBDEFE9B64FF9B4F3D4A8200C97B8F 取消订阅up97075349",
+            "route": {
+                "platform": "qq_official",
+                "instance_id": "qq-1",
+                "bot_self_id": "102030"
+            },
+            "message": [
+                {"type": "at", "data": {"qq": "7BDBDEFE9B64FF9B4F3D4A8200C97B8F"}},
+                {"type": "text", "data": {"text": " 取消订阅up97075349"}}
+            ],
+            "raw": {
+                "mentions": [
+                    {
+                        "id": "7BDBDEFE9B64FF9B4F3D4A8200C97B8F",
+                        "member_openid": "7BDBDEFE9B64FF9B4F3D4A8200C97B8F",
+                        "is_you": true
+                    }
+                ]
+            }
+        });
+        let qq_button_event = Event::new(&qq_button);
+        assert!(qq_button_event.is_at_me());
+        assert_eq!(
+            qq_button_event.text_without_leading_bot_mention(),
+            "取消订阅up97075349"
+        );
+
+        // 6. 私聊消息：is_to_me 为真，is_at_me 为假
         let private = json!({
             "post_type": "message",
             "message_type": "private",

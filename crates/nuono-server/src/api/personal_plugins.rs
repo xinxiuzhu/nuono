@@ -30,9 +30,21 @@ pub async fn list(
    let configuration=plugin_configuration::resolve(&state.db,&state.plugin_config,&plugin.name,Some(target)).await?;
    let mut explicit=serde_json::Map::new();
    if let Some(row)=&row {explicit.extend(serde_json::from_str::<serde_json::Map<String,serde_json::Value>>(&row.config_patch_json)?);explicit.extend(serde_json::from_str::<serde_json::Map<String,serde_json::Value>>(&row.service_patch_json)?);}
+   let schema = state.plugin_config.get_schema(&plugin.name).await.unwrap_or_default();
+   let secrets = nuono_core::config::plugin_config::secret_fields(&schema);
    let mut fields=Vec::new();
-   for (key,field) in state.plugin_config.get_schema(&plugin.name).await.unwrap_or_default() {
-    if field.user_scoped() {fields.push(serde_json::json!({"key":key,"title":field.title(),"desc":field.desc(),"schema":field,"service":nuono_core::config::plugin_config::is_service_field(&key),"value":if nuono_core::config::plugin_config::secret_fields(&state.plugin_config.get_schema(&plugin.name).await.unwrap_or_default()).contains(&key){None}else{configuration.values.get(&key)},"overridden":explicit.contains_key(&key)}));}
+   for (key,field) in schema {
+    if field.user_scoped() && plugin.override_field_policy.allows_user_field(&key) {
+     fields.push(serde_json::json!({
+      "key": key,
+      "title": field.title(),
+      "desc": field.desc(),
+      "schema": field,
+      "service": nuono_core::config::plugin_config::is_service_field(&key),
+      "value": if secrets.contains(&key) { None } else { configuration.values.get(&key) },
+      "overridden": explicit.contains_key(&key),
+     }));
+    }
    }
    fields.sort_by(|a,b|a["key"].as_str().cmp(&b["key"].as_str()));
    result.push(serde_json::json!({"plugin_id":plugin.name,"display_name":plugin.display_name,"enabled":configuration.enabled,"global_enabled":plugin.enabled,"allow_overrides":plugin.allow_user_overrides,"fields":fields,"override_id":row.as_ref().map(|r|r.id.to_string()),"revision":row.as_ref().map_or_else(||"0".into(),|r|r.revision.to_string()),"config_version":saved.config_version.to_string()}));

@@ -60,12 +60,6 @@ pub struct ServicePolicy {
     /// 自动消息监听默认开关；`None` 表示没有声明监听能力，由宿主校准。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_listen_enabled: Option<bool>,
-    /// 与命令前缀并列的额外命令入口前缀。
-    pub force_prefix: Vec<String>,
-    /// 是否禁用额外前缀。
-    pub disable_force_prefix: bool,
-    /// 插件别名。
-    pub alias: Vec<String>,
 }
 
 impl Default for ServicePolicy {
@@ -79,9 +73,6 @@ impl Default for ServicePolicy {
             white_list: Vec::new(),
             prefix: Vec::new(),
             auto_listen_enabled: None,
-            force_prefix: Vec::new(),
-            disable_force_prefix: false,
-            alias: Vec::new(),
         }
     }
 }
@@ -113,18 +104,6 @@ impl ServicePolicy {
         self
     }
 
-    /// 设置与主前缀并列的额外前缀列表。
-    pub fn force_prefix(mut self, prefixes: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.force_prefix = prefixes.into_iter().map(Into::into).collect();
-        self
-    }
-
-    /// 设置是否禁用额外前缀。
-    pub fn disable_force_prefix(mut self, disabled: bool) -> Self {
-        self.disable_force_prefix = disabled;
-        self
-    }
-
     /// 设置允许响应的会话区域。
     pub fn area(mut self, area: PluginArea) -> Self {
         self.area = area;
@@ -143,18 +122,9 @@ impl ServicePolicy {
         self
     }
 
-    /// 设置插件别名列表。
-    pub fn alias(mut self, alias: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.alias = alias.into_iter().map(Into::into).collect();
-        self
-    }
-
-    /// 获取所有生效的非空命令前缀（合并 `prefix` 与未禁用的 `force_prefix`）。
+    /// 获取所有生效的非空命令前缀。
     pub fn effective_prefixes(&self) -> Vec<String> {
         let mut prefixes = self.prefix.clone();
-        if !self.disable_force_prefix {
-            prefixes.extend(self.force_prefix.clone());
-        }
         prefixes.dedup();
         prefixes
     }
@@ -263,11 +233,11 @@ mod tests {
     }
 
     #[test]
-    fn additional_prefixes_and_unprefixed_plugins_share_the_same_gate() {
-        let mut policy = ServicePolicy::new("p").force_prefix(["ww"]);
+    fn unprefixed_plugins_accept_trimmed_body() {
+        let mut policy = ServicePolicy::new("p").prefix(["ww"]);
         assert_eq!(policy.message_text("查询"), None);
         assert_eq!(policy.message_text("Ww查询"), Some("查询"));
-        policy.disable_force_prefix = true;
+        policy.prefix.clear();
         assert_eq!(policy.message_text(" 查询 "), Some("查询"));
         assert_eq!(policy.message_text(""), Some(""));
     }

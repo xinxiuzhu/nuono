@@ -13,6 +13,16 @@ pub struct BuildArtifact {
     pub profile: String,
     pub sha256: String,
     pub sources: Vec<SourcePlugin>,
+    /// 本次构建对应的框架源码、工具链与构建环境指纹；仅当存在且与当前工作区一致时才跳过 Cargo 直接复用产物。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_fingerprint: Option<String>,
+}
+
+/// 启动器命中已发布产物快速复用路径时的返回结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReusedPublication {
+    pub binary: PathBuf,
+    pub deferred_materialized: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -106,6 +116,13 @@ fn artifact_directory(target: &Path, artifact: &BuildArtifact) -> Result<PathBuf
     ensure!(
         artifact.sha256.len() == 64 && artifact.sha256.bytes().all(|b| b.is_ascii_hexdigit()),
         "无效构建产物校验和"
+    );
+    ensure!(
+        artifact
+            .build_fingerprint
+            .as_deref()
+            .is_none_or(|hash| { hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) }),
+        "无效构建输入指纹"
     );
     Ok(target.join("nuono-app/artifacts").join(&artifact.id))
 }
@@ -297,7 +314,7 @@ pub fn freeze_candidate(
     binary: &Path,
     sources: Vec<SourcePlugin>,
 ) -> Result<BuildArtifact> {
-    freeze_candidate_validated(target, profile, binary, sources, false)
+    freeze_candidate_validated(target, profile, binary, sources, None, false)
         .map(ValidatedCandidate::into_artifact)
 }
 
@@ -307,6 +324,7 @@ pub fn freeze_candidate_validated(
     profile: &str,
     binary: &Path,
     sources: Vec<SourcePlugin>,
+    build_fingerprint: Option<String>,
     reuse: bool,
 ) -> Result<ValidatedCandidate> {
     ensure!(valid_profile(profile), "无效构建 profile");
@@ -317,6 +335,7 @@ pub fn freeze_candidate_validated(
         );
         if let Some(publication) = read_publication(target, profile)?
             && same_sources(&sources, &publication.artifact.sources)
+            && publication.artifact.build_fingerprint == build_fingerprint
             && hash_file(binary)? == publication.artifact.sha256
         {
             // 公开程序可执行文件会在后续执行无操作复用发布时单独校验。
@@ -337,6 +356,7 @@ pub fn freeze_candidate_validated(
         profile: profile.into(),
         sha256,
         sources,
+        build_fingerprint,
     };
     durable_json(&directory.join("manifest.json"), &artifact)?;
     Ok(ValidatedCandidate {
@@ -344,6 +364,52 @@ pub fn freeze_candidate_validated(
         artifact,
         reused_publication: None,
     })
+}
+
+/// 在调用 Cargo 编译前尝试直接复用已发布的预编译应用。
+///
+/// 仅当发布回执中的扩展源码清单和工作区构建指纹都与当前输入完全一致，且候选产物与公开入口校验通过时才命中；
+/// 若是运行期因文件占用留下的延迟发布回执，则在此处将候选二进制原子落盘并清除延迟标记后返回。
+pub fn try_reuse_published_binary(
+    target: &Path,
+    profile: &str,
+    sources: &[SourcePlugin],
+    build_fingerprint: &str,
+) -> Result<Option<ReusedPublication>> {
+    ensure!(valid_profile(profile), "无效构建 profile");
+    ensure!(
+        !journal_path(target, profile)?.exists(),
+        "上次产物发布尚未恢复，请先重新启动源码启动器"
+    );
+    let Some(publication) = read_publication(target, profile)? else {
+        return Ok(None);
+    };
+    if publication.artifact.build_fingerprint.as_deref() != Some(build_fingerprint)
+        || !same_sources(sources, &publication.artifact.sources)
+    {
+        return Ok(None);
+    }
+    let candidate = candidate_path(target, &publication.artifact)?;
+    if !candidate.exists() {
+        return Ok(None);
+    }
+    verify_candidate(target, &publication.artifact)?;
+    let binary = public_binary(target, profile)?;
+    if publication.deferred_binary {
+        materialize_deferred_publication(target, &publication)?;
+        return Ok(Some(ReusedPublication {
+            binary,
+            deferred_materialized: true,
+        }));
+    }
+    if !binary.exists() {
+        return Ok(None);
+    }
+    verify_public_binary(target, &publication.artifact)?;
+    Ok(Some(ReusedPublication {
+        binary,
+        deferred_materialized: false,
+    }))
 }
 fn verify_candidate_manifest(target: &Path, artifact: &BuildArtifact) -> Result<PathBuf> {
     let directory = artifact_directory(target, artifact)?;
@@ -392,6 +458,7 @@ pub fn same_artifact(left: &BuildArtifact, right: &BuildArtifact) -> bool {
     left.id == right.id
         && left.profile == right.profile
         && left.sha256 == right.sha256
+        && left.build_fingerprint == right.build_fingerprint
         && same_sources(&left.sources, &right.sources)
 }
 pub fn read_publication(target: &Path, profile: &str) -> Result<Option<Publication>> {

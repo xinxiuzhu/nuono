@@ -150,9 +150,7 @@ mod tests {
 
     #[test]
     fn duplicate_prefixes_in_one_plugin_are_not_cross_plugin_conflicts() {
-        let first = ServicePolicy::new("A")
-            .prefix(["ww", "WW"])
-            .force_prefix(["ww"]);
+        let first = ServicePolicy::new("A").prefix(["ww", "WW"]);
         let second = ServicePolicy::new("B").prefix(["WW"]);
         assert_eq!(
             resolve_message_route("ww帮助", [&first]),

@@ -15,13 +15,15 @@ const BUILD_PROFILE_HELPER: &str = include_str!("../build_profile.rs");
 const APPLICATION_BUILD_SCRIPT: &str = "mod build_support;\nfn main() { build_support::emit_build_metadata(\"nuono_server::BuildMetadata\", \"nuono_server::BuildDependencyMetadata\"); }\n";
 mod artifacts;
 mod cargo_build;
+mod fingerprint;
 mod icons;
 pub use artifacts::{
-    BuildArtifact, Publication, durable_json, export_validated_candidate, hash_file,
-    maintain_artifacts, maintain_artifacts_cancellable, protected_job_ids, public_binary,
-    read_publication, recover_publications, rollback_candidate, same_artifact, same_sources,
-    verify_publication,
+    BuildArtifact, Publication, ReusedPublication, durable_json, export_validated_candidate,
+    hash_file, maintain_artifacts, maintain_artifacts_cancellable, protected_job_ids,
+    public_binary, read_publication, recover_publications, rollback_candidate, same_artifact,
+    same_sources, try_reuse_published_binary, verify_publication,
 };
+pub use fingerprint::workspace_source_fingerprint;
 use std::{
     fs,
     io::{BufRead, BufReader, Read},
@@ -891,6 +893,43 @@ fn generate_with_sources(
     Ok((manifest, main))
 }
 
+struct PreparedApplication {
+    selected: Vec<(String, PathBuf)>,
+    sources: Vec<SourcePlugin>,
+    manifest: String,
+    main: String,
+    cargo_profile: String,
+    profile_directory: String,
+}
+
+fn prepare_application(root: &Path, profile: &str) -> Result<PreparedApplication> {
+    let selected = extensions(root)?;
+    let sources = selected
+        .iter()
+        .map(|(_, path)| source_identity(path))
+        .collect::<Result<Vec<_>>>()?;
+    let (mut manifest, main) = generate_with_sources(root, &selected, &sources)?;
+    manifest.push_str("\n[[bin]]\nname=\"nuono-application-candidate\"\npath=\"src/main.rs\"\n");
+    let cargo_profile = if profile == "debug" {
+        "dev".to_string()
+    } else {
+        profile.to_string()
+    };
+    let profile_directory = if cargo_profile == "dev" {
+        "debug".to_string()
+    } else {
+        cargo_profile.clone()
+    };
+    Ok(PreparedApplication {
+        selected,
+        sources,
+        manifest,
+        main,
+        cargo_profile,
+        profile_directory,
+    })
+}
+
 pub fn build_locked(
     root: &Path,
     profile: &str,
@@ -898,9 +937,47 @@ pub fn build_locked(
     lock: &ApplicationBuildLock,
     config_path: &Path,
 ) -> Result<PathBuf> {
-    let candidate = build_candidate_prepared_locked(
+    let build_started = Instant::now();
+    let preparation = crate::startup_progress::Stage::new("扫描插件和适配器源码并准备应用工程");
+    let prepared = prepare_application(root, profile)?;
+    let project = lock.target.join("nuono-app");
+    if let Some(build_fingerprint) = fingerprint::compute_build_fingerprint(
         root,
-        profile,
+        &project,
+        &prepared.selected,
+        &prepared.manifest,
+        &prepared.main,
+        &prepared.cargo_profile,
+        config_path,
+    )? && let Some(reused) = artifacts::try_reuse_published_binary(
+        &lock.target,
+        &prepared.profile_directory,
+        &prepared.sources,
+        &build_fingerprint,
+    )? {
+        ensure!(
+            same_sources(&current_sources(root)?, &prepared.sources),
+            "校验期间插件源码已变化，未复用程序"
+        );
+        if reused.deferred_materialized {
+            eprintln!(
+                "已将待生效构建写入应用入口并跳过重复编译（耗时 {:.2} 秒），准备直接启动",
+                build_started.elapsed().as_secs_f64()
+            );
+        } else {
+            eprintln!(
+                "工作区源码与扩展均未变化，已发布产物校验通过，跳过 Cargo 构建直接启动（耗时 {:.2} 秒）",
+                build_started.elapsed().as_secs_f64()
+            );
+        }
+        preparation.finish();
+        return Ok(reused.binary);
+    }
+    let candidate = build_prepared_application_locked(
+        root,
+        prepared,
+        preparation,
+        build_started,
         output,
         lock,
         config_path,
@@ -994,18 +1071,37 @@ pub fn build_candidate_prepared_locked(
 ) -> Result<artifacts::ValidatedCandidate> {
     let build_started = Instant::now();
     let preparation = crate::startup_progress::Stage::new("扫描插件和适配器源码并准备应用工程");
-    let selected = extensions(root)?;
-    let sources = selected
-        .iter()
-        .map(|(_, path)| source_identity(path))
-        .collect::<Result<Vec<_>>>()?;
+    let prepared = prepare_application(root, profile)?;
+    build_prepared_application_locked(
+        root,
+        prepared,
+        preparation,
+        build_started,
+        output,
+        lock,
+        config_path,
+        reuse,
+        network,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_prepared_application_locked(
+    root: &Path,
+    prepared: PreparedApplication,
+    preparation: crate::startup_progress::Stage,
+    build_started: Instant,
+    output: Option<BuildOutput>,
+    lock: &ApplicationBuildLock,
+    config_path: &Path,
+    reuse: bool,
+    network: &SourceNetwork,
+) -> Result<artifacts::ValidatedCandidate> {
     let target = &lock.target;
     let project = target.join("nuono-app");
     fs::create_dir_all(project.join("src"))?;
-    let (mut manifest, main) = generate_with_sources(root, &selected, &sources)?;
-    manifest.push_str("\n[[bin]]\nname=\"nuono-application-candidate\"\npath=\"src/main.rs\"\n");
-    write_if_changed(&project.join("Cargo.toml"), manifest.as_bytes())?;
-    write_if_changed(&project.join("src/main.rs"), main.as_bytes())?;
+    write_if_changed(&project.join("Cargo.toml"), prepared.manifest.as_bytes())?;
+    write_if_changed(&project.join("src/main.rs"), prepared.main.as_bytes())?;
     write_if_changed(
         &project.join("build.rs"),
         APPLICATION_BUILD_SCRIPT.as_bytes(),
@@ -1019,7 +1115,6 @@ pub fn build_candidate_prepared_locked(
         BUILD_PROFILE_HELPER.as_bytes(),
     )?;
     cargo_build::sync_lockfile(root, &project)?;
-    let cargo_profile = if profile == "debug" { "dev" } else { profile };
     let mut command = crate::build_config::cargo_command()?;
     let incremental = crate::build_config::apply(&mut command, config_path)?;
     network.apply_cargo_env(&mut command);
@@ -1027,7 +1122,7 @@ pub fn build_candidate_prepared_locked(
         std::env::var("CARGO_BUILD_JOBS").unwrap_or_else(|_| "自动（Cargo 配置或可用 CPU）".into());
     eprintln!(
         "构建应用：{} 个已安装源码扩展，增量编译：{}，并行任务：{}（配置：{}；正在编译宿主及源码扩展，尚未启动服务）",
-        selected.len(),
+        prepared.selected.len(),
         incremental,
         jobs,
         config_path.display()
@@ -1036,7 +1131,7 @@ pub fn build_candidate_prepared_locked(
         .args(["build", "--manifest-path"])
         .arg(external_path(&project.join("Cargo.toml")))
         .args(["--bin", "nuono-application-candidate"])
-        .args(["--profile", cargo_profile, "--target-dir"])
+        .args(["--profile", &prepared.cargo_profile, "--target-dir"])
         .arg(external_path(target))
         // 同样去掉逐字前缀：CreateProcess 的工作目录参数不接受 `\\?\` 形式。
         .current_dir(external_path(root));
@@ -1052,17 +1147,28 @@ pub fn build_candidate_prepared_locked(
         .context("应用构建失败")?;
     compilation.finish();
     let validation = crate::startup_progress::Stage::new("校验构建来源并冻结候选产物");
-    let profile_directory = if cargo_profile == "dev" {
-        "debug"
-    } else {
-        cargo_profile
-    };
     ensure!(
-        same_sources(&sources, &current_sources(root)?),
+        same_sources(&prepared.sources, &current_sources(root)?),
         "构建期间插件集合或源码已变化，候选程序未发布"
     );
-    let candidate =
-        artifacts::freeze_candidate_validated(target, profile_directory, &binary, sources, reuse)?;
+    // 在 Cargo 更新完生成工程的 Cargo.lock 后计算构建输入指纹，保证与下次重启前校验的锁文件状态一致。
+    let build_fingerprint = fingerprint::compute_build_fingerprint(
+        root,
+        &project,
+        &prepared.selected,
+        &prepared.manifest,
+        &prepared.main,
+        &prepared.cargo_profile,
+        config_path,
+    )?;
+    let candidate = artifacts::freeze_candidate_validated(
+        target,
+        &prepared.profile_directory,
+        &binary,
+        prepared.sources,
+        build_fingerprint,
+        reuse,
+    )?;
     validation.finish();
     eprintln!(
         "应用编译与候选校验完成（耗时 {:.2} 秒；发布及服务初始化尚未完成）",

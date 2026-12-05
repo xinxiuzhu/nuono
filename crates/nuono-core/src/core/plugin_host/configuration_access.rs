@@ -303,7 +303,7 @@ impl PluginConfigurationAccess for Access {
         let tx = self.db.begin_write().await?;
         nuono_storage::plugin_identity::require_group_on(&tx, group).await?;
         tx.commit().await?;
-        let (policy, saved, row) = self
+        let (policy, field_policy, saved, row) = self
             .db
             .plugin_configuration_snapshot(&self.plugin, Some(OverrideTarget::Group(group.id)))
             .await?;
@@ -315,6 +315,7 @@ impl PluginConfigurationAccess for Access {
             &self.plugin,
             Some(OverrideTarget::Group(group.id)),
             policy,
+            field_policy,
             saved,
             row,
         )
@@ -338,7 +339,7 @@ impl PluginConfigurationAccess for Access {
         group: &CanonicalGroup,
     ) -> Result<PluginConfigurationSnapshot> {
         self.require(access, group).await?;
-        let (policy, saved, row) = self
+        let (policy, field_policy, saved, row) = self
             .db
             .plugin_configuration_snapshot(&self.plugin, Some(OverrideTarget::Group(group.id)))
             .await?;
@@ -366,6 +367,7 @@ impl PluginConfigurationAccess for Access {
             &self.plugin,
             Some(OverrideTarget::Group(group.id)),
             policy,
+            field_policy,
             saved,
             row,
         )
@@ -455,6 +457,7 @@ mod tests {
                 allow_user_overrides: None,
                 allow_group_overrides: Some(true),
                 enabled: None,
+                ..Default::default()
             },
         )
         .await

@@ -64,6 +64,7 @@ pub struct PluginDetail {
     /// 客户能否在自己管理的群里调整这个插件（开关/配置/恢复默认）。
     pub customer_toggleable: bool,
     pub allow_user_overrides: bool,
+    pub override_field_policy: nuono_core::service::plugins::PluginOverrideFieldPolicy,
     pub status: String,
     pub service_config: PluginServiceConfig,
     /// 加载时声明的自动监听范围；没有声明的插件不显示监听开关。
@@ -77,12 +78,9 @@ pub struct PluginDetail {
     pub config_status: nuono_core::config::PluginConfigStatus,
     pub commands: Vec<CommandInfo>,
     pub prefix: Vec<String>,
-    pub force_prefix: Vec<String>,
-    pub alias: Vec<String>,
     #[schema(value_type = String, example = "Everyone")]
     pub min_permission: PermissionLevel,
     pub area: String,
-    pub disable_force_prefix: bool,
     pub black_list: Vec<String>,
     pub white_list: Vec<String>,
     pub trigger_summary: TriggerSummary,
@@ -123,11 +121,8 @@ pub struct PluginServiceConfig {
     pub black_list: Vec<String>,
     pub white_list: Vec<String>,
     pub prefix: Vec<String>,
-    pub force_prefix: Vec<String>,
-    pub disable_force_prefix: bool,
     /// 插件自动监听的全局默认值；支持能力由详情的 message_listener 表示。
     pub auto_listen_enabled: bool,
-    pub alias: Vec<String>,
 }
 
 impl Default for PluginServiceConfig {
@@ -138,10 +133,7 @@ impl Default for PluginServiceConfig {
             black_list: Vec::new(),
             white_list: Vec::new(),
             prefix: Vec::new(),
-            force_prefix: Vec::new(),
-            disable_force_prefix: false,
             auto_listen_enabled: false,
-            alias: Vec::new(),
         }
     }
 }
@@ -156,10 +148,7 @@ pub struct PluginServicePatch {
     pub black_list: Option<Vec<String>>,
     pub white_list: Option<Vec<String>>,
     pub prefix: Option<Vec<String>>,
-    pub force_prefix: Option<Vec<String>>,
-    pub disable_force_prefix: Option<bool>,
     pub auto_listen_enabled: Option<bool>,
-    pub alias: Option<Vec<String>>,
 }
 
 impl PluginServicePatch {
@@ -168,8 +157,6 @@ impl PluginServicePatch {
         let mut values = HashMap::new();
         for (key, value) in [
             ("prefix", self.prefix),
-            ("force_prefix", self.force_prefix),
-            ("alias", self.alias),
             ("black_list", self.black_list),
             ("white_list", self.white_list),
         ] {
@@ -185,9 +172,6 @@ impl PluginServicePatch {
         }
         if let Some(value) = self.area {
             values.insert("area".into(), ConfigValue::String(value));
-        }
-        if let Some(value) = self.disable_force_prefix {
-            values.insert("disable_force_prefix".into(), ConfigValue::Bool(value));
         }
         if let Some(value) = self.auto_listen_enabled {
             values.insert("auto_listen_enabled".into(), ConfigValue::Bool(value));
@@ -206,6 +190,7 @@ pub struct PluginRuntimePolicyView {
     pub enabled: bool,
     pub allow_user_overrides: bool,
     pub allow_group_overrides: bool,
+    pub override_field_policy: nuono_core::service::plugins::PluginOverrideFieldPolicy,
     pub revision: String,
     pub config_version: String,
 }
@@ -351,10 +336,7 @@ async fn plugin_service_config(state: &AppState, name: &str) -> PluginServiceCon
             black_list: p.black_list.clone(),
             white_list: p.white_list.clone(),
             prefix: p.prefix.clone(),
-            force_prefix: p.force_prefix.clone(),
-            disable_force_prefix: p.disable_force_prefix,
             auto_listen_enabled: p.auto_listen_enabled.unwrap_or(false),
-            alias: p.alias.clone(),
         })
         .unwrap_or_default();
     apply_saved_service_values(
@@ -467,12 +449,6 @@ fn apply_saved_service_values(
     if let Some(nuono_core::config::ConfigValue::ListStr(v)) = values.get("prefix") {
         service.prefix = v.clone();
     }
-    if let Some(nuono_core::config::ConfigValue::ListStr(v)) = values.get("force_prefix") {
-        service.force_prefix = v.clone();
-    }
-    if let Some(nuono_core::config::ConfigValue::ListStr(v)) = values.get("alias") {
-        service.alias = v.clone();
-    }
     if let Some(nuono_core::config::ConfigValue::ListStr(v)) = values.get("black_list") {
         service.black_list = v.clone();
     }
@@ -486,9 +462,6 @@ fn apply_saved_service_values(
     }
     if let Some(nuono_core::config::ConfigValue::String(v)) = values.get("area") {
         service.area = v.clone();
-    }
-    if let Some(nuono_core::config::ConfigValue::Bool(v)) = values.get("disable_force_prefix") {
-        service.disable_force_prefix = *v;
     }
     if auto_listen_supported
         && let Some(nuono_core::config::ConfigValue::Bool(v)) = values.get("auto_listen_enabled")

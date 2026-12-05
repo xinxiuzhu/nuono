@@ -66,6 +66,7 @@ async fn sync_plugin<C: ConnectionTrait>(
             )
             .exec(connection)
             .await?;
+        crate::plugins::override_field_policy::delete_on(connection, name).await?;
     } else {
         plugins::Entity::update_many()
             .col_expr(plugins::Column::PluginRole, Expr::value("feature"))

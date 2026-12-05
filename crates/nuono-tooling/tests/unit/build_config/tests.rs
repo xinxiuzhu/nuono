@@ -273,3 +273,69 @@ fn cargo_command_supports_userprofile_home_and_keeps_non_rustup_cargo() {
     assert_eq!(plain.get_program(), "cargo");
     assert_eq!(plain.get_envs().count(), 0);
 }
+
+#[test]
+fn build_environment_fingerprint_ignores_proxy_and_parent_package_vars_but_tracks_compiler_flags() {
+    let root = tempfile::tempdir().unwrap();
+    let cargo_home = root.path().join("cargo");
+    let rustup_home = root.path().join("rustup");
+    let old_bin = rustup_home.join("toolchains/1.100.1-host/bin");
+    let cargo_name = format!("cargo{}", std::env::consts::EXE_SUFFIX);
+    let rustc_name = format!("rustc{}", std::env::consts::EXE_SUFFIX);
+    let mut base = std::collections::BTreeMap::from([
+        (OsString::from("CARGO_HOME"), cargo_home.into_os_string()),
+        (OsString::from("RUSTUP_HOME"), rustup_home.into_os_string()),
+        (
+            OsString::from("RUSTUP_TOOLCHAIN"),
+            OsString::from("1.100.1"),
+        ),
+        (
+            OsString::from("CARGO"),
+            old_bin.join(&cargo_name).into_os_string(),
+        ),
+        (
+            OsString::from("RUSTC"),
+            old_bin.join(&rustc_name).into_os_string(),
+        ),
+    ]);
+    let baseline = build_environment_fingerprint_entries_from(true, &base);
+
+    // 代理、并发数及外层 `cargo run` 注入的包级环境变量不得改变指纹。
+    let mut with_noise = base.clone();
+    with_noise.insert(
+        OsString::from("HTTP_PROXY"),
+        OsString::from("http://127.0.0.1:7890"),
+    );
+    with_noise.insert(
+        OsString::from("CARGO_HTTP_PROXY"),
+        OsString::from("http://127.0.0.1:7890"),
+    );
+    with_noise.insert(OsString::from("CARGO_BUILD_JOBS"), OsString::from("2"));
+    with_noise.insert(OsString::from("CARGO_PKG_NAME"), OsString::from("nuono"));
+    with_noise.insert(OsString::from("OUT_DIR"), OsString::from("/tmp/out"));
+    with_noise.insert(
+        OsString::from("CARGO_TARGET_TMPDIR"),
+        OsString::from("/tmp/target-tmp"),
+    );
+    assert_eq!(
+        build_environment_fingerprint_entries_from(true, &with_noise),
+        baseline
+    );
+
+    // 真实编译参数（RUSTFLAGS、自定义 RUSTC、incremental 配置）变化必须反映在指纹中。
+    assert_ne!(
+        build_environment_fingerprint_entries_from(false, &base),
+        baseline
+    );
+    base.insert(
+        OsString::from("RUSTFLAGS"),
+        OsString::from("-C target-cpu=native"),
+    );
+    let with_flags = build_environment_fingerprint_entries_from(true, &base);
+    assert_ne!(with_flags, baseline);
+    base.insert(OsString::from("RUSTC"), OsString::from("/custom/rustc"));
+    assert_ne!(
+        build_environment_fingerprint_entries_from(true, &base),
+        with_flags
+    );
+}

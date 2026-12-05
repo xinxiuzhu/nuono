@@ -14,8 +14,6 @@ async fn service_patch_preserves_omitted_policy_and_supports_explicit_clears() {
     policy.area = PluginArea::Direct;
     policy.white_list = vec!["trusted".into()];
     policy.black_list = vec!["blocked".into()];
-    policy.force_prefix = vec!["extra".into()];
-    policy.disable_force_prefix = true;
     manager
         .register_with_service_config("PatchProbe", ConfigSchema::new(), Some(&policy))
         .await
@@ -33,12 +31,10 @@ async fn service_patch_preserves_omitted_policy_and_supports_explicit_clears() {
     assert_eq!(saved["area"], "DIRECT");
     assert_eq!(saved["white_list"], serde_json::json!(["trusted"]));
     assert_eq!(saved["black_list"], serde_json::json!(["blocked"]));
-    assert_eq!(saved["force_prefix"], serde_json::json!(["extra"]));
-    assert_eq!(saved["disable_force_prefix"], true);
     assert_eq!(saved["auto_listen_enabled"], false);
 
     let patch: PluginServicePatch = serde_json::from_value(serde_json::json!({
-        "white_list": [], "disable_force_prefix": false
+        "white_list": [], "area": "GROUP"
     }))
     .unwrap();
     let patch = patch.into_values();
@@ -46,7 +42,7 @@ async fn service_patch_preserves_omitted_policy_and_supports_explicit_clears() {
     manager.set_values("PatchProbe", patch).await.unwrap();
     let saved = manager.read_latest("PatchProbe").await.unwrap().values;
     assert_eq!(saved["white_list"], serde_json::json!([]));
-    assert_eq!(saved["disable_force_prefix"], false);
+    assert_eq!(saved["area"], "GROUP");
     assert_eq!(saved["min_permission"], "BotOwner");
     assert_eq!(saved["auto_listen_enabled"], false);
     let patch: PluginServicePatch = serde_json::from_value(serde_json::json!({
@@ -192,6 +188,7 @@ fn plugin_list_exposes_description_beside_existing_fields() {
             enabled: true,
             customer_toggleable: false,
             allow_user_overrides: false,
+            override_field_policy: Default::default(),
         },
         description: "Plugin metadata supplied by the host".into(),
         icon_url: None,
@@ -218,7 +215,6 @@ fn service_config_has_no_plugin_priority_or_framework_field() {
 
     let defaults: PluginServiceConfig = serde_json::from_value(serde_json::json!({})).unwrap();
     assert!(defaults.prefix.is_empty());
-    assert!(defaults.force_prefix.is_empty());
     let mut service: PluginServiceConfig = serde_json::from_value(serde_json::json!({
         "priority": 99, "min_permission": "GroupOwner", "prefix": ["probe"]
     }))

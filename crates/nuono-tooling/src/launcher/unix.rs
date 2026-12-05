@@ -17,6 +17,8 @@ enum RestartCommand {
         manifest: PathBuf,
         profile: String,
         target: Option<String>,
+        /// 启动监督进程时记录的工作区框架与工具链指纹；重启时若未变化则直接复用当前启动器，跳过 `cargo run`。
+        workspace_fingerprint: Option<String>,
     },
 }
 
@@ -51,6 +53,9 @@ impl Recipe {
                         other => other.into(),
                     },
                     target,
+                    workspace_fingerprint: crate::source_build::workspace_source_fingerprint(&root)
+                        .ok()
+                        .flatten(),
                 };
             }
         }
@@ -70,27 +75,43 @@ impl Recipe {
                     manifest,
                     profile,
                     target,
+                    workspace_fingerprint,
                 },
                 false,
             ) => {
-                let mut command =
-                    crate::build_config::cargo_command_for(program, |key| std::env::var_os(key))?;
-                command
-                    .arg("run")
-                    .arg("--manifest-path")
-                    .arg(manifest)
-                    .args(["--bin", "nuono", "--profile", profile]);
-                if let Some(target) = target {
-                    command.arg("--target").arg(target);
+                let reuse_launcher = workspace_fingerprint.as_deref().is_some_and(|expected| {
+                    self.executable.is_file()
+                        && manifest.parent().is_some_and(|root| {
+                            crate::source_build::workspace_source_fingerprint(root)
+                                .ok()
+                                .flatten()
+                                .as_deref()
+                                == Some(expected)
+                        })
+                });
+                if reuse_launcher {
+                    Command::new(&self.executable)
+                } else {
+                    let mut command = crate::build_config::cargo_command_for(program, |key| {
+                        std::env::var_os(key)
+                    })?;
+                    command
+                        .arg("run")
+                        .arg("--manifest-path")
+                        .arg(manifest)
+                        .args(["--bin", "nuono", "--profile", profile]);
+                    if let Some(target) = target {
+                        command.arg("--target").arg(target);
+                    }
+                    command.arg("--");
+                    crate::build_config::clear_parent_package_environment(
+                        &mut command,
+                        std::env::vars_os().map(|(key, _)| key),
+                    );
+                    // 新一轮 Cargo 进程会自行创建 jobserver；外层 Cargo 首次调用时留下的文件描述符编号此时已不再打开，必须移除。
+                    command.env_remove("CARGO_MAKEFLAGS");
+                    command
                 }
-                command.arg("--");
-                crate::build_config::clear_parent_package_environment(
-                    &mut command,
-                    std::env::vars_os().map(|(key, _)| key),
-                );
-                // 新一轮 Cargo 进程会自行创建 jobserver；外层 Cargo 首次调用时留下的文件描述符编号此时已不再打开，必须移除。
-                command.env_remove("CARGO_MAKEFLAGS");
-                command
             }
             _ => Command::new(&self.executable),
         };

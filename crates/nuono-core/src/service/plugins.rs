@@ -8,7 +8,8 @@ use crate::error::Result;
 
 // 持久化记录用于策略读写与历史数据保留，不能直接作为当前安装清单。
 pub use nuono_storage::plugins::{
-    PluginInfo, get_plugins, is_plugin_enabled, set_plugin_enabled, sync_plugin,
+    PluginInfo, PluginOverrideFieldPolicy, get_plugins, is_plugin_enabled, set_plugin_enabled,
+    sync_plugin,
 };
 
 #[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
@@ -26,6 +27,7 @@ pub struct InstalledPluginInfo {
     pub enabled: bool,
     pub customer_toggleable: bool,
     pub allow_user_overrides: bool,
+    pub override_field_policy: PluginOverrideFieldPolicy,
 }
 
 /// 从本次程序发现的插件出发，只叠加同名持久化策略。
@@ -66,6 +68,9 @@ fn project_installed_plugins(
                 enabled: policy.is_some_and(|plugin| plugin.enabled),
                 customer_toggleable: policy.is_some_and(|plugin| plugin.customer_toggleable),
                 allow_user_overrides: policy.is_some_and(|plugin| plugin.allow_user_overrides),
+                override_field_policy: policy
+                    .map(|plugin| plugin.override_field_policy.clone())
+                    .unwrap_or_default(),
                 name,
             }
         })
@@ -86,6 +91,7 @@ mod tests {
             enabled,
             customer_toggleable: false,
             allow_user_overrides: false,
+            override_field_policy: PluginOverrideFieldPolicy::default(),
         }
     }
 

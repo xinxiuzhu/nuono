@@ -1654,6 +1654,7 @@ mod first_release_tests {
                 allow_user_overrides: Some(true),
                 allow_group_overrides: Some(true),
                 enabled: None,
+                ..Default::default()
             },
         )
         .await
@@ -2032,6 +2033,7 @@ mod resource_tests {
                 allow_user_overrides: Some(true),
                 allow_group_overrides: Some(true),
                 enabled: None,
+                ..Default::default()
             },
         )
         .await
@@ -2678,6 +2680,7 @@ mod resource_tests {
                     allow_user_overrides: Some(true),
                     allow_group_overrides: Some(true),
                     enabled: None,
+                    ..Default::default()
                 },
             )
             .await

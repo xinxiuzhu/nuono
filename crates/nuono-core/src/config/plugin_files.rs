@@ -147,12 +147,9 @@ fn validate_service_value(key: &str, value: &Value) -> Result<()> {
         "area" => value
             .as_str()
             .is_some_and(|v| matches!(v, "ALL" | "GROUP" | "DIRECT" | "FOLLOW_PLUGIN")),
-        "prefix" | "force_prefix" | "alias" | "black_list" | "white_list" | "disabled_commands" => {
-            value
-                .as_array()
-                .is_some_and(|v| v.iter().all(Value::is_string))
-        }
-        "disable_force_prefix" => value.is_boolean(),
+        "prefix" | "black_list" | "white_list" | "disabled_commands" => value
+            .as_array()
+            .is_some_and(|v| v.iter().all(Value::is_string)),
         _ => true,
     };
     if valid {

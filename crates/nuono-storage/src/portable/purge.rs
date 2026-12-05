@@ -269,6 +269,7 @@ pub async fn apply(conn: &DatabaseConnection, data: &Path, reviewed: &PurgePlan)
     tx.execute_raw(Statement::from_sql_and_values(conn.get_database_backend(),
         "UPDATE nuono_plugins SET enabled=$1,allow_user_overrides=$1,allow_group_overrides=$1,config_json='{}',service_config_json='{}',trigger_policy_json=NULL,slow_threshold_ms=NULL,revision=revision+1,updated_at_ms=$2 WHERE plugin_id=$3",
         [if conn.get_database_backend()==DbBackend::Postgres{false.into()}else{0_i64.into()},now.into(),reviewed.plugin_id.clone().into()])).await?;
+    crate::plugins::override_field_policy::delete_on(&tx, &reviewed.plugin_id).await?;
     tx.execute_raw(Statement::from_sql_and_values(conn.get_database_backend(),
         "INSERT INTO nuono_audit_events(occurred_at_ms,action,result,operation_id,details_json) VALUES($1,'plugin_data_purged','success',$2,$3)",
         [now.into(),reviewed.operation_id.clone().into(),serde_json::json!({"plugin_id":reviewed.plugin_id,"tables":reviewed.tables,"revoked_authorizations":reviewed.affected_authorizations}).to_string().into()])).await?;

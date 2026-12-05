@@ -43,12 +43,21 @@ pub fn cargo_command() -> Result<Command> {
     cargo_command_for(OsStr::new("cargo"), |key| std::env::var_os(key))
 }
 
-/// 当父进程由 `cargo run` 拉起并锁定在某个 rustup 工具链时，切回 rustup 代理入口并清除旧工具链环境变量。
-/// 非 rustup 自定义 Cargo 路径、自定义 `RUSTC`/`RUSTDOC` 以及全局构建配置（如 `RUSTC_WRAPPER`）均保持原样。
-pub(crate) fn cargo_command_for(
+/// 构造用于探测当前有效编译器的 `rustc` 命令，复用与 `cargo_command` 相同的工具链解除锁定规则。
+pub(crate) fn rustc_command() -> Result<Command> {
+    rustc_command_for(|key| std::env::var_os(key))
+}
+
+struct RustupContext {
+    cargo_home: Option<PathBuf>,
+    old_bins: Vec<PathBuf>,
+    uses_rustup: bool,
+}
+
+fn inspect_rustup(
     program: &OsStr,
-    environment: impl Fn(&str) -> Option<OsString>,
-) -> Result<Command> {
+    environment: &impl Fn(&str) -> Option<OsString>,
+) -> RustupContext {
     let cargo_name = format!("cargo{}", std::env::consts::EXE_SUFFIX);
     let is_bare_cargo = program == OsStr::new("cargo") || program == OsStr::new(&cargo_name);
     let home = environment("HOME")
@@ -60,7 +69,9 @@ pub(crate) fn cargo_command_for(
     let rustup_home = environment("RUSTUP_HOME")
         .map(PathBuf::from)
         .or_else(|| home.as_ref().map(|home| home.join(".rustup")));
-    let proxy = cargo_home.map(|home| home.join("bin").join(&cargo_name));
+    let proxy = cargo_home
+        .as_ref()
+        .map(|home| home.join("bin").join(&cargo_name));
     let is_proxy = proxy.as_deref() == Some(Path::new(program));
     let toolchains = rustup_home.map(|home| home.join("toolchains"));
     let inherited_toolchain = environment("RUSTUP_TOOLCHAIN");
@@ -79,16 +90,6 @@ pub(crate) fn cargo_command_for(
                 || inherited_cargo
                     .as_deref()
                     .is_some_and(|value| proxy.as_deref() == Some(Path::new(value)))));
-    if !uses_rustup {
-        return Ok(Command::new(program));
-    }
-
-    // Cargo 启动子进程时会把具体工具链下的路径和 `RUSTUP_TOOLCHAIN` 导出到环境变量中。
-    // 清除这些旧工具链锁定并重新走 rustup 代理入口，确保常驻进程在仓库 `rust-toolchain.toml`
-    // 更新后无需先重启，也能按最新工具链执行构建或守护重启。
-    let proxy = proxy.filter(|path| path.is_file());
-    let mut command = Command::new(proxy.as_deref().unwrap_or_else(|| Path::new("cargo")));
-    command.env_remove("CARGO").env_remove("RUSTUP_TOOLCHAIN");
     let mut old_bins = Vec::new();
     if let Some(bin) = direct_bin {
         old_bins.push(bin);
@@ -99,26 +100,170 @@ pub(crate) fn cargo_command_for(
             old_bins.push(bin);
         }
     }
-    if !old_bins.is_empty() {
+    RustupContext {
+        cargo_home,
+        old_bins,
+        uses_rustup,
+    }
+}
+
+fn is_old_toolchain_binary(value: &OsStr, old_bins: &[PathBuf]) -> bool {
+    Path::new(value)
+        .parent()
+        .is_some_and(|parent| old_bins.iter().any(|bin| bin == parent))
+}
+
+fn apply_rustup_unpin(
+    command: &mut Command,
+    context: &RustupContext,
+    environment: &impl Fn(&str) -> Option<OsString>,
+) -> Result<()> {
+    command.env_remove("CARGO").env_remove("RUSTUP_TOOLCHAIN");
+    if !context.old_bins.is_empty() {
         for key in ["RUSTC", "RUSTDOC"] {
-            if environment(key).is_some_and(|value| {
-                Path::new(&value)
-                    .parent()
-                    .is_some_and(|parent| old_bins.iter().any(|bin| bin == parent))
-            }) {
+            if environment(key)
+                .is_some_and(|value| is_old_toolchain_binary(&value, &context.old_bins))
+            {
                 command.env_remove(key);
             }
         }
         if let Some(path) = environment("PATH") {
             let paths = std::env::split_paths(&path)
-                .filter(|entry| !old_bins.iter().any(|bin| bin == entry));
+                .filter(|entry| !context.old_bins.iter().any(|bin| bin == entry));
             command.env(
                 "PATH",
                 std::env::join_paths(paths).context("重建 Cargo 搜索路径失败")?,
             );
         }
     }
+    Ok(())
+}
+
+/// 当父进程由 `cargo run` 拉起并锁定在某个 rustup 工具链时，切回 rustup 代理入口并清除旧工具链环境变量。
+/// 非 rustup 自定义 Cargo 路径、自定义 `RUSTC`/`RUSTDOC` 以及全局构建配置（如 `RUSTC_WRAPPER`）均保持原样。
+pub(crate) fn cargo_command_for(
+    program: &OsStr,
+    environment: impl Fn(&str) -> Option<OsString>,
+) -> Result<Command> {
+    let context = inspect_rustup(program, &environment);
+    if !context.uses_rustup {
+        return Ok(Command::new(program));
+    }
+
+    // Cargo 启动子进程时会把具体工具链下的路径和 `RUSTUP_TOOLCHAIN` 导出到环境变量中。
+    // 清除这些旧工具链锁定并重新走 rustup 代理入口，确保常驻进程在仓库 `rust-toolchain.toml`
+    // 更新后无需先重启，也能按最新工具链执行构建或守护重启。
+    let cargo_name = format!("cargo{}", std::env::consts::EXE_SUFFIX);
+    let proxy = context
+        .cargo_home
+        .as_ref()
+        .map(|home| home.join("bin").join(&cargo_name))
+        .filter(|path| path.is_file());
+    let mut command = Command::new(proxy.as_deref().unwrap_or_else(|| Path::new("cargo")));
+    apply_rustup_unpin(&mut command, &context, &environment)?;
     Ok(command)
+}
+
+pub(crate) fn rustc_command_for(environment: impl Fn(&str) -> Option<OsString>) -> Result<Command> {
+    let context = inspect_rustup(OsStr::new("cargo"), &environment);
+    let custom_rustc = environment("RUSTC").filter(|value| {
+        !value.is_empty()
+            && (!context.uses_rustup || !is_old_toolchain_binary(value, &context.old_bins))
+    });
+    if let Some(rustc) = custom_rustc {
+        let mut command = Command::new(rustc);
+        if context.uses_rustup {
+            apply_rustup_unpin(&mut command, &context, &environment)?;
+        }
+        return Ok(command);
+    }
+    if !context.uses_rustup {
+        return Ok(Command::new("rustc"));
+    }
+    let rustc_name = format!("rustc{}", std::env::consts::EXE_SUFFIX);
+    let proxy = context
+        .cargo_home
+        .as_ref()
+        .map(|home| home.join("bin").join(&rustc_name))
+        .filter(|path| path.is_file());
+    let mut command = Command::new(proxy.as_deref().unwrap_or_else(|| Path::new("rustc")));
+    apply_rustup_unpin(&mut command, &context, &environment)?;
+    Ok(command)
+}
+
+/// 采集真正会影响 Cargo 编译产物字节的规范化构建配置与环境变量，
+/// 排除代理、并发数以及外层 `cargo run` 注入的包级环境变量，避免误触发重建。
+pub(crate) fn build_environment_fingerprint_entries(
+    config_path: &Path,
+) -> Result<Vec<(String, String)>> {
+    let config = BuildConfig::load(config_path)?;
+    let env_map: std::collections::BTreeMap<OsString, OsString> = std::env::vars_os().collect();
+    Ok(build_environment_fingerprint_entries_from(
+        config.incremental,
+        &env_map,
+    ))
+}
+
+fn is_build_affecting_env(key: &str) -> bool {
+    matches!(
+        key,
+        "RUSTFLAGS"
+            | "CARGO_ENCODED_RUSTFLAGS"
+            | "CARGO_BUILD_RUSTFLAGS"
+            | "CARGO_BUILD_TARGET"
+            | "RUSTC_WRAPPER"
+            | "RUSTC_WORKSPACE_WRAPPER"
+            | "RUSTC_LINKER"
+            | "NUONO_CARGO_OFFLINE"
+    ) || key.starts_with("CARGO_PROFILE_")
+        || (key.starts_with("CARGO_TARGET_")
+            && key != "CARGO_TARGET_DIR"
+            && key != "CARGO_TARGET_TMPDIR")
+}
+
+pub(crate) fn build_environment_fingerprint_entries_from(
+    configured_incremental: bool,
+    environment: &std::collections::BTreeMap<OsString, OsString>,
+) -> Vec<(String, String)> {
+    let lookup = |key: &str| environment.get(OsStr::new(key)).cloned();
+    let context = inspect_rustup(OsStr::new("cargo"), &lookup);
+    let mut entries = Vec::new();
+    if let Some(value) = lookup("CARGO_INCREMENTAL") {
+        entries.push((
+            "CARGO_INCREMENTAL".to_string(),
+            value.to_string_lossy().into_owned(),
+        ));
+    } else if let Some(value) = lookup("CARGO_BUILD_INCREMENTAL") {
+        entries.push((
+            "CARGO_BUILD_INCREMENTAL".to_string(),
+            value.to_string_lossy().into_owned(),
+        ));
+    } else {
+        entries.push((
+            "CARGO_INCREMENTAL".to_string(),
+            if configured_incremental { "1" } else { "0" }.to_string(),
+        ));
+    }
+
+    if let Some(rustc) = lookup("RUSTC")
+        && (!context.uses_rustup || !is_old_toolchain_binary(&rustc, &context.old_bins))
+    {
+        entries.push(("RUSTC".to_string(), rustc.to_string_lossy().into_owned()));
+    }
+
+    for (key, value) in environment {
+        if is_package_environment(key) {
+            continue;
+        }
+        let Some(name) = key.to_str() else {
+            continue;
+        };
+        if is_build_affecting_env(name) {
+            entries.push((name.to_string(), value.to_string_lossy().into_owned()));
+        }
+    }
+    entries.sort();
+    entries
 }
 
 fn toolchain_bin_of(program: &Path, toolchains: Option<&Path>) -> Option<PathBuf> {

@@ -18,6 +18,9 @@ pub struct PluginPolicyPatch {
     pub enabled: Option<bool>,
     pub allow_user_overrides: Option<bool>,
     pub allow_group_overrides: Option<bool>,
+    /// 字段级个人/群覆盖开放策略；省略或为 `None` 时保留现有字段策略。
+    #[serde(default)]
+    pub override_field_policy: Option<crate::plugins::PluginOverrideFieldPolicy>,
 }
 
 pub(crate) async fn lock_administrator(
@@ -67,7 +70,12 @@ impl Database {
                     "仅部署所有者可管理底层服务插件".into(),
                 ));
             }
-            if patch.allow_user_overrides == Some(true) || patch.allow_group_overrides == Some(true)
+            if patch.allow_user_overrides == Some(true)
+                || patch.allow_group_overrides == Some(true)
+                || patch
+                    .override_field_policy
+                    .as_ref()
+                    .is_some_and(|policy| !policy.is_empty())
             {
                 return Err(NuonoError::Validation(
                     "底层服务插件不支持开放个人或群级配置覆盖".into(),
@@ -88,12 +96,16 @@ impl Database {
         if let Some(value) = patch.allow_user_overrides {
             row.allow_user_overrides = Set(value);
         }
+        let now = chrono::Utc::now().timestamp_millis();
         if let Some(value) = patch.allow_group_overrides {
             row.allow_group_overrides = Set(value);
         }
         row.revision = Set(revision);
-        row.updated_at_ms = Set(chrono::Utc::now().timestamp_millis());
+        row.updated_at_ms = Set(now);
         let row = row.update(&tx).await?;
+        if let Some(field_policy) = patch.override_field_policy {
+            crate::plugins::override_field_policy::save_on(&tx, plugin, &field_policy, now).await?;
+        }
         crate::db::append_audit_on(
             &tx,
             crate::db::AuditEvent {

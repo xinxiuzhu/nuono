@@ -331,8 +331,6 @@ impl PluginHost {
         for (key, value) in values {
             match (key.as_str(), value) {
                 ("prefix", ConfigValue::ListStr(v)) => cfg.prefix = v,
-                ("force_prefix", ConfigValue::ListStr(v)) => cfg.force_prefix = v,
-                ("alias", ConfigValue::ListStr(v)) => cfg.alias = v,
                 ("black_list", ConfigValue::ListStr(v)) => cfg.black_list = v,
                 ("white_list", ConfigValue::ListStr(v)) => cfg.white_list = v,
                 ("min_permission", ConfigValue::String(v)) => {
@@ -341,7 +339,6 @@ impl PluginHost {
                     }
                 }
                 ("area", ConfigValue::String(v)) => cfg.area = PluginArea::parse_lossy(&v),
-                ("disable_force_prefix", ConfigValue::Bool(v)) => cfg.disable_force_prefix = v,
                 ("auto_listen_enabled", ConfigValue::Bool(v))
                     if cfg.auto_listen_enabled.is_some() =>
                 {

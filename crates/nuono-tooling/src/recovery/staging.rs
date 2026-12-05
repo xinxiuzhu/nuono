@@ -477,6 +477,7 @@ mod tests {
             profile: "debug".into(),
             sha256: "0".repeat(64),
             sources: vec![],
+            build_fingerprint: None,
         });
         persist(&fixture.directory(), &published).unwrap();
         jobs.push(published.clone());

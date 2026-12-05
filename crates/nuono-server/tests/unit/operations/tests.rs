@@ -415,6 +415,7 @@ fn installed_plugin(
         enabled,
         customer_toggleable: true,
         allow_user_overrides: true,
+        override_field_policy: Default::default(),
     }
 }
 

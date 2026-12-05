@@ -1866,6 +1866,7 @@ mod tests {
             profile: "debug".into(),
             sha256: "a".repeat(64),
             sources,
+            build_fingerprint: None,
         }
     }
     fn publication(job: &StoreJob) -> source_build::Publication {

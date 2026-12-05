@@ -154,19 +154,17 @@ pub async fn list_for_group(
                 &row.service_patch_json,
             )?);
         }
+        let schema = manager.get_schema(&plugin.name).await.unwrap_or_default();
+        let secrets = crate::config::plugin_config::secret_fields(&schema);
         let mut fields = Vec::new();
-        for (key, field) in manager.get_schema(&plugin.name).await.unwrap_or_default() {
-            if !field.group_scoped() {
+        for (key, field) in schema {
+            if !field.group_scoped() || !plugin.override_field_policy.allows_group_field(&key) {
                 continue;
             }
             fields.push(GroupPluginFieldState {
                 service: crate::config::plugin_config::is_service_field(&key),
                 schema: field.clone(),
-                value: if crate::config::plugin_config::secret_fields(
-                    &manager.get_schema(&plugin.name).await.unwrap_or_default(),
-                )
-                .contains(&key)
-                {
+                value: if secrets.contains(&key) {
                     Value::Null
                 } else {
                     config.values.get(&key).cloned().unwrap_or(Value::Null)

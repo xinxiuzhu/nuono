@@ -981,6 +981,21 @@ fn inbound_bot_ids(event: &Value) -> Vec<String> {
     if let Some(self_id) = identity(event.get("self_id")) {
         push_unique(self_id);
     }
+    if let Some(mentions) = event
+        .get("raw")
+        .and_then(|raw| raw.get("mentions"))
+        .and_then(Value::as_array)
+    {
+        for item in mentions {
+            if item.get("is_you").and_then(Value::as_bool).unwrap_or(false) {
+                for key in ["member_openid", "user_openid", "id"] {
+                    if let Some(alias) = identity(item.get(key)) {
+                        push_unique(alias);
+                    }
+                }
+            }
+        }
+    }
     ids
 }
 

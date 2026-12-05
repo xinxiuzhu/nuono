@@ -176,36 +176,6 @@ pub(super) fn service_schema(service_config: Option<&ServicePolicy>) -> ConfigSc
         );
     }
 
-    if !structured.contains_key("force_prefix") {
-        let force_prefix = service_config
-            .map(|cfg| cfg.force_prefix.clone())
-            .unwrap_or_default();
-        structured.insert(
-            "force_prefix".to_string(),
-            StructuredConfigField::ListStr {
-                title: "额外前缀".to_string(),
-                desc: "与插件前缀并列的额外入口；不是需要连续输入的第二层前缀".to_string(),
-                data: force_prefix,
-                options: vec![],
-                section: Some("服务配置".to_string()),
-            },
-        );
-    }
-
-    if !structured.contains_key("disable_force_prefix") {
-        structured.insert(
-            "disable_force_prefix".to_string(),
-            StructuredConfigField::Bool {
-                title: "禁用额外前缀".to_string(),
-                desc: "开启后忽略 force_prefix，只保留插件前缀".to_string(),
-                data: service_config
-                    .map(|cfg| cfg.disable_force_prefix)
-                    .unwrap_or(false),
-                section: Some("服务配置".to_string()),
-            },
-        );
-    }
-
     if !structured.contains_key("min_permission") {
         structured.insert(
             "min_permission".to_string(),
@@ -273,22 +243,6 @@ pub(super) fn service_schema(service_config: Option<&ServicePolicy>) -> ConfigSc
                 title: "白名单".to_string(),
                 desc: "非空时，仅允许列表中的用户 ID 或群 ID 使用该插件".to_string(),
                 data: white_list,
-                options: vec![],
-                section: Some("服务配置".to_string()),
-            },
-        );
-    }
-
-    if !structured.contains_key("alias") {
-        let alias = service_config
-            .map(|cfg| cfg.alias.clone())
-            .unwrap_or_default();
-        structured.insert(
-            "alias".to_string(),
-            StructuredConfigField::ListStr {
-                title: "插件别名".to_string(),
-                desc: "插件显示或业务识别使用的别名".to_string(),
-                data: alias,
                 options: vec![],
                 section: Some("服务配置".to_string()),
             },
