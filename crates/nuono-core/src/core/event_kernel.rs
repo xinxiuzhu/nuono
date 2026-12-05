@@ -529,7 +529,7 @@ impl EventKernel {
         let exact_route = route.cloned().unwrap_or_else(|| {
             super::RuntimeBotRoute::new("onebot", bot_id.to_string(), bot_id.to_string())
         });
-        let domain = self
+        let mut domain = self
             .legacy_adapter
             .parse_incoming(raw_text)
             .ok()
@@ -542,6 +542,15 @@ impl EventKernel {
                             .ok()
                     })
             });
+        super::inbound_enrichment::enrich_inbound_message(
+            &self.action_router(),
+            None,
+            bot_id,
+            &mut event,
+            &mut domain,
+            None,
+        )
+        .await;
         let locale =
             crate::localization::resolve_event_or_default(&self.locales, &event, domain.as_ref())
                 .await;
@@ -1208,6 +1217,9 @@ impl EventKernel {
         &self,
         ctx: &mut RuntimeEventContext<'_>,
     ) -> RuntimeEventProcessResult {
+        if ctx.is_message {
+            super::inbound_enrichment::enrich_runtime_context(&self.action_router(), ctx).await;
+        }
         if ctx.is_message
             && let Some(event) = ctx.domain_event.as_ref()
         {

@@ -266,6 +266,7 @@ impl ToolExecutionService {
             content: claimed.reason.unwrap_or_default(),
             images: Vec::new(),
             reply_to_message_id: None,
+            reply_to_snapshot: None,
             quota_account_id: None,
             quota_group_id: None,
         };

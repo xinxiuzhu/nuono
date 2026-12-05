@@ -256,6 +256,7 @@ fn context(query: &str) -> AgentContext {
         content: query.into(),
         images: Vec::new(),
         reply_to_message_id: None,
+        reply_to_snapshot: None,
         quota_account_id: None,
         quota_group_id: None,
     }

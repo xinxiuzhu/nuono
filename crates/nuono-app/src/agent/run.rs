@@ -937,7 +937,12 @@ impl AgentRuntime {
             }
         }
         let mut current = ctx.user_message(&text);
-        append_reply_context(&mut current, ctx.reply_to_message_id.as_deref(), &history);
+        append_reply_context(
+            &mut current,
+            ctx.reply_to_message_id.as_deref(),
+            ctx.reply_to_snapshot.as_ref(),
+            &history,
+        );
         messages.push(current);
         trim_history_images(&mut messages);
         let state = Checkpoint {
@@ -1487,6 +1492,7 @@ impl AgentRuntime {
                         append_reply_context(
                             &mut message,
                             record.reply_to_message_id.as_deref(),
+                            None,
                             &history,
                         );
                     }

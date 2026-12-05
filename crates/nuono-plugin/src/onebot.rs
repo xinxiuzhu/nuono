@@ -142,6 +142,15 @@ pub struct FaceData {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ReplyData {
     pub id: String,
+    /// 被引用消息的纯文本快照（入站自动补齐或平台原包自带；出站构造时保持 `None` 不下发）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// 被引用消息的发送者原生 ID 快照（出站构造时保持 `None` 不下发）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_id: Option<String>,
+    /// 被引用消息携带的图片来源快照（出站构造时保持为空不下发）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -833,6 +842,7 @@ pub fn reply(message_id: i64) -> SendSegment {
     SendSegment::Reply {
         data: ReplyData {
             id: message_id.to_string(),
+            ..ReplyData::default()
         },
     }
 }

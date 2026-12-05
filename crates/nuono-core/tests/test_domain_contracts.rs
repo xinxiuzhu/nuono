@@ -91,11 +91,33 @@ fn onebot_conversion_produces_shared_domain_segments() {
     let onebot = nuono_core::onebot::MessageSegment::Reply {
         data: nuono_core::onebot::ReplyData {
             id: "18446744073709551615".to_owned(),
+            ..Default::default()
         },
     };
     let segment: nuono_domain::MessageSegment = onebot.into();
     assert_eq!(
         segment,
         nuono_domain::MessageSegment::reply("18446744073709551615")
+    );
+
+    let enriched = nuono_core::onebot::MessageSegment::Reply {
+        data: nuono_core::onebot::ReplyData {
+            id: "42".to_owned(),
+            text: Some("原消息正文".to_owned()),
+            sender_id: Some("10086".to_owned()),
+            images: vec!["https://example.com/quoted.png".to_owned()],
+        },
+    };
+    let converted: nuono_domain::MessageSegment = enriched.into();
+    assert_eq!(
+        converted,
+        nuono_domain::MessageSegment::Reply {
+            message_id: "42".to_owned(),
+            text: Some("原消息正文".to_owned()),
+            sender_id: Some("10086".to_owned()),
+            images: vec![nuono_domain::FileSource::Url(
+                "https://example.com/quoted.png".to_owned()
+            )],
+        }
     );
 }

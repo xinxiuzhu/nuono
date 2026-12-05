@@ -10,6 +10,7 @@ pub mod connection;
 pub mod event_kernel;
 pub mod filter;
 pub mod handler;
+pub(crate) mod inbound_enrichment;
 pub(crate) mod interaction;
 pub mod media_links;
 pub mod message_log;

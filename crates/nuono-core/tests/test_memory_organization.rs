@@ -155,6 +155,7 @@ fn context() -> AgentContext {
         content: "ambient activity".into(),
         images: vec![],
         reply_to_message_id: None,
+        reply_to_snapshot: None,
         quota_account_id: None,
         quota_group_id: None,
     }

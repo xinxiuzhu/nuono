@@ -137,7 +137,9 @@ pub use crate::api::bot::{MessageTarget, SendableMessage};
 pub use crate::api::routed::{RuntimeMessageTarget, RuntimeTargetKind};
 pub use crate::api::segment::{MessageBuilder, MessageSegment};
 pub use crate::api::waiter::ReplyWaitMode;
-pub use crate::api::{Bot, FetchedMessage, MessageLookup, NativeMessage, UserAvatar};
+pub use crate::api::{
+    Bot, FetchedMessage, MessageLookup, NativeMessage, ReplySnapshot, UserAvatar,
+};
 pub use crate::assets::{AssetLimits, PluginAssets};
 pub use crate::browser::{
     BrowserContent, BrowserPage, BrowserRequest, BrowserWaitUntil, PluginBrowser,
@@ -225,8 +227,8 @@ pub mod prelude {
         MessageTarget, MountedLifecycle, MountedPlugin, NoticeKind, NuonoError, NuonoResult,
         OptionalGroupId, ParsedArg, PermissionLevel, Plugin, PluginArea, PluginContext,
         PluginDescriptor, PluginEventFilter, PluginResponse, PluginStateScope, PluginStateStore,
-        PluginStateValue, RawArgs, SenderId, ServicePolicy, TriggerType, Value, async_trait,
-        guard_fn, register_plugin,
+        PluginStateValue, RawArgs, ReplySnapshot, SenderId, ServicePolicy, TriggerType, Value,
+        async_trait, guard_fn, register_plugin,
     };
 }
 

@@ -358,9 +358,9 @@ impl From<crate::onebot::MessageSegment> for MessageSegment {
             },
             crate::onebot::MessageSegment::Reply { data } => Self::Reply {
                 message_id: data.id,
-                text: None,
-                sender_id: None,
-                images: Vec::new(),
+                text: data.text,
+                sender_id: data.sender_id,
+                images: data.images.into_iter().map(FileSource::from_wire).collect(),
             },
             crate::onebot::MessageSegment::Node { data } => Self::Node {
                 messages: data.content.into_iter().map(Self::from).collect(),

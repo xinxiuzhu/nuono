@@ -59,12 +59,26 @@ pub struct AgentContext {
     pub images: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to_message_id: Option<String>,
+    /// 入站事件自带或由宿主自动补齐的被引用消息快照，用于会话历史未命中时补充上下文。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to_snapshot: Option<AgentReplySnapshot>,
     /// 解析后的宿主账号 ID（`nuono_users.id`），用于 Token 归属统计与个人配额校验。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_account_id: Option<i64>,
     /// 解析后的宿主群组 ID（`nuono_groups.id`），用于 Token 归属统计与群组配额校验。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_group_id: Option<i64>,
+}
+
+/// 随入站消息附带或由宿主自动补齐的被引用消息快照。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AgentReplySnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
 }
 
 /// 账号级对话的专用会话键前缀，与外部聊天平台身份完全隔离。
@@ -225,6 +239,7 @@ impl AgentContext {
             content,
             images: Vec::new(),
             reply_to_message_id: None,
+            reply_to_snapshot: None,
             quota_account_id: Some(account_id),
             quota_group_id: None,
         }
@@ -281,6 +296,7 @@ impl AgentContext {
             content,
             images: Vec::new(),
             reply_to_message_id: None,
+            reply_to_snapshot: None,
             quota_account_id: None,
             quota_group_id: None,
         })
@@ -327,6 +343,7 @@ impl AgentContext {
             content,
             images: input.images,
             reply_to_message_id: input.reply_to_message_id,
+            reply_to_snapshot: input.reply_to_snapshot,
             quota_account_id: None,
             quota_group_id: None,
         })

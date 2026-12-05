@@ -45,6 +45,31 @@ pub struct FetchedMessage {
     pub raw: Value,
 }
 
+impl FetchedMessage {
+    /// 将平台反查动作返回的 JSON 载荷规范化为 [`FetchedMessage`]。
+    ///
+    /// 同时兼容数组消息段与 OneBot CQ 码字符串消息格式，并自动解包 `{ "status": "available" | "ok", "data": ... }` 包装。
+    #[must_use]
+    pub fn from_platform_value(requested_id: &str, value: Value) -> Self {
+        parse_fetched_message(requested_id, value)
+    }
+
+    /// 提取反查消息中去重后的图片附件来源列表。
+    #[must_use]
+    pub fn image_sources(&self) -> Vec<FileSource> {
+        let mut images = Vec::new();
+        for segment in &self.segments {
+            if let MessageSegment::Image { source, .. } = segment {
+                let raw = source.as_str().trim();
+                if !raw.is_empty() && !images.contains(source) {
+                    images.push(source.clone());
+                }
+            }
+        }
+        images
+    }
+}
+
 impl Bot {
     /// 按精确的机器人路由与原生字符串消息 ID 反查历史消息（例如补齐引用消息正文）。
     ///
@@ -107,11 +132,17 @@ impl Bot {
 }
 
 fn parse_fetched_message(requested_id: &str, value: Value) -> FetchedMessage {
-    // 兼容两种返回外形：
-    // 1. 平台适配器已按统一格式包装为 `{ "status": "available", "message": { ... } }` 或直接字段；
-    // 2. OneBot `get_msg` 原生响应 `{ "message_id": ..., "raw_message": ..., "message": [...], "sender": {...} }`。
-    let payload = if value.get("status").and_then(Value::as_str) == Some("available") {
-        value.get("data").unwrap_or(&value)
+    // 兼容多种返回外形：
+    // 1. 平台适配器包装的 `{ "status": "available", "data": { ... } }` 或 OneBot 原始 `{ "status": "ok", "data": { ... } }`；
+    // 2. 已解包的 OneBot `get_msg` 响应 `{ "message_id": ..., "raw_message": ..., "message": [...] | "[CQ:...]", "sender": {...} }`。
+    let payload = if matches!(
+        value.get("status").and_then(Value::as_str),
+        Some("available" | "ok")
+    ) {
+        value
+            .get("data")
+            .filter(|data| data.is_object())
+            .unwrap_or(&value)
     } else {
         &value
     };
@@ -120,11 +151,20 @@ fn parse_fetched_message(requested_id: &str, value: Value) -> FetchedMessage {
         .or_else(|| exact_string(payload.get("id")))
         .unwrap_or_else(|| requested_id.to_owned());
 
-    let segments = payload
+    let mut segments = payload
         .get("segments")
         .or_else(|| payload.get("message"))
-        .and_then(Value::as_array)
-        .map_or_default(|items| items.iter().filter_map(parse_segment).collect::<Vec<_>>());
+        .map(parse_message_value)
+        .unwrap_or_default();
+    if segments.is_empty()
+        && let Some(raw_message) = payload
+            .get("raw_message")
+            .or_else(|| payload.get("content"))
+            .and_then(Value::as_str)
+        && raw_message.contains("[CQ:")
+    {
+        segments = parse_cq_string_segments(raw_message);
+    }
 
     let text = payload
         .get("text")
@@ -132,10 +172,7 @@ fn parse_fetched_message(requested_id: &str, value: Value) -> FetchedMessage {
         .map(str::to_owned)
         .or_else(|| {
             if !segments.is_empty() {
-                let extracted = segments_plain_text(&segments);
-                if !extracted.is_empty() {
-                    return Some(extracted);
-                }
+                return Some(segments_plain_text(&segments));
             }
             payload
                 .get("raw_message")
@@ -176,6 +213,77 @@ fn parse_fetched_message(requested_id: &str, value: Value) -> FetchedMessage {
         segments,
         raw,
     }
+}
+
+/// 将运行时消息段 JSON（数组或 OneBot CQ 码字符串）解析为统一领域消息段列表。
+pub(crate) fn parse_message_value(value: &Value) -> Vec<MessageSegment> {
+    match value {
+        Value::Array(items) => items.iter().filter_map(parse_segment).collect(),
+        Value::String(text) => parse_cq_string_segments(text),
+        _ => Vec::new(),
+    }
+}
+
+/// 解析 OneBot CQ 码字符串（`[CQ:type,k=v,...]`）为统一领域消息段列表。
+pub(crate) fn parse_cq_string_segments(input: &str) -> Vec<MessageSegment> {
+    let mut segments = Vec::new();
+    let mut cursor = 0;
+
+    while let Some(rel) = input[cursor..].find("[CQ:") {
+        let start = cursor + rel;
+        let Some(end_rel) = input[start + 4..].find(']') else {
+            break;
+        };
+        let end = start + 4 + end_rel + 1;
+        let inner = &input[start + 4..end - 1];
+        let mut parts = inner.split(',');
+        let seg_type = parts.next().unwrap_or("").trim();
+        if seg_type.is_empty()
+            || !seg_type
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        {
+            cursor = start + 4;
+            continue;
+        }
+        if start > cursor {
+            segments.push(MessageSegment::Text {
+                text: unescape_cq(&input[cursor..start], false),
+            });
+        }
+        let mut data = serde_json::Map::new();
+        for pair in parts {
+            if let Some((key, val)) = pair.split_once('=') {
+                let key = key.trim();
+                if !key.is_empty() {
+                    data.insert(key.to_owned(), Value::String(unescape_cq(val, true)));
+                }
+            }
+        }
+        let raw_seg = json!({ "type": seg_type, "data": data });
+        if let Some(segment) = parse_segment(&raw_seg) {
+            segments.push(segment);
+        }
+        cursor = end;
+    }
+
+    if cursor < input.len() {
+        segments.push(MessageSegment::Text {
+            text: unescape_cq(&input[cursor..], false),
+        });
+    }
+    segments
+}
+
+fn unescape_cq(value: &str, unescape_comma: bool) -> String {
+    let mut out = value
+        .replace("&#91;", "[")
+        .replace("&#93;", "]")
+        .replace("&amp;", "&");
+    if unescape_comma {
+        out = out.replace("&#44;", ",");
+    }
+    out
 }
 
 fn parse_segment(value: &Value) -> Option<MessageSegment> {
@@ -387,5 +495,47 @@ mod tests {
         let bad_route = RuntimeBotRoute::new("onebot", "", "10001");
         assert!(bot.get_message(&bad_route, "123").await.is_err());
         assert!(sink.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn parses_cq_code_string_and_pure_image_messages_cleanly() {
+        let (bot, route, _) = fixture(
+            "onebot",
+            Ok(json!({
+                "status": "ok",
+                "data": {
+                    "message_id": 1001,
+                    "message": "[CQ:image,file=a.png,url=https://example.com/a.png?tag=x&#44;y] 你好&#91;世界&#93;&amp;1",
+                    "sender": { "user_id": 77, "card": "群名片" }
+                }
+            })),
+        );
+        let MessageLookup::Available(msg) = bot.get_message(&route, "1001").await.unwrap() else {
+            panic!("应返回 Available");
+        };
+        assert_eq!(msg.text, " 你好[世界]&1");
+        assert_eq!(msg.sender_id.as_deref(), Some("77"));
+        assert_eq!(msg.sender_name.as_deref(), Some("群名片"));
+        assert_eq!(
+            msg.image_sources(),
+            vec![FileSource::Url(
+                "https://example.com/a.png?tag=x,y".to_owned()
+            )]
+        );
+
+        let pure_image = FetchedMessage::from_platform_value(
+            "1002",
+            json!({
+                "message_id": 1002,
+                "raw_message": "[CQ:image,url=https://example.com/only.png]",
+                "message": [{"type": "image", "data": {"url": "https://example.com/only.png"}}],
+                "sender": { "user_id": 88 }
+            }),
+        );
+        assert!(pure_image.text.is_empty());
+        assert_eq!(
+            pure_image.image_sources(),
+            vec![FileSource::Url("https://example.com/only.png".to_owned())]
+        );
     }
 }

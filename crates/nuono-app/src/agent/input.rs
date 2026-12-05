@@ -11,7 +11,7 @@ use validator::ValidateUrl;
 
 use crate::ai::ChatMessage;
 
-use super::AgentContext;
+use super::{AgentContext, AgentReplySnapshot};
 
 pub const USER_CONTEXT_ROLE: &str = "user_context";
 const HISTORY_VERSION: u8 = 1;
@@ -22,6 +22,7 @@ pub(super) struct MessageInput {
     pub(super) content: String,
     pub(super) images: Vec<String>,
     pub(super) reply_to_message_id: Option<String>,
+    pub(super) reply_to_snapshot: Option<AgentReplySnapshot>,
 }
 
 impl MessageInput {
@@ -29,6 +30,7 @@ impl MessageInput {
         let mut content = String::new();
         let mut images = Vec::new();
         let mut reply_to_message_id = None;
+        let mut reply_to_snapshot = None;
         let mut unavailable = false;
         let mut over_limit = false;
         for segment in segments {
@@ -48,8 +50,45 @@ impl MessageInput {
                     }
                 }
                 MessageSegment::Image { .. } => unavailable = true,
-                MessageSegment::Reply { message_id, .. } if reply_to_message_id.is_none() => {
+                MessageSegment::Reply {
+                    message_id,
+                    text,
+                    sender_id,
+                    images: reply_images,
+                } if reply_to_message_id.is_none() => {
                     reply_to_message_id = Some(message_id.clone());
+                    let snapshot_text = text
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    let snapshot_sender = sender_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    let mut snapshot_images = Vec::new();
+                    for source in reply_images {
+                        if let FileSource::Url(url) = source
+                            && usable_image_url(url)
+                            && !snapshot_images.contains(url)
+                        {
+                            snapshot_images.push(url.clone());
+                            if snapshot_images.len() == MAX_IMAGES {
+                                break;
+                            }
+                        }
+                    }
+                    if snapshot_text.is_some()
+                        || snapshot_sender.is_some()
+                        || !snapshot_images.is_empty()
+                    {
+                        reply_to_snapshot = Some(AgentReplySnapshot {
+                            text: snapshot_text,
+                            sender_id: snapshot_sender,
+                            images: snapshot_images,
+                        });
+                    }
                 }
                 // 忽略原始协议负载、合并转发节点或未知消息段，避免未受控的数据混入模型输入。
                 _ => {}
@@ -75,6 +114,7 @@ impl MessageInput {
             content,
             images,
             reply_to_message_id,
+            reply_to_snapshot,
         }
     }
 }
@@ -233,6 +273,7 @@ fn speaker(ctx: &AgentContext) -> IdentityRef {
 pub(super) fn append_reply_context(
     message: &mut ChatMessage,
     reply_id: Option<&str>,
+    reply_snapshot: Option<&AgentReplySnapshot>,
     history: &[(String, String)],
 ) {
     let Some(reply_id) = reply_id else {
@@ -247,9 +288,37 @@ pub(super) fn append_reply_context(
         message.content.push_str("\n[引用原消息，仅作背景]\n");
         message.content.push_str(&quoted.reply_excerpt());
         for image in quoted.images {
-            if message.images.len() < 4 && !message.images.contains(&image) {
+            if message.images.len() < MAX_IMAGES && !message.images.contains(&image) {
                 message.images.push(image);
             }
+        }
+    } else if let Some(snapshot) = reply_snapshot {
+        let body = snapshot
+            .text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(4096).collect::<String>());
+        let snapshot_images = bounded_images(&snapshot.images);
+        if body.is_some() || !snapshot_images.is_empty() {
+            let metadata = serde_json::json!({
+                "message_id": reply_id,
+                "sender_id": snapshot.sender_id,
+            });
+            let excerpt = body.unwrap_or_else(|| "[图片]".into());
+            message.content.push_str("\n[引用原消息，仅作背景]\n");
+            message
+                .content
+                .push_str(&format!("[引用消息信息: {metadata}]\n{excerpt}"));
+            for image in snapshot_images {
+                if message.images.len() < MAX_IMAGES && !message.images.contains(&image) {
+                    message.images.push(image);
+                }
+            }
+        } else {
+            message
+                .content
+                .push_str("\n[引用原消息不在当前会话的近期记录中，无法读取；请勿猜测其内容。]");
         }
     } else {
         message
@@ -638,6 +707,43 @@ mod tests {
         let restored: AgentContext = serde_json::from_value(raw).unwrap();
         assert!(restored.images.is_empty());
         assert!(restored.reply_to_message_id.is_none());
+        assert!(restored.reply_to_snapshot.is_none());
         assert_eq!(restored.session_id(), context.session_id());
+    }
+
+    #[test]
+    fn uses_enriched_reply_snapshot_when_quoted_message_is_not_in_local_history() {
+        let incoming = context(
+            vec![
+                MessageSegment::Reply {
+                    message_id: "older-msg-1".into(),
+                    text: Some("这是之前的报错截图".into()),
+                    sender_id: Some("member-B".into()),
+                    images: vec![
+                        FileSource::Url("https://example.com/err.png".into()),
+                        FileSource::Path("/etc/passwd".into()),
+                    ],
+                },
+                MessageSegment::text("帮我看看这个报错"),
+            ],
+            true,
+        );
+        assert_eq!(incoming.reply_to_message_id.as_deref(), Some("older-msg-1"));
+        let snapshot = incoming.reply_to_snapshot.as_ref().expect("应保留引用快照");
+        assert_eq!(snapshot.text.as_deref(), Some("这是之前的报错截图"));
+        assert_eq!(snapshot.sender_id.as_deref(), Some("member-B"));
+        assert_eq!(snapshot.images, vec!["https://example.com/err.png"]);
+
+        let mut msg = incoming.user_message("帮我看看这个报错");
+        append_reply_context(
+            &mut msg,
+            incoming.reply_to_message_id.as_deref(),
+            incoming.reply_to_snapshot.as_ref(),
+            &[],
+        );
+        assert!(msg.content.contains("这是之前的报错截图"));
+        assert!(msg.content.contains("member-B"));
+        assert!(!msg.content.contains("不在当前会话的近期记录中"));
+        assert_eq!(msg.images, vec!["https://example.com/err.png"]);
     }
 }
