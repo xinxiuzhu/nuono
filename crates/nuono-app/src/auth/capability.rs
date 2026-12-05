@@ -95,7 +95,7 @@ impl Capability {
     /// 「你不是管理员」，那既没信息量又暗示存在可提权的目标。
     pub const fn denial_message(self) -> &'static str {
         match self {
-            Self::ViewAllGroups | Self::ManageAllGroups => "该操作仅限你名下的群",
+            Self::ViewAllGroups | Self::ManageAllGroups => "该操作仅限你有管理权限的群组",
             Self::AssignRoles => "只有所有者能变更账号角色",
             _ => "当前账号无权访问该功能",
         }

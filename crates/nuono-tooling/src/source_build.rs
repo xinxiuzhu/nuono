@@ -281,6 +281,8 @@ pub fn source_identity(path: &Path) -> Result<SourcePlugin> {
         Ok(())
     }
     let manifest: toml::Value = toml::from_str(&fs::read_to_string(path.join("Cargo.toml"))?)?;
+    // 先校验清单类型，避免对工作区根目录等非插件目录做无意义的整目录哈希扫描。
+    let kind = manifest_kind(&manifest)?;
     let mut hasher = Sha256::new();
     hash_tree(path, path, &mut hasher)?;
     let commit = path
@@ -298,7 +300,7 @@ pub fn source_identity(path: &Path) -> Result<SourcePlugin> {
         .filter(|v| v.status.success())
         .map(|v| String::from_utf8_lossy(&v.stdout).trim().to_string());
     Ok(SourcePlugin {
-        kind: manifest_kind(&manifest)?,
+        kind,
         id: path
             .file_name()
             .context("missing plugin directory")?

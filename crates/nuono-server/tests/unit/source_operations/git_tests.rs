@@ -318,3 +318,29 @@ fn repository_links_hide_credentials_and_queries() {
     );
     assert_eq!(safe_repo_url("file:///private/demo"), None);
 }
+
+#[tokio::test]
+async fn framework_history_skips_untracked_dirs_and_reports_behind_count() {
+    let repo = Repository::new();
+    let base = repo.command(&["rev-parse", "HEAD"]);
+    let second = repo.commit("feat: 新特性");
+    let third = repo.commit("fix: 关键修复");
+    repo.command(&["remote", "add", "origin", "https://example.invalid/nuono.git"]);
+    repo.command(&["update-ref", "refs/remotes/origin/main", &third]);
+    repo.command(&["checkout", "-B", "main", &base]);
+    // 在框架根目录模拟存在 data/ 未跟踪数据，不应被判定为脏工作区。
+    std::fs::create_dir_all(repo.0.join("data")).unwrap();
+    std::fs::write(repo.0.join("data/cache.bin"), "runtime-data").unwrap();
+
+    let view = local_history_inner("nuono", &repo.0, None, &HistoryQuery::default(), true)
+        .await
+        .unwrap();
+    assert!(view.available);
+    assert!(!view.dirty);
+    assert_eq!(view.source_commit.as_deref(), Some(base.as_str()));
+    assert_eq!(view.behind_count, Some(2));
+    assert_eq!(view.latest_commit.as_deref(), Some(third.as_str()));
+    assert_eq!(view.latest_subject.as_deref(), Some("fix: 关键修复"));
+    assert!(view.latest_date.is_some());
+    assert_ne!(second, third);
+}

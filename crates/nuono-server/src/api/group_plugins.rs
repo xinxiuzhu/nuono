@@ -354,7 +354,7 @@ pub async fn grant_authorization(
         .transpose()
     {
         Ok(value) => value,
-        Err(_) => return ApiResponse::bad_request("授权到期时间无效"),
+        Err(_) => return ApiResponse::bad_request("授权有效期无效"),
     };
     let grant = nuono_core::db::group_authorizations::ManualGroupGrant {
         user_id,

@@ -50,6 +50,14 @@ pub(crate) struct GitHistory {
     dirty: bool,
     can_switch: bool,
     switch_limitation: Option<String>,
+    /// 相对远端默认分支（或当前跟踪分支）落后的提交数；0 表示已是最新，None 表示暂无远端参照。
+    behind_count: Option<u64>,
+    /// 远端默认分支（或当前跟踪分支）的最新提交哈希。
+    latest_commit: Option<String>,
+    /// 远端最新提交的标题。
+    latest_subject: Option<String>,
+    /// 远端最新提交的日期（ISO 8601）。
+    latest_date: Option<String>,
     refs: Vec<GitRef>,
     commits: Vec<GitCommit>,
     offset: usize,
@@ -362,6 +370,16 @@ async fn local_history(
     running: Option<&SourcePlugin>,
     query: &HistoryQuery,
 ) -> OpResult<GitHistory> {
+    local_history_inner(id, target, running, query, false).await
+}
+
+async fn local_history_inner(
+    id: &str,
+    target: &FsPath,
+    running: Option<&SourcePlugin>,
+    query: &HistoryQuery,
+    is_framework: bool,
+) -> OpResult<GitHistory> {
     if query.offset > MAX_OFFSET {
         return Err(OpError::invalid("历史记录页码超出范围"));
     }
@@ -386,6 +404,10 @@ async fn local_history(
         dirty: false,
         can_switch: false,
         switch_limitation: None,
+        behind_count: None,
+        latest_commit: None,
+        latest_subject: None,
+        latest_date: None,
         refs: Vec::new(),
         commits: Vec::new(),
         offset: query.offset,
@@ -413,36 +435,74 @@ async fn local_history(
         view.switch_limitation = Some(error);
         return Ok(view);
     }
-    if let Ok(source) = source_build::source_identity(target) {
-        view.pending_restart = running
-            .is_none_or(|p| p.source_hash != source.source_hash || p.commit != source.commit);
+    if !is_framework {
+        // 插件源码指纹计算涉及磁盘遍历哈希，放到阻塞线程池避免占用异步工作线程。
+        let target_buf = target.to_path_buf();
+        if let Ok(Ok(source)) =
+            tokio::task::spawn_blocking(move || source_build::source_identity(&target_buf)).await
+        {
+            view.pending_restart = running
+                .is_none_or(|p| p.source_hash != source.source_hash || p.commit != source.commit);
+        }
     }
     let head = current_commit(target).await?;
+    let branch = run_git(target, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .await
+        .ok()
+        .map(|s| text_field(s.trim()))
+        .filter(|s| !s.is_empty());
+    let remote_head = resolve_remote_head(target, branch.as_deref()).await;
     let reference = if let Some(reference) = &query.reference {
         verify_commit(target, reference)
             .await
             .map_err(OpError::invalid)?;
         reference.to_ascii_lowercase()
     } else {
-        run_git(
-            target,
-            &["rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}"],
-        )
-        .await
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| is_valid_commit(s))
-        .unwrap_or_else(|| head.clone())
+        remote_head.clone().unwrap_or_else(|| head.clone())
     };
     view.available = true;
-    view.source_commit = Some(head);
+    view.source_commit = Some(head.clone());
     view.reference = Some(reference.clone());
-    view.branch = run_git(target, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-        .await
-        .ok()
-        .map(|s| text_field(s.trim()));
+    view.branch = branch;
     view.repo_url = origin(target).await.ok().and_then(|s| safe_repo_url(&s));
-    view.dirty = source_dirty(target).await?;
+    // 框架根目录包含 data/plugins 等未跟踪目录，仅检查已跟踪文件避免整盘扫描阻塞超时。
+    view.dirty = if is_framework {
+        framework_dirty(target).await?
+    } else {
+        source_dirty(target).await?
+    };
+    if let Some(remote_commit) = remote_head {
+        view.latest_commit = Some(remote_commit.clone());
+        if let Ok(count_raw) = run_git(
+            target,
+            &["rev-list", "--count", &format!("{head}..{remote_commit}")],
+        )
+        .await
+            && let Ok(count) = count_raw.trim().parse::<u64>()
+        {
+            view.behind_count = Some(count);
+        }
+        if let Ok(meta) = run_git(
+            target,
+            &["log", "-1", "--format=%s%x00%cI", &remote_commit, "--"],
+        )
+        .await
+        {
+            let mut parts = meta.splitn(2, '\0');
+            if let Some(subject) = parts.next() {
+                let subject = text_field(subject);
+                if !subject.is_empty() {
+                    view.latest_subject = Some(subject);
+                }
+            }
+            if let Some(date) = parts.next() {
+                let date = text_field(date);
+                if !date.is_empty() {
+                    view.latest_date = Some(date);
+                }
+            }
+        }
+    }
     let default_branch = run_git(
         target,
         &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
@@ -477,6 +537,28 @@ async fn local_history(
     }
     view.commits.truncate(PAGE_SIZE);
     Ok(view)
+}
+
+/// 解析远端参照提交：优先使用 `origin/HEAD`，缺失时回退到当前分支对应的 `origin/<branch>`。
+async fn resolve_remote_head(target: &FsPath, branch: Option<&str>) -> Option<String> {
+    if let Ok(commit) = run_git(
+        target,
+        &["rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}"],
+    )
+    .await
+    {
+        let commit = commit.trim().to_string();
+        if is_valid_commit(&commit) {
+            return Some(commit);
+        }
+    }
+    let branch = branch?;
+    let spec = format!("refs/remotes/origin/{branch}^{{commit}}");
+    let commit = run_git(target, &["rev-parse", "--verify", &spec])
+        .await
+        .ok()?;
+    let commit = commit.trim().to_string();
+    is_valid_commit(&commit).then_some(commit)
 }
 
 pub(crate) async fn history_view(
@@ -623,6 +705,10 @@ pub(crate) async fn framework_history_view(
                 dirty: false,
                 can_switch: false,
                 switch_limitation: Some(error.to_string()),
+                behind_count: None,
+                latest_commit: None,
+                latest_subject: None,
+                latest_date: None,
                 refs: Vec::new(),
                 commits: Vec::new(),
                 offset: query.offset,
@@ -631,13 +717,11 @@ pub(crate) async fn framework_history_view(
             });
         }
     };
-    let mut view = local_history("nuono", &root, None, query).await?;
+    let mut view = local_history_inner("nuono", &root, None, query, true).await?;
     view.running_version = Some(env!("CARGO_PKG_VERSION").to_string());
     if !view.available {
         return Ok(view);
     }
-    // 框架根目录会存放已安装插件/数据等未跟踪目录，因此脏检查仅关注已跟踪文件。
-    view.dirty = framework_dirty(&root).await?;
     view.pending_restart = view
         .source_version
         .as_deref()

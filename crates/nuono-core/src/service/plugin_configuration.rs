@@ -48,22 +48,54 @@ pub(crate) async fn resolve_snapshot(
         for raw in [&row.config_patch_json, &row.service_patch_json] {
             let patch: serde_json::Map<String, serde_json::Value> = serde_json::from_str(raw)?;
             for (key, value) in patch {
-                let field = schema.get(&key).ok_or_else(|| {
-                    NuonoError::ConfigValidation(format!("覆盖字段 {key} 已不在声明中，需转换"))
-                })?;
+                let Some(field) = schema.get(&key) else {
+                    tracing::warn!(
+                        plugin,
+                        key = %key,
+                        ?target,
+                        "分支覆盖字段已不在当前插件声明中，已忽略并回落到站点默认"
+                    );
+                    continue;
+                };
                 let scope_permitted = match target {
                     Some(OverrideTarget::User(_)) => field.user_scoped(),
                     Some(OverrideTarget::Group(_)) => field.group_scoped(),
                     None => false,
                 };
                 if !scope_permitted {
-                    return Err(NuonoError::ConfigValidation(format!(
-                        "覆盖字段 {key} 已不允许此对象配置"
-                    )));
+                    tracing::warn!(
+                        plugin,
+                        key = %key,
+                        ?target,
+                        "分支覆盖字段已不允许当前对象覆盖，已忽略并回落到站点默认"
+                    );
+                    continue;
                 }
-                let typed: ConfigValue = serde_json::from_value(value.clone())?;
-                crate::config::plugin_config::validate_config_value(&key, &typed, field)
-                    .map_err(NuonoError::ConfigValidation)?;
+                let typed: ConfigValue = match serde_json::from_value(value.clone()) {
+                    Ok(typed) => typed,
+                    Err(error) => {
+                        tracing::warn!(
+                            plugin,
+                            key = %key,
+                            ?target,
+                            %error,
+                            "分支覆盖字段类型已不兼容，已忽略并回落到站点默认"
+                        );
+                        continue;
+                    }
+                };
+                if let Err(error) =
+                    crate::config::plugin_config::validate_config_value(&key, &typed, field)
+                {
+                    tracing::warn!(
+                        plugin,
+                        key = %key,
+                        ?target,
+                        %error,
+                        "分支覆盖字段值不符合最新校验规则，已忽略并回落到站点默认"
+                    );
+                    continue;
+                }
                 object.insert(key, value);
             }
         }
@@ -172,4 +204,95 @@ pub async fn event_configurations(
         configurations.insert(plugin, configuration);
     }
     Ok(configurations)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::plugin_config::plugin_fields_to_schema;
+    use nuono_plugin::core::config_schema::PluginConfigField;
+
+    #[tokio::test]
+    async fn stale_or_disallowed_override_keys_fall_back_to_site_default() {
+        let db = nuono_storage::test_support::test_db(2).await;
+        let dir = std::env::temp_dir().join(format!("nuono-override-{}", uuid::Uuid::new_v4()));
+        let manager = PluginConfigManager::with_database(dir.clone(), db.clone());
+        let schema = plugin_fields_to_schema(&[
+            PluginConfigField::text("greeting", "问候语", "", "site-greeting").group_scoped(),
+            PluginConfigField::number("limit", "上限", "", 5).group_scoped(),
+            PluginConfigField::text("admin_only", "站点字段", "", "site-only"),
+        ])
+        .unwrap();
+        manager.register("probe", schema).await.unwrap();
+
+        let policy = nuono_storage::entity::plugins::Model {
+            plugin_id: "probe".into(),
+            plugin_role: nuono_app::plugin_role::PluginRole::default()
+                .as_str()
+                .into(),
+            enabled: true,
+            allow_user_overrides: true,
+            allow_group_overrides: true,
+            slow_threshold_ms: None,
+            trigger_policy_json: None,
+            service_config_json: "{}".into(),
+            config_json: "{}".into(),
+            config_version: 1,
+            table_prefix: None,
+            schema_version: None,
+            code_version: None,
+            installed: true,
+            portable_manifest_json: None,
+            registry_updated_at_ms: None,
+            revision: 1,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        };
+        let mut values = serde_json::Map::new();
+        values.insert("greeting".into(), serde_json::json!("site-main-path"));
+        let saved = nuono_storage::plugins::PluginConfiguration {
+            values,
+            service: serde_json::Map::new(),
+            revision: 1,
+            config_version: 1,
+        };
+        let stale_row = nuono_storage::plugin_overrides::Override {
+            id: 1,
+            plugin_id: "probe".into(),
+            user_id: None,
+            group_id: Some(9),
+            enabled: Some(true),
+            config_patch_json: serde_json::json!({
+                "greeting": "group-branch",
+                "removed_field": "legacy",
+                "admin_only": "disallowed-override",
+                "limit": "wrong-type",
+            })
+            .to_string(),
+            service_patch_json: "{}".into(),
+            revision: 1,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        };
+
+        let resolved = resolve_snapshot(
+            &manager,
+            "probe",
+            Some(OverrideTarget::Group(9)),
+            policy,
+            saved,
+            Some(stale_row),
+        )
+        .await
+        .unwrap();
+
+        assert!(resolved.enabled);
+        assert_eq!(resolved.values["greeting"], "group-branch");
+        assert_eq!(resolved.values["admin_only"], "site-only");
+        assert_eq!(resolved.values["limit"], 5);
+        assert!(resolved.values.get("removed_field").is_none());
+
+        db.shutdown().await.unwrap();
+        let _ = tokio::fs::remove_dir_all(dir).await;
+    }
 }

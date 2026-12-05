@@ -276,7 +276,7 @@ async fn set_grant(
         {
             Some((until, limit))
         }
-        _ => return ApiResponse::bad_request("请填写未来的到期时间和 1 至 500 条每日额度"),
+        _ => return ApiResponse::bad_request("请填写未来的有效截止时间和 1 至 500 条每日额度"),
     };
     if let Err(error) = state.db.set_assistant_grant(body.account_id, grant).await {
         return ApiResponse::from_err(&error);
