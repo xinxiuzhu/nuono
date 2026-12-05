@@ -19,6 +19,29 @@ export function moveActive(options, current, key) {
   return enabled[Math.max(0, Math.min(enabled.length - 1, position + (key === 'ArrowUp' ? -1 : 1)))];
 }
 
+export function showPopupLayer(popup) {
+  if (typeof popup?.showPopover !== 'function') return;
+  try {
+    popup.showPopover();
+  } catch {
+    // 兼容部分移动端浏览器虽声明该方法但不支持顶层弹层的情况，回退为普通 fixed 定位。
+  }
+}
+
+export function hidePopupLayer(popup) {
+  if (typeof popup?.hidePopover !== 'function') return;
+  try {
+    if (typeof popup.matches === 'function' && !popup.matches(':popover-open')) return;
+  } catch {
+    // 较旧浏览器不识别 :popover-open 伪类，直接尝试关闭并吞掉异常，绝不阻塞隐藏逻辑。
+  }
+  try {
+    popup.hidePopover();
+  } catch {
+    // 忽略弹层未打开或引擎不兼容引起的关闭异常。
+  }
+}
+
 export function popupPlacement(rect, viewport) {
   const margin = 8, gap = 6;
   const viewportLeft = viewport.offsetLeft || 0, viewportTop = viewport.offsetTop || 0;
@@ -68,7 +91,7 @@ export function attachSelect(root) {
   const popup = doc.createElement('div');
   popup.className = 'select-popup';
   popup.id = `${id}-popup`;
-  popup.setAttribute('popover', 'manual');
+  if (typeof popup.showPopover === 'function') popup.setAttribute('popover', 'manual');
   popup.hidden = true;
   const search = doc.createElement('input');
   search.type = 'search';
@@ -231,8 +254,8 @@ export function attachSelect(root) {
     trigger.setAttribute('aria-expanded', 'false');
     trigger.removeAttribute('aria-activedescendant');
     search.removeAttribute('aria-activedescendant');
-    if (popup.matches(':popover-open')) popup.hidePopover();
     popup.hidden = true;
+    hidePopupLayer(popup);
     query = ''; search.value = ''; typeahead = '';
     if (restoreFocus && trigger.isConnected && !trigger.disabled) trigger.focus({ preventScroll: true });
   }
@@ -301,7 +324,7 @@ export function attachSelect(root) {
     active = options.find(option => option.value === currentValue() && !option.disabled && !option.hidden)?.index
       ?? moveActive(filterOptions(options, ''), null, key);
     popup.hidden = false;
-    if (typeof popup.showPopover === 'function') popup.showPopover();
+    showPopupLayer(popup);
     trigger.setAttribute('aria-expanded', 'true');
     position();
     renderOptions();
@@ -380,7 +403,10 @@ export function attachSelect(root) {
     });
     listen(trigger, 'change', event => { event.stopPropagation(); dispatch('change'); });
   }
-  listen(list, 'pointerdown', event => { if (event.target.closest('[role="option"]')) event.preventDefault(); });
+  listen(list, 'pointerdown', event => {
+    // 仅鼠标按下时阻止焦点切换，避免触屏端拦截 pointerdown 导致后续 click 不触发。
+    if (event.pointerType === 'mouse' && event.target.closest('[role="option"]')) event.preventDefault();
+  });
   listen(list, 'pointermove', event => {
     const row = event.target.closest('[role="option"]');
     if (event.pointerType === 'mouse' && row && row.getAttribute('aria-disabled') !== 'true') {
