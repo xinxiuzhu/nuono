@@ -811,6 +811,7 @@ pub async fn set_ai_access(
 }
 
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct GroupQuotaQuery {
     #[serde(default)]
     pub tz_offset: Option<i32>,

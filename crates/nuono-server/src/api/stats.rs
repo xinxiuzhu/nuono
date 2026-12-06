@@ -129,6 +129,7 @@ pub async fn get_stats(State(state): State<AppState>) -> crate::api::ApiReply<St
 }
 
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct TrendQuery {
     /// 统计窗口：`today`（今天）、`yesterday`（昨天）、`week`（7 天）、`month`（30 天），默认 `today`。
     #[serde(default)]

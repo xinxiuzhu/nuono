@@ -482,6 +482,7 @@ pub(super) async fn set_user_ai_access_handler(
 }
 
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub(super) struct UserQuotaQuery {
     #[serde(default)]
     pub tz_offset: Option<i32>,

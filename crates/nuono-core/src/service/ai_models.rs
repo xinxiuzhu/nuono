@@ -431,9 +431,11 @@ mod tests {
         assert!(embed_res.detail.contains("3 维向量"));
 
         server.await.unwrap();
-        let lines = seen.lock().unwrap();
-        assert!(lines[0].contains("/v1/chat/completions"));
-        assert!(lines[1].contains("/v1/embeddings"));
+        {
+            let lines = seen.lock().unwrap();
+            assert!(lines[0].contains("/v1/chat/completions"));
+            assert!(lines[1].contains("/v1/embeddings"));
+        }
         db.shutdown().await.unwrap();
     }
 }
