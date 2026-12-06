@@ -901,6 +901,57 @@ fn fast_path_reuses_verified_publication_materializes_deferred_and_rejects_misma
     );
 }
 
+#[test]
+fn has_reusable_published_binary_checks_read_only_without_materializing_deferred() {
+    let fixture = Fixture::new();
+    let fp = "c".repeat(64);
+    let other_fp = "d".repeat(64);
+    let plugins = vec![source("demo", "v1")];
+
+    assert!(!has_reusable_published_binary(&fixture.target(), "debug", &plugins, &fp).unwrap());
+    assert!(!has_pending_publication_journal(&fixture.target(), "debug").unwrap());
+
+    let current =
+        fixture.candidate_with_fingerprint("prebuilt program", plugins.clone(), Some(fp.clone()));
+    publish_candidate(&fixture.target(), &current, Some("job-1")).unwrap();
+    assert!(has_reusable_published_binary(&fixture.target(), "debug", &plugins, &fp).unwrap());
+    assert!(
+        !has_reusable_published_binary(&fixture.target(), "debug", &plugins, &other_fp).unwrap()
+    );
+    assert!(
+        !has_reusable_published_binary(&fixture.target(), "debug", &[source("demo", "v2")], &fp)
+            .unwrap()
+    );
+
+    // 延迟发布回执应判定为可复用（重启无需重编译），且只读检查不得提前覆写正在运行的公开入口。
+    let next_plugins = vec![source("demo", "v2")];
+    let deferred = fixture.candidate_with_fingerprint(
+        "deferred program",
+        next_plugins.clone(),
+        Some(other_fp.clone()),
+    );
+    let prepared = prepare_publication(&fixture.target(), &deferred, Some("job-2")).unwrap();
+    assert!(has_pending_publication_journal(&fixture.target(), "debug").unwrap());
+    assert!(
+        !has_reusable_published_binary(&fixture.target(), "debug", &next_plugins, &other_fp)
+            .unwrap()
+    );
+    finish_publication_with_policy(&fixture.target(), &prepared, PublishPolicy::SimulateLocked)
+        .unwrap();
+    assert!(!has_pending_publication_journal(&fixture.target(), "debug").unwrap());
+    assert!(
+        has_reusable_published_binary(&fixture.target(), "debug", &next_plugins, &other_fp)
+            .unwrap()
+    );
+    assert_eq!(fixture.public_contents(), "prebuilt program");
+    assert!(
+        read_publication(&fixture.target(), "debug")
+            .unwrap()
+            .unwrap()
+            .deferred_binary
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_locked_binary_errors_match_access_denied_and_sharing_violation() {

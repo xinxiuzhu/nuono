@@ -1,18 +1,26 @@
 //! 聊天命令和管理网页共用的运行时维护。
 use crate::{backup, source_build, startup_progress};
 use nuono_core::{
-    core::{FrameworkControl, Paths},
+    core::{FrameworkControl, Paths, RuntimeActionRouter},
     core_commands::{PreparedRestart, RestartReplyTarget, RestartService},
     db::Database,
+    domain::{DeliveryTarget, MessageSegment, OutboundAction},
 };
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 use tokio::sync::{Mutex, OwnedMutexGuard};
+
+const MAX_CAPTURED_BUILD_LINES: usize = 8;
+
+#[cfg(test)]
+type PrebuildHook = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 
 pub(crate) struct ArtifactMaintenance {
     cancelled: Arc<AtomicBool>,
@@ -106,14 +114,18 @@ fn maintain_artifacts_when_idle(
 pub(crate) struct ServerRestartService {
     data: PathBuf,
     source_root: Option<PathBuf>,
+    config_path: PathBuf,
     control: FrameworkControl,
     operation_lock: Arc<Mutex<()>>,
     receipt_db: Option<Database>,
+    action_router: Option<Arc<RuntimeActionRouter>>,
+    #[cfg(test)]
+    prebuild_hook: Option<PrebuildHook>,
 }
 
 struct RestartGuards {
     _operation: OwnedMutexGuard<()>,
-    _build: Option<source_build::ApplicationBuildLock>,
+    build: Option<Arc<source_build::ApplicationBuildLock>>,
 }
 
 impl ServerRestartService {
@@ -126,14 +138,37 @@ impl ServerRestartService {
         Self {
             data: paths.data.clone(),
             source_root,
+            config_path: nuono_core::config::default_config_path(),
             control,
             operation_lock: source_build::operation_lock(),
             receipt_db: None,
+            action_router: None,
+            #[cfg(test)]
+            prebuild_hook: None,
         }
+    }
+
+    pub(crate) fn with_config_path(mut self, config_path: PathBuf) -> Self {
+        self.config_path = config_path;
+        self
     }
 
     pub(crate) fn with_restart_receipts(mut self, db: Database) -> Self {
         self.receipt_db = Some(db);
+        self
+    }
+
+    pub(crate) fn with_action_router(mut self, router: Arc<RuntimeActionRouter>) -> Self {
+        self.action_router = Some(router);
+        self
+    }
+
+    #[cfg(test)]
+    fn with_prebuild_hook(
+        mut self,
+        hook: impl Fn() -> Result<(), String> + Send + Sync + 'static,
+    ) -> Self {
+        self.prebuild_hook = Some(Arc::new(hook));
         self
     }
 
@@ -156,20 +191,50 @@ impl ServerRestartService {
         let root = self.source_root.clone();
         tokio::task::spawn_blocking(move || {
             let build = match root {
-                Some(root) => Some(
+                Some(root) => Some(Arc::new(
                     source_build::try_application_lock(&root)
                         .map_err(|e| e.to_string())?
                         .ok_or_else(|| "还有源码构建正在运行，请稍后操作".to_string())?,
-                ),
+                )),
                 None => None,
             };
             Ok(RestartGuards {
                 _operation: operation,
-                _build: build,
+                build,
             })
         })
         .await
         .map_err(|e| format!("检查维护条件失败: {e}"))?
+    }
+
+    async fn should_prebuild(&self, guards: &RestartGuards) -> Result<bool, String> {
+        #[cfg(test)]
+        if self.prebuild_hook.is_some() {
+            return Ok(true);
+        }
+        let (Some(root), Some(build)) = (self.source_root.clone(), guards.build.clone()) else {
+            return Ok(false);
+        };
+        let Some(executable) =
+            source_build::running_executable().or_else(|| std::env::current_exe().ok())
+        else {
+            return Ok(false);
+        };
+        if !managed_source_entry(&executable, &build.target) || !cargo_available() {
+            return Ok(false);
+        }
+        let config_path = self.config_path.clone();
+        tokio::task::spawn_blocking(move || {
+            source_build::needs_prebuild_locked(
+                &root,
+                env!("NUONO_BUILD_PROFILE"),
+                &build,
+                &config_path,
+            )
+        })
+        .await
+        .map_err(|e| format!("检查源码预编译条件失败: {e}"))?
+        .map_err(|e| format!("重启前源码检查失败，已取消重启以保持当前服务在线：{e:#}"))
     }
 
     /// 停机与重启同样需要排斥源码构建和数据恢复操作，但停机不要求必须处于受管进程（supervisor）下。
@@ -198,28 +263,180 @@ impl ServerRestartService {
             );
         }
         let guards = self.prepare().await?;
+        let will_prebuild = self.should_prebuild(&guards).await?;
         let control = self.control.clone();
         let reason = reason.to_string();
         let db = self.receipt_db.clone();
-        Ok(PreparedRestart::new(move || async move {
-            // 一旦开始提交重启，放入独立任务执行，避免调用方中途取消导致「已落库保存重启回执，却未发出重启信号」。
-            tokio::spawn(async move {
-                if let (Some(db), Some(reply)) = (db, reply) {
-                    crate::restart_receipt::record(&db, reply)
-                        .await
-                        .map_err(|e| format!("保存重启完成通知失败：{e}"))?;
-                }
+        if !will_prebuild {
+            return Ok(PreparedRestart::new(move || async move {
+                // 一旦开始提交重启，放入独立任务执行，避免调用方中途取消导致「已落库保存重启回执，却未发出重启信号」。
                 tokio::spawn(async move {
+                    if let (Some(db), Some(reply)) = (db, reply) {
+                        crate::restart_receipt::record(&db, reply)
+                            .await
+                            .map_err(|e| format!("保存重启完成通知失败：{e}"))?;
+                    }
+                    tokio::spawn(async move {
+                        let _guards = guards;
+                        control.request_restart(reason);
+                        // 在进程真正退出前持续持有维护锁，防止停机期间再插入新任务。
+                        std::future::pending::<()>().await;
+                    });
+                    Ok(())
+                })
+                .await
+                .map_err(|e| format!("提交重启失败：{e}"))?
+            }));
+        }
+
+        let source_root = self.source_root.clone();
+        let config_path = self.config_path.clone();
+        let action_router = self.action_router.clone();
+        #[cfg(test)]
+        let prebuild_hook = self.prebuild_hook.clone();
+        Ok(PreparedRestart::new_with_prebuild(
+            true,
+            move || async move {
+                tokio::spawn(async move {
+                    tracing::info!(
+                        %reason,
+                        "检测到源码变更，正在后台预编译新版本（期间服务保持在线）"
+                    );
+                    let build_result = run_restart_prebuild(
+                        source_root,
+                        guards.build.clone(),
+                        config_path,
+                        #[cfg(test)]
+                        prebuild_hook,
+                    )
+                    .await;
+                    if let Err(detail) = build_result {
+                        tracing::error!(
+                            error = %detail,
+                            "重启前源码预编译失败，已取消重启并保持当前服务在线"
+                        );
+                        if let (Some(router), Some(reply)) = (action_router, reply) {
+                            notify_prebuild_failure(&router, reply, &detail).await;
+                        }
+                        // 预编译失败时直接释放维护锁，允许用户修复代码后再次发起重启。
+                        return;
+                    }
+                    if control.last_signal().is_some() {
+                        tracing::info!("后台预编译完成时服务已在停止或重启，跳过重复触发");
+                        return;
+                    }
+                    tracing::info!(%reason, "重启前源码预编译完成，即将重启服务");
+                    if let (Some(db), Some(reply)) = (db, reply)
+                        && let Err(error) = crate::restart_receipt::record(&db, reply).await
+                    {
+                        tracing::warn!(%error, "保存重启完成通知失败，继续执行重启");
+                    }
                     let _guards = guards;
                     control.request_restart(reason);
                     // 在进程真正退出前持续持有维护锁，防止停机期间再插入新任务。
                     std::future::pending::<()>().await;
                 });
                 Ok(())
-            })
+            },
+        ))
+    }
+}
+
+fn cargo_available() -> bool {
+    std::env::var_os("CARGO").is_some_and(|path| Path::new(&path).is_file())
+        || crate::source_operations::jobs::tool_exists("cargo")
+}
+
+async fn run_restart_prebuild(
+    source_root: Option<PathBuf>,
+    build_lock: Option<Arc<source_build::ApplicationBuildLock>>,
+    config_path: PathBuf,
+    #[cfg(test)] prebuild_hook: Option<PrebuildHook>,
+) -> Result<(), String> {
+    #[cfg(test)]
+    if let Some(hook) = prebuild_hook {
+        return tokio::task::spawn_blocking(move || hook())
             .await
-            .map_err(|e| format!("提交重启失败：{e}"))?
-        }))
+            .map_err(|error| format!("预编译任务异常退出：{error}"))?;
+    }
+    let root = source_root.ok_or_else(|| "未找到源码工作区，无法执行预编译".to_string())?;
+    let lock = build_lock.ok_or_else(|| "缺少应用构建锁，无法执行预编译".to_string())?;
+    let captured_lines = Arc::new(std::sync::Mutex::new(VecDeque::with_capacity(
+        MAX_CAPTURED_BUILD_LINES,
+    )));
+    let capture_sink = captured_lines.clone();
+    let output: source_build::BuildOutput = Arc::new(move |line| {
+        let (clean, _) = nuono_core::telemetry::sanitize_file_line(line);
+        let trimmed = clean.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Ok(mut buffer) = capture_sink.lock() {
+            if buffer.len() >= MAX_CAPTURED_BUILD_LINES {
+                buffer.pop_front();
+            }
+            buffer.push_back(trimmed.to_owned());
+        }
+    });
+    let result = tokio::task::spawn_blocking(move || {
+        source_build::prebuild_for_restart_locked(
+            &root,
+            env!("NUONO_BUILD_PROFILE"),
+            Some(output),
+            &lock,
+            &config_path,
+        )
+        .map_err(|error| format!("{error:#}"))
+    })
+    .await
+    .map_err(|error| format!("预编译任务异常退出：{error}"))
+    .and_then(|result| result);
+    result.map_err(|error| format_prebuild_error(&captured_lines, &error))
+}
+
+fn format_prebuild_error(lines: &std::sync::Mutex<VecDeque<String>>, error: &str) -> String {
+    let tail = lines
+        .lock()
+        .ok()
+        .map(|buffer| buffer.iter().cloned().collect::<Vec<_>>())
+        .unwrap_or_default();
+    if tail.is_empty() {
+        return error.to_string();
+    }
+    format!("{error}\n{}", tail.join("\n"))
+}
+
+async fn notify_prebuild_failure(
+    router: &RuntimeActionRouter,
+    reply: RestartReplyTarget,
+    detail: &str,
+) {
+    let target = match DeliveryTarget::conversation(reply.conversation) {
+        Ok(target) => target,
+        Err(error) => {
+            tracing::warn!(%error, "构造预编译失败通知目标失败");
+            return;
+        }
+    };
+    let action = OutboundAction::SendMessage {
+        target,
+        segments: vec![MessageSegment::text(format!(
+            "重启前源码预编译失败，已取消重启，当前服务仍保持在线：\n{detail}"
+        ))],
+        reply_to: None,
+    };
+    match tokio::time::timeout(
+        Duration::from_secs(5),
+        router.notify_typed_routed(
+            &reply.route,
+            nuono_app::transport::TransportAction::new(reply.bot, action),
+        ),
+    )
+    .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(%error, "回传重启预编译失败通知失败"),
+        Err(_) => tracing::warn!("回传重启预编译失败通知超时"),
     }
 }
 
@@ -557,5 +774,76 @@ mod tests {
         );
         assert!(failed.control.last_signal().is_none());
         assert!(failed.operation_lock.try_lock().is_ok());
+    }
+
+    #[tokio::test]
+    async fn prebuild_runs_before_restart_and_signals_only_after_build_succeeds() {
+        let directory = tempfile::tempdir().unwrap();
+        let (started_tx, started_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
+        let release_rx = std::sync::Mutex::new(release_rx);
+        let running = service(directory.path()).with_prebuild_hook(move || {
+            let _ = started_tx.send(());
+            release_rx.lock().unwrap().recv().unwrap()
+        });
+        let mut signals = running.control.subscribe();
+
+        let prepared = running
+            .reserve("prebuild success", true, None)
+            .await
+            .unwrap();
+        assert!(prepared.will_prebuild());
+        prepared.commit().await.unwrap();
+
+        tokio::task::spawn_blocking(move || started_rx.recv_timeout(Duration::from_secs(3)))
+            .await
+            .unwrap()
+            .unwrap();
+        // 预编译进行期间：服务保持在线（尚未发出重启信号），同时互斥锁防止并发重启。
+        assert!(running.control.last_signal().is_none());
+        assert!(running.operation_lock.try_lock().is_err());
+        assert!(running.reserve("concurrent", true, None).await.is_err());
+
+        release_tx.send(Ok(())).unwrap();
+        let signal = tokio::time::timeout(Duration::from_secs(3), signals.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(signal.is_restart());
+        assert_eq!(signal.reason(), "prebuild success");
+        assert!(running.operation_lock.try_lock().is_err());
+    }
+
+    #[tokio::test]
+    async fn failed_prebuild_keeps_service_online_and_releases_maintenance_lock() {
+        let directory = tempfile::tempdir().unwrap();
+        let running = service(directory.path())
+            .with_prebuild_hook(|| Err("模拟编译报错：syntax error".into()));
+
+        let prepared = running
+            .reserve("prebuild failure", true, None)
+            .await
+            .unwrap();
+        assert!(prepared.will_prebuild());
+        prepared.commit().await.unwrap();
+
+        // 等待后台预编译任务失败并释放维护锁。
+        let released = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if running.operation_lock.try_lock().is_ok() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(released.is_ok(), "预编译失败后必须释放维护锁");
+        assert!(
+            running.control.last_signal().is_none(),
+            "预编译失败不得触发服务重启"
+        );
+        // 解锁后应允许重新发起重启预约。
+        let retry = running.reserve("retry", true, None).await;
+        assert!(retry.is_ok());
     }
 }

@@ -33,18 +33,26 @@ pub(super) async fn handle(
         Ok(prepared) => {
             // 消息发送通道故障不能无限期卡住重启维护流程；
             // 若在 commit 前该处理器被取消，PreparedRestart 析构会自动释放重启预约。
+            let ack = if prepared.will_prebuild() {
+                localized(
+                    locale,
+                    "检测到源码变更，正在后台预编译新版本（期间服务保持在线），编译通过后将自动重启。",
+                    "Source changes detected. Prebuilding in the background while keeping the service online; Nuono will restart automatically once the build succeeds.",
+                    "ソースの変更を検出しました。サービスを稼働させたままバックグラウンドで事前ビルドし、完了後に自動で再起動します。",
+                    "소스 변경이 감지되었습니다. 서비스를 유지한 채 백그라운드에서 사전 빌드하며, 빌드가 완료되면 자동으로 재시작합니다.",
+                )
+            } else {
+                localized(
+                    locale,
+                    "已安排 Nuono 重启。",
+                    "Nuono restart has been scheduled.",
+                    "Nuono の再起動を予約しました。",
+                    "Nuono 재시작이 예약되었습니다.",
+                )
+            };
             let reply = tokio::time::timeout(
                 std::time::Duration::from_secs(5),
-                ctx.send_reply_text(
-                    localized(
-                        locale,
-                        "已安排 Nuono 重启。",
-                        "Nuono restart has been scheduled.",
-                        "Nuono の再起動を予約しました。",
-                        "Nuono 재시작이 예약되었습니다.",
-                    ),
-                    "CoreCommands",
-                ),
+                ctx.send_reply_text(ack, "CoreCommands"),
             )
             .await;
             if !matches!(reply, Ok(true)) {

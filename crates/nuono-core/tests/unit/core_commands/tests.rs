@@ -60,6 +60,7 @@ struct TestRestart {
     calls: AtomicUsize,
     fail: AtomicBool,
     fail_commit: AtomicBool,
+    will_prebuild: AtomicBool,
     targets: Mutex<Vec<Option<RestartReplyTarget>>>,
 }
 
@@ -76,13 +77,17 @@ impl RestartService for TestRestart {
             Err("源码构建进行中".into())
         } else {
             let fail = self.fail_commit.load(Ordering::Relaxed);
-            Ok(PreparedRestart::new(move || async move {
-                if fail {
-                    Err("保存重启完成通知失败".into())
-                } else {
-                    Ok(())
-                }
-            }))
+            let prebuild = self.will_prebuild.load(Ordering::Relaxed);
+            Ok(PreparedRestart::new_with_prebuild(
+                prebuild,
+                move || async move {
+                    if fail {
+                        Err("保存重启完成通知失败".into())
+                    } else {
+                        Ok(())
+                    }
+                },
+            ))
         }
     }
 }
@@ -317,6 +322,18 @@ async fn restart_allows_master_and_superuser_but_not_members_or_banned() {
         assert_eq!(fixture.replies.last_text(), "已安排 Nuono 重启。");
     }
     assert_eq!(fixture.restart.calls.load(Ordering::Relaxed), 2);
+
+    // 当服务端检测到源码变更并启用后台预编译时，应明确告知用户期间服务保持在线。
+    fixture.restart.will_prebuild.store(true, Ordering::Relaxed);
+    let mut ctx = fixture.context("master", "nuono重启");
+    fixture.commands.handle(&mut ctx).await.unwrap();
+    assert!(ctx.blocked);
+    assert!(fixture.replies.last_text().contains("后台预编译"));
+    assert_eq!(fixture.restart.calls.load(Ordering::Relaxed), 3);
+    fixture
+        .restart
+        .will_prebuild
+        .store(false, Ordering::Relaxed);
 }
 
 #[tokio::test]

@@ -366,6 +366,51 @@ pub fn freeze_candidate_validated(
     })
 }
 
+/// 检查是否存在上次发布中断留下的恢复日志；若存在则必须由启动器先行恢复。
+pub fn has_pending_publication_journal(target: &Path, profile: &str) -> Result<bool> {
+    ensure!(valid_profile(profile), "无效构建 profile");
+    Ok(journal_path(target, profile)?.exists())
+}
+
+/// 只读检查当前是否已有与工作区构建指纹和扩展清单完全匹配的已发布（或延迟待落盘）产物。
+/// 与 `try_reuse_published_binary` 不同，此函数不会改写公开入口，也不会提前落盘延迟发布回执，
+/// 专供运行中服务在重启前判断是否可以直接跳过预编译并秒启。
+pub fn has_reusable_published_binary(
+    target: &Path,
+    profile: &str,
+    sources: &[SourcePlugin],
+    build_fingerprint: &str,
+) -> Result<bool> {
+    ensure!(valid_profile(profile), "无效构建 profile");
+    if journal_path(target, profile)?.exists() {
+        return Ok(false);
+    }
+    let Some(publication) = read_publication(target, profile)? else {
+        return Ok(false);
+    };
+    if publication.artifact.build_fingerprint.as_deref() != Some(build_fingerprint)
+        || !same_sources(sources, &publication.artifact.sources)
+    {
+        return Ok(false);
+    }
+    let candidate = candidate_path(target, &publication.artifact)?;
+    if !candidate.exists() {
+        return Ok(false);
+    }
+    if verify_candidate(target, &publication.artifact).is_err() {
+        return Ok(false);
+    }
+    if publication.deferred_binary {
+        // 延迟发布已冻结并校验通过，待旧进程退出后启动器会直接落盘复用，无需再次编译。
+        return Ok(true);
+    }
+    let binary = public_binary(target, profile)?;
+    if !binary.exists() {
+        return Ok(false);
+    }
+    Ok(verify_public_binary(target, &publication.artifact).is_ok())
+}
+
 /// 在调用 Cargo 编译前尝试直接复用已发布的预编译应用。
 ///
 /// 仅当发布回执中的扩展源码清单和工作区构建指纹都与当前输入完全一致，且候选产物与公开入口校验通过时才命中；

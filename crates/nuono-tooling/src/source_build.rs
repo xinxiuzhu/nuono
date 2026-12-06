@@ -1201,6 +1201,114 @@ pub fn complete_job_candidate(
     Ok(binary)
 }
 
+/// 检查当前源码工作区与已安装扩展是否需要重新编译，供重启前决定走「先后台预编译再重启」还是「直接秒启」。
+pub fn needs_prebuild_locked(
+    root: &Path,
+    profile: &str,
+    lock: &ApplicationBuildLock,
+    config_path: &Path,
+) -> Result<bool> {
+    let prepared = prepare_application(root, profile)?;
+    if artifacts::has_pending_publication_journal(&lock.target, &prepared.profile_directory)? {
+        // 上次产物发布留有未恢复日志时，必须先交给启动器恢复，不在运行期内叠加新构建。
+        return Ok(false);
+    }
+    let project = lock.target.join("nuono-app");
+    let Some(build_fingerprint) = fingerprint::compute_build_fingerprint(
+        root,
+        &project,
+        &prepared.selected,
+        &prepared.manifest,
+        &prepared.main,
+        &prepared.cargo_profile,
+        config_path,
+    )?
+    else {
+        return Ok(true);
+    };
+    Ok(!artifacts::has_reusable_published_binary(
+        &lock.target,
+        &prepared.profile_directory,
+        &prepared.sources,
+        &build_fingerprint,
+    )?)
+}
+
+/// 在服务保持在线期间预编译并发布新版应用产物；若框架工作区源码发生变化，同时在 Unix 下预编译启动器，
+/// 使随后触发的重启尽可能缩短停机时间。
+pub fn prebuild_for_restart_locked(
+    root: &Path,
+    profile: &str,
+    output: Option<BuildOutput>,
+    lock: &ApplicationBuildLock,
+    config_path: &Path,
+) -> Result<()> {
+    let artifact = build_candidate_locked(
+        root,
+        profile,
+        output.clone(),
+        lock,
+        config_path,
+        &SourceNetwork::default(),
+    )?;
+    if let Err(error) = publish_system_candidate(root, &artifact, lock) {
+        let _ = rollback_candidate(&lock.target, &artifact);
+        return Err(error);
+    }
+    #[cfg(unix)]
+    prebuild_launcher_if_needed(root, profile, output, lock, config_path)?;
+    #[cfg(not(unix))]
+    let _ = output;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn prebuild_launcher_if_needed(
+    root: &Path,
+    profile: &str,
+    output: Option<BuildOutput>,
+    lock: &ApplicationBuildLock,
+    config_path: &Path,
+) -> Result<()> {
+    let Some(expected) = std::env::var("NUONO_LAUNCHER_WORKSPACE_FINGERPRINT")
+        .ok()
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(());
+    };
+    if fingerprint::workspace_source_fingerprint(root)?.as_deref() == Some(expected.as_str()) {
+        return Ok(());
+    }
+    let cargo_profile = if profile == "debug" { "dev" } else { profile };
+    let mut command = crate::build_config::cargo_command()?;
+    crate::build_config::apply(&mut command, config_path)?;
+    command
+        .args(["build", "--manifest-path"])
+        .arg(external_path(&root.join("Cargo.toml")))
+        .args(["--bin", "nuono", "--profile", cargo_profile])
+        .current_dir(external_path(root));
+    if let Some(executable) = running_executable()
+        && let Ok(canonical_target) = lock.target.canonicalize()
+        && let Ok(layout) = executable.canonicalize()
+        && layout.parent().and_then(|path| path.parent())
+            == Some(canonical_target.join(env!("NUONO_BUILD_TARGET")).as_path())
+    {
+        command.args(["--target", env!("NUONO_BUILD_TARGET")]);
+    }
+    if std::env::var_os("NUONO_CARGO_OFFLINE").is_some() {
+        command.arg("--offline");
+    }
+    crate::build_config::clear_parent_package_environment(
+        &mut command,
+        std::env::vars_os().map(|(key, _)| key),
+    );
+    command.env_remove("CARGO_MAKEFLAGS");
+    let manage_lifecycle = output.is_some();
+    let sink = output.unwrap_or_else(|| Arc::new(|line| eprintln!("{line}")));
+    run_logged_with_outputs(&mut command, sink.clone(), sink, 4096, manage_lifecycle)
+        .context("预编译 Nuono 启动器失败")
+}
+
 /// 准备并完成系统级全量更新构建的候选产物发布（与单插件任务同样支持运行中入口锁定的延迟发布）。
 pub fn publish_system_candidate(
     root: &Path,

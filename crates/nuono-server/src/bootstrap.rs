@@ -281,7 +281,9 @@ pub(crate) async fn async_main(cli: Cli) -> anyhow::Result<i32> {
     let shutdown_rx = manager.framework_control.subscribe();
     manager.core_commands.set_restart_service(Arc::new(
         crate::maintenance::ServerRestartService::new(&paths, manager.framework_control.clone())
-            .with_restart_receipts(db.clone()),
+            .with_config_path(cfg_arc.config_path().to_path_buf())
+            .with_restart_receipts(db.clone())
+            .with_action_router(manager.event_kernel.action_router()),
     ));
 
     let adapters_stage = startup_progress::Stage::new("平台适配器与管理接口装配");

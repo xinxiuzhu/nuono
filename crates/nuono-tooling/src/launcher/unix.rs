@@ -115,6 +115,15 @@ impl Recipe {
             }
             _ => Command::new(&self.executable),
         };
+        if let RestartCommand::Cargo {
+            workspace_fingerprint: Some(fingerprint),
+            ..
+        } = &self.restart
+        {
+            command.env("NUONO_LAUNCHER_WORKSPACE_FINGERPRINT", fingerprint);
+        } else {
+            command.env_remove("NUONO_LAUNCHER_WORKSPACE_FINGERPRINT");
+        }
         command
             .current_dir(&self.directory)
             .args(&self.arguments)

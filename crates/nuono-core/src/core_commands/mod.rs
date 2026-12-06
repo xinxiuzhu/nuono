@@ -418,12 +418,18 @@ type RestartCommit =
     std::pin::Pin<Box<dyn std::future::Future<Output = std::result::Result<(), String>> + Send>>;
 
 /// 持有一次重启预约凭证（期间调用方先向聊天端发送确认提示）；
-/// 若直接丢弃则自动取消预约，只有显式调用 commit 才会真正触发停机重启。
-pub struct PreparedRestart(Box<dyn FnOnce() -> RestartCommit + Send>);
+/// 若直接丢弃则自动取消预约，只有显式调用 commit 才会真正触发停机重启（或启动后台预编译后再重启）。
+pub struct PreparedRestart {
+    will_prebuild: bool,
+    commit: Box<dyn FnOnce() -> RestartCommit + Send>,
+}
 
 impl fmt::Debug for PreparedRestart {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("PreparedRestart(..)")
+        formatter
+            .debug_struct("PreparedRestart")
+            .field("will_prebuild", &self.will_prebuild)
+            .finish_non_exhaustive()
     }
 }
 
@@ -433,11 +439,27 @@ impl PreparedRestart {
         F: FnOnce() -> Fut + Send + 'static,
         Fut: std::future::Future<Output = std::result::Result<(), String>> + Send + 'static,
     {
-        Self(Box::new(move || Box::pin(commit())))
+        Self::new_with_prebuild(false, commit)
+    }
+
+    pub fn new_with_prebuild<F, Fut>(will_prebuild: bool, commit: F) -> Self
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = std::result::Result<(), String>> + Send + 'static,
+    {
+        Self {
+            will_prebuild,
+            commit: Box::new(move || Box::pin(commit())),
+        }
+    }
+
+    /// 是否会在本次重启前先执行后台源码预编译（期间当前服务保持在线，编译通过后再重启）。
+    pub fn will_prebuild(&self) -> bool {
+        self.will_prebuild
     }
 
     pub async fn commit(self) -> std::result::Result<(), String> {
-        (self.0)().await
+        (self.commit)().await
     }
 }
 
