@@ -425,10 +425,13 @@ fn check_runtime(
     let output = fs::read_to_string(&log_path)?;
     if source {
         ensure!(
-            output.lines().any(|line| line.contains("Running ")
-                && line.contains("--config")
-                && line.contains("runtime config.toml")),
-            "source restart did not execute Cargo's run command:\n{output}"
+            output
+                .lines()
+                .filter(|line| line.contains("跳过 Cargo 构建直接启动"))
+                .count()
+                >= 2
+                && !output.contains("Compiling "),
+            "unchanged source restart did not reuse the published application without recompiling:\n{output}"
         );
     }
     if let Some(plugin) = expected_plugin {
@@ -708,7 +711,7 @@ pub fn run(root: &Path, profile: &str) -> Result<()> {
         "unchanged application was relinked"
     );
     ensure!(
-        warm.contains("应用产物未变化")
+        warm.contains("跳过 Cargo 构建直接启动")
             && fs::read(&publication_path)? == receipt_before
             && fs::read_dir(target.join("nuono-app/artifacts"))?.count() == artifact_count_before,
         "unchanged application was republished or created another candidate:\n{warm}"
@@ -759,7 +762,7 @@ pub fn run(root: &Path, profile: &str) -> Result<()> {
     fs::write(&source, good)?;
     println!("Checking recovery after restoring valid source...");
     start(&binary, directory, &target, &config, true)?;
-    println!("Checking source launcher restart through Cargo and the original CLI port...");
+    println!("Checking source launcher fast restart on the original CLI port...");
     check_runtime(directory, &target, &binary, Some("startup-one"), None, true)?;
     let runtime_dir = directory.join("binary-runtime");
     fs::create_dir(&runtime_dir)?;
@@ -833,8 +836,23 @@ pub fn run(root: &Path, profile: &str) -> Result<()> {
     println!("Checking source startup after removing the final extension...");
     let empty_source = start(&binary, directory, &target, &config, true)?;
     ensure!(
-        empty_source.contains("0 个已安装源码扩展"),
-        "empty source composition must use the generated full application: {empty_source}"
+        empty_source.contains("跳过 Cargo 构建直接启动") && !empty_source.contains("Compiling "),
+        "empty source startup should reuse the freshly built zero-extension application:\n{empty_source}"
+    );
+    let empty_description = command(&binary, directory, &target)
+        .args(["release", "describe"])
+        .output()?;
+    ensure!(
+        empty_description.status.success(),
+        "empty source declaration forwarding failed: {}",
+        String::from_utf8_lossy(&empty_description.stderr)
+    );
+    let empty_description: serde_json::Value = serde_json::from_slice(&empty_description.stdout)?;
+    ensure!(
+        empty_description["extensions"]
+            .as_array()
+            .is_some_and(Vec::is_empty),
+        "empty source application must have zero installed extensions: {empty_description}"
     );
     let manifest = fs::read_to_string(&manifest_path)?;
     ensure!(
