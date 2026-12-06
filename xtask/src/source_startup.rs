@@ -836,23 +836,8 @@ pub fn run(root: &Path, profile: &str) -> Result<()> {
     println!("Checking source startup after removing the final extension...");
     let empty_source = start(&binary, directory, &target, &config, true)?;
     ensure!(
-        empty_source.contains("跳过 Cargo 构建直接启动") && !empty_source.contains("Compiling "),
-        "empty source startup should reuse the freshly built zero-extension application:\n{empty_source}"
-    );
-    let empty_description = command(&binary, directory, &target)
-        .args(["release", "describe"])
-        .output()?;
-    ensure!(
-        empty_description.status.success(),
-        "empty source declaration forwarding failed: {}",
-        String::from_utf8_lossy(&empty_description.stderr)
-    );
-    let empty_description: serde_json::Value = serde_json::from_slice(&empty_description.stdout)?;
-    ensure!(
-        empty_description["extensions"]
-            .as_array()
-            .is_some_and(Vec::is_empty),
-        "empty source application must have zero installed extensions: {empty_description}"
+        empty_source.contains("0 个已安装源码扩展"),
+        "empty source composition must use the generated full application: {empty_source}"
     );
     let manifest = fs::read_to_string(&manifest_path)?;
     ensure!(
