@@ -1,7 +1,7 @@
 //! 供源码启动器与导出的独立应用共用的离线 CLI 子命令入口。
 use crate::{
     adapter_dev,
-    cli::{Command, PluginCommand, ReleaseCommand},
+    cli::{AdapterCommand, Command, PluginCommand, ReleaseCommand},
     plugin_dev, release, run_new_plugin_command, source_startup,
 };
 
@@ -49,15 +49,15 @@ pub fn run_offline_command(command: Command, config_path: Option<&std::path::Pat
         }
         Command::Adapter { command } => {
             let result = match command {
-                PluginCommand::New { name } => adapter_dev::new(&name),
-                PluginCommand::Doctor { path } => adapter_dev::doctor(path.as_deref()).map(|()| 0),
-                PluginCommand::Check { path } => {
+                AdapterCommand::New { name } => adapter_dev::new(&name),
+                AdapterCommand::Doctor { path } => adapter_dev::doctor(path.as_deref()).map(|()| 0),
+                AdapterCommand::Check { path } => {
                     adapter_dev::run(plugin_dev::CargoAction::Check, &path, config_path)
                 }
-                PluginCommand::Build { path } => {
+                AdapterCommand::Build { path } => {
                     adapter_dev::run(plugin_dev::CargoAction::Build, &path, config_path)
                 }
-                PluginCommand::Test { path } => {
+                AdapterCommand::Test { path } => {
                     adapter_dev::run(plugin_dev::CargoAction::Test, &path, config_path)
                 }
             };

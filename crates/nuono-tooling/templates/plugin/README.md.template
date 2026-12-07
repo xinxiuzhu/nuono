@@ -45,9 +45,9 @@ cargo run
 ### 3. 数据库与后台任务
 * **小型运行状态**：全局简单键值使用 `ctx.global_state()?`（`put` / `get_as`），按用户或会话隔离使用 `ctx.state(collection, scope)?`（如 `PluginStateScope::user(event.domain_event()?)`），不要拼接裸用户号。
 * **数据库迁移**：CREATE-only 的双后端 SQL 可用 `PluginDescriptor::migrations(...)`；涉及 ALTER 或数据转换时，引入 `nuono-host-ext` 并通过 `PluginDescriptor::host_extensions(|ext| ext.storage_declaration(...))` 同时声明每版增量 SQL 和升级后的完整存储清单。表名使用自己的稳定前缀，SQLite 表使用 STRICT。宿主在 `mount` 前登记，已发布的版本、摘要和完整清单不能改写；卸载代码仍保留这些清单及数据。
-* **数据库**：统一通过 SeaORM 访问宿主数据库（`ctx.db` 复用连接池，事务使用 `ctx.db.begin()`），无需自行引入驱动或建立额外连接。
+* **数据库**：统一通过 SeaORM 访问宿主数据库（`ctx.db()` 复用连接池，事务使用 `ctx.db().begin()`），无需自行引入驱动或建立额外连接。
 * **生命周期**：`mount(ctx)` 绑定配置（`ctx.live_config::<Config>()?`）并准备本地资源。管理服务开始提供访问且首个管理员设置完成后，框架调用 `MountedLifecycle::on_enable` 并放行 `ctx.spawn` / `ctx.schedule` 等后台业务。外部连接放在受管任务中，连接失败只影响该插件功能。
-* **初始化辅助**：在 `mount` 中直接等待有限初始化；必须并发时可用 `ctx.tasks.try_spawn_initialization`。不要等待尚未放行的普通后台任务，也不要自行创建永久任务。停用时宿主取消并等待任务退出。
+* **初始化辅助**：在 `mount` 中直接等待有限初始化；必须并发时可用 `ctx.tasks().try_spawn_initialization`。不要等待尚未放行的普通后台任务，也不要自行创建永久任务。停用时宿主取消并等待任务退出。
 * **启用开关**：由框架统一保存；需要外部服务的插件可在 `PluginDescriptor::service_policy(...)` 传入的 `ServicePolicy` 上设置 `enabled = false` 作为首次安装默认值。不要在业务配置中再加第二个总开关。
 
 ### 4. 插件图标

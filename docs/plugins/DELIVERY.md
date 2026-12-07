@@ -56,14 +56,14 @@ bot.send_native_file_routed(
 
 ## 插件对外 HTTP 提交
 
-平台主动发送 API 与插件直接使用的 HTTP 是两条能力入口。`ctx.http` 默认保持既有 reqwest 重定向与 protocol NACK 重试策略；一次 `.send()` 并不等于只发起一次应用请求。对不能自动重复提交的 POST，在原客户端配置上派生专用客户端：
+平台主动发送 API 与插件直接使用的 HTTP 是两条能力入口。`ctx.http()` 默认保持既有 reqwest 重定向与 protocol NACK 重试策略；一次 `.send()` 并不等于只发起一次应用请求。对不能自动重复提交的 POST，在原客户端配置上派生专用客户端：
 
 ```rust
-let upload_http = ctx.http.without_redirects_and_retries()?;
+let upload_http = ctx.http().without_redirects_and_retries()?;
 // 继续放在本插件已有的受管任务、并发许可与数据归属校验内。
 let response = upload_http.raw().post(upload_url).json(&payload).send().await?;
 ```
 
 衍生客户端保留原实例的有效总超时、连接超时和代理设置，使用独立连接池；不改变插件实例、任务 scope 或业务共享并发许可。SDK HTTP 包装器本身没有独立的用户身份或全局限流器，派生方法不增加另一套授权或调度入口。它禁止自动跟随所有重定向，也用 `reqwest::retry::never()` 禁止协议错误重试。3xx 原响应交给业务处理，不能因 `Location` 再次提交；超时、连接中断或响应不完整仍可能表示远端已经接收，不能声称远端没有执行。
 
-需要调整其他选项时，使用 `ctx.http.rebuild_builder().follow_redirects(false).retry_protocol_nacks(false).try_build()?`。`try_build()` 在无效代理或构造失败时返回错误，不回落到默认策略。旧 `builder().build()` 的默认行为保持兼容；使用限定策略的业务应采用 fallible 构造，并在请求开始前处理错误。该 HTTP 策略约束不替代插件的数据证明、令牌校验、队列上限、任务取消和明确的上传命令。
+需要调整其他选项时，使用 `ctx.http().rebuild_builder().follow_redirects(false).retry_protocol_nacks(false).try_build()?`。`try_build()` 在无效代理或构造失败时返回错误，不回落到默认策略。旧 `builder().build()` 的默认行为保持兼容；使用限定策略的业务应采用 fallible 构造，并在请求开始前处理错误。该 HTTP 策略约束不替代插件的数据证明、令牌校验、队列上限、任务取消和明确的上传命令。

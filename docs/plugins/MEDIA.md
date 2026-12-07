@@ -34,7 +34,7 @@ let image = ImageSource::bytes(png_bytes).into_segment().await?;
 bot.send(vec![MessageSegment::text("今日便笺"), image]).await?;
 ```
 
-后台任务用 `ctx.bot` 和保存的 `RuntimeMessageTarget`。OneBot 主动推送如果不需要回执，可用 `send_routed_notify(&target, message)`。
+后台任务用 `ctx.bot()` 和保存的 `RuntimeMessageTarget`。OneBot 主动推送如果不需要回执，可用 `send_routed_notify(&target, message)`。
 
 ### QQ Markdown 图文
 
@@ -73,16 +73,16 @@ bot.send(vec![
 Base64 内嵌是兼容性最强的音视频传输方式，但每个文件在消息中约占原始体积的 4/3，宿主和 OneBot 实现均需为其分配内存。宿主可为指定的本地文件签发短期 URL，供聊天平台主动拉取：
 
 ```rust
-let link = ctx.media_links.link_for(event.route(), &media_path).await?;
+let link = ctx.media_links().link_for(event.route(), &media_path).await?;
 bot.send_routed(&target, MessageSegment::video(link.url.clone())).await?;
 ```
 
 | 接口 | 返回 | 说明 |
 | --- | --- | --- |
-| `ctx.media_links.is_supported()` | `bool` | 当前宿主是否能签发链接 |
-| `ctx.media_links.link_for(&route, path)` | `Result<MediaLink>` | 按该路由解析出网关可达的绝对 URL，默认 10 分钟有效 |
-| `ctx.media_links.link_for_with_ttl(&route, path, ttl)` | `Result<MediaLink>` | 自定义有效期，最长 1 小时 |
-| `ctx.media_links.link(path)` | `Result<MediaLink>` | 无路由上下文，按宿主监听地址解析；仅同机消费者可用 |
+| `ctx.media_links().is_supported()` | `bool` | 当前宿主是否能签发链接 |
+| `ctx.media_links().link_for(&route, path)` | `Result<MediaLink>` | 按该路由解析出网关可达的绝对 URL，默认 10 分钟有效 |
+| `ctx.media_links().link_for_with_ttl(&route, path, ttl)` | `Result<MediaLink>` | 自定义有效期，最长 1 小时 |
+| `ctx.media_links().link(path)` | `Result<MediaLink>` | 无路由上下文，按宿主监听地址解析；仅同机消费者可用 |
 
 `MediaLink` 包含 `url`（可直接放进消息段）、`path`（宿主上的 `/media/...` 路径）、`file`（已规范化并签名的绝对路径）和 `expires_at`。
 
@@ -105,7 +105,7 @@ let request = UserAvatarRequest {
     max_bytes: 8 * 1024 * 1024,
     source_hint: None,
 };
-match bot.read_user_avatar(&route, &request, &ctx.http).await? {
+match bot.read_user_avatar(&route, &request, ctx.http()).await? {
     UserAvatar::Available { image, version } => {
         // image.bytes 是编码图片；解码并限制尺寸后用于插件绘图。
         // version 是可选的原生版本或内容摘要，不能作为用户身份。
@@ -142,7 +142,7 @@ bot.send_image(png).await?;
 
 ### 跟随系统图片输出设置
 
-插件自行编码的图片需要使用公共编码入口，才能跟随 Dashboard「系统设置 → 常规 → 图片输出」。在 `nuono-plugin` 依赖上启用 `features = ["image"]`；不启用时 SDK 不引入 `image`，策略读取接口仍可用。
+插件自行编码的图片需要使用公共编码入口，才能跟随 Dashboard「系统 → 站点设置 → 常规设置 → 图片输出」。在 `nuono-plugin` 依赖上启用 `features = ["image"]`（同时重导出 `nuono_plugin::image`）；不启用时 SDK 不引入 `image`，策略读取接口仍可用。
 
 ```rust
 let output = ctx.image_output_settings().await?;
@@ -154,7 +154,7 @@ let bytes = ctx.render("daily-card", move || {
 bot.send_image(bytes).await?;
 ```
 
-`ctx.tasks.image_output_settings()` 也读取最新有效策略。一次请求只取一份快照，多页和成品缓存共用它；缓存键应包含 `output.cache_tag()`，避免改质量后复用旧图。默认 PNG 使用 Fast/Paeth 无损编码并保留透明度；选择 JPEG 时透传 1–100 的质量参数，透明区域合成白底，不改尺寸。PNG 的缓存标记忽略待用 JPEG 质量，当前为 `image-output-v2-png`；JPEG 保持 v1。JPEG 直接借用 RGB8 像素，其他类型按需合成白底，不创建整张 RGB 临时图。
+`ctx.tasks().image_output_settings()` 也读取最新有效策略。一次请求只取一份快照，多页和成品缓存共用它；缓存键应包含 `output.cache_tag()`，避免改质量后复用旧图。默认 PNG 使用 Fast/Paeth 无损编码并保留透明度；选择 JPEG 时透传 1–100 的质量参数，透明区域合成白底，不改尺寸。PNG 的缓存标记忽略待用 JPEG 质量，当前为 `image-output-v2-png`；JPEG 保持 v1。JPEG 直接借用 RGB8 像素，其他类型按需合成白底，不创建整张 RGB 临时图。
 
 只在最终生成卡片的编码处调用，直接传像素，不要先编码 PNG 再解码压成 JPEG。SDK 不拦截任意插件的第三方编码器，也不会在媒体上传层统一重编码。原图文件、固定格式素材、头像缓存、独立登录二维码、OCR 或 AI 视觉预算沿用各自契约；合成进卡片的头像和原链接二维码随整图编码。
 
@@ -166,7 +166,7 @@ bot.send_image(bytes).await?;
 - 调用者取消等待，已经开始的线程计算会继续到结束，期间保留配额。
 - 插件停用时取消排队，等待已经开始的绘图结束，再进行清理回调。
 
-`ctx.render<T, F>(name, job) -> Result<T>` 与 `ctx.tasks.render<T, F>(name, job)` 使用同一个任务作用域，约束为 `T: Send + 'static`、`F: FnOnce() -> Result<T> + Send + 'static`。`RenderPool::new(RenderLimits { concurrency, queue_capacity }) -> Result<RenderPool>` 和 `PluginTaskScope::with_render_pool` 供宿主定制及隔离测试使用；普通插件使用宿主的 `ctx.render`，这样多个插件能共同控制占用。
+`ctx.render<T, F>(name, job) -> Result<T>` 与 `ctx.tasks().render<T, F>(name, job)` 使用同一个任务作用域，约束为 `T: Send + 'static`、`F: FnOnce() -> Result<T> + Send + 'static`。`RenderPool::new(RenderLimits { concurrency, queue_capacity }) -> Result<RenderPool>` 和 `PluginTaskScope::with_render_pool` 供宿主定制及隔离测试使用；普通插件使用宿主的 `ctx.render`，这样多个插件能共同控制占用。
 
 配额控制计算数量，不控制插件自建图像的大小。解析外部图片时使用绘图库的尺寸/解码内存限制，复用已解码的小图标和字体，避免把全部立绘一直留在内存中。原生计算启动后无法强制终止，绘图函数必须能自行结束。
 
@@ -176,12 +176,12 @@ bot.send_image(bytes).await?;
 
 | 接口 | 返回 | 用途 |
 | --- | --- | --- |
-| `ctx.assets.root()` | `&Path` | 素材根目录，同步方法 |
-| `ctx.assets.path(name)` | `Result<PathBuf>` | 生成目录内路径，同步方法，不保证文件存在 |
-| `ctx.assets.install(name, bytes).await` | `Result<PathBuf>` | 安装随插件附带的默认素材，保留已有用户文件 |
-| `ctx.assets.fetch(name, url).await` | `Result<PathBuf>` | 优先用现有文件，不存在时下载；已有文件可离线使用 |
-| `ctx.assets.refresh(name, url).await` | `Result<PathBuf>` | 显式更新，失败保留原文件 |
-| `ctx.assets.read(name).await` | `Result<Arc<[u8]>>` | 读取并复用素材字节，修改磁盘文件后缓存失效 |
+| `ctx.assets().root()` | `&Path` | 素材根目录，同步方法 |
+| `ctx.assets().path(name)` | `Result<PathBuf>` | 生成目录内路径，同步方法，不保证文件存在 |
+| `ctx.assets().install(name, bytes).await` | `Result<PathBuf>` | 安装随插件附带的默认素材，保留已有用户文件 |
+| `ctx.assets().fetch(name, url).await` | `Result<PathBuf>` | 优先用现有文件，不存在时下载；已有文件可离线使用 |
+| `ctx.assets().refresh(name, url).await` | `Result<PathBuf>` | 显式更新，失败保留原文件 |
+| `ctx.assets().read(name).await` | `Result<Arc<[u8]>>` | 读取并复用素材字节，修改磁盘文件后缓存失效 |
 
 `name` 参数接受 `impl AsRef<Path>`，`url` 为 `&str`，安装内容为 `&[u8]`。并发下载同一名称只执行一次。下载检查 HTTP 状态和大小，完成后才替换目标文件。缓存按字节预算淘汰最久未使用的素材。
 
@@ -191,8 +191,8 @@ bot.send_image(bytes).await?;
 
 ```rust
 let assets = PluginAssets::with_limits(
-    ctx.data_dir.join("assets"),
-    ctx.http.clone(),
+    ctx.data_dir().join("assets"),
+    ctx.http().clone(),
     AssetLimits {
         max_file_bytes: 8 * 1024 * 1024,
         memory_cache_bytes: 4 * 1024 * 1024,
@@ -205,19 +205,19 @@ let assets = PluginAssets::with_limits(
 
 ## 典型绘图插件用法
 
-需要绘制卡片的插件通常在加载时用 `ctx.assets` 安装和读取背景、图标、字体，再用 `ctx.render` 解码并准备共享渲染资源，让查询、定时通知和订阅推送共用同一个 renderer。
+需要绘制卡片的插件通常在加载时用 `ctx.assets()` 安装和读取背景、图标、字体，再用 `ctx.render` 解码并准备共享渲染资源，让查询、定时通知和订阅推送共用同一个 renderer。
 
 卡片可使用 `image + imageproc + ab_glyph` 等库自行绘制；发送统一使用 `bot.send_image` 或图文消息段，业务数据、评分和卡片布局留在插件自身模块中。
 
 ## 读取非图片附件
 
-`Bot::read_inbound_file(&route, source, message_id, &ctx.http, max_bytes)` 读取入站 `File` 段的字节，返回 `media::InboundFile::Available { bytes, file_name, content_type }` 或明确的 `Unsupported`。`route` 使用 `event.route()`，`message_id` 使用原始消息 ID；不要根据数字用户 ID 重建路由。普通文件不做图片头检查，JSON 文档可以直接交给业务解析器。
+`Bot::read_inbound_file(&route, source, message_id, ctx.http(), max_bytes)` 读取入站 `File` 段的字节，返回 `media::InboundFile::Available { bytes, file_name, content_type }` 或明确的 `Unsupported`。`route` 使用 `event.route()`，`message_id` 使用原始消息 ID；不要根据数字用户 ID 重建路由。普通文件不做图片头检查，JSON 文档可以直接交给业务解析器。
 
 ```rust
 use nuono_plugin::media::InboundFile;
 
 match bot.read_inbound_file(
-    &route, received_source, original_message_id.as_deref(), &ctx.http,
+    &route, received_source, original_message_id.as_deref(), ctx.http(),
     16 * 1024 * 1024,
 ).await? {
     InboundFile::Available { bytes, file_name, content_type } => {

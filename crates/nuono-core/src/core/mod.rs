@@ -28,7 +28,6 @@ pub mod system_monitor;
 pub mod task_executor;
 pub mod template;
 pub mod trigger_engine;
-pub mod upstream;
 
 pub use nuono_app::transport;
 pub use nuono_plugin::core::{

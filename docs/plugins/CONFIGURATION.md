@@ -80,7 +80,7 @@ pub struct Config {
 
 未声明的字段不能通过管理 API 写入或生成表单；首发导入时遇到未知键需明确处理，不静默丢弃。服务前缀、权限和禁用指令等框架字段由宿主代码声明。配置值和导入文件中的标题或范围不能改变表单、权限和校验规则。
 
-命令前缀统一限定命令、正则、普通消息与文件规则、`on_event` 消息回调：配置非空前缀后，先经过前缀路由，再匹配去前缀正文。前缀按最长匹配选择，ASCII 字母不区分大小写；不同插件的相同前缀冲突会拒绝派发。`force_prefix` 提供并列的额外入口，`disable_force_prefix` 可关闭这些入口。旧 `allow_empty_prefix` 不能绕过非空前缀；没有有效非空前缀时直接匹配正文。
+命令前缀统一限定命令、正则、普通消息与文件规则、`on_event` 消息回调：配置非空前缀后，先经过前缀路由，再匹配去前缀正文。前缀按最长匹配选择，ASCII 字母不区分大小写；不同插件的相同前缀冲突会拒绝派发。没有有效非空前缀时直接匹配正文。
 
 被动功能由 `PluginDescriptor::message_listener(...)` 与 `.auto_listen(...)` 独立声明范围，`MountedLifecycle::on_message_listen()` 接收范围内、未被显式前缀认领的原始消息。只有声明能力的插件显示「自动监听」开关。服务字段 `auto_listen_enabled` 是保留键，不可作为业务字段声明；可群级继承或覆盖，仍受插件总开关、权限和黑白名单约束。缺失值采用声明默认（未指定则关闭），已保存的关闭状态保留。完整规则和迁移示例见 [插件消息路由](MESSAGE_ROUTING.md)。
 
@@ -93,7 +93,7 @@ nuono_plugin::config_validation::validate_config_fields(&Config::get_schema()).u
 let config = Config::from_value(&nuono_plugin::serde_json::json!({})).unwrap();
 ```
 
-插件通过 `PluginDescriptor::config::<Config>()` 或 `PluginDescriptor::config_fields(...)` 声明 `Vec<PluginConfigField>`。默认值、类型、约束和表单描述由插件代码声明；首发全局差异保存在 `nuono_plugins`，个人／群差异保存在 `nuono_plugin_overrides`。插件用 `ctx.config_handle.snapshot()`、`ctx.current_config()` 或 `LiveConfig<T>` 读取有效快照。对象配置解析由宿主结合本次消息身份完成，不把成员的个人配置叠加到群配置。
+插件通过 `PluginDescriptor::config::<Config>()` 或 `PluginDescriptor::config_fields(...)` 声明 `Vec<PluginConfigField>`。默认值、类型、约束和表单描述由插件代码声明；首发全局差异保存在 `nuono_plugins`，个人／群差异保存在 `nuono_plugin_overrides`。插件用 `ctx.config_handle().snapshot()`、`ctx.current_config()` 或 `LiveConfig<T>` 读取有效快照。对象配置解析由宿主结合本次消息身份完成，不把成员的个人配置叠加到群配置。
 
 ### 复用类型化配置快照
 
@@ -110,11 +110,11 @@ bot.send(settings.greeting.as_str()).await?;
 
 ### 持久更新插件配置
 
-插件需要持久更新自己的配置时，保存 `ctx.config_updates.clone()`，通过宿主的版本化补丁端口写入：
+插件需要持久更新自己的配置时，保存 `ctx.config_updates().clone()`，通过宿主的版本化补丁端口写入：
 
 ```rust,ignore
-let before = ctx.config_updates.read_latest().await?;
-let saved = ctx.config_updates.update_patch(
+let before = ctx.config_updates().read_latest().await?;
+let saved = ctx.config_updates().update_patch(
     nuono_plugin::serde_json::json!({"greeting": "欢迎回来"}),
     &before.revision,
 ).await?;
@@ -264,7 +264,7 @@ let disabled = PluginConfigField::json_string_list(
 
 现有结构化 type/data 与扁平 TOML 的处理仅用于开发值导入。`encoding="json_string"` 继续是声明的字段值编码，不由迁移工具偷偷重编码为别的类型。
 
-正常宿主将顶层 `password` 配置字段保存为受管密钥引用，读取插件有效快照时才解析明文，管理响应不回显。未提交字段保持原引用；逐项恢复继承才删除当前覆盖引用，并按仍在使用的引用回收密钥。独立于配置的凭据通过 `PluginDescriptor::secret_fields(...)` 声明并用 `ctx.secrets` 存取。
+正常宿主将顶层 `password` 配置字段保存为受管密钥引用，读取插件有效快照时才解析明文，管理响应不回显。未提交字段保持原引用；逐项恢复继承才删除当前覆盖引用，并按仍在使用的引用回收密钥。独立于配置的凭据通过 `PluginDescriptor::secret_fields(...)` 声明并用 `ctx.secrets()` 存取。
 
 `PluginConfigField::token` / `ConfigFieldType::Token` 表示普通字符串标签列表，不是服务凭据。服务 token 请使用顶层 `password` 或 `PluginDescriptor::secret_fields(...)`。对象列表内不能嵌套密码字段；宿主会拒绝这类声明，并提示改为独立顶层凭据。
 
@@ -344,6 +344,6 @@ let group = CommandGroup::named("角色查询")
 
 目录别名、按角色组织的评分规则等结构化配置，可以通过 `nuono-host-ext` 提供的 `PluginDescriptor::host_extensions(|ext| ext.config_resources(...))` 声明 `ConfigurationResourceDefinition`。声明包含字段键、展示文案、格式版本、默认 JSON、字节上限和校验函数。宿主把它作为普通全局 JSON 文本字段展示，不允许个人或群覆盖，也不另建插件业务表。字段文本保存 `{ "revision": 0, "version": 1, "value": ... }`；网页编辑保留读到的外层版本，保存时宿主检查并递增版本，恢复默认也递增，避免旧页面重新变成有效版本。
 
-`ctx.db.read_configuration_resource(key)` 读取经当前声明校验的快照。需要与业务数据、导入回执原子提交时，使用 `ctx.db.begin()` 后在同一个事务调用 `read_configuration_resource` 和 `replace_configuration_resource(key, expected_revision, value)`。事务读取锁定该插件配置行，替换检查资源独立版本并递增插件整体配置版本，同时写入审计；不同资源各自保留版本。面向用户的管理命令仍应先在事务内调用 `require_administrator`，结构配置端口不替代操作者授权。
+`ctx.db().read_configuration_resource(key)` 读取经当前声明校验的快照。需要与业务数据、导入回执原子提交时，使用 `ctx.db().begin()` 后在同一个事务调用 `read_configuration_resource` 和 `replace_configuration_resource(key, expected_revision, value)`。事务读取锁定该插件配置行，替换检查资源独立版本并递增插件整体配置版本，同时写入审计；不同资源各自保留版本。面向用户的管理命令仍应先在事务内调用 `require_administrator`，结构配置端口不替代操作者授权。
 
 只有事务成功提交后才发布配置快照；宿主配置监视器随后调用 `MountedLifecycle::on_config_changed`。读配置和重新启动都从数据库重新校验，未通过当前资源格式校验的配置不能激活。不要在持有插件业务锁时主动重入配置回调。资源声明升级时，使用 `PluginDescriptor::host_extensions` 中的 `config_migration` 转换相应 JSON 文本中的格式版本和值；遗漏转换会明确失败。

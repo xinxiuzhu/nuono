@@ -83,7 +83,6 @@ pub(crate) async fn async_main(cli: Cli) -> anyhow::Result<i32> {
     debug!(path = "data/configs", "框架配置文件已就绪");
 
     info!(target: "nuono::startup", "Nuono v{} 启动中…", env!("CARGO_PKG_VERSION"));
-    debug!(console = cli.console, otel = cli.otel, "启动调试选项");
 
     // 5. 初始化 Prometheus metrics
     let recorder = PrometheusBuilder::new().build_recorder();

@@ -583,7 +583,6 @@ url = "postgres://nuono:nuono@127.0.0.1:5432/nuono"
 max_connections = 5
 
 [upstream]
-default_url = "ws://127.0.0.1:9923/ws"
 reconnect_interval_secs = 5
 heartbeat_timeout_secs = 30
 

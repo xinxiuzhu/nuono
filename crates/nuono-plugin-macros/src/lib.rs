@@ -16,7 +16,7 @@ mod config_derive;
 /// 会改变产品界面文案。支持 `String`、`bool`、标准整数、`f32`/`f64` 和 `Vec<String>`；
 /// 其他类型明确报错。`#[config(...)]` 支持默认值与数字范围（`default`、`min`、`max`），
 /// 文案与分组（`label`、`description`、`section`、`order`、`unit`、`step`、`placeholder`），以及
-/// `required`、`group_scoped` 等标记；标记也可显式写为 `true`/`false`。
+/// `required`、`group_scoped`、`user_scoped` 等标记；标记也可显式写为 `true`/`false`。
 /// `String` 可声明 `widget = "text"/"textarea"/"password"/"select"`，`bool` 可声明
 /// `widget = "boolean"/"switch"`；裸 `password` 是密码框简写。
 /// `options = ["a", "b"]`、标签和值的元组数组或返回选项的迭代表达式可用于字符串与列表。

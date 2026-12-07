@@ -11,7 +11,8 @@ use nuono_plugin::prelude::*;
 use nuono_plugin::web::{PluginWebAsset, PluginWebPage, PluginWebPagePlacement};
 
 fn describe(&self) -> PluginDescriptor {
-    PluginDescriptor::new("my-plugin", "我的插件", "1.0.0", "示例插件")
+    PluginDescriptor::new("my-plugin", "1.0.0", "示例插件")
+        .display_name("我的插件")
         .web_pages(vec![
             PluginWebPage::new("overview", "插件工作台", vec![
                 PluginWebAsset::new(

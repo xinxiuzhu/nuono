@@ -33,6 +33,6 @@ pub fn run_new_plugin_command(name: &str) -> i32 {
     for command in ["doctor", "check", "test", "build"] {
         println!("  cargo plugin {command} {}", generated.root.display());
     }
-    println!("  cargo run # 启动宿主后启用插件并发送 ping");
+    println!("  cargo run # 启动宿主后启用插件并发送 问候");
     0
 }

@@ -65,8 +65,6 @@ pub struct NuonoConfig {
     pub feishu: FeishuConfig,
     #[serde(default)]
     pub qq_official: QqOfficialConfig,
-    #[serde(default)]
-    pub subscription: SubscriptionConfig,
 
     #[serde(default)]
     pub upstream: UpstreamConfig,
@@ -113,7 +111,7 @@ const fn default_core_command_enabled() -> bool {
 /// 单个系统核心指令的运行策略。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoreCommandPolicy {
-    /// 核心指令稳定标识（`help` / `status` / `restart`）。
+    /// 核心指令稳定标识（`help` / `status` / `bind` / `account` / `restart` / `update_all`）。
     pub id: String,
     /// 是否启用该指令。
     #[serde(default = "default_core_command_enabled")]
@@ -613,7 +611,6 @@ impl Default for QqOfficialConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
 #[serde(default)]
 pub struct UpstreamConfig {
-    pub default_url: String,
     pub reconnect_interval_secs: u64,
     pub heartbeat_timeout_secs: u64,
 }
@@ -621,7 +618,6 @@ pub struct UpstreamConfig {
 impl Default for UpstreamConfig {
     fn default() -> Self {
         Self {
-            default_url: "ws://127.0.0.1:9923/ws".into(),
             reconnect_interval_secs: 5,
             heartbeat_timeout_secs: 30,
         }
@@ -632,8 +628,6 @@ impl Default for UpstreamConfig {
 pub struct MetricsConfig {
     #[serde(default = "default_metrics_enabled")]
     pub enabled: bool,
-    #[serde(default = "default_metrics_path")]
-    pub path: String,
     #[serde(default)]
     pub token: Option<String>,
 }
@@ -642,7 +636,6 @@ impl Default for MetricsConfig {
     fn default() -> Self {
         Self {
             enabled: default_metrics_enabled(),
-            path: default_metrics_path(),
             token: None,
         }
     }
@@ -650,15 +643,6 @@ impl Default for MetricsConfig {
 
 fn default_metrics_enabled() -> bool {
     true
-}
-
-fn default_metrics_path() -> String {
-    "/metrics".to_string()
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default, Validate)]
-pub struct SubscriptionConfig {
-    pub enabled: bool,
 }
 
 /// SMTP 发信与邮件注册配置。
@@ -701,8 +685,6 @@ pub struct MailConfig {
     pub timeout_secs: u64,
 }
 
-// 从 20000 起：避开 32768 起的 Linux 临时端口区，否则新容器可能抢到内核已经分给
-// 某条出站连接的端口，表现为随机的「端口已被占用」。
 fn default_mail_smtp_port() -> u16 {
     587
 }
@@ -765,7 +747,6 @@ impl Default for NuonoConfig {
             discord: DiscordConfig::default(),
             feishu: FeishuConfig::default(),
             qq_official: QqOfficialConfig::default(),
-            subscription: SubscriptionConfig::default(),
             upstream: UpstreamConfig::default(),
             metrics: MetricsConfig::default(),
             mail: MailConfig::default(),
@@ -937,12 +918,6 @@ impl NuonoConfig {
             errors.push("database.max_connections 必须在 1..=1024 范围内".to_string());
         }
         validate_database_url(&self.database.url, &mut errors);
-        validate_url_scheme(
-            "upstream.default_url",
-            &self.upstream.default_url,
-            &["ws", "wss"],
-            &mut errors,
-        );
         if self.upstream.reconnect_interval_secs == 0 {
             errors.push("upstream.reconnect_interval_secs 必须大于 0".to_string());
         }
@@ -1073,12 +1048,6 @@ impl NuonoConfig {
         }
         if let Err(error) = self.ai.assistant.validate() {
             errors.push(format!("ai.assistant: {error}"));
-        }
-        if self.metrics.path.is_empty()
-            || !self.metrics.path.starts_with('/')
-            || self.metrics.path.chars().any(char::is_whitespace)
-        {
-            errors.push("metrics.path 必须是以 / 开头且不含空白的路径".to_string());
         }
 
         // 加密方式与端口无论是否启用都要校验：写错了应该立刻报错，而不是等到开启发信才暴露。
@@ -2065,14 +2034,12 @@ mod tests {
         };
         cfg.security.max_failed_attempts = 0;
         cfg.security.trusted_proxy_cidrs = vec!["bad-cidr".to_string()];
-        cfg.upstream.default_url = "http://example.com/ws".to_string();
         cfg.qq_official.connection_mode = "polling".to_string();
         cfg.qq_official.environment = "staging".to_string();
         let errors = cfg.validate().unwrap_err().join(" | ");
         assert!(errors.contains("host"));
         assert!(errors.contains("max_failed_attempts"));
         assert!(errors.contains("trusted_proxy_cidrs"));
-        assert!(errors.contains("upstream.default_url"));
         assert!(errors.contains("qq_official.connection_mode"));
         assert!(errors.contains("qq_official.environment"));
     }

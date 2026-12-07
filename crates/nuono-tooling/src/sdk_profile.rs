@@ -208,11 +208,19 @@ fn record_dependencies(
                 .as_table()
                 .and_then(|dep| dep.get("features"))
                 .and_then(toml::Value::as_array)
-            && features
+        {
+            if features
                 .iter()
                 .any(|feature| feature.as_str() == Some("mcp"))
-        {
-            capabilities.insert("mcp".to_string());
+            {
+                capabilities.insert("mcp".to_string());
+            }
+            if features
+                .iter()
+                .any(|feature| feature.as_str() == Some("obscura"))
+            {
+                capabilities.insert("browser".to_string());
+            }
         }
     }
 }
@@ -557,7 +565,13 @@ fn detect_capabilities_in_code(code: &str, has_host_ext: bool, caps: &mut BTreeS
         ("http", &[".http()", "PluginHttpClient"]),
         (
             "browser",
-            &["nuono_plugin::browser", "BrowserSession", "Obscura"],
+            &[
+                "nuono_plugin::browser",
+                ".browser()",
+                "PluginBrowser",
+                "BrowserRequest",
+                "Obscura",
+            ],
         ),
         ("mcp", &["nuono_plugin::mcp"]),
     ];

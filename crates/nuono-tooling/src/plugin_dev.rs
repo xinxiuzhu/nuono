@@ -235,19 +235,21 @@ pub fn run(action: CargoAction, path: &Path, config_path: Option<&Path>) -> Resu
         }
     }
     let current = std::env::current_dir()?;
-    let default_path = super::find_nuono_repository_root(&current)
+    let repo_root = super::find_nuono_repository_root(&current)
         .or_else(|| super::find_nuono_repository_root(&project.directory))
         .or_else(|| {
             project
                 .sdk
                 .as_deref()
                 .and_then(super::find_nuono_repository_root)
-        })
-        .unwrap_or(current)
-        .join("nuono.toml");
+        });
+    let default_path = repo_root.clone().unwrap_or(current).join("nuono.toml");
     let config_path = config_path.unwrap_or(&default_path);
     let incremental = crate::build_config::apply(&mut command, config_path)?;
     println!("增量编译：{incremental}（配置：{}）", config_path.display());
+    if let Some(root) = repo_root.as_deref() {
+        crate::source_build::apply_local_sdk_patches(&mut command, root, &project.manifest)?;
+    }
     command.env("CARGO_PROFILE_DEV_DEBUG", "0");
     if std::env::var_os("NUONO_CARGO_OFFLINE").is_some() {
         command.arg("--offline");

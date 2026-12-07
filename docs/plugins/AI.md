@@ -25,16 +25,16 @@ struct SearchInput {
 
 async fn search(ctx: ToolContext, input: SearchInput) -> NuonoResult<Value> {
     // 在这里调用本插件的业务服务；身份来自 ctx.actor，不从模型参数获取。
-    Ok(json!({"query": input.query, "limit": input.limit, "caller": ctx.actor.value}))
+    Ok(json!({"query": input.query, "limit": input.limit, "caller": ctx.actor.value()}))
 }
 
 // 在 Plugin::mount(&self, ctx: PluginContext) 中挂载：
 let tool = TypedTool::new("search", "查询插件的公开资料", search)
-    .risk_level(ToolRiskLevel::ReadOnly);
+    .with_risk(ToolRiskLevel::ReadOnly);
 let mounted = MountedPlugin::new().with_tool(tool);
 ```
 
-需要携带状态时使用 `TypedTool::with_state(state, "search", "...", handler)`（处理函数签名为 `async fn(state: S, ctx: C, input: In) -> NuonoResult<Out>`）。工具函数接收拥有所有权的 `Deserialize + JsonSchema` 参数，返回 `NuonoResult<T>`（`T: Serialize`）。Schema 按反序列化方向生成，保留字段说明、枚举、嵌套对象、数组、约束及本地 `$defs` 引用；`serde(default)` 在执行时补充默认值。需要返回图片时，手动实现 `AgentTool::call_with_media`。
+需要携带状态时使用 `TypedTool::with_state("search", "...", state, handler)`（处理函数签名为 `async fn(state: S, ctx: C, input: In) -> NuonoResult<Out>`）。工具函数接收拥有所有权的 `Deserialize + JsonSchema` 参数，返回 `NuonoResult<T>`（`T: Serialize`）。Schema 按反序列化方向生成，保留字段说明、枚举、嵌套对象、数组、约束及本地 `$defs` 引用；`serde(default)` 在执行时补充默认值。需要返回图片时，手动实现 `AgentTool::call_with_media`。
 
 `ToolContext` 只包含原生 Bot、调用者、会话及消息 ID，不包含 Agent 仓储、记忆策略、人格或完整对话。原生身份保留 namespace；旧数字上下文仅在 OneBot 下转换。业务数据授权仍由插件负责，身份上下文不构成插件沙箱。
 
@@ -54,9 +54,9 @@ let options = McpOptions::new("knowledge", [
     ("save", ToolRiskLevel::RequiresApproval),
 ]);
 let source = McpTools::connect_http(
-    ctx.tasks.clone(),
+    ctx.tasks().clone(),
     "http://127.0.0.1:8000/mcp",
-    ctx.secrets.get("mcp_token").await?, // 先在 PluginDescriptor::secret_fields(...) 中声明。
+    ctx.secrets().get("mcp_token").await?, // 先在 PluginDescriptor::secret_fields(...) 中声明。
     options,
 ).await?;
 
@@ -120,12 +120,12 @@ ID 允许 ASCII 字母、数字、下划线和连字符，最长 64 字节。同
 
 ## 插件公开知识的嵌入模型
 
-插件通过 `ctx.embeddings` 调用宿主嵌入能力；SDK 只定义端口与有界批次契约，HTTP 传输、模型记录与 API Key 保留在宿主。调用必须显式传入已登记并启用的模型 ID，不回退到默认聊天模型，也不额外引入驱动或独立连接池。未注入该能力的嵌入上下文返回明确错误。
+插件通过 `ctx.embeddings()` 调用宿主嵌入能力；SDK 只定义端口与有界批次契约，HTTP 传输、模型记录与 API Key 保留在宿主。调用必须显式传入已登记并启用的模型 ID，不回退到默认聊天模型，也不额外引入驱动或独立连接池。未注入该能力的嵌入上下文返回明确错误。
 
 `describe(id)` 返回模型名和不含凭据的配置修订；`embed(id, input)` 按输入顺序返回真实向量。单批限制为 1–32 项，单项最多 8192 UTF-8 字节、整批合计最多 128 KiB；响应向量最多 4096 维，同批维数一致、数值有限且非零。宿主按响应 `index` 还原顺序，拒绝缺行、重复行或调用期间发生配置变更的结果。单次请求不自动重试或跟随重定向，全宿主共享 2 路并发许可、5 秒排队、30 秒 HTTP 超时与 4 MiB 响应预算；插件作用域取消或调用方取消都会终止请求。
 
 模型记录中的 `model_id` 必须是实际支持 embeddings 的模型，仅填写聊天模型名称无法获得语义检索。当前宿主支持 OpenAI-compatible `/embeddings` 协议，所选服务商需提供该端点；SDK 端口也允许其他宿主注入本地实现。未配置、未建索引和接口错误分别报告，不得将词法分数冒充向量相似度。
 
-知识索引的版本、构建时机与检索策略由业务插件自行管理；调用嵌入模型会将输入文本（含启用语义检索时的查询文本）发送至配置的服务商。WWUID 仅索引固定公开知识、命令说明和公开攻略标签，由管理员显式触发重建；用户 UID、token、DID、角色面板和群成员信息不进入语料。向量索引属于可丢弃的公共缓存，用户业务数据仍存于宿主关系数据库。
+知识索引的版本、构建时机与检索策略由业务插件自行管理；调用嵌入模型会将输入文本（含启用语义检索时的查询文本）发送至配置的服务商。建议仅索引固定公开知识、命令说明和公开文档标签，由管理员显式触发重建；用户 UID、token、绑定身份和群成员等私有信息不应进入公共语料。向量索引属于可丢弃的公共缓存，用户业务数据仍存于宿主关系数据库。
 
 协议依据：[Create embeddings](https://developers.openai.com/api/reference/resources/embeddings/methods/create)。端口、客户端和宿主实现分别位于 `crates/nuono-plugin/src/embedding.rs` 与 `crates/nuono-core/src/core/plugin_host/embeddings.rs`。

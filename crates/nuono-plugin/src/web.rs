@@ -17,8 +17,9 @@ use serde::de::{self, DeserializeOwned, IntoDeserializer, MapAccess, Visitor};
 use serde_json::json;
 
 use crate::error::{NuonoError, Result as NuonoResult};
-use crate::plugin::{
-    PluginWebAccessPolicy, PluginWebRequest, PluginWebResponse, PluginWebRoute, PluginWebUser,
+pub use crate::plugin::{
+    PluginWebAccessPolicy, PluginWebAsset, PluginWebPage, PluginWebPagePlacement, PluginWebRequest,
+    PluginWebResponse, PluginWebRoute, PluginWebUser,
 };
 
 /// 站点账号内置角色（供带 Web 页面的插件校验请求操作者权限）。

@@ -797,6 +797,74 @@ fn shared_dependency_sources(value: &toml::Value) -> std::collections::BTreeSet<
     sources
 }
 
+const LOCAL_DEV_PATCH_CRATES: &[&str] = &[
+    "nuono-adapter",
+    "nuono-plugin",
+    "nuono-plugin-test",
+    "nuono-host-ext",
+    "nuono-plugin-macros",
+    "nuono-domain",
+    "nuono-app",
+    "nuono-ai",
+    "nuono-rag",
+    "nuono-memory",
+    "nuono-error",
+];
+
+/// 为独立插件/适配器本地开发命令注入 `--config patch.*`，让通过 Git 依赖 SDK 的外部工程直接复用本地仓库源码。
+pub(crate) fn apply_local_sdk_patches(
+    command: &mut Command,
+    root: &Path,
+    manifest_path: &Path,
+) -> Result<()> {
+    let Ok(content) = fs::read_to_string(manifest_path) else {
+        return Ok(());
+    };
+    let value: toml::Value = toml::from_str(&content)?;
+    let mut patches = std::collections::BTreeSet::<(String, String)>::new();
+    let mut collect = |section: &toml::Value| {
+        for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            if let Some(dependencies) = section.get(kind).and_then(toml::Value::as_table) {
+                for (alias, dependency) in dependencies {
+                    let package = dependency
+                        .get("package")
+                        .and_then(toml::Value::as_str)
+                        .unwrap_or(alias);
+                    if !LOCAL_DEV_PATCH_CRATES.contains(&package) {
+                        continue;
+                    }
+                    if let Some(git) = dependency.get("git").and_then(toml::Value::as_str) {
+                        patches.insert((git.to_owned(), package.to_owned()));
+                    } else if dependency.get("registry").is_none()
+                        && dependency.get("path").is_none()
+                        && (dependency.as_str().is_some() || dependency.get("version").is_some())
+                    {
+                        patches.insert(("crates-io".to_owned(), package.to_owned()));
+                    }
+                }
+            }
+        }
+    };
+    collect(&value);
+    if let Some(targets) = value.get("target").and_then(toml::Value::as_table) {
+        for target in targets.values() {
+            collect(target);
+        }
+    }
+    for (source, name) in patches {
+        let local_crate = root.join("crates").join(&name);
+        if !local_crate.join("Cargo.toml").is_file() {
+            continue;
+        }
+        let quoted_source = serde_json::to_string(&source)?;
+        let quoted_path = serde_json::to_string(&external_path(&local_crate).to_string_lossy())?;
+        command
+            .arg("--config")
+            .arg(format!("patch.{quoted_source}.{name}.path={quoted_path}"));
+    }
+    Ok(())
+}
+
 fn generate_with_sources(
     root: &Path,
     selected: &[(String, PathBuf)],

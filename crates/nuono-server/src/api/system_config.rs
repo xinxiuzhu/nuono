@@ -27,14 +27,12 @@ pub struct ConfigResponse {
     pub server_host: String,
     pub server_port: u16,
     pub db_url: String,
-    pub upstream_url: String,
     pub log_level: String,
     pub ws_token_configured: bool,
     pub rate_limit_per_minute: u32,
     pub max_failed_attempts: u32,
     pub ban_duration_minutes: u32,
     pub admin_auth_enabled: bool,
-    pub subscription_enabled: bool,
     /// 聊天语言系统默认值：zh-CN、en、ja、ko。与浏览器界面语言独立。
     pub default_locale: String,
     pub image_output: ImageOutputConfigResponse,
@@ -135,14 +133,12 @@ async fn get_config(State(state): State<AppState>) -> crate::api::ApiReply<Confi
         server_host: cfg.host,
         server_port: cfg.port,
         db_url: mask_db_url(&cfg.database.url),
-        upstream_url: cfg.upstream.default_url,
         log_level: cfg.log.level,
         ws_token_configured: !cfg.security.ws_token.is_empty(),
         rate_limit_per_minute: cfg.security.rate_limit_per_minute,
         max_failed_attempts: cfg.security.max_failed_attempts,
         ban_duration_minutes: cfg.security.ban_duration_minutes,
         admin_auth_enabled: cfg.security.admin_auth_enabled,
-        subscription_enabled: cfg.subscription.enabled,
         default_locale: cfg.localization.default_locale.as_str().to_owned(),
         image_output: cfg.image_output.into(),
         message_interactions: cfg.message_interactions,
@@ -174,12 +170,10 @@ pub struct UpdateConfigPayload {
     pub server_host: Option<String>,
     pub server_port: Option<u16>,
     pub db_url: Option<String>,
-    pub upstream_url: Option<String>,
     pub log_level: Option<String>,
     pub ws_token: Option<String>,
     pub rate_limit_per_minute: Option<u32>,
     pub admin_auth_enabled: Option<bool>,
-    pub subscription_enabled: Option<bool>,
     pub default_locale: Option<String>,
     pub image_output: Option<ImageOutputPatch>,
     pub message_interactions: Option<super::message_interactions_settings::MessageInteractionPatch>,
@@ -358,9 +352,6 @@ async fn update_config(
     let mut settings = serde_json::Map::new();
     let mut secrets: Vec<(String, Option<String>)> = Vec::new();
 
-    if let Some(v) = body.upstream_url {
-        settings.insert("upstream".into(), serde_json::json!({ "default_url": v }));
-    }
     if let Some(v) = body.log_level {
         settings.insert("log".into(), serde_json::json!({ "level": v }));
     }
@@ -369,9 +360,6 @@ async fn update_config(
             "security".into(),
             serde_json::json!({ "rate_limit_per_minute": v }),
         );
-    }
-    if let Some(v) = body.subscription_enabled {
-        settings.insert("subscription".into(), serde_json::json!({ "enabled": v }));
     }
     if let Some(value) = body.default_locale {
         let locale = match nuono_app::localization::Locale::parse_explicit(&value) {
@@ -1027,7 +1015,6 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(body.default_locale.as_deref(), Some("ko"));
-        assert!(body.subscription_enabled.is_none());
         assert!(body.mail.is_none());
         assert!(body.ws_token.is_none());
     }

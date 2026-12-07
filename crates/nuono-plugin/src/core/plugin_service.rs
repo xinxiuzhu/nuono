@@ -40,7 +40,7 @@ impl std::str::FromStr for PluginArea {
 
 /// 单个插件的服务路由策略。
 ///
-/// 统一声明插件级别的命令前缀、额外前缀、最低聊天权限门槛、作用区域与黑白名单。
+/// 统一声明插件级别的命令前缀、最低聊天权限门槛、作用区域与黑白名单。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServicePolicy {
     pub name: String,

@@ -16,14 +16,6 @@ pub struct Cli {
     #[arg(short = 'P', long)]
     pub port: Option<u16>,
 
-    /// 启用 tokio-console 调试
-    #[arg(long)]
-    pub console: bool,
-
-    /// 启用 OpenTelemetry 链路追踪
-    #[arg(long)]
-    pub otel: bool,
-
     #[command(subcommand)]
     pub command: Option<Command>,
 }
@@ -48,6 +40,7 @@ pub enum Command {
         #[command(subcommand)]
         command: ReleaseCommand,
     },
+    /// 管理独立 Rust 源码插件
     Plugin {
         #[command(subcommand)]
         command: PluginCommand,
@@ -55,7 +48,7 @@ pub enum Command {
     /// 管理独立 Rust 源码适配器
     Adapter {
         #[command(subcommand)]
-        command: PluginCommand,
+        command: AdapterCommand,
     },
 }
 
@@ -109,6 +102,20 @@ pub enum PluginCommand {
     /// 构建插件 Rust 库，复用共享 target，不启动宿主
     Build { path: std::path::PathBuf },
     /// 运行插件单元测试，无需启动宿主
+    Test { path: std::path::PathBuf },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum AdapterCommand {
+    /// 创建带基础结构与测试的 Rust 适配器
+    New { name: String },
+    /// 检查工具链可用性、SDK 路径及源码适配器工程，无需数据库
+    Doctor { path: Option<std::path::PathBuf> },
+    /// 编译检查适配器源码和单元测试
+    Check { path: std::path::PathBuf },
+    /// 构建适配器 Rust 库，复用共享 target，不启动宿主
+    Build { path: std::path::PathBuf },
+    /// 运行适配器单元测试，无需启动宿主
     Test { path: std::path::PathBuf },
 }
 

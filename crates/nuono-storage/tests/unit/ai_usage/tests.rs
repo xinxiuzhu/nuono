@@ -454,3 +454,75 @@ async fn failed_writer_join_is_reported_once_and_does_not_panic_on_shutdown_retr
     db.ai_usage.shutdown().await.unwrap();
     db.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn cache_hit_rate_denominator_excludes_unreported_requests_and_clamps_overflow() {
+    let db = crate::test_support::test_db(2).await;
+    let now = DateTime::parse_from_rfc3339("2026-10-14T12:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let observer = db.ai_usage_observer();
+    // 1. 正常命中：100 输入中命中 80 缓存。
+    observer.observe(event(
+        "hit",
+        now - Duration::minutes(10),
+        ReportedUsage {
+            input_tokens: Some(100),
+            output_tokens: Some(20),
+            total_tokens: Some(120),
+            cached_input_tokens: Some(80),
+            reasoning_output_tokens: None,
+        },
+        UsageOutcome::Succeeded,
+    ));
+    // 2. 上报了 0 缓存：计入同口径分母与缓存上报次数，但不计入命中请求数。
+    observer.observe(event(
+        "miss",
+        now - Duration::minutes(8),
+        ReportedUsage {
+            input_tokens: Some(100),
+            output_tokens: Some(20),
+            total_tokens: Some(120),
+            cached_input_tokens: Some(0),
+            reasoning_output_tokens: None,
+        },
+        UsageOutcome::Succeeded,
+    ));
+    // 3. 未上报缓存字段的大输入请求：不能污染缓存命中率分母。
+    observer.observe(event(
+        "no-cache-field",
+        now - Duration::minutes(6),
+        ReportedUsage {
+            input_tokens: Some(1000),
+            output_tokens: Some(100),
+            total_tokens: Some(1100),
+            cached_input_tokens: None,
+            reasoning_output_tokens: None,
+        },
+        UsageOutcome::Succeeded,
+    ));
+    // 4. 异常网关上报 cached > input：分子按单次请求截断至不超过 input_tokens。
+    observer.observe(event(
+        "overflow",
+        now - Duration::minutes(4),
+        ReportedUsage {
+            input_tokens: Some(50),
+            output_tokens: Some(10),
+            total_tokens: Some(60),
+            cached_input_tokens: Some(90),
+            reasoning_output_tokens: None,
+        },
+        UsageOutcome::Succeeded,
+    ));
+
+    let summary = db.ai_usage_summary_at(7, now).await.unwrap();
+    assert_eq!(summary.totals.input_tokens, Some(1250));
+    assert_eq!(summary.totals.cached_input_tokens, Some(170));
+    // 同口径分母 = 100 + 100 + 50 = 250（排除未上报缓存的 1000）
+    assert_eq!(summary.totals.cached_input_eligible_tokens, Some(250));
+    // 同口径分子 = 80 + 0 + min(90, 50) = 130
+    assert_eq!(summary.totals.cached_input_matched_tokens, Some(130));
+    assert_eq!(summary.totals.cached_input_reported_requests, 3);
+    assert_eq!(summary.totals.cache_hit_requests, 2);
+    db.shutdown().await.unwrap();
+}

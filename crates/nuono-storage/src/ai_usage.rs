@@ -209,11 +209,17 @@ pub struct UsageCounts {
     pub output_tokens: Option<u64>,
     pub total_tokens: Option<u64>,
     pub cached_input_tokens: Option<u64>,
+    /// 仅统计同时上报了输入与缓存输入的请求，作为缓存命中率的同口径分母。
+    pub cached_input_eligible_tokens: Option<u64>,
+    /// 同口径下按单次请求截断至不超过 `input_tokens` 的缓存命中输入，作为缓存命中率分子。
+    pub cached_input_matched_tokens: Option<u64>,
     pub reasoning_output_tokens: Option<u64>,
     pub input_reported_requests: u64,
     pub output_reported_requests: u64,
     pub total_reported_requests: u64,
     pub cached_input_reported_requests: u64,
+    /// `cached_input_tokens > 0` 的请求次数，用于区分“上报了 0”和“真实命中”。
+    pub cache_hit_requests: u64,
     pub reasoning_output_reported_requests: u64,
 }
 #[derive(Clone, Debug, Serialize)]
@@ -283,11 +289,14 @@ fn counts(row: &QueryResult) -> Result<UsageCounts> {
         output_tokens: optional(row, "output_tokens")?,
         total_tokens: optional(row, "total_tokens")?,
         cached_input_tokens: optional(row, "cached_input_tokens")?,
+        cached_input_eligible_tokens: optional(row, "cached_input_eligible_tokens")?,
+        cached_input_matched_tokens: optional(row, "cached_input_matched_tokens")?,
         reasoning_output_tokens: optional(row, "reasoning_output_tokens")?,
         input_reported_requests: parsed(row, "input_reported_requests")?,
         output_reported_requests: parsed(row, "output_reported_requests")?,
         total_reported_requests: parsed(row, "total_reported_requests")?,
         cached_input_reported_requests: parsed(row, "cached_input_reported_requests")?,
+        cache_hit_requests: parsed(row, "cache_hit_requests")?,
         reasoning_output_reported_requests: parsed(row, "reasoning_output_reported_requests")?,
     })
 }
@@ -317,6 +326,15 @@ fn aggregate_columns(alias: &str) -> String {
             "CAST(COUNT({alias}{field}_tokens) AS TEXT) AS {field}_reported_requests"
         ));
     }
+    columns.push(format!(
+        "CAST(SUM(CASE WHEN {alias}input_tokens IS NOT NULL AND {alias}cached_input_tokens IS NOT NULL THEN {alias}input_tokens END) AS TEXT) AS cached_input_eligible_tokens"
+    ));
+    columns.push(format!(
+        "CAST(SUM(CASE WHEN {alias}input_tokens IS NOT NULL AND {alias}cached_input_tokens IS NOT NULL THEN (CASE WHEN {alias}cached_input_tokens > {alias}input_tokens THEN {alias}input_tokens ELSE {alias}cached_input_tokens END) END) AS TEXT) AS cached_input_matched_tokens"
+    ));
+    columns.push(format!(
+        "CAST(COALESCE(SUM(CASE WHEN {alias}cached_input_tokens > 0 THEN 1 ELSE 0 END), 0) AS TEXT) AS cache_hit_requests"
+    ));
     columns.join(", ")
 }
 fn aggregate_sql(group: &str) -> String {

@@ -93,7 +93,8 @@ pub(crate) fn chat_usage(value: &Value) -> ReportedUsage {
         output_tokens: count(&usage["completion_tokens"]),
         total_tokens: count(&usage["total_tokens"]),
         cached_input_tokens: count(&usage["prompt_tokens_details"]["cached_tokens"])
-            .or_else(|| count(&usage["prompt_cache_hit_tokens"])),
+            .or_else(|| count(&usage["prompt_cache_hit_tokens"]))
+            .or_else(|| count(&usage["cache_read_input_tokens"])),
         reasoning_output_tokens: count(&usage["completion_tokens_details"]["reasoning_tokens"]),
     }
 }
@@ -174,5 +175,9 @@ mod tests {
         let cached = chat_usage(&json!({"usage":{"prompt_cache_hit_tokens":20}}));
         assert_eq!(cached.cached_input_tokens, Some(20));
         assert_eq!(cached.input_tokens, None);
+        let relay_cached =
+            chat_usage(&json!({"usage":{"prompt_tokens":100,"cache_read_input_tokens":60}}));
+        assert_eq!(relay_cached.input_tokens, Some(100));
+        assert_eq!(relay_cached.cached_input_tokens, Some(60));
     }
 }

@@ -1,6 +1,6 @@
 # 插件通过 SDK 使用 Obscura
 
-`nuono_plugin::browser` 提供执行网页 JavaScript 后抓取 HTML、文本和 JSON 求值结果的能力。底层将 [Obscura](https://github.com/h4ckf0r0day/obscura/tree/a754dcebe2476713cf30e1b9f9428ee9fbfb4e99) 的 `obscura-browser`、`obscura-js` 作为普通 Rust 库统一链接到应用，固定 revision 为 `a754dcebe2476713cf30e1b9f9428ee9fbfb4e99`。本接入没有 CLI 子进程、CDP 服务、Chromium 或外部浏览器协议，也不启用 Obscura 的 render、stealth 功能。
+`nuono_plugin::browser` 提供执行网页 JavaScript 后抓取 HTML、文本和 JSON 求值结果的能力。底层将 [Obscura](https://github.com/h4ckf0r0day/obscura/tree/8b3dd479a4b7e91a9fa8f3d3deb0fb6793a04861) 的 `obscura-browser`、`obscura-js` 作为普通 Rust 库统一链接到应用，固定 revision 为 `8b3dd479a4b7e91a9fa8f3d3deb0fb6793a04861`。本接入没有 CLI 子进程、CDP 服务、Chromium 或外部浏览器协议，也不启用 Obscura 的 render、stealth 功能。
 
 这是轻量网页执行和提取入口。网页所需的 Web API、反爬策略和页面逻辑仍可能超出引擎支持范围；真实站点需要消费者逐站测试。SDK 不提供截图、PDF、交互式浏览器会话或完整 Chrome 兼容承诺。
 

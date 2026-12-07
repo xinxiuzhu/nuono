@@ -12,9 +12,11 @@
 
 ```rust
 use nuono_plugin::prelude::*;
+use nuono_plugin::status::{PluginStatusMetric, PluginStatusRequest};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[derive(Default)]
 struct MyPlugin;
 
 #[derive(Default)]
@@ -24,8 +26,12 @@ struct MyState {
     public_sign_ins: AtomicU64,
 }
 
+struct MyLifecycle {
+    state: Arc<MyState>,
+}
+
 #[async_trait]
-impl MountedLifecycle for MyState {
+impl MountedLifecycle for MyLifecycle {
     async fn status_metrics(
         &self,
         request: &PluginStatusRequest,
@@ -36,11 +42,17 @@ impl MountedLifecycle for MyState {
         Ok(vec![
             PluginStatusMetric::new(
                 "账号总量",
-                self.public_accounts.load(Ordering::Relaxed).to_string(),
+                self.state
+                    .public_accounts
+                    .load(Ordering::Relaxed)
+                    .to_string(),
             ),
             PluginStatusMetric::new(
                 "签到总次数",
-                self.public_sign_ins.load(Ordering::Relaxed).to_string(),
+                self.state
+                    .public_sign_ins
+                    .load(Ordering::Relaxed)
+                    .to_string(),
             ),
         ])
     }
@@ -49,12 +61,12 @@ impl MountedLifecycle for MyState {
 #[async_trait]
 impl Plugin for MyPlugin {
     fn describe(&self) -> PluginDescriptor {
-        PluginDescriptor::new("MyPlugin", "我的插件", "1.0.0", "示例插件")
+        PluginDescriptor::new("MyPlugin", "1.0.0", "示例插件").display_name("我的插件")
     }
 
-    async fn mount(&self, _ctx: &PluginContext) -> NuonoResult<MountedPlugin> {
+    async fn mount(&self, _ctx: PluginContext) -> NuonoResult<MountedPlugin> {
         let state = Arc::new(MyState::default());
-        Ok(MountedPlugin::new().with_lifecycle(state))
+        Ok(MountedPlugin::new().with_lifecycle(MyLifecycle { state }))
     }
 }
 

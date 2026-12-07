@@ -58,8 +58,11 @@ pub fn run(action: CargoAction, path: &Path, config: Option<&Path>) -> Result<i3
     }
     let config_path = config
         .map(Path::to_path_buf)
-        .unwrap_or_else(|| root.unwrap_or(current).join("nuono.toml"));
+        .unwrap_or_else(|| root.clone().unwrap_or(current).join("nuono.toml"));
     crate::build_config::apply(&mut command, &config_path)?;
+    if let Some(repo_root) = root.as_deref() {
+        crate::source_build::apply_local_sdk_patches(&mut command, repo_root, &manifest)?;
+    }
     if std::env::var_os("NUONO_CARGO_OFFLINE").is_some() {
         command.arg("--offline");
     }
@@ -103,7 +106,6 @@ pub fn new(name: &str) -> Result<i32> {
 name = "{name}"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.100.1"
 license = "GPL-3.0-only"
 publish = false
 [workspace]

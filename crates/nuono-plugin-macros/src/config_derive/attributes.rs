@@ -129,7 +129,7 @@ impl ConfigAttributes {
                     "visible_when" => result.visible_when = Some(Visibility::parse(&meta)?),
                     _ => {
                         return Err(meta.error(
-                            "未知 config 属性；支持 default、min、max、label、description、section、order、unit、step、placeholder、required、group_scoped、allow_custom、widget、password、options、editor、encoding、visible_when",
+                            "未知 config 属性；支持 default、min、max、label、description、section、order、unit、step、placeholder、required、group_scoped、user_scoped、allow_custom、widget、password、options、editor、encoding、visible_when",
                         ));
                     }
                 }

@@ -26,7 +26,7 @@ Nuono 插件采用**源码级插件机制**：每个插件是独立的 Rust 工�
 Nuono 将插件接口按三层可见性组织，普通业务插件只需依赖 `nuono-plugin` 并从前两层按需引入：
 
 - **L1 核心业务面**：`use nuono_plugin::prelude::*;`（两段式 `Plugin` / `PluginDescriptor` / `MountedPlugin` / `MountedLifecycle`、`CommandGroup` 与参数提取器、`ConfigSchema` / `LiveConfig`、`Event` / `Bot`、键值状态 `PluginStateScope`、统一错误 `NuonoResult` / `NuonoError` 与 `register_plugin!`）。
-- **L2 专项能力模块**：按需从对应子模块引入（如 `nuono_plugin::web`、`nuono_plugin::agent`、`nuono_plugin::db`、`nuono_plugin::schedule`、`nuono_plugin::subscriptions`、`nuono_plugin::render`、`nuono_plugin::assets`、`nuono_plugin::browser`、`nuono_plugin::media`、`nuono_plugin::media_link`、`nuono_plugin::localization`、`nuono_plugin::domain`、`nuono_plugin::status`）。
+- **L2 专项能力模块**：按需从对应子模块引入（如 `nuono_plugin::web`、`nuono_plugin::agent`、`nuono_plugin::db`、`nuono_plugin::schedule`、`nuono_plugin::subscriptions`、`nuono_plugin::render`、`nuono_plugin::assets`、`nuono_plugin::browser`、`nuono_plugin::image_output`、`nuono_plugin::mcp`、`nuono_plugin::embedding`、`nuono_plugin::media`、`nuono_plugin::media_link`、`nuono_plugin::localization`、`nuono_plugin::identity`、`nuono_plugin::assistant`、`nuono_plugin::domain`、`nuono_plugin::status`）。
 - **L3 宿主/部署扩展**：独立为 `nuono-host-ext` crate（`use nuono_host_ext::prelude::*;`），面向框架内核与部署级扩展插件（服务准入策略、权限能力、存储清单、账号合并、框架控制等），普通业务插件无需引入。
 
 ## 快速创建与上手
@@ -50,6 +50,7 @@ cargo run
 - `doctor` / `check` / `test` 只检查和测试插件代码本身，无需启动宿主或连接数据库。
 - 修改插件代码后重新执行 `cargo run`，框架会自动完成增量编译和应用工程组装。
 - 插件默认共享框架的 `target/` 目录与增量编译缓存，避免重复构建通用依赖。
+- 最低支持 Rust 版本（MSRV）为 `1.100.1`。本机开发可使用 `path = "../../crates/nuono-plugin"`；独立仓库发布供商店安装时，可改为 `git = "https://github.com/xinxiuzhu/nuono.git"` 并在 `Cargo.toml` 中声明 `[package.metadata.nuono]`（`kind = "plugin"`、`id`、`name`），宿主构建与 `cargo plugin check/test/build` 均会自动通过 `[patch]` 重定向到本地框架源码。
 - 导出独立的生产程序时执行 `cargo run --release -- build --output dist/nuono`。
 
 ## 两段式生命周期与数据库迁移
@@ -173,17 +174,17 @@ impl MountedLifecycle for UrlLifecycle {
 
 ## 配置、任务与数据
 
-`PluginDescriptor::config::<Config>()` / `config_fields(...)` 是唯一业务配置声明入口，`#[derive(ConfigSchema)]` 无需再手写 `serde::Deserialize` 样板；默认值、表单和校验来自同一声明。运行期通过 `ctx.config_handle` / `LiveConfig<T>` 读取有效快照，`MountedLifecycle::on_config_changed` 更新派生客户端。全局、个人和群的配置差异统一存入数据库，旧 TOML 只作为显式导入材料。顶层 `password` 配置字段保存为受管密钥引用；独立凭据通过 `PluginDescriptor::secret_fields(...)` 和 `ctx.secrets` 管理，普通配置响应不回显明文。详见 [配置表单](CONFIGURATION.md)。
+`PluginDescriptor::config::<Config>()` / `config_fields(...)` 是唯一业务配置声明入口，`#[derive(ConfigSchema)]` 无需再手写 `serde::Deserialize` 样板；默认值、表单和校验来自同一声明。运行期通过 `ctx.config_handle()` / `LiveConfig<T>` 读取有效快照，`MountedLifecycle::on_config_changed` 更新派生客户端。全局、个人和群的配置差异统一存入数据库，旧 TOML 只作为显式导入材料。顶层 `password` 配置字段保存为受管密钥引用；独立凭据通过 `PluginDescriptor::secret_fields(...)` 和 `ctx.secrets()` 管理，普通配置响应不回显明文。详见 [配置表单](CONFIGURATION.md)。
 
 频繁读取静态声明的类型化配置可用 `LiveConfig<T>::snapshot()` 复用 `Arc<T>`；宿主发布新值后自动重新解析。原 `get()` 仍逐次返回独立值，适用于需要拥有字段或解码依赖外部状态的情况。一次命令先取一次快照，后续字段读取共用它，避免各字段跨配置版本。
 
-后台任务通过 `ctx.spawn` 或 `ctx.tasks` 绑定插件生命周期，在宿主允许业务运行且本插件激活成功前保持等待，在禁用/卸载时取消。`mount` 不得等待普通后台任务完成，否则会与启动放行相互等待。有限的本地初始化优先直接 `.await`；确需受管并发辅助时使用 `ctx.tasks.spawn_initialization` / `try_spawn_initialization`，这些任务仍受取消和配额约束，不能用于外连、轮询或推送。不要自行创建永久任务或通过 EventBus 绕过消息路由。
+后台任务通过 `ctx.spawn` 或 `ctx.tasks()` 绑定插件生命周期，在宿主允许业务运行且本插件激活成功前保持等待，在禁用/卸载时取消。`mount` 不得等待普通后台任务完成，否则会与启动放行相互等待。有限的本地初始化优先直接 `.await`；确需受管并发辅助时使用 `ctx.tasks().spawn_initialization` / `try_spawn_initialization`，这些任务仍受取消和配额约束，不能用于外连、轮询或推送。不要自行创建永久任务或通过 EventBus 绕过消息路由。
 
 持久化分为两层，按业务复杂度选择：
 - **键值状态**：普通持久状态优先使用 `ctx.state("preferences", PluginStateScope::global())?`，宿主统一管理插件 ID、记录唯一性、JSON 大小和更新时间。用户、群和频道状态从领域事件生成作用域。
-- **关系数据库**：需要复杂查询或事务约束时，通过 `PluginDescriptor::migrations(...)` 与 `database_tables(...)` 声明归属，使用 `ctx.db` 的共享 SeaORM 端口（实体模块使用 `use nuono_plugin::orm as sea_orm`，事务用 `ctx.db.begin()`），不要另建 SQLx 连接池。数据库业务需验证 PostgreSQL 和 SQLite。
+- **关系数据库**：需要复杂查询或事务约束时，通过 `PluginDescriptor::migrations(...)` 与 `database_tables(...)` 声明归属，使用 `ctx.db()` 的共享 SeaORM 端口（实体模块使用 `use nuono_plugin::orm as sea_orm`，事务用 `ctx.db().begin()`），不要另建 SQLx 连接池。数据库业务需验证 PostgreSQL 和 SQLite。
 
-每个插件作用域最多接收 256 个普通异步后台任务，`ctx.tasks.try_spawn` 满载、停用或 runtime 不可用时返回 `false`；`ctx.spawn` 记录拒绝日志。定时任务与插件 EventBus 回调共用这些名额，绘图、浏览器沿用各自配额。EventBus 回调通过受管任务执行，停用或取消发布者会停止等待中的回调，panic 与失败会记录后继续其他订阅。取消等待关闭不表示旧工作已退出，实例重建必须等待同一个实际退出屏障。取消不能强停同步代码、已开始的阻塞工作，或撤销既有外部副作用。
+每个插件作用域最多接收 256 个普通异步后台任务，`ctx.tasks().try_spawn` 满载、停用或 runtime 不可用时返回 `false`；`ctx.spawn` 记录拒绝日志。定时任务与插件 EventBus 回调共用这些名额，绘图、浏览器沿用各自配额。EventBus 回调通过受管任务执行，停用或取消发布者会停止等待中的回调，panic 与失败会记录后继续其他订阅。取消等待关闭不表示旧工作已退出，实例重建必须等待同一个实际退出屏障。取消不能强停同步代码、已开始的阻塞工作，或撤销既有外部副作用。
 
 直接使用 `tracing` 记录日志即可：宿主回调和上述受管任务会自动标注插件来源，包含调用的第三方库。普通 INFO 保持插件主标签，警告、错误和调试日志补充依赖模块。不要为每个依赖配置插件名映射；裸 `tokio::spawn` 或自行创建的线程不继承此上下文，应使用 SDK 受管入口。日志归属仅用于观察，不是身份或权限凭据。
 
@@ -191,7 +192,7 @@ impl MountedLifecycle for UrlLifecycle {
 
 在 `PluginDescriptor::web_pages(...)` 中返回纯声明，将独立构建的 HTML、JS、CSS、WASM 通过 `PluginWebAsset` 嵌入插件，并在 `Plugin::mount` 中通过 `MountedPlugin::with_web(PluginWebRouter::new()...)` 挂载强类型后端 API，即可在官方 Dashboard 的插件详情添加按钮或声明 Dock 入口。页面经公开 Bridge 调用本插件 API，支持主题与语言同步；官方前端保持单一构建。页面资产随源码插件静态链接，更新后需重建并重启宿主。声明、Leptos 接入、权限与生命周期见 [插件 Dashboard 页面](WEB_PAGES.md)。
 
-`ctx.account_conversations` 提供按插件和网站账号隔离的文字对话，`recent` 读取近期消息，`reply` 通过宿主 Agent 生成回复。插件应从已验证的网页调用者或已验证的外部身份映射确定账号，并在每次调用前校验该账号的访问权限。宿主按 `account_chat` 入口应用 Agent 策略，使用该账号的上下文和个人记忆，执行仅回复模式。
+`ctx.account_conversations()` 提供按插件和网站账号隔离的文字对话，`recent` 读取近期消息，`reply` 通过宿主 Agent 生成回复。插件应从已验证的网页调用者或已验证的外部身份映射确定账号，并在每次调用前校验该账号的访问权限。宿主按 `account_chat` 入口应用 Agent 策略，使用该账号的上下文和个人记忆，执行仅回复模式。
 
 ## 状态卡公开统计
 
@@ -205,7 +206,7 @@ impl MountedLifecycle for UrlLifecycle {
 
 单元测试使用 `nuono-plugin-test`（默认轻量 SQLite 后端，无需外部数据库或启动完整宿主）：
 
-- **`TestHost::new()` / `TestHost::with_sqlite().await?`**：提供临时目录、内存共享状态以及完整的真实 SQLite 引擎（支持执行插件 `migrations`、原生 SQL、SeaORM 查询、事务回滚、`ctx.secrets` 密钥、`ctx.state` 持久化状态与 `ctx.subscriptions`）。
+- **`TestHost::new()` / `TestHost::with_sqlite().await?`**：提供临时目录、内存共享状态以及完整的真实 SQLite 引擎（支持执行插件 `migrations`、原生 SQL、SeaORM 查询、事务回滚、`ctx.secrets()` 密钥、`ctx.state` 持久化状态与 `ctx.subscriptions()`）。
 - **`host.mount(&plugin).await? -> MountedTestPlugin`**：直接走完两段式 `describe` + 迁移 + `mount`，产出 `MountedTestPlugin`。
 - **`mounted.dispatch(&bot, &event, actor_perm).await?`**：按真实宿主管线端到端执行前缀剥离、句首 `@机器人` 剥离、区域/黑白名单/权限拦截、指令禁用开关、正则与 `to_me` 匹配、分组守卫和错误隔离（`CommandRejection::reply` 发送到 `TestBot`，内部错误仅记入 `outcome.errors` 不发到聊天端）。
 - **`TestBot`**：捕获所有发送消息与原生文件动作，`TestBot::call_command_with` 保留原生领域身份；监听范围可用 `PluginMessageListener::matches(&Event)` 本地验证。
@@ -214,4 +215,4 @@ impl MountedLifecycle for UrlLifecycle {
 
 ## 富消息与按钮
 
-生成 Markdown、模板或按钮时使用 SDK 的 `Bot::send_markdown`、`send_template_markdown` 和 `send_options`，平台策略由 Dashboard「消息与交互」管理。普通文字不会自动变成 Markdown；命令按钮复用现有前缀、权限、触发保护与 `block`，回复按钮绑定实际等待代次。
+生成 Markdown、模板或按钮时使用 SDK 的 `Bot::send_markdown`、`send_template_markdown` 和 `send_options`，平台策略由 Dashboard「消息 → 处理与策略 → 富文本交互」管理。普通文字不会自动变成 Markdown；命令按钮复用现有前缀、权限、触发保护与 `block`，回复按钮绑定实际等待代次。

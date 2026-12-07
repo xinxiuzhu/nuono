@@ -5,7 +5,7 @@
 //!
 //! SDK 按两层可见性组织（L3 宿主与部署级扩展已物理独立为 `nuono-host-ext` crate）：
 //! - **L1 核心业务面**：`use nuono_plugin::prelude::*;`（两段式生命周期、指令分组与提取器、配置、键值状态、统一错误）；
-//! - **L2 专项能力模块**：按需从对应子模块引入（如 [`web`]、[`db`]、[`agent`]、[`schedule`]、[`subscriptions`]、[`render`]、[`assets`]、[`browser`]、[`media_link`]、[`localization`]、[`onebot`]、[`domain`]、[`status`]）。
+//! - **L2 专项能力模块**：按需从对应子模块引入（如 [`web`]、[`db`]、[`agent`]、[`schedule`]、[`subscriptions`]、[`render`]、[`assets`]、[`browser`]、[`image_output`]、[`mcp`]、[`embedding`]、[`media_link`]、[`localization`]、[`identity`]、[`assistant`]、[`onebot`]、[`domain`]、[`status`]）。
 //!
 //! ## 快速示例
 //!
@@ -196,6 +196,9 @@ pub use crate::web::{
 };
 pub use anyhow::anyhow;
 pub use async_trait::async_trait;
+/// 开启 `image` feature 时重导出 `image` crate，便于插件与 [`image_output::encode`] 共享同一套 `DynamicImage` 类型。
+#[cfg(feature = "image")]
+pub use image;
 pub use nuono_app::media::{FileSendResponse, NativeFileSendRequest, UserAvatarRequest};
 pub use nuono_domain::NoticeKind;
 pub use nuono_error::{NuonoError, Result as NuonoResult};
