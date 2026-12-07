@@ -272,6 +272,9 @@ pub(crate) fn route_capability(method: &axum::http::Method, path: &str) -> Capab
         // 不显式写出来的话它们会掉进默认的 `ManageRuntime`，今天恰好等价（只有管理侧
         // 持有它），但将来一旦把默认值收紧或放宽，这两条就跟着悄悄变了。
         match parts.as_slice() {
+            ["batch-toggle"] if *method == Method::POST => {
+                return Capability::ManageGroups;
+            }
             [gid] if !gid.is_empty() && *method == Method::PATCH => {
                 return Capability::ManageAllGroups;
             }

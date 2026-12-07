@@ -323,10 +323,6 @@ function __wbg_get_imports() {
             const ret = arg0.clientX;
             return ret;
         },
-        __wbg_clipboard_cc7335fcba1a9a80: function(arg0) {
-            const ret = arg0.clipboard;
-            return ret;
-        },
         __wbg_cloneNode_5f99da4333e10617: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.cloneNode(arg1 !== 0);
             return ret;
@@ -687,16 +683,6 @@ function __wbg_get_imports() {
             const ret = result;
             return ret;
         },
-        __wbg_instanceof_Clipboard_8724a891d7a78d15: function(arg0) {
-            let result;
-            try {
-                result = arg0 instanceof Clipboard;
-            } catch (_) {
-                result = false;
-            }
-            const ret = result;
-            return ret;
-        },
         __wbg_instanceof_Element_beebfaab75d12d9d: function(arg0) {
             let result;
             try {
@@ -757,6 +743,16 @@ function __wbg_get_imports() {
             const ret = result;
             return ret;
         },
+        __wbg_instanceof_HtmlTextAreaElement_37795f65e16b7ed0: function(arg0) {
+            let result;
+            try {
+                result = arg0 instanceof HTMLTextAreaElement;
+            } catch (_) {
+                result = false;
+            }
+            const ret = result;
+            return ret;
+        },
         __wbg_instanceof_Response_c8b64b2256f01bec: function(arg0) {
             let result;
             try {
@@ -797,6 +793,10 @@ function __wbg_get_imports() {
         },
         __wbg_isConnected_c24b5a7bb035eae0: function(arg0) {
             const ret = arg0.isConnected;
+            return ret;
+        },
+        __wbg_isSecureContext_d2e906a088ea2127: function(arg0) {
+            const ret = arg0.isSecureContext;
             return ret;
         },
         __wbg_is_7b9d0b289033c7de: function(arg0, arg1) {
@@ -1240,6 +1240,9 @@ function __wbg_get_imports() {
             getDataViewMemory0().setInt32(arg0 + 4 * 1, len1, true);
             getDataViewMemory0().setInt32(arg0 + 4 * 0, ptr1, true);
         },
+        __wbg_select_04bad0c19af24ed1: function(arg0) {
+            arg0.select();
+        },
         __wbg_select_439dea2335b9e472: function(arg0) {
             arg0.select();
         },
@@ -1259,6 +1262,9 @@ function __wbg_get_imports() {
         }, arguments); },
         __wbg_setProperty_e4e51b1b1d681d15: function() { return handleError(function (arg0, arg1, arg2, arg3, arg4) {
             arg0.setProperty(getStringFromWasm0(arg1, arg2), getStringFromWasm0(arg3, arg4));
+        }, arguments); },
+        __wbg_setSelectionRange_818aa138eca239df: function() { return handleError(function (arg0, arg1, arg2) {
+            arg0.setSelectionRange(arg1 >>> 0, arg2 >>> 0);
         }, arguments); },
         __wbg_setTimeout_cfa2cf195c3738db: function() { return handleError(function (arg0, arg1, arg2) {
             const ret = arg0.setTimeout(arg1, arg2);
@@ -1323,6 +1329,9 @@ function __wbg_get_imports() {
         __wbg_set_passive_86a651d25740d760: function(arg0, arg1) {
             arg0.passive = arg1 !== 0;
         },
+        __wbg_set_readOnly_12ed3f907c85b985: function(arg0, arg1) {
+            arg0.readOnly = arg1 !== 0;
+        },
         __wbg_set_reason_18dc06ea0d60243b: function(arg0, arg1, arg2) {
             arg0.reason = getStringFromWasm0(arg1, arg2);
         },
@@ -1349,6 +1358,9 @@ function __wbg_get_imports() {
         },
         __wbg_set_top_29926a592a2d228a: function(arg0, arg1) {
             arg0.top = arg1;
+        },
+        __wbg_set_value_a342f135c825187d: function(arg0, arg1, arg2) {
+            arg0.value = getStringFromWasm0(arg1, arg2);
         },
         __wbg_set_value_e5d078763e63e81e: function(arg0, arg1, arg2) {
             arg0.value = getStringFromWasm0(arg1, arg2);
@@ -1536,7 +1548,7 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_cast_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 28467, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 28484, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_29cb7c6d6c06826d___convert__closures_____invoke___wasm_bindgen_29cb7c6d6c06826d___JsValue______true_);
             return ret;
         },
@@ -1546,7 +1558,7 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_cast_0000000000000004: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Event")], shim_idx: 28467, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Event")], shim_idx: 28484, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_29cb7c6d6c06826d___convert__closures_____invoke___wasm_bindgen_29cb7c6d6c06826d___JsValue______true__3);
             return ret;
         },
@@ -1561,7 +1573,7 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_cast_0000000000000007: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 28466, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 28483, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_29cb7c6d6c06826d___convert__closures_____invoke_______true__2_);
             return ret;
         },

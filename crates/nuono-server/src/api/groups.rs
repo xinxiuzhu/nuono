@@ -425,6 +425,69 @@ pub struct ToggleBody {
     enabled: bool,
 }
 
+#[derive(Deserialize, utoipa::ToSchema)]
+#[schema(as = api::groups::BatchToggleBody)]
+pub struct BatchToggleBody {
+    group_ids: Vec<String>,
+    enabled: bool,
+}
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[schema(as = api::groups::BatchToggleResult)]
+pub struct BatchToggleResult {
+    pub updated: usize,
+}
+
+#[utoipa::path(
+    post,
+    path = "/batch-toggle",
+    operation_id = "groups_batch_toggle",
+    tag = "groups",
+    request_body = BatchToggleBody,
+    responses((status = 200, description = "批量更新群内功能开关结果；请同时检查 success 与 error", body = ApiResponse<BatchToggleResult>))
+)]
+pub async fn batch_toggle(
+    State(state): State<AppState>,
+    crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
+    Json(body): Json<BatchToggleBody>,
+) -> ApiReply<BatchToggleResult> {
+    if body.group_ids.is_empty() {
+        return ApiResponse::bad_request("请选择至少一个群组");
+    }
+    if body.group_ids.len() > 2000 {
+        return ApiResponse::bad_request("单次最多批量操作 2000 个群组");
+    }
+    let mut parsed_ids = Vec::with_capacity(body.group_ids.len());
+    let mut seen = std::collections::HashSet::with_capacity(body.group_ids.len());
+    for raw in &body.group_ids {
+        let Ok(group_id) = raw.trim().parse::<i64>() else {
+            return ApiResponse::bad_request(format!("群组 ID '{}' 无效", raw.trim()));
+        };
+        if seen.insert(group_id) {
+            parsed_ids.push(group_id);
+        }
+    }
+    // 逐群校验归属与服务可用性，任一不通过则整批拒绝，避免半途写入。
+    for &group_id in &parsed_ids {
+        if let Err(resp) = guard(&state, &caller, group_id).await {
+            return resp;
+        }
+        if let Err(resp) = service_gate(&state, &caller, group_id).await {
+            return resp;
+        }
+    }
+    let mut updated = 0usize;
+    for group_id in parsed_ids {
+        if let Err(e) =
+            nuono_core::service::groups::toggle_group(&state.db, group_id, body.enabled).await
+        {
+            return ApiResponse::from_err(&e);
+        }
+        updated += 1;
+    }
+    ApiResponse::ok(BatchToggleResult { updated })
+}
+
 #[utoipa::path(
     post,
     path = "/{group_id}/toggle",
@@ -942,6 +1005,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(list))
         .routes(routes!(rename))
         .routes(routes!(toggle))
+        .routes(routes!(batch_toggle))
         .routes(routes!(set_ai_access))
         .routes(routes!(get_ai_quota, set_ai_quota))
         .routes(routes!(list_by_user))
