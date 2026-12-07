@@ -70,7 +70,7 @@ export function attachSelect(root) {
   let composing = false, snapshot = '', labels = [];
   let selectedAvatar = null, avatarSnapshot = '';
   let menuWidth = 240;
-  let placedAnchor = null;
+  let viewportWidth = win.innerWidth;
   const measure = doc.createElement('canvas').getContext('2d');
   const trigger = doc.createElement(editable ? 'input' : 'button');
   if (editable) { trigger.type = 'text'; trigger.autocomplete = 'off'; }
@@ -92,6 +92,8 @@ export function attachSelect(root) {
   popup.className = 'select-popup';
   popup.id = `${id}-popup`;
   if (typeof popup.showPopover === 'function') popup.setAttribute('popover', 'manual');
+  // 让浮层自身可承接焦点，触屏点击选项时焦点留在组件内，避免被外层容器的 tabindex="-1" 抢走而误触发关闭。
+  popup.setAttribute('tabindex', '-1');
   popup.hidden = true;
   const search = doc.createElement('input');
   search.type = 'search';
@@ -236,7 +238,6 @@ export function attachSelect(root) {
   }
   function position() {
     const rect = trigger.getBoundingClientRect();
-    placedAnchor = { left: rect.left, top: rect.top };
     const viewport = win.visualViewport;
     const placement = popupPlacement({ left: rect.left, top: rect.top, bottom: rect.bottom,
       width: Math.max(rect.width, menuWidth) }, { width: viewport?.width ?? win.innerWidth,
@@ -320,6 +321,7 @@ export function attachSelect(root) {
     sync();
     if (trigger.disabled || opened) return;
     opened = true;
+    viewportWidth = win.innerWidth;
     query = ''; search.value = '';
     active = options.find(option => option.value === currentValue() && !option.disabled && !option.hidden)?.index
       ?? moveActive(filterOptions(options, ''), null, key);
@@ -385,7 +387,7 @@ export function attachSelect(root) {
     else if (opened) close(true); else open();
   });
   listen(trigger, 'keydown', onKey);
-  listen(search, 'keydown', onKey);
+  listen(popup, 'keydown', onKey);
   listen(search, 'input', event => { event.stopPropagation(); query = search.value; active = null; renderOptions(); });
   for (const input of [search, trigger]) {
     listen(input, 'compositionstart', () => { composing = true; });
@@ -426,13 +428,28 @@ export function attachSelect(root) {
       event.preventDefault(); trigger.focus(); if (!trigger.disabled) open();
     }
   });
-  listen(win, 'resize', () => close(false));
+  // 仅在视口宽度变化（窗口缩放或横竖屏切换）时关闭；移动端软键盘或地址栏引起的高度变化只重排位置。
+  listen(win, 'resize', () => {
+    const width = win.innerWidth;
+    if (width !== viewportWidth) {
+      viewportWidth = width;
+      close(false);
+    } else if (opened) {
+      position();
+    }
+  });
+  // 祖先滚动时跟随触发按钮重排，避免触屏轻抖或聚焦微滚把菜单关掉；按钮移出可视区后再关闭。
   listen(doc, 'scroll', event => {
-    if (!opened || popup.contains(event.target) || !placedAnchor) return;
-    // 点击打开下拉菜单后，浏览器可能异步触发一次 focus/scrollIntoView 滚动事件；
-    // 若触发按钮的实际屏幕坐标并未改变，则忽略该滚动事件，避免刚打开的菜单被立刻关闭。
+    if (!opened || popup.contains(event.target)) return;
     const rect = trigger.getBoundingClientRect();
-    if (Math.abs(rect.left - placedAnchor.left) > 1 || Math.abs(rect.top - placedAnchor.top) > 1) close(false);
+    const viewWidth = win.visualViewport?.width ?? win.innerWidth;
+    const viewHeight = win.visualViewport?.height ?? win.innerHeight;
+    if (!trigger.getClientRects().length || rect.bottom <= 0 || rect.top >= viewHeight
+      || rect.right <= 0 || rect.left >= viewWidth) {
+      close(false);
+    } else {
+      position();
+    }
   }, true);
   // 移动端软键盘改变可视区域时重排菜单，不能因此关闭刚获得焦点的搜索框。
   if (win.visualViewport) {
