@@ -1000,9 +1000,60 @@ pub async fn set_ai_quota(
     }))
 }
 
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct GroupDefaultsView {
+    pub default_enabled: bool,
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct UpdateGroupDefaultsBody {
+    pub default_enabled: bool,
+}
+
+#[utoipa::path(get, path = "/settings", operation_id = "groups_get_settings", tag = "groups",
+    responses((status = 200, description = "获取新发现群组的默认群内功能开关状态", body = ApiResponse<GroupDefaultsView>)))]
+pub async fn get_settings(State(state): State<AppState>) -> ApiReply<GroupDefaultsView> {
+    match state.db.new_group_default_enabled().await {
+        Ok(default_enabled) => ApiResponse::ok(GroupDefaultsView { default_enabled }),
+        Err(e) => ApiResponse::from_err(&e),
+    }
+}
+
+#[utoipa::path(put, path = "/settings", operation_id = "groups_update_settings", tag = "groups",
+    request_body = UpdateGroupDefaultsBody,
+    responses((status = 200, description = "更新新发现群组的默认群内功能开关状态", body = ApiResponse<GroupDefaultsView>)))]
+pub async fn update_settings(
+    State(state): State<AppState>,
+    crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
+    Json(body): Json<UpdateGroupDefaultsBody>,
+) -> ApiReply<GroupDefaultsView> {
+    if let Err(e) = state
+        .db
+        .set_new_group_default_enabled(body.default_enabled)
+        .await
+    {
+        return ApiResponse::from_err(&e);
+    }
+    let _ = nuono_core::audit::record_event(
+        &state.db,
+        "groups.default_enabled_changed",
+        None,
+        Some(caller.username.as_str()),
+        serde_json::json!({
+            "default_enabled": body.default_enabled,
+            "actor": caller.username,
+        }),
+    )
+    .await;
+    ApiResponse::ok(GroupDefaultsView {
+        default_enabled: body.default_enabled,
+    })
+}
+
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list))
+        .routes(routes!(get_settings, update_settings))
         .routes(routes!(rename))
         .routes(routes!(toggle))
         .routes(routes!(batch_toggle))

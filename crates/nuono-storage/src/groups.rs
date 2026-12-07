@@ -91,7 +91,28 @@ pub enum ConversationAccess {
     },
 }
 
+/// 新发现群组的默认启用状态配置键（存储在 `nuono_global_configs`，缺省为 `true`）。
+const NEW_GROUP_DEFAULT_ENABLED_KEY: &str = "groups.default_enabled";
+
 impl Database {
+    /// 读取新发现群组（同步拉取或首次收到消息）的默认群内功能开关状态，默认开启。
+    pub async fn new_group_default_enabled(&self) -> Result<bool> {
+        Ok(self
+            .get_global_config(NEW_GROUP_DEFAULT_ENABLED_KEY)
+            .await?
+            .and_then(|value| value.as_bool())
+            .unwrap_or(true))
+    }
+
+    /// 设置新发现群组的默认群内功能开关状态（仅影响后续新增群组，不改动已有群组）。
+    pub async fn set_new_group_default_enabled(&self, enabled: bool) -> Result<()> {
+        self.set_global_config(
+            NEW_GROUP_DEFAULT_ENABLED_KEY,
+            serde_json::Value::Bool(enabled),
+        )
+        .await
+    }
+
     pub async fn group_for_onebot(&self, native: &str) -> Result<Option<Group>> {
         Ok(GroupIdentity::onebot(native)
             .query()
@@ -205,6 +226,7 @@ impl Database {
             }
             return Ok(existing);
         }
+        let default_enabled = self.new_group_default_enabled().await?;
         let now = chrono::Utc::now().timestamp_millis();
         groups::Entity::insert(groups::ActiveModel {
             platform: Set(identity.platform.clone()),
@@ -213,7 +235,7 @@ impl Database {
             native_parent_id: Set(identity.native_parent_id.clone()),
             native_group_id: Set(identity.native_group_id.clone()),
             display_name: Set(display_name.to_owned()),
-            enabled: Set(true),
+            enabled: Set(default_enabled),
             revision: Set(1),
             created_at_ms: Set(now),
             updated_at_ms: Set(now),
@@ -378,6 +400,22 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["10001"]
         );
+        // 切换为新群默认关闭后，后续同步或首次发言建档的新群默认处于关闭状态，不影响已有群组。
+        assert!(db.new_group_default_enabled().await.unwrap());
+        db.set_new_group_default_enabled(false).await.unwrap();
+        assert!(!db.new_group_default_enabled().await.unwrap());
+        assert!(db.is_group_enabled("456").await.unwrap());
+        let (synced_id, created) = db
+            .upsert_synced_group(&serde_json::json!({"group_id":789,"group_name":"NewSynced"}))
+            .await
+            .unwrap();
+        assert!(created);
+        assert!(!db.group_by_id(synced_id).await.unwrap().unwrap().enabled);
+        let msg_group = db
+            .ensure_group(&GroupIdentity::onebot("790"), "FromMsg")
+            .await
+            .unwrap();
+        assert!(!msg_group.enabled);
         db.shutdown().await.unwrap();
     }
 }

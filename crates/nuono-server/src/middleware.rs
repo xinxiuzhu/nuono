@@ -272,6 +272,9 @@ pub(crate) fn route_capability(method: &axum::http::Method, path: &str) -> Capab
         // 不显式写出来的话它们会掉进默认的 `ManageRuntime`，今天恰好等价（只有管理侧
         // 持有它），但将来一旦把默认值收紧或放宽，这两条就跟着悄悄变了。
         match parts.as_slice() {
+            ["settings"] if matches!(*method, Method::GET | Method::PUT) => {
+                return Capability::ManageAllGroups;
+            }
             ["batch-toggle"] if *method == Method::POST => {
                 return Capability::ManageGroups;
             }
@@ -1519,8 +1522,10 @@ mod tests {
 
     #[test]
     fn bot_wide_group_sync_stays_admin_only() {
-        // 全量同步是 bot 级操作，没有单群归属可校验，不能交给普通用户。
+        // 全量同步与新群默认策略都是全局管理操作，没有单群归属可校验，不能交给普通用户。
         assert!(requires_admin_role(&Method::POST, "/api/groups/sync/bot1"));
+        assert!(requires_admin_role(&Method::GET, "/api/groups/settings"));
+        assert!(requires_admin_role(&Method::PUT, "/api/groups/settings"));
     }
 
     #[test]
