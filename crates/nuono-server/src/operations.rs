@@ -1,5 +1,5 @@
 //! 面向管理员的运行摘要。后台采样与通知共用快照，不由页面请求触发重复通知。
-mod backup_status;
+pub(crate) mod backup_status;
 mod disk;
 pub use backup_status::BackupHealth;
 #[cfg(test)]
@@ -457,11 +457,21 @@ async fn collect(state: &AppState) -> CollectedHealth {
         }
     }
     let config = state.config.get().await;
-    let auto_enabled = config.backup.enabled;
+    let backup_policy = config.backup.clone();
+    let auto_enabled = backup_policy.enabled;
     let sqlite = state.db.backend().as_str() == "Sqlite";
     let data = state.paths.data.clone();
+    let anchor_local = chrono::Local::now()
+        - chrono::Duration::from_std(state.started_at.elapsed())
+            .unwrap_or_else(|_| chrono::Duration::zero());
     let backup = tokio::task::spawn_blocking(move || {
-        backup_status::inspect(&data, auto_enabled, sqlite, chrono::Utc::now())
+        backup_status::inspect(
+            &data,
+            &backup_policy,
+            sqlite,
+            chrono::Utc::now(),
+            anchor_local,
+        )
     })
     .await
     .ok()
@@ -472,20 +482,10 @@ async fn collect(state: &AppState) -> CollectedHealth {
         ..Default::default()
     });
     let coverage_issue = match backup.status.as_str() {
-        "missing" => Some((
-            "backup-missing",
-            "暂无可用备份",
-            "未找到适用于当前数据库的备份文件，请先创建备份。",
-        )),
-        "awaiting_auto" => Some((
-            "backup-awaiting-auto",
-            "尚无自动备份",
-            "已找到手动备份，但尚未找到自动备份文件，请检查自动备份任务。",
-        )),
         "overdue" => Some((
             "backup-overdue",
             "自动备份已超期",
-            "超过 25 小时未生成备份，请检查自动备份任务与运行日志。",
+            "超过预定备份时间 2 小时仍未生成新备份，请检查自动备份策略与运行日志。",
         )),
         "unknown" => Some((
             "backup-coverage",
@@ -640,14 +640,24 @@ fn backup_issues(data: &Path) -> Vec<HealthIssue> {
                 .filter(|_| bytes.len() <= 16 * 1024)
                 .and_then(|_| serde_json::from_slice::<BackupStatus>(&bytes).ok());
             match status {
-                Some(status) if !status.success => issues.push(issue(
-                    "backup-failed",
-                    "backup",
-                    "error",
-                    "最近一次备份失败",
-                    "请检查数据库工具、备份目录权限和磁盘空间后重试。",
-                    "/system/backups",
-                )),
+                Some(status) if !status.success => {
+                    let detail = status
+                        .error
+                        .as_deref()
+                        .filter(|msg| !msg.trim().is_empty())
+                        .map(|msg| format!("最近一次备份执行失败：{msg}"))
+                        .unwrap_or_else(|| {
+                            "请检查数据库工具、备份目录权限和磁盘空间后重试。".to_string()
+                        });
+                    issues.push(issue(
+                        "backup-failed",
+                        "backup",
+                        "error",
+                        "最近一次备份失败",
+                        &detail,
+                        "/system/backups",
+                    ));
+                }
                 None => issues.push(issue(
                     "backup-status",
                     "backup",
@@ -692,16 +702,41 @@ fn backup_issues(data: &Path) -> Vec<HealthIssue> {
     issues
 }
 
-#[derive(Serialize, Deserialize)]
-struct BackupStatus {
-    success: bool,
-    completed_at: String,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct BackupStatus {
+    pub success: bool,
+    pub completed_at: String,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+pub(crate) fn read_backup_status(data: &Path) -> Option<BackupStatus> {
+    let raw = std::fs::read_to_string(data.join("backup/status.json")).ok()?;
+    serde_json::from_str::<BackupStatus>(&raw).ok()
+}
+
+/// 将底层备份报错归类为不含凭据与连接串的安全中文提示，避免把数据库密码等敏感信息写入 `status.json`。
+fn sanitize_backup_error(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("pg_dump") || lower.contains("pg_restore") || lower.contains("not found") {
+        "未找到可用的 PostgreSQL 备份工具（pg_dump / pg_restore），请确认已安装匹配版本的客户端。"
+            .to_string()
+    } else if lower.contains("permission denied") || raw.contains("权限") {
+        "备份目录或数据库文件权限不足，请检查运行用户对 data/backup 的读写权限。".to_string()
+    } else if lower.contains("no space left") || raw.contains("空间") {
+        "磁盘剩余空间不足，请清理磁盘空间后重试。".to_string()
+    } else if lower.contains("timed out") || raw.contains("超时") {
+        "备份执行超时，请检查数据库负载与运行日志。".to_string()
+    } else {
+        "请检查数据库工具、备份目录权限和磁盘空间，详情见运行日志。".to_string()
+    }
 }
 
 pub async fn record_backup_result(data: &Path, result: Result<(), String>) {
     let value = BackupStatus {
         success: result.is_ok(),
         completed_at: chrono::Utc::now().to_rfc3339(),
+        error: result.err().map(|raw| sanitize_backup_error(&raw)),
     };
     let path = data.join("backup/status.json");
     if let Some(parent) = path.parent() {

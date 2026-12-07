@@ -50,7 +50,11 @@ pub struct DbStats {
     pub row_counts: Value,
     pub last_backup: Option<String>,
     pub auto_backup_enabled: bool,
+    pub auto_backup_interval_days: u64,
+    pub auto_backup_schedule_time: String,
     pub auto_backup_retention_days: u64,
+    pub auto_backup_min_keep_count: u64,
+    pub total_backup_bytes: u64,
 }
 
 /// 人类可读的文件大小（SQLite 文件库统计用）。
@@ -137,11 +141,13 @@ async fn db_stats_inner(state: AppState) -> crate::api::ApiReply<DbStats> {
     } else {
         ("PostgreSQL".to_string(), format_size(size), 0)
     };
-    let last_backup = {
+    let (last_backup, total_backup_bytes) = {
         let _guard = state.restore_lock.lock().await;
-        read_backups(&state.paths.data, &cfg.database.url)
-            .first()
-            .map(|entry| entry.name.clone())
+        let entries = read_backups(&state.paths.data, &cfg.database.url);
+        let total = entries
+            .iter()
+            .fold(0u64, |acc, item| acc.saturating_add(item.size));
+        (entries.first().map(|entry| entry.name.clone()), total)
     };
     ApiResponse::ok(DbStats {
         db_type,
@@ -153,7 +159,11 @@ async fn db_stats_inner(state: AppState) -> crate::api::ApiReply<DbStats> {
         row_counts: serde_json::json!({}),
         last_backup,
         auto_backup_enabled: cfg.backup.enabled,
+        auto_backup_interval_days: cfg.backup.interval_days,
+        auto_backup_schedule_time: cfg.backup.schedule_time.clone(),
         auto_backup_retention_days: cfg.backup.retention_days,
+        auto_backup_min_keep_count: cfg.backup.min_keep_count,
+        total_backup_bytes,
     })
 }
 

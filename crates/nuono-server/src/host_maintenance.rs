@@ -139,20 +139,41 @@ pub(crate) fn start(
     let stop = tasks.token();
     let backup_config = config.clone();
     let backup_data = paths.data.clone();
+    let schedule_state = Arc::new(tokio::sync::Mutex::new((
+        chrono::Local::now().naive_local(),
+        Option::<(bool, u64, String)>::None,
+    )));
     tasks.spawn(
         "automatic-backup",
         periodic(
             stop.clone(),
             Duration::from_secs(30),
-            Duration::from_secs(60 * 60),
+            Duration::from_secs(60),
             move || {
                 let stop = stop.clone();
                 let config = backup_config.clone();
                 let data = backup_data.clone();
                 let lock = backup_lock.clone();
+                let schedule_state = schedule_state.clone();
                 async move {
                     let Some(cfg) = until_cancelled(&stop, config.snapshot()).await else {
                         return;
+                    };
+                    let signature = (
+                        cfg.backup.enabled,
+                        cfg.backup.interval_days,
+                        cfg.backup.schedule_time.clone(),
+                    );
+                    let anchor = {
+                        let mut guard = schedule_state.lock().await;
+                        if guard.1.as_ref() != Some(&signature) {
+                            // 策略被启用或修改调度时刻/周期时，刷新首次排期锚点。
+                            if guard.1.is_some() {
+                                guard.0 = chrono::Local::now().naive_local();
+                            }
+                            guard.1 = Some(signature);
+                        }
+                        guard.0
                     };
                     if !cfg.backup.enabled {
                         return;
@@ -160,17 +181,21 @@ pub(crate) fn start(
                     locked_round(&stop, &lock, || async {
                         // 一旦进入备份流程，绝不能用 select 中途取消该 Future：
                         // 必须等待 PostgreSQL 的 `pg_dump` 子进程或 SQLite 的备份连接完整结束后才能释放备份互斥锁。
-                        let result = backup::run_backup_cycle(
-                            &cfg.database.url,
-                            &data,
-                            cfg.backup.retention_days.max(1),
-                        )
-                        .await;
-                        crate::operations::record_backup_result(
-                            &data,
-                            result.as_ref().map(|_| ()).map_err(ToString::to_string),
-                        )
-                        .await;
+                        let result =
+                            backup::run_backup_cycle(&cfg.database.url, &data, &cfg.backup, anchor)
+                                .await;
+                        match &result {
+                            Ok(backup::BackupOutcome::Created(_))
+                            | Ok(backup::BackupOutcome::CreatedAndPruned(_, _)) => {
+                                crate::operations::record_backup_result(&data, Ok(())).await;
+                            }
+                            Err(e) => {
+                                crate::operations::record_backup_result(&data, Err(e.to_string()))
+                                    .await;
+                            }
+                            Ok(backup::BackupOutcome::NotDue)
+                            | Ok(backup::BackupOutcome::Pruned(_)) => {}
+                        }
                         match result {
                             Ok(backup::BackupOutcome::Created(path)) => {
                                 info!(path = %path.display(), "🗄️ 自动备份循环完成")

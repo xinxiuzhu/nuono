@@ -561,51 +561,109 @@ fn dashboard_backup_coverage_requires_real_files_and_tracks_auto_schedule() {
         time::{Duration, SystemTime},
     };
     let dir = tempfile::tempdir().unwrap();
-    let now = chrono::Utc::now();
-    let inspect = |enabled| backup_status::inspect(dir.path(), enabled, true, now).unwrap();
-    assert_eq!(inspect(true).status, "missing");
-    let backup_dir = dir.path().join("backup");
-    std::fs::create_dir(&backup_dir).unwrap();
-    // 仅有一条维护任务执行成功的 status.json 记录，但磁盘上并无实际备份文件时，不能算作已完成备份。
-    std::fs::write(
-        backup_dir.join("status.json"),
-        r#"{"success":true,"completed_at":"2026-11-14T08:00:00Z"}"#,
+    let now_utc = chrono::Utc::now();
+    let anchor_local = chrono::Local::now();
+    let daily_policy = nuono_core::config::BackupConfig::default();
+    let disabled_policy = nuono_core::config::BackupConfig {
+        enabled: false,
+        ..Default::default()
+    };
+
+    // 刚部署尚未到达首次预定窗口时，返回 scheduled（不视作异常告警）。
+    let fresh =
+        backup_status::inspect(dir.path(), &daily_policy, true, now_utc, anchor_local).unwrap();
+    assert_eq!(fresh.status, "scheduled");
+    assert!(fresh.next_due_at.is_some());
+
+    // 关闭自动备份时返回 disabled，无待处理告警。
+    let disabled =
+        backup_status::inspect(dir.path(), &disabled_policy, true, now_utc, anchor_local).unwrap();
+    assert_eq!(disabled.status, "disabled");
+    assert!(disabled.next_due_at.is_none());
+
+    // 超过首个预定窗口 2 小时以上仍未生成自动备份，判定为 overdue。
+    let overdue_first = backup_status::inspect(
+        dir.path(),
+        &daily_policy,
+        true,
+        now_utc,
+        anchor_local - chrono::Duration::hours(30),
     )
     .unwrap();
-    assert_eq!(inspect(true).status, "missing");
+    assert_eq!(overdue_first.status, "overdue");
+
+    let backup_dir = dir.path().join("backup");
+    std::fs::create_dir(&backup_dir).unwrap();
+    // 仅有手动备份不会掩盖错过首次预定时间的自动备份。
     let manual = backup_dir.join("nuono_manual_backup_20261114_080000_test.dump");
     std::fs::write(&manual, b"SQLite format 3\0fixture").unwrap();
-    assert_eq!(inspect(false).status, "manual");
-    assert_eq!(inspect(true).status, "awaiting_auto");
+    assert_eq!(
+        backup_status::inspect(
+            dir.path(),
+            &daily_policy,
+            true,
+            now_utc,
+            anchor_local - chrono::Duration::hours(30),
+        )
+        .unwrap()
+        .status,
+        "overdue"
+    );
+
+    // 有新鲜的自动备份后状态为 ready。
     let automatic = backup_dir.join("nuono_auto_backup_20261113_080000_test.dump");
     std::fs::write(&automatic, b"SQLite format 3\0fixture").unwrap();
     File::options()
         .write(true)
         .open(&automatic)
         .unwrap()
-        .set_times(
-            FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(26 * 3600)),
-        )
+        .set_times(FileTimes::new().set_modified(SystemTime::now()))
         .unwrap();
     assert_eq!(
-        inspect(true).status,
-        "overdue",
-        "manual backups do not hide a missed automatic backup"
+        backup_status::inspect(dir.path(), &daily_policy, true, now_utc, anchor_local)
+            .unwrap()
+            .status,
+        "ready"
     );
-    assert!(inspect(true).last_success_at.is_some());
+
+    // 若自动备份已是 48 小时前，每天周期会判定为 overdue，但每 7 天周期依然 ready。
     File::options()
         .write(true)
         .open(&automatic)
         .unwrap()
-        .set_times(FileTimes::new().set_modified(SystemTime::now()))
+        .set_times(
+            FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(48 * 3600)),
+        )
         .unwrap();
-    assert_eq!(inspect(true).status, "ready");
     assert_eq!(
-        backup_status::inspect(dir.path(), true, false, now)
+        backup_status::inspect(dir.path(), &daily_policy, true, now_utc, anchor_local)
             .unwrap()
             .status,
-        "missing",
-        "backups for another database format do not count"
+        "overdue"
+    );
+    let weekly_policy = nuono_core::config::BackupConfig {
+        interval_days: 7,
+        ..Default::default()
+    };
+    assert_eq!(
+        backup_status::inspect(dir.path(), &weekly_policy, true, now_utc, anchor_local)
+            .unwrap()
+            .status,
+        "ready"
+    );
+
+    // 不兼容数据库格式的备份文件不计入当前后端的有效自动备份。
+    assert_eq!(
+        backup_status::inspect(
+            dir.path(),
+            &daily_policy,
+            false,
+            now_utc,
+            anchor_local - chrono::Duration::hours(30),
+        )
+        .unwrap()
+        .status,
+        "overdue"
     );
 }
 

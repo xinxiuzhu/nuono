@@ -326,27 +326,83 @@ impl BuildConfig {
 
 /// 自动备份策略。
 ///
-/// 自动备份写入 `data/backup/`（与手工备份的数据库同目录策略分开），每天至多一份，
-/// 超出保留天数的自动备份会被清理。手工备份不受保留策略影响。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// 自动备份写入 `data/backup/`，按服务器本地时间在设定的周期与时刻执行；
+/// 清理时同时遵守保留天数与最少保留份数保底，手工备份不受清理影响。
+/// 属于运行期配置，可在管理后台修改并立即生效，无需重启。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackupConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// 自动备份间隔天数（1 表示每天，7 表示每周，范围 1..=365）。
+    #[serde(default = "default_backup_interval_days")]
+    pub interval_days: u64,
+    /// 服务器本地时间触发时刻，24 小时制 `HH:MM`（默认 `03:00`）。
+    #[serde(default = "default_backup_schedule_time")]
+    pub schedule_time: String,
+    /// 自动备份最长保留天数（范围 1..=3650，默认 7 天）。
     #[serde(default = "default_backup_retention_days")]
     pub retention_days: u64,
+    /// 清理时至少保留的最新自动备份份数（范围 1..=100，默认 3 份）。
+    #[serde(default = "default_backup_min_keep_count")]
+    pub min_keep_count: u64,
 }
 
 impl Default for BackupConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            interval_days: default_backup_interval_days(),
+            schedule_time: default_backup_schedule_time(),
             retention_days: default_backup_retention_days(),
+            min_keep_count: default_backup_min_keep_count(),
         }
     }
 }
 
+impl BackupConfig {
+    /// 解析 24 小时制 `HH:MM` 时刻；格式不合法时返回 `None`。
+    pub fn parse_schedule_time(&self) -> Option<(u32, u32)> {
+        let trimmed = self.schedule_time.trim();
+        let bytes = trimmed.as_bytes();
+        if bytes.len() != 5 || bytes[2] != b':' {
+            return None;
+        }
+        let hour = trimmed[..2].parse::<u32>().ok()?;
+        let minute = trimmed[3..].parse::<u32>().ok()?;
+        (hour < 24 && minute < 60).then_some((hour, minute))
+    }
+
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        if !(1..=365).contains(&self.interval_days) {
+            return Err("自动备份周期必须在 1 到 365 天之间".into());
+        }
+        if self.parse_schedule_time().is_none() {
+            return Err("自动备份执行时间必须为 24 小时制 HH:MM（例如 03:00）".into());
+        }
+        if !(1..=3650).contains(&self.retention_days) {
+            return Err("自动备份保留天数必须在 1 到 3650 天之间".into());
+        }
+        if !(1..=100).contains(&self.min_keep_count) {
+            return Err("最少保留份数必须在 1 到 100 份之间".into());
+        }
+        Ok(())
+    }
+}
+
+fn default_backup_interval_days() -> u64 {
+    1
+}
+
+fn default_backup_schedule_time() -> String {
+    "03:00".to_string()
+}
+
 fn default_backup_retention_days() -> u64 {
     7
+}
+
+fn default_backup_min_keep_count() -> u64 {
+    3
 }
 
 /// 审计日志留存策略。
@@ -844,6 +900,9 @@ impl NuonoConfig {
         }
         if let Err(error) = self.message_interactions.validate() {
             errors.push(error.to_string());
+        }
+        if let Err(error) = self.backup.validate() {
+            errors.push(error);
         }
 
         if let Err(error) = self.ai.web.validate() {
@@ -1545,7 +1604,7 @@ impl ConfigManager {
 
 /// 拒绝通过运行期写路径修改启动字段。
 ///
-/// host/port、数据库连接、构建参数、备份策略和管理认证开关只由 `nuono.toml` 决定，
+/// host/port、数据库连接、构建参数和管理认证开关只由 `nuono.toml` 决定，
 /// Dashboard 提交里携带这些字段时，只有与当前值完全一致才被接受（视为未改动）。
 fn reject_startup_field_changes(
     previous: &NuonoConfig,
@@ -1558,7 +1617,6 @@ fn reject_startup_field_changes(
         || previous.database.url != next.database.url
         || previous.database.max_connections != next.database.max_connections
         || previous.security.admin_auth_enabled != next.security.admin_auth_enabled
-        || serde_json::to_value(&previous.backup).ok() != serde_json::to_value(&next.backup).ok()
     {
         return Err(NuonoError::ConfigValidation(
             "启动配置请修改 nuono.toml 后重启".into(),

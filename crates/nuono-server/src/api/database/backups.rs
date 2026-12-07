@@ -26,6 +26,7 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(download_backup))
         .routes(routes!(delete_backup))
+        .routes(routes!(get_backup_policy, update_backup_policy))
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -304,6 +305,178 @@ async fn delete_backup(
         tracing::warn!(%filename, %error, "备份已删除，但完成审计写入失败");
     }
     ApiResponse::ok(format!("已删除备份 {filename}"))
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[schema(as = api::database::BackupPolicyView)]
+pub struct BackupPolicyView {
+    pub enabled: bool,
+    pub interval_days: u64,
+    pub schedule_time: String,
+    pub retention_days: u64,
+    pub min_keep_count: u64,
+    /// `ready`、`scheduled`、`disabled`、`overdue` 或 `unknown`。
+    pub status: String,
+    pub next_scheduled_at: Option<String>,
+    pub last_auto_backup_at: Option<String>,
+    pub last_result_ok: Option<bool>,
+    pub last_result_at: Option<String>,
+    pub last_error: Option<String>,
+    pub total_backup_bytes: u64,
+    pub backup_count: usize,
+    pub tool_warning: Option<String>,
+    pub server_timezone: String,
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[schema(as = api::database::UpdateBackupPolicyRequest)]
+pub struct UpdateBackupPolicyRequest {
+    pub enabled: bool,
+    pub interval_days: u64,
+    pub schedule_time: String,
+    pub retention_days: u64,
+    pub min_keep_count: u64,
+}
+
+fn server_timezone_label() -> String {
+    let offset = chrono::Local::now().offset().local_minus_utc();
+    let sign = if offset >= 0 { '+' } else { '-' };
+    let abs = offset.unsigned_abs();
+    let hours = abs / 3600;
+    let minutes = (abs % 3600) / 60;
+    format!("UTC{sign}{hours:02}:{minutes:02}")
+}
+
+async fn build_backup_policy_view(state: &AppState) -> BackupPolicyView {
+    let cfg = state.config.get().await;
+    let policy = cfg.backup.clone();
+    let database_url = cfg.database.url.clone();
+    let sqlite = state.db.backend().as_str() == "Sqlite";
+    let data = state.paths.data.clone();
+    let anchor_local = chrono::Local::now()
+        - chrono::Duration::from_std(state.started_at.elapsed())
+            .unwrap_or_else(|_| chrono::Duration::zero());
+    let policy_for_inspect = policy.clone();
+    let data_for_inspect = data.clone();
+    let summary = tokio::task::spawn_blocking(move || {
+        crate::operations::backup_status::inspect_summary(
+            &data_for_inspect,
+            &policy_for_inspect,
+            sqlite,
+            chrono::Utc::now(),
+            anchor_local,
+        )
+    })
+    .await
+    .ok()
+    .and_then(Result::ok);
+    let data_for_status = data.clone();
+    let last_status = tokio::task::spawn_blocking(move || {
+        crate::operations::read_backup_status(&data_for_status)
+    })
+    .await
+    .ok()
+    .flatten();
+    let tool_warning =
+        tokio::task::spawn_blocking(move || backup::detect_database_tool_warning(&database_url))
+            .await
+            .ok()
+            .flatten();
+    let (status, next_scheduled_at, last_auto_backup_at, total_backup_bytes, backup_count) =
+        match summary {
+            Some(s) => (
+                s.health.status,
+                s.health.next_due_at,
+                s.last_auto_at,
+                s.total_bytes,
+                s.backup_count,
+            ),
+            None => ("unknown".to_string(), None, None, 0, 0),
+        };
+    BackupPolicyView {
+        enabled: policy.enabled,
+        interval_days: policy.interval_days,
+        schedule_time: policy.schedule_time,
+        retention_days: policy.retention_days,
+        min_keep_count: policy.min_keep_count,
+        status,
+        next_scheduled_at,
+        last_auto_backup_at,
+        last_result_ok: last_status.as_ref().map(|s| s.success),
+        last_result_at: last_status.as_ref().map(|s| s.completed_at.clone()),
+        last_error: last_status.and_then(|s| s.error),
+        total_backup_bytes,
+        backup_count,
+        tool_warning,
+        server_timezone: server_timezone_label(),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/backup-policy",
+    operation_id = "database_get_backup_policy",
+    tag = "database",
+    responses((status = 200, description = "读取自动备份策略与状态", body = ApiResponse<BackupPolicyView>))
+)]
+async fn get_backup_policy(
+    State(state): State<AppState>,
+) -> crate::api::ApiReply<BackupPolicyView> {
+    ApiResponse::ok(build_backup_policy_view(&state).await)
+}
+
+#[utoipa::path(
+    put,
+    path = "/backup-policy",
+    operation_id = "database_update_backup_policy",
+    tag = "database",
+    request_body = UpdateBackupPolicyRequest,
+    responses(
+        (status = 200, description = "自动备份策略已更新并生效", body = ApiResponse<BackupPolicyView>),
+        (status = 400, description = "备份策略参数无效", body = ApiResponse<crate::api::docs::Empty>)
+    )
+)]
+async fn update_backup_policy(
+    State(state): State<AppState>,
+    caller: Option<Extension<CallerIdentity>>,
+    Json(body): Json<UpdateBackupPolicyRequest>,
+) -> crate::api::ApiReply<BackupPolicyView> {
+    let next = nuono_core::config::BackupConfig {
+        enabled: body.enabled,
+        interval_days: body.interval_days,
+        schedule_time: body.schedule_time.trim().to_string(),
+        retention_days: body.retention_days,
+        min_keep_count: body.min_keep_count,
+    };
+    if let Err(error) = next.validate() {
+        return ApiResponse::bad_request(error);
+    }
+    let patch = nuono_core::db::RuntimeConfigPatch {
+        settings: serde_json::json!({ "backup": next }),
+        secrets: vec![],
+    };
+    if let Err(error) = state.config.update_patch(patch).await {
+        return ApiResponse::from_err(&error);
+    }
+    let actor = caller
+        .as_ref()
+        .map(|Extension(identity)| identity.username.as_str())
+        .unwrap_or("local-admin");
+    let _ = nuono_core::audit::record_event(
+        &state.db,
+        "database.backup_policy_updated",
+        None,
+        Some(actor),
+        serde_json::json!({
+            "enabled": next.enabled,
+            "interval_days": next.interval_days,
+            "schedule_time": next.schedule_time,
+            "retention_days": next.retention_days,
+            "min_keep_count": next.min_keep_count,
+        }),
+    )
+    .await;
+    ApiResponse::ok(build_backup_policy_view(&state).await)
 }
 
 #[cfg(test)]

@@ -63,7 +63,7 @@ pub fn reject_startup_patch(settings: &Value) -> Result<(), nuono_error::NuonoEr
         .get("log")
         .and_then(Value::as_object)
         .is_some_and(|log| log.contains_key("output"))
-        || ["host", "port", "database", "build", "backup"]
+        || ["host", "port", "database", "build"]
             .iter()
             .any(|key| object.contains_key(*key))
         || object

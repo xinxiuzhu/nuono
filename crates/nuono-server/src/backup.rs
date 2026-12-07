@@ -29,8 +29,6 @@ pub struct RestoreMarker {
 
 /// 自动备份目录名（相对 data 目录）。
 pub const BACKUP_DIR: &str = "backup";
-/// 距上一份备份多久后才允许再备一份。
-pub const BACKUP_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub const AUTO_BACKUP_PREFIX: &str = "nuono_auto_backup_";
 pub const MANUAL_BACKUP_PREFIX: &str = "nuono_manual_backup_";
@@ -784,32 +782,126 @@ pub fn parse_backup_timestamp(name: &str) -> Option<chrono::NaiveDateTime> {
     chrono::NaiveDateTime::parse_from_str(ts, TIMESTAMP_FORMAT).ok()
 }
 
-pub fn is_backup_due(
-    latest: Option<chrono::NaiveDateTime>,
-    now: chrono::NaiveDateTime,
-    every: Duration,
-) -> bool {
-    match latest {
-        None => true,
-        Some(latest) => {
-            now.signed_duration_since(latest)
-                > chrono::Duration::from_std(every).unwrap_or_else(|_| chrono::Duration::days(1))
+/// 解析 24 小时制 `HH:MM` 时刻，非法值回落到 `03:00`。
+pub fn parse_schedule_time(raw: &str) -> (u32, u32) {
+    let trimmed = raw.trim();
+    let bytes = trimmed.as_bytes();
+    if bytes.len() == 5
+        && bytes[2] == b':'
+        && let (Ok(hour), Ok(minute)) = (trimmed[..2].parse::<u32>(), trimmed[3..].parse::<u32>())
+        && hour < 24
+        && minute < 60
+    {
+        return (hour, minute);
+    }
+    (3, 0)
+}
+
+/// 计算下一次预定自动备份的服务器本地时间。
+///
+/// - 已有自动备份：从最近一次自动备份所在日期顺延 `interval_days` 天，取当日的 `schedule_time`。
+/// - 尚无自动备份（刚部署或刚开启自动备份）：以 `anchor` 为起点，若当日预定时刻尚未到达则定在今天，
+///   否则顺延到明天同一时刻，避免刚部署完立刻在高峰时段触发备份或误报超期。
+pub fn next_scheduled_backup(
+    latest_auto: Option<chrono::NaiveDateTime>,
+    anchor: chrono::NaiveDateTime,
+    interval_days: u64,
+    schedule_time: &str,
+) -> chrono::NaiveDateTime {
+    let (hour, minute) = parse_schedule_time(schedule_time);
+    let interval = i64::try_from(interval_days.max(1)).unwrap_or(1);
+    match latest_auto {
+        Some(latest) => (latest.date() + chrono::Duration::days(interval))
+            .and_hms_opt(hour, minute, 0)
+            .unwrap_or(latest + chrono::Duration::days(interval)),
+        None => {
+            let today_slot = anchor.date().and_hms_opt(hour, minute, 0).unwrap_or(anchor);
+            if anchor < today_slot {
+                today_slot
+            } else {
+                (anchor.date() + chrono::Duration::days(1))
+                    .and_hms_opt(hour, minute, 0)
+                    .unwrap_or(anchor + chrono::Duration::days(1))
+            }
         }
     }
 }
 
+/// 将服务器本地无时区时间转换为 UTC 时间，兼容夏令时跳变。
+pub fn local_naive_to_utc(naive: chrono::NaiveDateTime) -> chrono::DateTime<chrono::Utc> {
+    use chrono::{Local, TimeZone};
+    match Local.from_local_datetime(&naive) {
+        chrono::LocalResult::Single(dt) => dt.with_timezone(&chrono::Utc),
+        chrono::LocalResult::Ambiguous(earliest, _) => earliest.with_timezone(&chrono::Utc),
+        chrono::LocalResult::None => (naive + chrono::Duration::hours(1))
+            .and_local_timezone(Local)
+            .earliest()
+            .map(|dt| dt.with_timezone(&chrono::Utc))
+            .unwrap_or_else(chrono::Utc::now),
+    }
+}
+
+pub fn is_scheduled_backup_due(
+    latest_auto: Option<chrono::NaiveDateTime>,
+    anchor: chrono::NaiveDateTime,
+    now: chrono::NaiveDateTime,
+    interval_days: u64,
+    schedule_time: &str,
+) -> bool {
+    now >= next_scheduled_backup(latest_auto, anchor, interval_days, schedule_time)
+}
+
+/// 计算待清理的过期自动备份：始终至少保留最新的 `min_keep_count` 份，其余超出 `retention_days` 天的纳入清理。
 pub fn prune_candidates(
     names: &[String],
     now: chrono::NaiveDateTime,
     retention_days: u64,
+    min_keep_count: u64,
 ) -> Vec<String> {
-    let days = i64::try_from(retention_days).unwrap_or(i64::MAX);
+    let days = i64::try_from(retention_days.max(1)).unwrap_or(i64::MAX);
     let cutoff = now - chrono::Duration::days(days);
-    names
+    let keep = usize::try_from(min_keep_count).unwrap_or(usize::MAX);
+    let mut parsed: Vec<(chrono::NaiveDateTime, &String)> = names
         .iter()
-        .filter(|name| parse_backup_timestamp(name).is_some_and(|ts| ts < cutoff))
-        .cloned()
+        .filter_map(|name| parse_backup_timestamp(name).map(|ts| (ts, name)))
+        .collect();
+    parsed.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(a.1)));
+    parsed
+        .into_iter()
+        .skip(keep)
+        .filter(|(ts, _)| *ts < cutoff)
+        .map(|(_, name)| name.clone())
         .collect()
+}
+
+/// 检测当前数据库后端所需的外部备份工具是否齐备（SQLite 内置无需外部工具，PostgreSQL 需 `pg_dump`/`pg_restore`）。
+pub fn detect_database_tool_warning(database_url: &str) -> Option<String> {
+    if !matches!(classify(database_url), DatabaseKind::Postgres) {
+        return None;
+    }
+    let has_bin = |binary: &str| {
+        let Some(paths) = std::env::var_os("PATH") else {
+            return false;
+        };
+        std::env::split_paths(&paths).any(|dir| dir.join(binary).is_file())
+    };
+    let missing_dump = !has_bin("pg_dump");
+    let missing_restore = !has_bin("pg_restore");
+    match (missing_dump, missing_restore) {
+        (true, true) => Some(
+            "当前服务器未找到 pg_dump 与 pg_restore，PostgreSQL 自动备份和恢复将无法执行，请先安装 postgresql-client。"
+                .to_string(),
+        ),
+        (true, false) => Some(
+            "当前服务器未找到 pg_dump，PostgreSQL 自动和手动备份将无法执行，请先安装 postgresql-client。"
+                .to_string(),
+        ),
+        (false, true) => Some(
+            "当前服务器未找到 pg_restore，备份可正常生成但无法通过后台恢复，请安装 postgresql-client。"
+                .to_string(),
+        ),
+        (false, false) => None,
+    }
 }
 
 pub fn list_auto_backups(data_dir: &Path) -> Vec<String> {
@@ -829,12 +921,13 @@ pub fn list_auto_backups(data_dir: &Path) -> Vec<String> {
 pub async fn run_backup_cycle(
     database_url: &str,
     data_dir: &Path,
-    retention_days: u64,
+    policy: &nuono_core::config::BackupConfig,
+    anchor: chrono::NaiveDateTime,
 ) -> anyhow::Result<BackupOutcome> {
     let backup_dir = data_dir.join(BACKUP_DIR);
     tokio::fs::create_dir_all(&backup_dir).await?;
     restrict_permissions(&backup_dir, 0o700);
-    let names = list_auto_backups(data_dir);
+    let mut names = list_auto_backups(data_dir);
     let latest = names
         .iter()
         .filter_map(|name| parse_backup_timestamp(name))
@@ -842,20 +935,26 @@ pub async fn run_backup_cycle(
     let now = chrono::Local::now().naive_local();
 
     let mut created = None;
-    if is_backup_due(latest, now, BACKUP_EVERY) {
+    if is_scheduled_backup_due(
+        latest,
+        anchor,
+        now,
+        policy.interval_days,
+        &policy.schedule_time,
+    ) {
         let ts = chrono::Local::now().format(TIMESTAMP_FORMAT).to_string();
         let unique_id = uuid::Uuid::new_v4().simple().to_string();
-        let target = backup_dir.join(format!(
-            "{AUTO_BACKUP_PREFIX}{ts}_{unique_id}{BACKUP_SUFFIX}"
-        ));
+        let file_name = format!("{AUTO_BACKUP_PREFIX}{ts}_{unique_id}{BACKUP_SUFFIX}");
+        let target = backup_dir.join(&file_name);
         dump_database(database_url, &target)
             .await
             .map_err(|e| anyhow::anyhow!(e))?;
         tracing::info!(path = %target.display(), "🗄️ 自动备份完成");
+        names.push(file_name);
         created = Some(target);
     }
 
-    let stale = prune_candidates(&names, now, retention_days);
+    let stale = prune_candidates(&names, now, policy.retention_days, policy.min_keep_count);
     let mut pruned = 0;
     for name in stale {
         let path = backup_dir.join(&name);
@@ -914,22 +1013,68 @@ mod tests {
     }
 
     #[test]
-    fn due_check_and_pruning_are_time_based() {
-        let now = dt(2026, 8, 13, 4, 0, 0);
-        assert!(is_backup_due(None, now, BACKUP_EVERY));
-        assert!(!is_backup_due(
-            Some(dt(2026, 8, 13, 3, 0, 0)),
-            now,
-            BACKUP_EVERY
+    fn due_check_and_pruning_respect_schedule_interval_and_min_keep() {
+        // 首次启动于 03:40，预定 03:00：当天窗口已过，首次排到次日 03:00，不立即触发。
+        let anchor = dt(2026, 8, 13, 3, 40, 0);
+        assert_eq!(
+            next_scheduled_backup(None, anchor, 1, "03:00"),
+            dt(2026, 8, 14, 3, 0, 0)
+        );
+        assert!(!is_scheduled_backup_due(
+            None,
+            anchor,
+            dt(2026, 8, 13, 23, 59, 0),
+            1,
+            "03:00"
         ));
+        assert!(is_scheduled_backup_due(
+            None,
+            anchor,
+            dt(2026, 8, 14, 3, 0, 0),
+            1,
+            "03:00"
+        ));
+
+        // 首次启动于 01:00，预定 03:00：当天 03:00 即触发。
+        let early_anchor = dt(2026, 8, 13, 1, 0, 0);
+        assert_eq!(
+            next_scheduled_backup(None, early_anchor, 1, "03:00"),
+            dt(2026, 8, 13, 3, 0, 0)
+        );
+
+        // 自定义每 7 天（每周）04:30 备份一次。
+        let last_auto = dt(2026, 8, 13, 4, 30, 12);
+        assert_eq!(
+            next_scheduled_backup(Some(last_auto), anchor, 7, "04:30"),
+            dt(2026, 8, 20, 4, 30, 0)
+        );
+        assert!(!is_scheduled_backup_due(
+            Some(last_auto),
+            anchor,
+            dt(2026, 8, 19, 23, 59, 0),
+            7,
+            "04:30"
+        ));
+        assert!(is_scheduled_backup_due(
+            Some(last_auto),
+            anchor,
+            dt(2026, 8, 20, 4, 30, 0),
+            7,
+            "04:30"
+        ));
+
+        // 清理受最少保留份数保底保护：即使全部早于 7 天，也会保住最新的 min_keep_count 份。
         let names = vec![
             "nuono_auto_backup_20260801_030000_aaa.dump".to_string(),
-            "nuono_auto_backup_20260811_030000_bbb.dump".to_string(),
+            "nuono_auto_backup_20260803_030000_bbb.dump".to_string(),
+            "nuono_auto_backup_20260805_030000_ccc.dump".to_string(),
+            "nuono_auto_backup_20260811_030000_ddd.dump".to_string(),
         ];
         assert_eq!(
-            prune_candidates(&names, dt(2026, 8, 13, 0, 0, 0), 7),
+            prune_candidates(&names, dt(2026, 8, 13, 0, 0, 0), 7, 3),
             vec![names[0].clone()]
         );
+        assert!(prune_candidates(&names[..2], dt(2026, 8, 20, 0, 0, 0), 7, 3).is_empty());
     }
 
     #[tokio::test]
@@ -938,7 +1083,14 @@ mod tests {
             std::env::temp_dir().join(format!("nuono-backup-prune-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join(BACKUP_DIR)).unwrap();
         let now = chrono::Local::now().naive_local();
-        // 写入一份新鲜的备份文件，使 `is_backup_due` 判定尚未到期，从而在不连真实数据库的情况下测试过期清理逻辑。
+        let policy = nuono_core::config::BackupConfig {
+            enabled: true,
+            interval_days: 1,
+            schedule_time: "03:00".into(),
+            retention_days: 7,
+            min_keep_count: 1,
+        };
+        // 写入一份新鲜的备份文件，使调度判定尚未到期，从而在不连真实数据库的情况下测试过期清理逻辑。
         let recent = root.join(BACKUP_DIR).join(format!(
             "{AUTO_BACKUP_PREFIX}{}_recent.dump",
             now.format(TIMESTAMP_FORMAT)
@@ -951,7 +1103,7 @@ mod tests {
         std::fs::write(&stale, PG_DUMP_MAGIC).unwrap();
         write_marker(&root, &stale);
         assert_eq!(
-            run_backup_cycle("postgres://unused", &root, 7)
+            run_backup_cycle("postgres://unused", &root, &policy, now)
                 .await
                 .unwrap(),
             BackupOutcome::NotDue
@@ -959,7 +1111,7 @@ mod tests {
         assert!(stale.is_file());
         std::fs::write(root.join(RESTORE_MARKER), "broken marker").unwrap();
         assert_eq!(
-            run_backup_cycle("postgres://unused", &root, 7)
+            run_backup_cycle("postgres://unused", &root, &policy, now)
                 .await
                 .unwrap(),
             BackupOutcome::NotDue
@@ -967,7 +1119,7 @@ mod tests {
         assert!(stale.is_file());
         std::fs::remove_file(root.join(RESTORE_MARKER)).unwrap();
         assert_eq!(
-            run_backup_cycle("postgres://unused", &root, 7)
+            run_backup_cycle("postgres://unused", &root, &policy, now)
                 .await
                 .unwrap(),
             BackupOutcome::Pruned(1)

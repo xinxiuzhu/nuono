@@ -35,9 +35,9 @@ pub(crate) fn runtime_values(config: &NuonoConfig) -> Result<Value> {
     let mut value =
         serde_json::to_value(clean).map_err(|e| NuonoError::Serialization(e.to_string()))?;
     let object = value.as_object_mut().expect("configuration is an object");
-    // host/port/database/build/backup/admin_auth_enabled 是启动参数：只由 `nuono.toml`
+    // host/port/database/build/admin_auth_enabled 是启动参数：只由 `nuono.toml`
     // 决定，不进运行设置，Dashboard 修改它们会被拒绝。
-    for key in ["host", "port", "database", "build", "backup"] {
+    for key in ["host", "port", "database", "build"] {
         object.remove(key);
     }
     if let Some(security) = object.get_mut("security").and_then(Value::as_object_mut) {
@@ -110,7 +110,7 @@ pub(crate) fn build_candidate(
         serde_json::to_value(startup).map_err(|e| NuonoError::Serialization(e.to_string()))?;
     let mut stored = stored.clone();
     if let Some(object) = stored.as_object_mut() {
-        for key in ["host", "port", "database", "build", "backup"] {
+        for key in ["host", "port", "database", "build"] {
             object.remove(key);
         }
         if let Some(security) = object.get_mut("security").and_then(Value::as_object_mut) {
@@ -527,12 +527,33 @@ mod tests {
             ),
             secrets: vec![],
         };
-        for key in ["host", "port", "database", "build", "backup"] {
+        for key in ["host", "port", "database", "build"] {
             assert!(
                 manager.update_patch(startup_patch(key)).await.is_err(),
                 "{key} 属启动配置，补丁应被拒绝"
             );
         }
+        // 自动备份策略支持运行期在线修改。
+        manager
+            .update_patch(RuntimeConfigPatch {
+                settings: serde_json::json!({
+                    "backup": {
+                        "enabled": true,
+                        "interval_days": 7,
+                        "schedule_time": "04:30",
+                        "retention_days": 30,
+                        "min_keep_count": 4
+                    }
+                }),
+                secrets: vec![],
+            })
+            .await
+            .unwrap();
+        let updated = manager.get().await;
+        assert_eq!(updated.backup.interval_days, 7);
+        assert_eq!(updated.backup.schedule_time, "04:30");
+        assert_eq!(updated.backup.retention_days, 30);
+        assert_eq!(updated.backup.min_keep_count, 4);
         let admin_auth = RuntimeConfigPatch {
             settings: serde_json::json!({ "security": { "admin_auth_enabled": true } }),
             secrets: vec![],
@@ -653,7 +674,7 @@ mod deployment_tests {
         assert_eq!(candidate.port, startup.port);
         assert_eq!(candidate.database.url, startup.database.url);
         assert_eq!(candidate.build, startup.build);
-        assert_eq!(candidate.backup.enabled, startup.backup.enabled);
+        assert!(!candidate.backup.enabled);
         assert_eq!(
             candidate.security.admin_auth_enabled,
             startup.security.admin_auth_enabled
