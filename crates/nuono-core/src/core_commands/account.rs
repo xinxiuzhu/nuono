@@ -178,7 +178,7 @@ pub(super) async fn handle_bind(
             }
             Ok(false) => {
                 record_outcome(ctx, "bind", "webui_rejected");
-                "绑定请求无效、已被领取或平台范围不匹配，请回控制台查看。"
+                "绑定口令无效、已过期或已被领取，请回控制台重新生成。"
             }
             Err(error) => {
                 record_outcome(ctx, "bind", "webui_error");

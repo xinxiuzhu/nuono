@@ -680,7 +680,7 @@ impl Assistant {
         .map_err(|_| NuonoError::Validation("用户身份无效".into()))?;
         let issued = self
             .db
-            .begin_platform_binding(account_id, bot_identity, session, Some(sender))
+            .begin_platform_binding(account_id, Some(bot_identity), session, Some(sender))
             .await?
             .with_command_prefix(config.core_commands.effective_prefix());
         Ok((bot.to_owned(), issued))

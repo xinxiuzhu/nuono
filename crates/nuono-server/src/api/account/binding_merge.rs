@@ -5,11 +5,6 @@ use axum::{extract::State, http::HeaderMap};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize, utoipa::ToSchema)]
-pub(super) struct BeginPlatformBinding {
-    bot: serde_json::Value,
-}
-
-#[derive(Deserialize, utoipa::ToSchema)]
 pub(super) struct IdentityRevision {
     revision: String,
 }
@@ -26,17 +21,13 @@ fn binding_session(headers: &HeaderMap) -> nuono_core::error::Result<String> {
 }
 
 #[utoipa::path(post, path = "/account/bindings", operation_id = "account_begin_platform_binding", tag = "auth",
-    request_body = BeginPlatformBinding,
     responses((status = 200, description = "返回一次性绑定指令", body = ApiResponse<nuono_core::db::PlatformBindingIssued>)))]
 pub(super) async fn begin_platform_binding(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
     headers: HeaderMap,
-    Json(body): Json<BeginPlatformBinding>,
 ) -> ApiReply<nuono_core::db::PlatformBindingIssued> {
     let result = async {
-        let bot: nuono_core::domain::BotIdentity = serde_json::from_value(body.bot)
-            .map_err(|_| nuono_core::error::NuonoError::Validation("机器人完整身份无效".into()))?;
         let prefix = state
             .config
             .snapshot()
@@ -46,7 +37,7 @@ pub(super) async fn begin_platform_binding(
             .to_owned();
         state
             .db
-            .begin_platform_binding(caller.user_id, bot, &binding_session(&headers)?, None)
+            .begin_platform_binding(caller.user_id, None, &binding_session(&headers)?, None)
             .await
             .map(|issued| issued.with_command_prefix(&prefix))
     }

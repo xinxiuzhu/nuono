@@ -98,7 +98,7 @@ async fn candidate(
     .await
     .unwrap();
     let issued = db
-        .begin_platform_binding(user.id, bot(), session, None)
+        .begin_platform_binding(user.id, None, session, None)
         .await
         .unwrap();
     assert!(
@@ -335,7 +335,7 @@ async fn branch_c_binding_requires_preview_and_rolls_back_plugin_and_shadow_toge
     .await
     .unwrap();
     let issued = db
-        .begin_platform_binding(user.id, bot(), "claim-session", None)
+        .begin_platform_binding(user.id, None, "claim-session", None)
         .await
         .unwrap();
     assert!(

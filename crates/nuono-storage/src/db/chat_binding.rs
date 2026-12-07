@@ -1287,10 +1287,7 @@ mod tests {
         assert_eq!(access_a.bindings_revision, access_b.bindings_revision);
 
         // 后续在 Web 端注册转正时原地保留 user_id，且此前聊天绑定的所有平台身份自动继承。
-        let reg = db
-            .begin_platform_registration(onebot_bot(), None)
-            .await
-            .unwrap();
+        let reg = db.begin_platform_registration(None, None).await.unwrap();
         let reg_code = reg.command.strip_prefix("nuono 绑定 ").unwrap();
         assert!(
             db.observe_platform_binding(reg_code, &onebot_bot(), &a)

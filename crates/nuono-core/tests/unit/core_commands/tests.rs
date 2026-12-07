@@ -983,21 +983,8 @@ async fn chat_bind_and_account_commands_complete_cross_platform_handshake_and_we
     )
     .await
     .unwrap();
-    let bot = nuono_domain::BotIdentity::new(
-        "inst-1",
-        nuono_domain::IdentityRef::new(
-            nuono_domain::Platform::OneBot,
-            nuono_domain::IdentityKind::Bot,
-            nuono_domain::IdentityScheme::Native,
-            "10001",
-            None::<String>,
-        )
-        .unwrap(),
-        None,
-    )
-    .unwrap();
     let web_issued = db
-        .begin_platform_binding(web_user.id, bot, session_token, None)
+        .begin_platform_binding(web_user.id, None, session_token, None)
         .await
         .unwrap();
     assert!(web_issued.command.starts_with("nuono 绑定 "));
@@ -1005,7 +992,7 @@ async fn chat_bind_and_account_commands_complete_cross_platform_handshake_and_we
 
     let mut ctx_web = make_domain_ctx(
         nuono_domain::Platform::OneBot,
-        "10001",
+        "20002",
         "987654321",
         nuono_domain::IdentityScheme::Native,
         None,

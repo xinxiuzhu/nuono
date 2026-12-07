@@ -49,7 +49,9 @@ pub(crate) mod identities {
 
 #[derive(Serialize, Deserialize)]
 struct BindingContext {
-    bot: BotIdentity,
+    /// 可选的限定机器人：为空时允许任意在线机器人接收口令，身份由收到的事件直接提供。
+    #[serde(default)]
+    bot: Option<BotIdentity>,
     expected_sender: Option<IdentityRef>,
     /// 聊天侧核验后记录的发送者身份（分支 B 下尚未入库时不提前创建占位账号）。
     #[serde(default)]
@@ -262,12 +264,14 @@ impl Database {
     /// 分支 A（原地转正）第 1 步：未登录用户在网站注册页签发一次性平台身份验证口令。
     pub async fn begin_platform_registration(
         &self,
-        bot: BotIdentity,
+        bot: Option<BotIdentity>,
         expected_sender: Option<IdentityRef>,
     ) -> Result<PlatformBindingIssued> {
         if let Some(sender) = &expected_sender {
             identity_parts(sender)?;
-            if sender.platform() != bot.platform() {
+            if let Some(expected_bot) = &bot
+                && sender.platform() != expected_bot.platform()
+            {
                 return Err(NuonoError::Validation("绑定平台与机器人不一致".into()));
             }
         }
@@ -541,12 +545,15 @@ impl Database {
 
     /// 签发与当前已认证浏览器登录会话绑定的短期一次性平台绑定口令。
     ///
+    /// 当 `bot` 为 `None` 时不限定接收机器人，任意已连接机器人收到该口令均可登记发送者候选身份；
+    /// 若调用方明确传入 `Some(bot)`（如专用助手绑定流程），则仅接受该指定机器人转发的口令。
+    ///
     /// # Errors
     /// 若账号未激活、登录会话无效、预期发送者平台与机器人不匹配或短期内请求过于频繁，则返回错误。
     pub async fn begin_platform_binding(
         &self,
         user_id: i64,
-        bot: BotIdentity,
+        bot: Option<BotIdentity>,
         session: &str,
         expected_sender: Option<IdentityRef>,
     ) -> Result<PlatformBindingIssued> {
@@ -557,7 +564,9 @@ impl Database {
         }
         if let Some(sender) = &expected_sender {
             identity_parts(sender)?;
-            if sender.platform() != bot.platform() {
+            if let Some(expected_bot) = &bot
+                && sender.platform() != expected_bot.platform()
+            {
                 return Err(NuonoError::Validation("绑定平台与机器人不一致".into()));
             }
         }
@@ -670,7 +679,7 @@ impl Database {
             return Ok(false);
         }
         let mut context: BindingContext = serde_json::from_str(&challenge.context_json)?;
-        if context.bot != *bot
+        if context.bot.as_ref().is_some_and(|expected| expected != bot)
             || context
                 .expected_sender
                 .as_ref()
@@ -1518,7 +1527,7 @@ mod tests {
     async fn issue(
         db: &Database,
         user_id: i64,
-        bot: BotIdentity,
+        bot: impl Into<Option<BotIdentity>>,
         session: &str,
         expected_sender: Option<IdentityRef>,
     ) -> Result<PlatformBindingIssued> {
@@ -1533,7 +1542,7 @@ mod tests {
             (crate::clock::db_now() + chrono::Duration::hours(1)).into(),
         )
         .await?;
-        db.begin_platform_binding(user_id, bot, session, expected_sender)
+        db.begin_platform_binding(user_id, bot.into(), session, expected_sender)
             .await
     }
 
@@ -1623,6 +1632,39 @@ mod tests {
         assert_eq!(
             db.find_user_by_id(user).await.unwrap().unwrap().status,
             "active"
+        );
+        // 未限定机器人时，任意在线机器人（例如另一台 OneBot 实例）收到口令均可认领。
+        let open_issued = issue(&db, user, None, "open-session", None).await.unwrap();
+        let other_bot = BotIdentity::new(
+            "bot-secondary",
+            IdentityRef::new(
+                Platform::OneBot,
+                IdentityKind::Bot,
+                IdentityScheme::Native,
+                "999888",
+                None::<String>,
+            )
+            .unwrap(),
+            None,
+        )
+        .unwrap();
+        let open_code = open_issued.command.strip_prefix("nuono 绑定 ").unwrap();
+        assert!(
+            db.observe_platform_binding(open_code, &other_bot, &sender)
+                .await
+                .unwrap()
+        );
+        let open_view = db
+            .platform_binding(user, &open_issued.request.id, "open-session")
+            .await
+            .unwrap();
+        assert_eq!(open_view.state, "candidate");
+        assert_eq!(
+            open_view
+                .candidate
+                .as_ref()
+                .map(|c| c.native_user_id.as_str()),
+            Some("234567")
         );
         db.shutdown().await.unwrap();
     }
@@ -1772,7 +1814,7 @@ mod tests {
         .unwrap();
 
         // 2. 分支 A：网站未登录发起平台验证注册并原地转正。
-        let issued = db.begin_platform_registration(bot(), None).await.unwrap();
+        let issued = db.begin_platform_registration(None, None).await.unwrap();
         let code = issued.command.strip_prefix("nuono 绑定 ").unwrap();
         assert!(
             db.observe_platform_binding(code, &bot(), &qq)
