@@ -44,6 +44,8 @@ mod startup_progress;
 mod ws;
 
 pub use build_metadata::{BuildDependencyMetadata, BuildMetadata};
+/// 统一导出的全局内存分配器，供生成的应用入口声明 `#[global_allocator]`。
+pub use mimalloc::MiMalloc;
 pub use nuono_adapter::AdapterFactory;
 
 /// 在启动 server 前登记生成应用的构建元信息。

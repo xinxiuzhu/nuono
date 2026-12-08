@@ -64,6 +64,8 @@ uuid = { workspace = true }
 # 指标
 metrics = { workspace = true }
 metrics-exporter-prometheus = { workspace = true }
+# 全局内存分配器（供生成的应用入口声明 #[global_allocator]）
+mimalloc = { workspace = true }
 
 # Utils
 rand = { workspace = true }

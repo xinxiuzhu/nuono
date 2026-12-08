@@ -116,6 +116,9 @@ tracing-appender = { version = "0.2" }
 metrics = "0.24"
 metrics-exporter-prometheus = { version = "0.18", default-features = false }
 
+# 全局内存分配器：减少多核多线程下的堆碎片，并及时把大图等临时大对象释放后的空闲内存归还给操作系统
+mimalloc = { version = "0.1", default-features = false }
+
 # 图像处理
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 

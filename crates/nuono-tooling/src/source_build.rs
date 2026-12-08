@@ -954,7 +954,7 @@ fn generate_with_sources(
     manifest.push_str(&toml::to_string(&toml::Value::Table(values))?);
     let sources = quote(&serde_json::to_string(&sources)?)?;
     let main = format!(
-        "static BUILD_METADATA: nuono_server::BuildMetadata = include!(concat!(env!(\"OUT_DIR\"), \"/build_metadata.rs\"));\nfn main() {{ nuono_server::register_build_metadata(&BUILD_METADATA); nuono_server::register_source_manifest({sources}); if let Err(error) = nuono_server::run_with_extensions(vec![{}], vec![{}]) {{ eprintln!(\"{{error:#}}\"); std::process::exit(1); }} }}\n",
+        "#[global_allocator]\nstatic GLOBAL_ALLOCATOR: nuono_server::MiMalloc = nuono_server::MiMalloc;\nstatic BUILD_METADATA: nuono_server::BuildMetadata = include!(concat!(env!(\"OUT_DIR\"), \"/build_metadata.rs\"));\nfn main() {{ nuono_server::register_build_metadata(&BUILD_METADATA); nuono_server::register_source_manifest({sources}); if let Err(error) = nuono_server::run_with_extensions(vec![{}], vec![{}]) {{ eprintln!(\"{{error:#}}\"); std::process::exit(1); }} }}\n",
         factories.join(","),
         adapters.join(",")
     );
@@ -1697,6 +1697,8 @@ mod tests {
             toml::from_str::<toml::Value>(&fs::read_to_string(root.join("Cargo.toml")).unwrap())
                 .unwrap()["workspace"]["dependencies"]["toml"]
         );
+        assert!(main.contains("#[global_allocator]"));
+        assert!(main.contains("nuono_server::MiMalloc"));
         assert!(main.contains("include!(concat!(env!(\"OUT_DIR\"), \"/build_metadata.rs\"))"));
         assert!(
             main.find("register_build_metadata").unwrap()

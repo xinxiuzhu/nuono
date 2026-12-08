@@ -94,7 +94,7 @@ pub struct BotSessionInfo {
 
 /// 负责单个 Bot 连接的消息串行发送。
 ///
-/// 每个 actor 拥有容量为 256 的 FIFO 通道；队列满时 [`SendActor::send`] 会等待，
+/// 每个 actor 拥有容量为 64 的 FIFO 通道；队列满时 [`SendActor::send`] 会等待，
 /// 从而把背压传给调用方。`SendRequest::priority` 当前只用于观测，不参与重排，
 /// 也没有自动重试：序列化或 WebSocket 写入失败只计数并丢弃该条消息。
 /// 注册替换、注销、显式关闭或最后一个 owner 被释放时，后台任务立即取消，
@@ -121,7 +121,7 @@ impl Drop for WorkerClosed {
 impl SendActor {
     /// 创建新的 SendActor
     pub fn new(bot_id: i64, ws_sender: mpsc::Sender<nuono_app::transport::TransportFrame>) -> Self {
-        Self::with_capacity(bot_id, ws_sender, 256)
+        Self::with_capacity(bot_id, ws_sender, 64)
     }
 
     fn with_capacity(

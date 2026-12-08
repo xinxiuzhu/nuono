@@ -84,8 +84,13 @@ pub(crate) async fn async_main(cli: Cli) -> anyhow::Result<i32> {
 
     info!(target: "nuono::startup", "Nuono v{} 启动中…", env!("CARGO_PKG_VERSION"));
 
-    // 5. 初始化 Prometheus metrics
-    let recorder = PrometheusBuilder::new().build_recorder();
+    // 5. 初始化 Prometheus metrics（使用固定时间桶，避免无人抓取 /metrics 时摘要样本无限堆积）
+    let recorder = PrometheusBuilder::new()
+        .set_buckets(&[
+            0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
+        ])
+        .expect("Prometheus 直方图固定桶配置有效")
+        .build_recorder();
     let prom_handle = recorder.handle();
     metrics::set_global_recorder(recorder).ok();
     metrics::counter!("nuono_startup_total").increment(1);

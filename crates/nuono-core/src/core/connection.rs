@@ -31,8 +31,8 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
 
-const MSG_CHANNEL_SIZE: usize = 100;
-const EVENT_CHANNEL_SIZE: usize = 100;
+const MSG_CHANNEL_SIZE: usize = 64;
+const EVENT_CHANNEL_SIZE: usize = 64;
 
 #[path = "connection_status.rs"]
 mod status;
@@ -962,7 +962,7 @@ impl ConnectionManager {
                                 sink: Arc::new(OneBotRuntimeActionSink {
                                     api_client: api_client.clone(),
                                     sender: msg_tx_recv.clone(),
-                                    avatar_resolver: Arc::new(crate::media::HostImageResolver::new()),
+                                    avatar_resolver: crate::media::HostImageResolver::shared(),
                                     avatar_source:{ let provider=nuono_adapter::running().legacy_codec_provider();Arc::new(move|request|provider.as_ref().map(|provider|provider.avatar_source(request)).transpose().map(Option::flatten)) },
                                 }),
                                 ip: ip_clone.clone(),

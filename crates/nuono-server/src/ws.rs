@@ -77,9 +77,14 @@ pub async fn onebot_ws_handler(
     } else {
         info!(client_ip = %ip, role = %role, "收到 OneBot WebSocket 连接（未启用鉴权）");
     }
-    ws.on_upgrade(move |socket| async move {
-        tokio::select! { biased; _=listener.cancelled()=>{}, _=manager.handle_inbound_ws_with_base(adapt_socket(socket),ip,base_url)=>{} }
-    })
+    // 收紧单连接初始读写缓冲（从默认 128 KiB 降至 16 KiB），同时保留 32 MiB 帧上限以承载大图 Base64 消息。
+    ws.read_buffer_size(16 * 1024)
+        .write_buffer_size(16 * 1024)
+        .max_write_buffer_size(32 * 1024 * 1024)
+        .max_message_size(32 * 1024 * 1024)
+        .on_upgrade(move |socket| async move {
+            tokio::select! { biased; _=listener.cancelled()=>{}, _=manager.handle_inbound_ws_with_base(adapt_socket(socket),ip,base_url)=>{} }
+        })
 }
 
 /// 管理日志 WebSocket 入口。浏览器使用现有 session Cookie 完成认证。
@@ -101,9 +106,12 @@ pub async fn log_ws_handler(
     }
 
     let manager = state.manager.clone();
-    ws.on_upgrade(move |socket| async move {
-        handle_log_ws(socket, manager).await;
-    })
+    ws.read_buffer_size(4 * 1024)
+        .write_buffer_size(16 * 1024)
+        .max_message_size(64 * 1024)
+        .on_upgrade(move |socket| async move {
+            handle_log_ws(socket, manager).await;
+        })
 }
 
 async fn observable_session(state: &AppState, headers: &HeaderMap) -> bool {

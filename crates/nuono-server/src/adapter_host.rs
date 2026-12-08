@@ -54,7 +54,7 @@ impl SourceAdapterHost {
 #[async_trait::async_trait]
 impl AdapterHost for SourceAdapterHost {
     fn images(&self) -> Arc<dyn ImageResolver> {
-        Arc::new(HostImageResolver::new())
+        HostImageResolver::shared()
     }
     fn register_route(
         &self,
