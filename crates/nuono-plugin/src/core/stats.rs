@@ -1,11 +1,18 @@
 use dashmap::DashMap;
+use std::collections::HashMap;
 use std::time::Instant;
+
+/// 单个机器人维度在内存中保留的群组/用户统计条目上限，避免长时间运行后无限膨胀。
+const MAX_TRACKED_GROUPS: usize = 4_096;
+const MAX_TRACKED_USERS: usize = 16_384;
 
 /// 命令/触发器使用统计
 ///
 /// 对应 gsuid_core 的 count_data 功能。
 /// 跟踪各平台、群组、用户的指令调用频次。
-#[derive(Debug, Clone)]
+/// 外层已由 `CommandStatsManager::stats` 的分片锁保护，内层使用轻量 `HashMap`
+/// 避免在多核服务器上为每个群/用户分配高开销的嵌套 `DashMap` 分片数组。
+#[derive(Debug, Clone, Default)]
 pub struct PlatformStats {
     /// 接收消息数
     pub receive: u64,
@@ -14,21 +21,11 @@ pub struct PlatformStats {
     /// 执行命令数
     pub command: u64,
     /// 各群组的命令统计: group_id -> { command_name -> count }
-    pub groups: DashMap<String, DashMap<String, u64>>,
+    pub groups: HashMap<String, HashMap<String, u64>>,
     /// 各用户的命令统计: user_id -> { command_name -> count }
-    pub users: DashMap<String, DashMap<String, u64>>,
-}
-
-impl Default for PlatformStats {
-    fn default() -> Self {
-        Self {
-            receive: 0,
-            send: 0,
-            command: 0,
-            groups: DashMap::new(),
-            users: DashMap::new(),
-        }
-    }
+    pub users: HashMap<String, HashMap<String, u64>>,
+    /// 各命令总触发次数: command_name -> count（不受用户维度上限影响）
+    pub commands: HashMap<String, u64>,
 }
 
 /// 全局命令统计管理器
@@ -109,26 +106,31 @@ impl CommandStatsManager {
     ) {
         let mut stats = self.get_or_create(bot_id, bot_self_id);
         stats.command += 1;
+        *stats.commands.entry(command.to_string()).or_insert(0) += 1;
 
-        if let Some(gid) = group_id {
+        if let Some(gid) = group_id
+            && (stats.groups.contains_key(gid) || stats.groups.len() < MAX_TRACKED_GROUPS)
+        {
             let group_map = stats.groups.entry(gid.to_string()).or_default();
             *group_map.entry(command.to_string()).or_insert(0) += 1;
         }
 
-        let user_map = stats.users.entry(user_id.to_string()).or_default();
-        *user_map.entry(command.to_string()).or_insert(0) += 1;
+        if stats.users.contains_key(user_id) || stats.users.len() < MAX_TRACKED_USERS {
+            let user_map = stats.users.entry(user_id.to_string()).or_default();
+            *user_map.entry(command.to_string()).or_insert(0) += 1;
+        }
     }
 
     /// 获取群组数量
     pub fn group_count(&self, bot_id: &str, bot_self_id: &str) -> usize {
-        let stats = self.get_or_create(bot_id, bot_self_id);
-        stats.groups.len()
+        let key = Self::key(bot_id, bot_self_id);
+        self.stats.get(&key).map(|s| s.groups.len()).unwrap_or(0)
     }
 
     /// 获取用户数量
     pub fn user_count(&self, bot_id: &str, bot_self_id: &str) -> usize {
-        let stats = self.get_or_create(bot_id, bot_self_id);
-        stats.users.len()
+        let key = Self::key(bot_id, bot_self_id);
+        self.stats.get(&key).map(|s| s.users.len()).unwrap_or(0)
     }
 
     /// 记录 QPS 命中
@@ -174,8 +176,12 @@ impl CommandStatsManager {
 
     /// 获取 JSON 格式的摘要统计
     pub fn get_summary(&self, bot_id: &str, bot_self_id: &str) -> serde_json::Value {
-        let stats = self.get_or_create(bot_id, bot_self_id);
         let key = Self::key(bot_id, bot_self_id);
+        let (receive, send, command, groups, users) = self
+            .stats
+            .get(&key)
+            .map(|s| (s.receive, s.send, s.command, s.groups.len(), s.users.len()))
+            .unwrap_or((0, 0, 0, 0, 0));
         let avg_time = self
             .total_time
             .get(&key)
@@ -186,11 +192,11 @@ impl CommandStatsManager {
             .unwrap_or(0.0);
 
         serde_json::json!({
-            "receive": stats.receive,
-            "send": stats.send,
-            "command": stats.command,
-            "groups": stats.groups.len(),
-            "users": stats.users.len(),
+            "receive": receive,
+            "send": send,
+            "command": command,
+            "groups": groups,
+            "users": users,
             "current_qps": self.hits.get(&key).map(|x| *x).unwrap_or(0),
             "max_qps": self.max_qps.get(&key).map(|x| *x).unwrap_or(0),
             "max_runtime_secs": self.max_runtime.get(&key).map(|x| format!("{}: {:.3}s", x.0, x.1)).unwrap_or_default(),
@@ -207,18 +213,15 @@ impl CommandStatsManager {
         bot_self_id: &str,
         limit: usize,
     ) -> Vec<(String, u64)> {
-        let stats = self.get_or_create(bot_id, bot_self_id);
-        let mut all: Vec<(String, u64)> = Vec::new();
-
-        for user_map in stats.users.iter() {
-            for cmd in user_map.value().iter() {
-                match all.iter_mut().find(|(name, _)| name == cmd.key()) {
-                    Some((_, count)) => *count += *cmd.value(),
-                    None => all.push((cmd.key().clone(), *cmd.value())),
-                }
-            }
-        }
-
+        let key = Self::key(bot_id, bot_self_id);
+        let Some(stats) = self.stats.get(&key) else {
+            return Vec::new();
+        };
+        let mut all: Vec<(String, u64)> = stats
+            .commands
+            .iter()
+            .map(|(name, count)| (name.clone(), *count))
+            .collect();
         all.sort_by_key(|entry| std::cmp::Reverse(entry.1));
         all.truncate(limit);
         all
@@ -226,16 +229,14 @@ impl CommandStatsManager {
 
     /// 获取活跃群组排行
     pub fn top_groups(&self, bot_id: &str, bot_self_id: &str, limit: usize) -> Vec<(String, u64)> {
-        let stats = self.get_or_create(bot_id, bot_self_id);
+        let key = Self::key(bot_id, bot_self_id);
+        let Some(stats) = self.stats.get(&key) else {
+            return Vec::new();
+        };
         let mut all: Vec<(String, u64)> = stats
             .groups
             .iter()
-            .map(|entry| {
-                (
-                    entry.key().clone(),
-                    entry.value().iter().map(|e| *e.value()).sum(),
-                )
-            })
+            .map(|(gid, commands)| (gid.clone(), commands.values().copied().sum()))
             .collect();
 
         all.sort_by_key(|entry| std::cmp::Reverse(entry.1));
