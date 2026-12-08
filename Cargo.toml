@@ -91,7 +91,7 @@ toml = { version = "1.1" }
 validator = { version = "0.21", features = ["derive"] }
 schemars = "1.2.3"
 # 工具 schema 在离线环境下编译，解析引用时禁止读取本地文件或请求远程 URL。
-jsonschema = { version = "0.63.1", default-features = false }
+jsonschema = { version = "0.64.1", default-features = false }
 
 # 常用工具
 dashmap = { version = "6.2" }
@@ -113,8 +113,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt",
 tracing-appender = { version = "0.2" }
 
 # 指标
-metrics = "0.24"
-metrics-exporter-prometheus = { version = "0.18", default-features = false }
+metrics = "0.25"
+metrics-exporter-prometheus = { version = "0.19", default-features = false }
 
 # 全局内存分配器：减少多核多线程下的堆碎片，并及时把大图等临时大对象释放后的空闲内存归还给操作系统
 mimalloc = { version = "0.1", default-features = false }
