@@ -50,7 +50,6 @@ jobs:
     permissions:
       contents: read
       issues: write
-      models: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -73,10 +72,12 @@ jobs:
           echo "number=$ISSUE_NUMBER" >> "$GITHUB_OUTPUT"
           gh issue view "$ISSUE_NUMBER" --json body --jq '.body // ""' > /tmp/extension-issue-body.md
 
-      - name: Run static audit and GitHub Models review
+      - name: Run static audit and AI review
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-          AI_MODEL: ${{ vars.EXTENSION_REVIEW_MODEL || 'openai/gpt-4.1-mini' }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          AI_API_KEY: ${{ secrets.EXTENSION_REVIEW_API_KEY }}
+          AI_BASE_URL: ${{ vars.EXTENSION_REVIEW_BASE_URL }}
+          AI_MODEL: ${{ vars.EXTENSION_REVIEW_MODEL }}
         run: |
           python3 .github/scripts/review_extension_submission.py \
             --issue-body-file /tmp/extension-issue-body.md \

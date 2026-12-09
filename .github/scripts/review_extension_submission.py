@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Nuono 官方扩展提交自动初审脚本：执行静态安全体检并调用 GitHub Models 输出中文审核报告。"""
+"""Nuono 官方扩展提交自动初审脚本：执行静态安全体检并调用免费 AI 接口输出中文审核报告。"""
 
 from __future__ import annotations
 
@@ -68,11 +68,8 @@ OFFICIAL_NUONO_REPOS = {
     "https://github.com/xinxiuzhu/nuono.git",
 }
 
-DEFAULT_MODELS_ENDPOINT = "https://models.github.ai/inference/chat/completions"
-DEFAULT_MODELS_CANDIDATES = [
-    "openai/gpt-4.1-mini",
-    "openai/gpt-4o-mini",
-]
+GEMINI_OPENAI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 
 
 def parse_issue_fields(body: str) -> dict[str, str]:
@@ -435,18 +432,37 @@ def audit_repository(
     }
 
 
-def call_github_models(audit: dict[str, Any], repo_url: str, commit_sha: str) -> tuple[str | None, str | None, str | None]:
-    """调用 GitHub Models 免费接口生成中文初审报告；失败时返回原因以便优雅降级。"""
-    token = os.environ.get("GITHUB_TOKEN", "").strip()
-    if not token:
-        return None, None, "未提供 `GITHUB_TOKEN`，已跳过 AI 初审"
+def resolve_ai_provider() -> tuple[str | None, str | None, str | None, str | None]:
+    """解析 AI 审核接口配置：优先自定义 OpenAI 兼容接口，其次 Google Gemini 免费层。"""
+    custom_key = os.environ.get("AI_API_KEY", "").strip()
+    custom_base = os.environ.get("AI_BASE_URL", "").strip()
+    custom_model = os.environ.get("AI_MODEL", "").strip()
+    if custom_key and custom_base:
+        endpoint = custom_base.rstrip("/")
+        if not endpoint.endswith("/chat/completions"):
+            endpoint = f"{endpoint}/chat/completions"
+        if not custom_model:
+            return None, None, None, "已配置 `AI_API_KEY` 和 `AI_BASE_URL`，但未设置仓库变量 `EXTENSION_REVIEW_MODEL`"
+        return endpoint, custom_key, custom_model, None
 
-    endpoint = os.environ.get("GITHUB_MODELS_ENDPOINT", DEFAULT_MODELS_ENDPOINT).strip()
-    preferred = os.environ.get("AI_MODEL", "").strip()
-    models = [preferred] if preferred else list(DEFAULT_MODELS_CANDIDATES)
-    for fallback in DEFAULT_MODELS_CANDIDATES:
-        if fallback not in models:
-            models.append(fallback)
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if gemini_key:
+        model = custom_model or DEFAULT_GEMINI_MODEL
+        return GEMINI_OPENAI_ENDPOINT, gemini_key, model, None
+
+    return (
+        None,
+        None,
+        None,
+        "未配置审核 AI 密钥（请在仓库 Secrets 中添加 `GEMINI_API_KEY`，或同时配置 `AI_API_KEY` + 仓库变量 `EXTENSION_REVIEW_BASE_URL` / `EXTENSION_REVIEW_MODEL`）",
+    )
+
+
+def call_ai_review(audit: dict[str, Any], repo_url: str, commit_sha: str) -> tuple[str | None, str | None, str | None]:
+    """调用免费 AI 接口（Gemini 或任意 OpenAI 兼容服务）生成中文初审报告；失败时优雅降级。"""
+    endpoint, api_key, model, cfg_error = resolve_ai_provider()
+    if cfg_error or not endpoint or not api_key or not model:
+        return None, None, cfg_error
 
     system_prompt = (
         "你是 Nuono 开源 Rust 聊天机器人框架官方扩展商店的安全与合规初审助手。\n"
@@ -494,50 +510,48 @@ def call_github_models(audit: dict[str, Any], repo_url: str, commit_sha: str) ->
             "【关键源码片段】",
             "\n\n".join(audit["snippets"]) or "（无额外高危片段）",
         ]
-    )[:18000]
+    )[:24000]
 
-    last_error = "未知错误"
-    for model in models:
-        body = json.dumps(
-            {
-                "model": model,
-                "temperature": 0.1,
-                "max_tokens": 900,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_payload},
-                ],
-            }
-        ).encode("utf-8")
-        req = urllib.request.Request(
-            endpoint,
-            data=body,
-            headers={
-                "Accept": "application/vnd.github+json",
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "application/json",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
-            method="POST",
+    body = json.dumps(
+        {
+            "model": model,
+            "temperature": 0.1,
+            "max_tokens": 900,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_payload},
+            ],
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        endpoint,
+        data=body,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            raw = resp.read().decode("utf-8", errors="replace").strip()
+        if not raw:
+            return None, None, f"模型 `{model}` 返回空响应"
+        data = json.loads(raw)
+        content = (
+            data.get("choices", [{}])[0]
+            .get("message", {})
+            .get("content", "")
+            .strip()
         )
-        try:
-            with urllib.request.urlopen(req, timeout=45) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            content = (
-                data.get("choices", [{}])[0]
-                .get("message", {})
-                .get("content", "")
-                .strip()
-            )
-            if content:
-                return content, model, None
-            last_error = f"模型 `{model}` 返回空内容"
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")[:200]
-            last_error = f"模型 `{model}` HTTP {exc.code}：{detail}"
-        except Exception as exc:
-            last_error = f"模型 `{model}` 请求失败：{exc}"
-    return None, None, last_error
+        if content:
+            return content, model, None
+        return None, None, f"模型 `{model}` 返回空内容"
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:200]
+        return None, None, f"模型 `{model}` HTTP {exc.code}：{detail}"
+    except Exception as exc:
+        return None, None, f"模型 `{model}` 请求失败：{exc}"
 
 
 def render_report(
@@ -614,7 +628,7 @@ def render_report(
     if ai_review:
         parts.append(ai_review)
         parts.append("")
-        parts.append(f"_生成模型：`{ai_model}`（GitHub Models）_")
+        parts.append(f"_生成模型：`{ai_model}`_")
     else:
         parts.append(f"> ⚠️ 本次未能生成 AI 总结（{ai_error or '服务暂不可用'}），请依据上方静态体检与安全扫描结果人工复核。")
 
@@ -656,7 +670,7 @@ def main() -> int:
         if args.skip_ai:
             ai_review, ai_model, ai_error = None, None, "已指定 `--skip-ai`"
         else:
-            ai_review, ai_model, ai_error = call_github_models(audit, repo_url, sha)
+            ai_review, ai_model, ai_error = call_ai_review(audit, repo_url, sha)
 
         report = render_report(
             repo_url, sha, commit_date, None, audit, ai_review, ai_model, ai_error
