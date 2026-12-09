@@ -89,6 +89,14 @@ jobs:
           cargo --version
           test "$(rustc --version | cut -d ' ' -f 2)" = "1.100.1"
       - uses: Swatinem/rust-cache@v2
+      - name: Invalidate stale v8 build-script cache
+        # Swatinem/rust-cache 清理 target 时不会保留 target/debug/gn_out 下的静态库，
+        # 若残留 v8 构建脚本缓存会导致增量编译跳过下载并报找不到 rusty_v8。
+        shell: bash
+        run: |
+          if [ ! -f target/debug/gn_out/obj/librusty_v8.a ] && [ ! -f target/debug/gn_out/obj/rusty_v8.lib ]; then
+            rm -rf target/debug/build/v8-* target/debug/.fingerprint/v8-*
+          fi
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
   test:
@@ -132,6 +140,12 @@ jobs:
           cargo --version
           test "$(rustc --version | cut -d ' ' -f 2)" = "1.100.1"
       - uses: Swatinem/rust-cache@v2
+      - name: Invalidate stale v8 build-script cache
+        shell: bash
+        run: |
+          if [ ! -f target/debug/gn_out/obj/librusty_v8.a ] && [ ! -f target/debug/gn_out/obj/rusty_v8.lib ]; then
+            rm -rf target/debug/build/v8-* target/debug/.fingerprint/v8-*
+          fi
       - run: cargo test --workspace --all-features --locked
       - name: Portable migration and post-transfer business acceptance
         run: cargo test -p nuono-storage portable --locked -- --ignored --test-threads=1
@@ -154,6 +168,12 @@ jobs:
           cargo --version
           test "$(rustc --version | cut -d ' ' -f 2)" = "1.100.1"
       - uses: Swatinem/rust-cache@v2
+      - name: Invalidate stale v8 build-script cache
+        shell: bash
+        run: |
+          if [ ! -f target/debug/gn_out/obj/librusty_v8.a ] && [ ! -f target/debug/gn_out/obj/rusty_v8.lib ]; then
+            rm -rf target/debug/build/v8-* target/debug/.fingerprint/v8-*
+          fi
       - run: cargo test --workspace --all-features --locked
       - run: cargo xtask plugin-templates
       - run: cargo xtask source-startup
@@ -179,6 +199,12 @@ jobs:
           cargo --version
           test "$(rustc --version | cut -d ' ' -f 2)" = "1.100.1"
       - uses: Swatinem/rust-cache@v2
+      - name: Invalidate stale v8 build-script cache
+        shell: bash
+        run: |
+          if [ ! -f target/debug/gn_out/obj/librusty_v8.a ] && [ ! -f target/debug/gn_out/obj/rusty_v8.lib ]; then
+            rm -rf target/debug/build/v8-* target/debug/.fingerprint/v8-*
+          fi
       - name: Check workspace
         run: cargo check --workspace --all-targets --all-features --locked
       - name: Clippy
@@ -208,4 +234,10 @@ jobs:
           cargo --version
           test "$(rustc --version | cut -d ' ' -f 2)" = "1.100.1"
       - uses: Swatinem/rust-cache@v2
+      - name: Invalidate stale v8 build-script cache
+        shell: bash
+        run: |
+          if [ ! -f target/debug/gn_out/obj/librusty_v8.a ] && [ ! -f target/debug/gn_out/obj/rusty_v8.lib ]; then
+            rm -rf target/debug/build/v8-* target/debug/.fingerprint/v8-*
+          fi
       - run: cargo doc --workspace --all-features --no-deps --locked
