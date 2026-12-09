@@ -358,7 +358,10 @@ fn run_logged_with_outputs(
             command.process_group(0);
         }
     }
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let mut child = command
         .spawn()
         .context("无法启动外部命令，请检查 Git / Cargo 是否已安装")?;

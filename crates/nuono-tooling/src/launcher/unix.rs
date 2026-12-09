@@ -4,7 +4,7 @@ use rustix::process::{Pid, Signal, kill_process_group};
 use std::{
     ffi::OsString,
     path::PathBuf,
-    process::{Command, ExitStatus},
+    process::{Command, ExitStatus, Stdio},
     sync::{atomic::Ordering, mpsc},
     thread::JoinHandle,
 };
@@ -172,7 +172,12 @@ async fn supervise(
     let mut first = true;
     loop {
         let mut command = tokio::process::Command::from(command(first)?);
-        command.process_group(0).kill_on_drop(true);
+        // 工作子进程位于独立后台进程组中，必须切断终端标准输入，
+        // 避免子进程或其派生的外部命令（如 ffmpeg）触碰控制终端导致整组收到 SIGTTIN/SIGTTOU 被挂起。
+        command
+            .stdin(Stdio::null())
+            .process_group(0)
+            .kill_on_drop(true);
         let mut child = command
             .spawn()
             .context("无法启动 Nuono 或 Cargo，请检查启动程序和工具链")?;

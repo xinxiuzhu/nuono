@@ -131,7 +131,10 @@ export function attachDock(dock) {
     buttons().forEach((button, index) => { button.dataset.dockIndex = String(index); });
     lastTarget = null; selection(false);
     if (area && shell) {
-      const height = Math.ceil(area.getBoundingClientRect().height);
+      const target = area.classList.contains('is-collapsed')
+        ? area.querySelector('.dock-edge-tab') || area
+        : dock;
+      const height = Math.ceil(target.getBoundingClientRect().height);
       if (height > 0) shell.style.setProperty('--dock-island-h', height + 'px');
     }
   }

@@ -211,6 +211,13 @@ fn fixture_entry() {
             let output: crate::source_build::BuildOutput = std::sync::Arc::new(|_| {});
             assert!(crate::source_build::run_logged(&mut command, output).is_err());
         }
+        "stdin-null" => {
+            use std::io::{IsTerminal, Read};
+            // 工作子进程不应继承父进程的终端或管道输入，读取标准输入应立即收到 EOF。
+            assert!(!std::io::stdin().is_terminal());
+            let mut buffer = [0u8; 1];
+            assert_eq!(std::io::stdin().read(&mut buffer).unwrap(), 0);
+        }
         other => panic!("unknown fixture {other}"),
     }
 }
@@ -504,4 +511,18 @@ cat rust-toolchain.toml > selected-toolchain
         fs::read_to_string(root.path().join("selected-toolchain")).unwrap(),
         updated
     );
+}
+
+#[test]
+fn supervised_worker_detaches_stdin_from_parent() {
+    use std::os::unix::process::CommandExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut command = fixture_command(root.path(), "supervisor-stdin-null");
+    // 父进程保持打开的管道作为 stdin；若工作子进程误继承 stdin，读操作会一直阻塞直到超时。
+    command.stdin(Stdio::piped()).process_group(0);
+    let mut child = command.spawn().unwrap();
+    let _keep_stdin_open = child.stdin.take().unwrap();
+    let mut running = Running(child);
+    assert!(running.wait().success());
 }

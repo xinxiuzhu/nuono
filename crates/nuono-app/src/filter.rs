@@ -11,6 +11,29 @@ pub enum FilterResponse {
     Stop,
 }
 
+/// 校验消息过滤规则的合法性，避免非法正则或未知模式入库后导致全站入站消息被 fail-closed 拦截。
+pub fn validate_filter_rule(filter_type: &str, pattern: &str, match_mode: &str) -> Result<()> {
+    if filter_type != "receive" {
+        return Err(NuonoError::InvalidInput(
+            "过滤类型目前仅支持入站消息（receive）".into(),
+        ));
+    }
+    if pattern.trim().is_empty() {
+        return Err(NuonoError::InvalidInput("匹配规则不能为空".into()));
+    }
+    match match_mode {
+        "simple" | "logic" => Ok(()),
+        "regex" => {
+            Regex::new(pattern)
+                .map_err(|err| NuonoError::InvalidInput(format!("正则表达式语法无效：{err}")))?;
+            Ok(())
+        }
+        _ => Err(NuonoError::InvalidInput(
+            "匹配模式仅支持 simple、logic 或 regex".into(),
+        )),
+    }
+}
+
 pub struct FilterHandler {
     db: std::sync::Arc<dyn FilterStore>,
 }
@@ -234,5 +257,16 @@ mod tests {
                 .as_deref(),
             Some("oc_chat")
         );
+    }
+
+    #[test]
+    fn filter_rule_validation_rejects_bad_regex_and_unknown_modes() {
+        assert!(validate_filter_rule("receive", "广告", "simple").is_ok());
+        assert!(validate_filter_rule("receive", "加群+返利", "logic").is_ok());
+        assert!(validate_filter_rule("receive", r"^\[广告\]", "regex").is_ok());
+        assert!(validate_filter_rule("receive", "   ", "simple").is_err());
+        assert!(validate_filter_rule("send", "广告", "simple").is_err());
+        assert!(validate_filter_rule("receive", "广告", "glob").is_err());
+        assert!(validate_filter_rule("receive", "[unclosed", "regex").is_err());
     }
 }
