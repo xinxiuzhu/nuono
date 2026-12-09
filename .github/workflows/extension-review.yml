@@ -1,0 +1,100 @@
+name: Extension Submission Review
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: "要重新执行初审的扩展提交 Issue 编号"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: extension-review-${{ github.event.issue.number || inputs.issue_number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || (
+        github.event_name == 'issues'
+        && !contains(github.event.issue.labels.*.name, 'extension:approved')
+        && (
+          contains(github.event.issue.labels.*.name, 'extension-submission')
+          || startsWith(github.event.issue.title, '[扩展提交]')
+        )
+      )
+      || (
+        github.event_name == 'issue_comment'
+        && !github.event.issue.pull_request
+        && !contains(github.event.issue.labels.*.name, 'extension:approved')
+        && (
+          contains(github.event.issue.labels.*.name, 'extension-submission')
+          || startsWith(github.event.issue.title, '[扩展提交]')
+        )
+        && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
+        && (
+          trim(github.event.comment.body) == '/review'
+          || startsWith(trim(github.event.comment.body), '/review ')
+        )
+      )
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      models: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Load issue body
+        id: issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_ISSUE_NUMBER: ${{ github.event.issue.number }}
+          INPUT_ISSUE_NUMBER: ${{ inputs.issue_number }}
+        run: |
+          set -euo pipefail
+          ISSUE_NUMBER="${EVENT_ISSUE_NUMBER:-$INPUT_ISSUE_NUMBER}"
+          if [ -z "$ISSUE_NUMBER" ]; then
+            echo "缺少 Issue 编号" >&2
+            exit 1
+          fi
+          echo "number=$ISSUE_NUMBER" >> "$GITHUB_OUTPUT"
+          gh issue view "$ISSUE_NUMBER" --json body --jq '.body // ""' > /tmp/extension-issue-body.md
+
+      - name: Run static audit and GitHub Models review
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          AI_MODEL: ${{ vars.EXTENSION_REVIEW_MODEL || 'openai/gpt-4.1-mini' }}
+        run: |
+          python3 .github/scripts/review_extension_submission.py \
+            --issue-body-file /tmp/extension-issue-body.md \
+            --registry-dir registry/entries \
+            --output /tmp/extension-review-report.md
+
+      - name: Post or update review comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ steps.issue.outputs.number }}
+        run: |
+          set -euo pipefail
+          EXISTING_ID=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${ISSUE_NUMBER}/comments" \
+            --jq '.[] | select((.body // "") | contains("<!-- nuono-extension-ai-review -->")) | .id' | tail -n 1 || true)
+          if [ -n "$EXISTING_ID" ]; then
+            gh api --method PATCH \
+              "repos/${GITHUB_REPOSITORY}/issues/comments/${EXISTING_ID}" \
+              -F body=@/tmp/extension-review-report.md >/dev/null
+          else
+            gh issue comment "$ISSUE_NUMBER" --body-file /tmp/extension-review-report.md
+          fi
