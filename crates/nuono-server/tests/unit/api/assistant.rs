@@ -352,7 +352,7 @@ async fn assistant_shares_context_and_quota_between_web_and_verified_qq() {
     onebot_message(&f, &other_route, QQ, 1, "friend", command).await;
     expect_qq_reply(
         onebot_message(&f, &route, QQ + 1, 4, "friend", command).await,
-        "绑定请求无效",
+        "绑定口令无效",
     )
     .await;
     assert!(wait_for_view(&f, &user, 0).await["qq"].is_null());

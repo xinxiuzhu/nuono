@@ -27,9 +27,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Keep repository tooling in Rust
-        # 仅保留现有的字体子集生成脚本用于更新仓库内字体资源；
-        # 构建与测试编排统一使用 Rust，不再引入其他 Python 工具。
-        run: test -z "$(git ls-files '*.py' '*.pyi' '*.ipynb' ':!:xtask/scripts/subset_status_font.py')"
+        # 仅保留现有的字体子集生成脚本与扩展提交初审脚本；
+        # 其余构建与测试编排统一使用 Rust，不再引入其他 Python 工具。
+        run: test -z "$(git ls-files '*.py' '*.pyi' '*.ipynb' ':!:xtask/scripts/subset_status_font.py' ':!:.github/scripts/review_extension_submission.py')"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
