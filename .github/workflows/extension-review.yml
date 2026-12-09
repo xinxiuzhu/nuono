@@ -41,8 +41,8 @@ jobs:
         )
         && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
         && (
-          trim(github.event.comment.body) == '/review'
-          || startsWith(trim(github.event.comment.body), '/review ')
+          github.event.comment.body == '/review'
+          || startsWith(github.event.comment.body, '/review ')
         )
       )
     runs-on: ubuntu-24.04
