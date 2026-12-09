@@ -103,11 +103,13 @@ async fn plugin_crud_preserves_manual_keys_large_integers_json_and_private_colum
         .await
         .unwrap()
     );
-    assert!(matches!(
+    // 无插件策略声明时，非核心表默认对站长开放增删改查；相同 request_id 会命中幂等回执。
+    assert_eq!(
+        first,
         db.mutate_table("plugin_notes", MutationOperation::Create, &create, "owner")
-            .await,
-        Err(NuonoError::PermissionDenied(_))
-    ));
+            .await
+            .unwrap()
+    );
     let mut revoked_key = policy.clone();
     revoked_key
         .columns
@@ -210,11 +212,138 @@ async fn plugin_crud_preserves_manual_keys_large_integers_json_and_private_colum
 }
 
 #[tokio::test]
+async fn non_core_tables_support_auto_crud_and_atomic_batch_with_rollback() {
+    let db = test_db(3).await;
+    db.orm()
+        .execute_unprepared(
+            "CREATE TABLE plugin_scores (scope TEXT NOT NULL, uid TEXT NOT NULL, score REAL NOT NULL, note TEXT, PRIMARY KEY (scope, uid))",
+        )
+        .await
+        .unwrap();
+    let schema = db.inspect_table("plugin_scores").await.unwrap();
+    assert!(
+        schema.table.management.create
+            && schema.table.management.update
+            && schema.table.management.delete
+    );
+    let score_col = schema
+        .columns
+        .iter()
+        .find(|col| col.name == "score")
+        .unwrap();
+    assert_eq!(score_col.edit_type.as_deref(), Some("number"));
+
+    // 先插入两条记录
+    for (uid, score) in [("u1", "10.5"), ("u2", "20.25")] {
+        db.mutate_table(
+            "plugin_scores",
+            MutationOperation::Create,
+            &request(
+                json!({"scope":"g1","uid":uid,"score":score,"note":"init"}),
+                None,
+                None,
+            ),
+            "owner",
+        )
+        .await
+        .unwrap();
+    }
+    let current = db
+        .browse_table("plugin_scores", &BrowseRequest::default())
+        .await
+        .unwrap()
+        .rows;
+    assert_eq!(current.len(), 2);
+
+    // 同一事务原子执行：更新 u1、删除 u2、新增 u3
+    let batch = db
+        .apply_table_batch_with_policy(
+            "plugin_scores",
+            &BatchMutationRequest {
+                request_id: uuid::Uuid::new_v4().to_string(),
+                operations: vec![
+                    BatchMutationItem {
+                        operation: MutationOperation::Update,
+                        values: json!({"score":"99.75","note":null})
+                            .as_object()
+                            .unwrap()
+                            .clone(),
+                        original: Some(current[0].as_object().unwrap().clone()),
+                    },
+                    BatchMutationItem {
+                        operation: MutationOperation::Delete,
+                        values: serde_json::Map::new(),
+                        original: Some(current[1].as_object().unwrap().clone()),
+                    },
+                    BatchMutationItem {
+                        operation: MutationOperation::Create,
+                        values: json!({"scope":"g1","uid":"u3","score":"3.5","note":"new"})
+                            .as_object()
+                            .unwrap()
+                            .clone(),
+                        original: None,
+                    },
+                ],
+            },
+            "owner",
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(batch.created, 1);
+    assert_eq!(batch.updated, 1);
+    assert_eq!(batch.deleted, 1);
+
+    // 冲突时整批回滚：传入过期快照 current[0]
+    let after = db
+        .browse_table("plugin_scores", &BrowseRequest::default())
+        .await
+        .unwrap()
+        .rows;
+    let conflict = db
+        .apply_table_batch_with_policy(
+            "plugin_scores",
+            &BatchMutationRequest {
+                request_id: uuid::Uuid::new_v4().to_string(),
+                operations: vec![
+                    BatchMutationItem {
+                        operation: MutationOperation::Create,
+                        values: json!({"scope":"g1","uid":"u4","score":"1.0"})
+                            .as_object()
+                            .unwrap()
+                            .clone(),
+                        original: None,
+                    },
+                    BatchMutationItem {
+                        operation: MutationOperation::Update,
+                        values: json!({"score":"0.0"}).as_object().unwrap().clone(),
+                        original: Some(current[0].as_object().unwrap().clone()),
+                    },
+                ],
+            },
+            "owner",
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(conflict, NuonoError::Conflict(_)));
+    let unchanged = db
+        .browse_table("plugin_scores", &BrowseRequest::default())
+        .await
+        .unwrap()
+        .rows;
+    assert_eq!(unchanged, after);
+
+    db.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn undeclared_fields_incompatible_types_and_core_overrides_fail_closed() {
     let db = test_db(2).await;
     let mut policy = fixture(&db).await;
+    // 非核心表默认对站长开放浏览与增删改；传入显式策略时仍严格按策略边界限制。
     assert!(
-        !db.inspect_table("plugin_notes")
+        db.inspect_table("plugin_notes")
             .await
             .unwrap()
             .table
@@ -223,8 +352,9 @@ async fn undeclared_fields_incompatible_types_and_core_overrides_fail_closed() {
     assert!(
         db.browse_table("plugin_notes", &BrowseRequest::default())
             .await
-            .is_err()
+            .is_ok()
     );
+    // 缺少必填主键 note_key 时依然会拒绝写入。
     assert!(
         db.mutate_table(
             "plugin_notes",

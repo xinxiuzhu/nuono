@@ -166,6 +166,7 @@ export function attachSelect(root) {
     if (option.avatar) {
       const img = doc.createElement('img');
       img.alt = ''; img.width = 28; img.height = 28; img.decoding = 'async';
+      img.referrerPolicy = 'no-referrer';
       img.addEventListener('load', () => { fallback.hidden = true; }, { once: true });
       img.addEventListener('error', () => img.remove(), { once: true });
       img.src = option.avatar;

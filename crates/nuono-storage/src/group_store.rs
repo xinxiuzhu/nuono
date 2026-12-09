@@ -73,9 +73,14 @@ impl GroupStore for Database {
         Ok(rows
             .into_iter()
             .map(|g| {
-                let supports_member_management = g.platform == "onebot"
+                let supports_member_management = ((g.platform == "onebot"
                     && g.namespace.is_empty()
-                    && g.conversation_kind == "group:native"
+                    && g.conversation_kind == "group:native")
+                    || (g.platform == "qq_official"
+                        && matches!(
+                            g.conversation_kind.as_str(),
+                            "group:openid" | "group:native"
+                        )))
                     && g.native_parent_id.is_empty();
                 let source_label = default_platform_label(&g.platform);
                 let last_activity = last_messages
@@ -123,14 +128,14 @@ impl GroupStore for Database {
         Ok(())
     }
     async fn rename_group(&self, group: i64, display_name: &str) -> Result<()> {
-        let trimmed = display_name.trim();
-        if trimmed.chars().count() > 120 {
+        let cleaned = crate::groups::strip_group_name_controls(display_name);
+        if cleaned.chars().count() > crate::groups::MAX_GROUP_DISPLAY_NAME_CHARS {
             return Err(NuonoError::InvalidInput("群名称不能超过 120 个字符".into()));
         }
         let result = groups::Entity::update_many()
             .col_expr(
                 groups::Column::DisplayName,
-                sea_orm::sea_query::Expr::value(trimmed.to_owned()),
+                sea_orm::sea_query::Expr::value(cleaned),
             )
             .col_expr(
                 groups::Column::Revision,
@@ -213,7 +218,7 @@ mod tests {
             .iter()
             .find(|r| r.group_id == qq.id.to_string())
             .unwrap();
-        assert!(!qq_row.supports_member_management);
+        assert!(qq_row.supports_member_management);
         assert_eq!(qq_row.namespace, "100000001");
         assert_eq!(qq_row.group_name.as_deref(), Some("测试官方群"));
         assert_eq!(qq_row.last_activity, None);

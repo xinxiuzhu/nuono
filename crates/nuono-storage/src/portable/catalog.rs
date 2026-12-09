@@ -68,6 +68,109 @@ pub async fn registered_plugins<C: ConnectionTrait>(conn: &C) -> Result<Vec<Regi
     Ok(plugins)
 }
 
+/// 删表后受影响插件台账的同步结果。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DroppedPluginSync {
+    /// 表已部分移除、清单已同步更新的插件 ID 列表。
+    pub updated_plugins: Vec<String>,
+    /// 表已全部清空、迁移历史同步重置的插件 ID 列表。
+    pub reset_plugins: Vec<String>,
+}
+
+/// 从插件持久清单中移除已删除的表及其关联索引与账号外键引用。
+fn remove_tables_from_manifest(
+    manifest: &PortableManifest,
+    dropped: &BTreeSet<String>,
+) -> Result<PortableManifest> {
+    let mut next = manifest.clone();
+    next.postgres_schema = filter_schema_sql(&manifest.postgres_schema, dropped)?;
+    next.sqlite_schema = filter_schema_sql(&manifest.sqlite_schema, dropped)?;
+    next.account_references
+        .retain(|reference| !dropped.contains(&reference.table));
+    manifest_tables(&next)?;
+    Ok(next)
+}
+
+fn filter_schema_sql(sql: &str, dropped: &BTreeSet<String>) -> Result<String> {
+    let cleaned = super::schema::strip_line_comments(sql);
+    let table_re = regex::Regex::new(
+        r#"(?i)^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?\"?([a-z][a-z0-9_]*)\"?\s*\("#,
+    )
+    .map_err(|e| invalid(e.to_string()))?;
+    let index_re = regex::Regex::new(
+        r#"(?i)^CREATE\s+(?:UNIQUE\s+)?INDEX\s+\"?([a-z][a-z0-9_]*)\"?\s+ON\s+\"?([a-z][a-z0-9_]*)\"?\s*(?:USING\s+[a-z]+\s*)?\("#,
+    )
+    .map_err(|e| invalid(e.to_string()))?;
+
+    let mut kept = Vec::new();
+    for statement in super::schema::split_sql(&cleaned, ';')? {
+        let trimmed = statement.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(caps) = table_re.captures(trimmed)
+            && dropped.contains(&caps[1])
+        {
+            continue;
+        }
+        if let Some(caps) = index_re.captures(trimmed)
+            && dropped.contains(&caps[2])
+        {
+            continue;
+        }
+        kept.push(trimmed.to_owned());
+    }
+    if kept.is_empty() {
+        Ok(String::new())
+    } else {
+        Ok(format!("{};\n", kept.join(";\n")))
+    }
+}
+
+/// 在事务内把已被管理员显式删除的表同步到插件持久化台账与迁移记录中。
+///
+/// 若某插件声明的全部业务表均已删除，则同步清空其 `nuono_plugin_migrations` 历史并重置清单，
+/// 避免重启或后续重装该插件时触发版本/结构冲突。
+pub(crate) async fn sync_dropped_tables<C: ConnectionTrait>(
+    conn: &C,
+    dropped: &BTreeSet<String>,
+) -> Result<DroppedPluginSync> {
+    let plugins = registered_plugins(conn).await?;
+    let mut sync = DroppedPluginSync::default();
+    let now = chrono::Utc::now().timestamp_millis();
+    for plugin in plugins {
+        let declared = manifest_tables(&plugin.manifest)?;
+        if declared.is_disjoint(dropped) {
+            continue;
+        }
+        let remaining_empty = declared.iter().all(|name| dropped.contains(name));
+        if remaining_empty {
+            conn.execute_raw(Statement::from_sql_and_values(
+                conn.get_database_backend(),
+                "DELETE FROM nuono_plugin_migrations WHERE plugin_id=$1",
+                [plugin.plugin_id.clone().into()],
+            ))
+            .await?;
+            clear_storage_registration(conn, &plugin.plugin_id).await?;
+            sync.reset_plugins.push(plugin.plugin_id);
+        } else {
+            let updated = remove_tables_from_manifest(&plugin.manifest, dropped)?;
+            conn.execute_raw(Statement::from_sql_and_values(
+                conn.get_database_backend(),
+                "UPDATE nuono_plugins SET portable_manifest_json=$1,registry_updated_at_ms=$2,updated_at_ms=$2 WHERE plugin_id=$3",
+                [
+                    serde_json::to_string(&updated)?.into(),
+                    now.into(),
+                    plugin.plugin_id.clone().into(),
+                ],
+            ))
+            .await?;
+            sync.updated_plugins.push(plugin.plugin_id);
+        }
+    }
+    Ok(sync)
+}
+
 /// 在显式清理（purge）插件数据后清空其表结构与存储归属声明，但保留该插件的安装记录与表前缀命名空间。
 pub(super) async fn clear_storage_registration<C: ConnectionTrait>(
     conn: &C,

@@ -851,16 +851,9 @@ pub fn is_scheduled_backup_due(
     now >= next_scheduled_backup(latest_auto, anchor, interval_days, schedule_time)
 }
 
-/// 计算待清理的过期自动备份：始终至少保留最新的 `min_keep_count` 份，其余超出 `retention_days` 天的纳入清理。
-pub fn prune_candidates(
-    names: &[String],
-    now: chrono::NaiveDateTime,
-    retention_days: u64,
-    min_keep_count: u64,
-) -> Vec<String> {
-    let days = i64::try_from(retention_days.max(1)).unwrap_or(i64::MAX);
-    let cutoff = now - chrono::Duration::days(days);
-    let keep = usize::try_from(min_keep_count).unwrap_or(usize::MAX);
+/// 计算待清理的超额自动备份：按时间从新到旧保留最新的 `keep_count` 份，其余纳入清理。
+pub fn prune_candidates(names: &[String], keep_count: u64) -> Vec<String> {
+    let keep = usize::try_from(keep_count.max(1)).unwrap_or(usize::MAX);
     let mut parsed: Vec<(chrono::NaiveDateTime, &String)> = names
         .iter()
         .filter_map(|name| parse_backup_timestamp(name).map(|ts| (ts, name)))
@@ -869,7 +862,6 @@ pub fn prune_candidates(
     parsed
         .into_iter()
         .skip(keep)
-        .filter(|(ts, _)| *ts < cutoff)
         .map(|(_, name)| name.clone())
         .collect()
 }
@@ -954,7 +946,7 @@ pub async fn run_backup_cycle(
         created = Some(target);
     }
 
-    let stale = prune_candidates(&names, now, policy.retention_days, policy.min_keep_count);
+    let stale = prune_candidates(&names, policy.keep_count);
     let mut pruned = 0;
     for name in stale {
         let path = backup_dir.join(&name);
@@ -1063,18 +1055,15 @@ mod tests {
             "04:30"
         ));
 
-        // 清理受最少保留份数保底保护：即使全部早于 7 天，也会保住最新的 min_keep_count 份。
+        // 按最新时间保留 keep_count 份，超出份数的旧自动备份进入待清理列表。
         let names = vec![
             "nuono_auto_backup_20260801_030000_aaa.dump".to_string(),
             "nuono_auto_backup_20260803_030000_bbb.dump".to_string(),
             "nuono_auto_backup_20260805_030000_ccc.dump".to_string(),
             "nuono_auto_backup_20260811_030000_ddd.dump".to_string(),
         ];
-        assert_eq!(
-            prune_candidates(&names, dt(2026, 8, 13, 0, 0, 0), 7, 3),
-            vec![names[0].clone()]
-        );
-        assert!(prune_candidates(&names[..2], dt(2026, 8, 20, 0, 0, 0), 7, 3).is_empty());
+        assert_eq!(prune_candidates(&names, 3), vec![names[0].clone()]);
+        assert!(prune_candidates(&names[..2], 3).is_empty());
     }
 
     #[tokio::test]
@@ -1087,8 +1076,7 @@ mod tests {
             enabled: true,
             interval_days: 1,
             schedule_time: "03:00".into(),
-            retention_days: 7,
-            min_keep_count: 1,
+            keep_count: 1,
         };
         // 写入一份新鲜的备份文件，使调度判定尚未到期，从而在不连真实数据库的情况下测试过期清理逻辑。
         let recent = root.join(BACKUP_DIR).join(format!(

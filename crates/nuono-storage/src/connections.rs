@@ -144,11 +144,11 @@ pub async fn upsert_reverse_ws_status(
 /// 若昵称写入数据库失败则返回存储错误。
 pub async fn update_bot_nickname(db: &Database, bot_id: &str, nickname: &str) -> Result<()> {
     let bot_id = bot_id.trim();
-    let nickname = nickname.trim();
-    if bot_id.is_empty() || bot_id == "system" || nickname.is_empty() || nickname.contains('\0') {
+    let cleaned = crate::groups::strip_group_name_controls(nickname);
+    if bot_id.is_empty() || bot_id == "system" || cleaned.is_empty() {
         return Ok(());
     }
-    let truncated: String = nickname.chars().take(100).collect();
+    let truncated: String = cleaned.chars().take(100).collect();
 
     // 事务外先做只读快速检查：昵称未变时零写事务、零 revision 递增。
     if let Some(existing) = find_reverse_ws_row(db.orm(), bot_id).await?

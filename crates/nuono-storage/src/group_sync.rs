@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::{
     Database,
     error::{NuonoError, Result},
-    groups::GroupIdentity,
+    groups::{GroupIdentity, sanitize_group_display_name},
 };
 use sea_orm::{ConnectionTrait, Statement};
 
@@ -38,9 +38,9 @@ impl Database {
         let name = g
             .get("group_name")
             .and_then(|v| v.as_str())
-            .map(str::trim)
-            .unwrap_or("");
-        let group = self.ensure_group(&identity, name).await?;
+            .map(sanitize_group_display_name)
+            .unwrap_or_default();
+        let group = self.ensure_group(&identity, &name).await?;
         // 平台返回非空群名时才覆盖，避免协议端偶发空名把已保存的名称冲掉。
         if !name.is_empty() && group.display_name != name {
             self.orm()
@@ -56,6 +56,51 @@ impl Database {
                 .await?;
         }
         Ok((group.id, !existed))
+    }
+
+    /// 按平台与可选命名空间查询已记录的原生群组（供 QQ 官方等不支持全量群列表的平台逐群同步信息）。
+    pub async fn list_groups_for_platform(
+        &self,
+        platform: &str,
+        namespace: Option<&str>,
+    ) -> Result<Vec<crate::entity::groups::Model>> {
+        use crate::entity::groups;
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+
+        let mut query = groups::Entity::find().filter(groups::Column::Platform.eq(platform));
+        if let Some(ns) = namespace.map(str::trim).filter(|value| !value.is_empty()) {
+            query = query.filter(groups::Column::Namespace.eq(ns));
+        }
+        Ok(query
+            .order_by_asc(groups::Column::Id)
+            .all(self.orm())
+            .await?)
+    }
+
+    /// 将平台返回的非空群名称回写到群记录；返回 `true` 表示实际更新了名称。
+    pub async fn sync_group_display_name(&self, group_id: i64, name: &str) -> Result<bool> {
+        let cleaned = sanitize_group_display_name(name);
+        if cleaned.is_empty() {
+            return Ok(false);
+        }
+        let Some(existing) = self.group_by_id(group_id).await? else {
+            return Err(NuonoError::NotFound("群不存在".into()));
+        };
+        if existing.display_name == cleaned {
+            return Ok(false);
+        }
+        self.orm()
+            .execute_raw(Statement::from_sql_and_values(
+                self.backend(),
+                "UPDATE nuono_groups SET display_name=$1,updated_at_ms=$2,revision=revision+1 WHERE id=$3",
+                [
+                    cleaned.into(),
+                    chrono::Utc::now().timestamp_millis().into(),
+                    group_id.into(),
+                ],
+            ))
+            .await?;
+        Ok(true)
     }
 
     /// 幂等记录某机器人存在于指定群中（供入站群事件热路径使用，已存在时不重复写盘）。

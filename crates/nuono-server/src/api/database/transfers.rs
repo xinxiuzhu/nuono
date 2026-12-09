@@ -1,4 +1,4 @@
-//! 整站数据迁移包的打包、上传校验与恢复接口（挂载于 `/api/database`，受 `ManageRuntime` 权限与 CSRF 保护）。
+//! 整站数据迁移包的打包、上传校验与恢复接口（挂载于 `/api/database`，受 `ManageDatabase` 权限与 CSRF 保护）。
 use crate::api::input::{ApiJson as Json, ApiPath as Path};
 use crate::operation_error::OperationError as OpError;
 use crate::{AppState, api::ApiResponse, backup::transfer, middleware::CallerIdentity};

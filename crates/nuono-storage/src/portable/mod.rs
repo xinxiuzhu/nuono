@@ -13,9 +13,10 @@ pub use versions::{
     stage_target_plugin_versions, verify_target_plugin_code, verify_target_plugin_storage,
 };
 mod schema;
-mod structure;
+pub(crate) mod structure;
 mod transfer;
 
+pub(crate) use catalog::{DroppedPluginSync, sync_dropped_tables};
 pub use catalog::{RegisteredPlugin, manifest_tables, registered_plugins, registered_schema};
 pub use schema::{Column, LogicalType, Migration, Schema, Table};
 pub use transfer::{

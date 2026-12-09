@@ -327,7 +327,10 @@ impl BuildConfig {
 /// 自动备份策略。
 ///
 /// 自动备份写入 `data/backup/`，按服务器本地时间在设定的周期与时刻执行；
-/// 清理时同时遵守保留天数与最少保留份数保底，手工备份不受清理影响。
+/// 数据库自动备份策略。
+///
+/// 按服务器本地时间的 `schedule_time`（默认 `03:00`）每 `interval_days` 天执行一次自动备份，
+/// 并按最新时间保留 `keep_count` 份自动备份；手动备份与恢复前备份不受自动清理影响。
 /// 属于运行期配置，可在管理后台修改并立即生效，无需重启。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackupConfig {
@@ -339,12 +342,9 @@ pub struct BackupConfig {
     /// 服务器本地时间触发时刻，24 小时制 `HH:MM`（默认 `03:00`）。
     #[serde(default = "default_backup_schedule_time")]
     pub schedule_time: String,
-    /// 自动备份最长保留天数（范围 1..=3650，默认 7 天）。
-    #[serde(default = "default_backup_retention_days")]
-    pub retention_days: u64,
-    /// 清理时至少保留的最新自动备份份数（范围 1..=100，默认 3 份）。
-    #[serde(default = "default_backup_min_keep_count")]
-    pub min_keep_count: u64,
+    /// 最多保留的最新自动备份份数（范围 1..=100，默认 7 份）。
+    #[serde(default = "default_backup_keep_count")]
+    pub keep_count: u64,
 }
 
 impl Default for BackupConfig {
@@ -353,8 +353,7 @@ impl Default for BackupConfig {
             enabled: true,
             interval_days: default_backup_interval_days(),
             schedule_time: default_backup_schedule_time(),
-            retention_days: default_backup_retention_days(),
-            min_keep_count: default_backup_min_keep_count(),
+            keep_count: default_backup_keep_count(),
         }
     }
 }
@@ -379,11 +378,8 @@ impl BackupConfig {
         if self.parse_schedule_time().is_none() {
             return Err("自动备份执行时间必须为 24 小时制 HH:MM（例如 03:00）".into());
         }
-        if !(1..=3650).contains(&self.retention_days) {
-            return Err("自动备份保留天数必须在 1 到 3650 天之间".into());
-        }
-        if !(1..=100).contains(&self.min_keep_count) {
-            return Err("最少保留份数必须在 1 到 100 份之间".into());
+        if !(1..=100).contains(&self.keep_count) {
+            return Err("保留份数必须在 1 到 100 份之间".into());
         }
         Ok(())
     }
@@ -397,12 +393,8 @@ fn default_backup_schedule_time() -> String {
     "03:00".to_string()
 }
 
-fn default_backup_retention_days() -> u64 {
+fn default_backup_keep_count() -> u64 {
     7
-}
-
-fn default_backup_min_keep_count() -> u64 {
-    3
 }
 
 /// 审计日志留存策略。

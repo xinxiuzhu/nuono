@@ -20,18 +20,25 @@ pub use assistant::{
     AssistantAccount, AssistantReservation, AssistantTurnAdmission, AssistantTurnRequest,
 };
 pub use companion_retention::{CompanionRetentionBatch, CompanionRetentionScope};
+mod drop_tables;
 mod inspection;
 mod management;
 mod message_history;
 pub(crate) mod migrations;
+pub use drop_tables::{
+    DropTablesRequest, DropTablesResult, TruncateTablesRequest, TruncateTablesResult,
+};
 pub use message_history::MessageHistoryStats;
 pub use migrations::{ai_module_migration_sources, framework_migration_sources};
 mod policy;
 pub use inspection::{
     BrowseFilter, BrowsePage, BrowseRequest, ColumnInspection, FilterOperator, MAX_BROWSE_LIMIT,
-    MAX_EXPORT_LIMIT, TableInspection, TableOwner, TableSchema,
+    MAX_EXPORT_LIMIT, TableInspection, TableOwner, TableSchema, is_droppable_table,
 };
-pub use management::{MutationOperation, MutationRequest, MutationResult, TableManagement};
+pub use management::{
+    BatchMutationItem, BatchMutationRequest, BatchMutationResult, MutationOperation,
+    MutationRequest, MutationResult, TableManagement,
+};
 pub use policy::{DatabaseColumnPolicy, DatabaseFieldType, DatabaseTablePolicy};
 mod sqlite_lock;
 pub use sqlite_lock::{SqliteDatabaseLock, sqlite_database_path};

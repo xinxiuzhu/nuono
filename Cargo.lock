@@ -3349,7 +3349,7 @@ dependencies = [
 
 [[package]]
 name = "nuono-adapter"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3375,7 +3375,7 @@ dependencies = [
 
 [[package]]
 name = "nuono-ai"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -3393,7 +3393,7 @@ dependencies = [
 
 [[package]]
 name = "nuono-ai-provider"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -3411,7 +3411,7 @@ dependencies = [
 
 [[package]]
 name = "nuono-app"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3445,7 +3445,7 @@ dependencies = [
 
 [[package]]
 name = "nuono-core"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -3496,7 +3496,7 @@ dependencies = [
 
 [[package]]
 name = "nuono-domain"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "chrono",
  "serde",
@@ -3506,7 +3506,7 @@ dependencies = [
 
 [[package]]
 name = "nuono-error"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "anyhow",
  "regex",
@@ -3518,7 +3518,7 @@ dependencies = [
 
 [[package]]
 name = "nuono-host-ext"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "nuono-app",
  "nuono-domain",
@@ -3527,7 +3527,7 @@ dependencies = [
 
 [[package]]
 name = "nuono-memory"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "chrono",
  "hex",
@@ -3541,7 +3541,7 @@ dependencies = [
 
 [[package]]
 name = "nuono-plugin"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3579,7 +3579,7 @@ dependencies = [
 
 [[package]]
 name = "nuono-plugin-macros"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3588,7 +3588,7 @@ dependencies = [
 
 [[package]]
 name = "nuono-plugin-test"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3604,7 +3604,7 @@ dependencies = [
 
 [[package]]
 name = "nuono-rag"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "hex",
  "nuono-ai",
@@ -3616,7 +3616,7 @@ dependencies = [
 
 [[package]]
 name = "nuono-server"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3675,7 +3675,7 @@ dependencies = [
 
 [[package]]
 name = "nuono-storage"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -3705,7 +3705,7 @@ dependencies = [
 
 [[package]]
 name = "nuono-tooling"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "anyhow",
  "chrono",

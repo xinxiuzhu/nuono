@@ -541,8 +541,7 @@ mod tests {
                         "enabled": true,
                         "interval_days": 7,
                         "schedule_time": "04:30",
-                        "retention_days": 30,
-                        "min_keep_count": 4
+                        "keep_count": 4
                     }
                 }),
                 secrets: vec![],
@@ -552,8 +551,7 @@ mod tests {
         let updated = manager.get().await;
         assert_eq!(updated.backup.interval_days, 7);
         assert_eq!(updated.backup.schedule_time, "04:30");
-        assert_eq!(updated.backup.retention_days, 30);
-        assert_eq!(updated.backup.min_keep_count, 4);
+        assert_eq!(updated.backup.keep_count, 4);
         let admin_auth = RuntimeConfigPatch {
             settings: serde_json::json!({ "security": { "admin_auth_enabled": true } }),
             secrets: vec![],

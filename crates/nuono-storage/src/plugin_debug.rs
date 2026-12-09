@@ -1,17 +1,61 @@
-//! 插件运行状态表的管理查询投影。
+//! 插件键值存储（`nuono_plugin_kv`）的站长查询与清理投影。
 
-use sea_orm::{EntityTrait, QueryOrder, QuerySelect};
+use sea_orm::{
+    ActiveValue::Set, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder,
+    QuerySelect, Statement,
+};
+use serde::{Deserialize, Serialize};
 
 use crate::db::Database;
-use crate::entity::plugin_kv;
-use crate::error::Result;
+use crate::entity::{audit_events, plugin_kv};
+use crate::error::{NuonoError, Result};
 
-#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct PluginKvRecord {
+    pub plugin_id: String,
+    pub collection: String,
+    pub scope_key: String,
     pub namespace: String,
     pub key: String,
     pub value: String,
     pub updated_at: Option<String>,
+}
+
+/// 新增或更新单条插件键值记录的请求载荷。
+#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpsertPluginKvRequest {
+    pub plugin_id: String,
+    pub collection: String,
+    pub scope_key: String,
+    pub key: String,
+    /// 合法的 JSON 文本。
+    pub value: String,
+}
+
+/// 删除单条插件键值记录的请求载荷。
+#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeletePluginKvRequest {
+    pub plugin_id: String,
+    pub collection: String,
+    pub scope_key: String,
+    pub key: String,
+}
+
+/// 按插件清空全部键值记录的请求载荷。
+#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClearPluginKvRequest {
+    pub plugin_id: String,
+    pub confirm: bool,
+}
+
+/// 按插件清空键值记录的执行回执。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, utoipa::ToSchema)]
+pub struct ClearPluginKvResult {
+    pub plugin_id: String,
+    pub deleted_count: u64,
 }
 
 pub async fn get_plugin_kv(db: &Database, limit: u64) -> Result<Vec<PluginKvRecord>> {
@@ -22,13 +66,200 @@ pub async fn get_plugin_kv(db: &Database, limit: u64) -> Result<Vec<PluginKvReco
         .await?;
     Ok(rows
         .into_iter()
-        .map(|row| PluginKvRecord {
-            namespace: format!("{}/{}/{}", row.plugin_id, row.collection, row.scope_key),
-            key: row.record_key,
-            value: row.value_json,
-            updated_at: Some(crate::clock::format_wire_ts(row.updated_at)),
+        .map(|row| {
+            let namespace = format!("{}/{}/{}", row.plugin_id, row.collection, row.scope_key);
+            PluginKvRecord {
+                plugin_id: row.plugin_id,
+                collection: row.collection,
+                scope_key: row.scope_key,
+                namespace,
+                key: row.record_key,
+                value: row.value_json,
+                updated_at: Some(crate::clock::format_wire_ts(row.updated_at)),
+            }
         })
         .collect())
+}
+
+/// 新增或更新指定的单条插件键值记录（要求 `value` 为合法 JSON），并在同一事务中写入审计日志。
+pub async fn upsert_plugin_kv(
+    db: &Database,
+    request: &UpsertPluginKvRequest,
+    actor: &str,
+) -> Result<PluginKvRecord> {
+    let plugin_id = request.plugin_id.trim();
+    let collection = request.collection.trim();
+    let scope_key = request.scope_key.trim();
+    let key = request.key.trim();
+    let value = request.value.trim();
+    if plugin_id.is_empty() || collection.is_empty() || scope_key.is_empty() || key.is_empty() {
+        return Err(NuonoError::InvalidInput("插件键值标识参数不能为空".into()));
+    }
+    if value.is_empty() || value.len() > 65_536 {
+        return Err(NuonoError::InvalidInput(
+            "键值内容不能为空且不能超过 64 KiB".into(),
+        ));
+    }
+    serde_json::from_str::<serde_json::Value>(value)
+        .map_err(|_| NuonoError::InvalidInput("键值内容必须是合法的 JSON".into()))?;
+
+    let tx = db.begin_write().await?;
+    let now = crate::clock::db_now();
+    let now_ms = now.timestamp_millis();
+    let generation = uuid::Uuid::new_v4().to_string();
+    let sql = "INSERT INTO nuono_plugin_kv \
+               (plugin_id, collection, scope_key, record_key, value_json, value_version, revision, created_at_ms, updated_at_ms, generation) \
+               VALUES ($1, $2, $3, $4, $5, 1, 1, $6, $6, $7) \
+               ON CONFLICT(plugin_id, collection, scope_key, record_key) \
+               DO UPDATE SET value_json = excluded.value_json, revision = nuono_plugin_kv.revision + 1, updated_at_ms = excluded.updated_at_ms";
+    tx.execute_raw(Statement::from_sql_and_values(
+        db.backend(),
+        sql,
+        [
+            plugin_id.into(),
+            collection.into(),
+            scope_key.into(),
+            key.into(),
+            value.into(),
+            now_ms.into(),
+            generation.into(),
+        ],
+    ))
+    .await
+    .map_err(|err| match err.sql_err() {
+        Some(sea_orm::SqlErr::ForeignKeyConstraintViolation(_)) => {
+            NuonoError::InvalidInput(format!("插件 {plugin_id} 未注册，请先选择已安装的插件"))
+        }
+        _ => NuonoError::from(err),
+    })?;
+
+    audit_events::Entity::insert(audit_events::ActiveModel {
+        category: Set(crate::audit::CATEGORY_EVENT.to_string()),
+        occurred_at_ms: Set(now_ms),
+        action: Set("database.plugin_kv_upserted".to_string()),
+        bot_id: Set(None),
+        details_json: Set(serde_json::json!({
+            "plugin_id": plugin_id,
+            "collection": collection,
+            "scope_key": scope_key,
+            "key": key,
+        })
+        .to_string()),
+        actor_label: Set(Some(actor.into())),
+        result: Set("ok".into()),
+        ..Default::default()
+    })
+    .exec(&tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(PluginKvRecord {
+        plugin_id: plugin_id.to_owned(),
+        collection: collection.to_owned(),
+        scope_key: scope_key.to_owned(),
+        namespace: format!("{plugin_id}/{collection}/{scope_key}"),
+        key: key.to_owned(),
+        value: value.to_owned(),
+        updated_at: Some(crate::clock::format_wire_ts(now)),
+    })
+}
+
+/// 删除指定的单条插件键值记录，并在同一事务中写入审计日志。
+pub async fn delete_plugin_kv(
+    db: &Database,
+    request: &DeletePluginKvRequest,
+    actor: &str,
+) -> Result<()> {
+    let plugin_id = request.plugin_id.trim();
+    let collection = request.collection.trim();
+    let scope_key = request.scope_key.trim();
+    let key = request.key.trim();
+    if plugin_id.is_empty() || collection.is_empty() || scope_key.is_empty() || key.is_empty() {
+        return Err(NuonoError::InvalidInput("插件键值标识参数不能为空".into()));
+    }
+
+    let tx = db.begin_write().await?;
+    let res = plugin_kv::Entity::delete_many()
+        .filter(plugin_kv::Column::PluginId.eq(plugin_id))
+        .filter(plugin_kv::Column::Collection.eq(collection))
+        .filter(plugin_kv::Column::ScopeKey.eq(scope_key))
+        .filter(plugin_kv::Column::RecordKey.eq(key))
+        .exec(&tx)
+        .await?;
+    if res.rows_affected == 0 {
+        return Err(NuonoError::NotFound("插件键值记录不存在".into()));
+    }
+
+    let now = crate::clock::db_now();
+    audit_events::Entity::insert(audit_events::ActiveModel {
+        category: Set(crate::audit::CATEGORY_EVENT.to_string()),
+        occurred_at_ms: Set(now.timestamp_millis()),
+        action: Set("database.plugin_kv_deleted".to_string()),
+        bot_id: Set(None),
+        details_json: Set(serde_json::json!({
+            "plugin_id": plugin_id,
+            "collection": collection,
+            "scope_key": scope_key,
+            "key": key,
+        })
+        .to_string()),
+        actor_label: Set(Some(actor.into())),
+        result: Set("ok".into()),
+        ..Default::default()
+    })
+    .exec(&tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(())
+}
+
+/// 清空指定插件在 `nuono_plugin_kv` 中的全部键值记录，并写入审计日志。
+pub async fn clear_plugin_kv(
+    db: &Database,
+    request: &ClearPluginKvRequest,
+    actor: &str,
+) -> Result<ClearPluginKvResult> {
+    if !request.confirm {
+        return Err(NuonoError::InvalidInput(
+            "清空插件键值前必须显式确认风险".into(),
+        ));
+    }
+    let plugin_id = request.plugin_id.trim();
+    if plugin_id.is_empty() {
+        return Err(NuonoError::InvalidInput("插件 ID 不能为空".into()));
+    }
+
+    let tx = db.begin_write().await?;
+    let res = plugin_kv::Entity::delete_many()
+        .filter(plugin_kv::Column::PluginId.eq(plugin_id))
+        .exec(&tx)
+        .await?;
+    let deleted_count = res.rows_affected;
+
+    let now = crate::clock::db_now();
+    audit_events::Entity::insert(audit_events::ActiveModel {
+        category: Set(crate::audit::CATEGORY_EVENT.to_string()),
+        occurred_at_ms: Set(now.timestamp_millis()),
+        action: Set("database.plugin_kv_cleared".to_string()),
+        bot_id: Set(None),
+        details_json: Set(serde_json::json!({
+            "plugin_id": plugin_id,
+            "deleted_count": deleted_count,
+        })
+        .to_string()),
+        actor_label: Set(Some(actor.into())),
+        result: Set("ok".into()),
+        ..Default::default()
+    })
+    .exec(&tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(ClearPluginKvResult {
+        plugin_id: plugin_id.to_owned(),
+        deleted_count,
+    })
 }
 
 #[cfg(test)]
@@ -116,6 +347,125 @@ mod tests {
                 .as_deref(),
             Some("0")
         );
+        db.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn kv_delete_and_clear_record_audit_events() {
+        let db = crate::test_support::test_db(2).await;
+        for plugin in ["alpha", "beta"] {
+            db.sync_plugin(plugin, "1", &serde_json::json!({}))
+                .await
+                .unwrap();
+        }
+        for (plugin, key, value) in [
+            ("alpha", "k1", r#""v1""#),
+            ("alpha", "k2", r#""v2""#),
+            ("beta", "k1", r#""vb""#),
+        ] {
+            plugin_kv::Entity::insert(plugin_kv::ActiveModel {
+                generation: Set(uuid::Uuid::new_v4().to_string()),
+                expires_at_ms: Set(None),
+                plugin_id: Set(plugin.into()),
+                collection: Set("default".into()),
+                scope_key: Set("global".into()),
+                record_key: Set(key.into()),
+                value_json: Set(value.into()),
+                value_version: Set(1),
+                created_at_ms: Set(1000),
+                updated_at: Set(crate::clock::store_time(
+                    chrono::DateTime::from_timestamp_millis(1000).unwrap(),
+                )),
+                ..Default::default()
+            })
+            .exec(db.orm())
+            .await
+            .unwrap();
+        }
+
+        delete_plugin_kv(
+            &db,
+            &DeletePluginKvRequest {
+                plugin_id: "alpha".into(),
+                collection: "default".into(),
+                scope_key: "global".into(),
+                key: "k1".into(),
+            },
+            "owner",
+        )
+        .await
+        .unwrap();
+
+        let remaining = get_plugin_kv(&db, 100).await.unwrap();
+        assert_eq!(remaining.len(), 2);
+        assert!(
+            remaining
+                .iter()
+                .all(|r| !(r.plugin_id == "alpha" && r.key == "k1"))
+        );
+
+        let cleared = clear_plugin_kv(
+            &db,
+            &ClearPluginKvRequest {
+                plugin_id: "alpha".into(),
+                confirm: true,
+            },
+            "owner",
+        )
+        .await
+        .unwrap();
+        assert_eq!(cleared.deleted_count, 1);
+
+        let after_clear = get_plugin_kv(&db, 100).await.unwrap();
+        assert_eq!(after_clear.len(), 1);
+        assert_eq!(after_clear[0].plugin_id, "beta");
+
+        let created = upsert_plugin_kv(
+            &db,
+            &UpsertPluginKvRequest {
+                plugin_id: "alpha".into(),
+                collection: "default".into(),
+                scope_key: "global".into(),
+                key: "k3".into(),
+                value: r#"{"score":42}"#.into(),
+            },
+            "owner",
+        )
+        .await
+        .unwrap();
+        assert_eq!(created.value, r#"{"score":42}"#);
+
+        let updated = upsert_plugin_kv(
+            &db,
+            &UpsertPluginKvRequest {
+                plugin_id: "alpha".into(),
+                collection: "default".into(),
+                scope_key: "global".into(),
+                key: "k3".into(),
+                value: r#"{"score":99}"#.into(),
+            },
+            "owner",
+        )
+        .await
+        .unwrap();
+        assert_eq!(updated.value, r#"{"score":99}"#);
+
+        assert!(
+            upsert_plugin_kv(
+                &db,
+                &UpsertPluginKvRequest {
+                    plugin_id: "alpha".into(),
+                    collection: "default".into(),
+                    scope_key: "global".into(),
+                    key: "bad".into(),
+                    value: "{broken".into(),
+                },
+                "owner",
+            )
+            .await
+            .is_err()
+        );
+
         db.shutdown().await.unwrap();
     }
 }

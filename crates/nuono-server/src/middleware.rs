@@ -374,6 +374,17 @@ pub(crate) fn route_capability(method: &axum::http::Method, path: &str) -> Capab
         (_, "/api/users") => Capability::ManageUsers,
         _ if path.starts_with("/api/users/") => Capability::ManageUsers,
 
+        // 整个数据库面（数据浏览、清空/删表、备份恢复、连接配置与插件键值存储）仅限站点所有者。
+        (_, "/api/database")
+        | (_, "/api/config/database")
+        | (_, "/api/config/database/")
+        | (_, "/api/plugin-debug/plugin-kv") => Capability::ManageDatabase,
+        _ if path.starts_with("/api/database/")
+            || path.starts_with("/api/plugin-debug/plugin-kv/") =>
+        {
+            Capability::ManageDatabase
+        }
+
         // 服务控制需要运行管理权限；继续经过会话、能力与 CSRF 校验。
         (&Method::POST, "/api/system/shutdown")
         | (&Method::POST, "/api/system/restart") => Capability::ManageRuntime,
@@ -950,11 +961,11 @@ mod tests {
     }
 
     #[test]
-    fn database_connection_editor_always_requires_an_administrator_session() {
+    fn database_connection_editor_always_requires_an_owner_session() {
         for method in [Method::GET, Method::POST] {
             for path in ["/api/config/database", "/api/config/database/"] {
                 assert!(!is_public_api_request(&method, path));
-                assert_eq!(route_capability(&method, path), Capability::ManageRuntime);
+                assert_eq!(route_capability(&method, path), Capability::ManageDatabase);
                 assert!(management_request_needs_session(
                     false,
                     &method,
@@ -963,9 +974,9 @@ mod tests {
                 ));
             }
         }
-        assert!(Role::Owner.has(Capability::ManageRuntime));
-        assert!(Role::Admin.has(Capability::ManageRuntime));
-        assert!(!Role::User.has(Capability::ManageRuntime));
+        assert!(Role::Owner.has(Capability::ManageDatabase));
+        assert!(!Role::Admin.has(Capability::ManageDatabase));
+        assert!(!Role::User.has(Capability::ManageDatabase));
     }
 
     #[test]
@@ -1285,6 +1296,7 @@ mod tests {
             (Method::POST, "/api/database/backup"),
             (Method::GET, "/api/database/tables"),
             (Method::GET, "/api/database/catalog"),
+            (Method::POST, "/api/database/tables/drop"),
             (
                 Method::POST,
                 "/api/database/tables/nuono_filter_rules/records",
@@ -1606,7 +1618,7 @@ mod tests {
         );
         assert_eq!(
             route_capability(&Method::POST, "/api/database/backup"),
-            Capability::ManageRuntime
+            Capability::ManageDatabase
         );
         assert_eq!(
             route_capability(&Method::GET, "/api/logs"),
@@ -1685,6 +1697,7 @@ mod tests {
             Capability::ViewObservability,
             Capability::ManageUsers,
             Capability::AssignRoles,
+            Capability::ManageDatabase,
         ] {
             assert!(Role::Owner.has(capability), "owner 必须持有 {capability}");
             assert!(!Role::User.has(capability), "普通用户不应持有 {capability}");
@@ -1709,6 +1722,32 @@ mod tests {
         assert!(Role::Owner.has(Capability::AssignRoles));
         assert!(!Role::Admin.has(Capability::AssignRoles));
         assert!(!Role::User.has(Capability::AssignRoles));
+    }
+
+    /// 整个数据库与插件键值存储接口仅限站点所有者，管理员和普通用户都不能访问。
+    #[test]
+    fn database_routes_are_owner_only() {
+        for (method, path) in [
+            (Method::GET, "/api/database/tables"),
+            (Method::GET, "/api/database/catalog"),
+            (Method::POST, "/api/database/tables/drop"),
+            (Method::POST, "/api/database/tables/truncate"),
+            (Method::GET, "/api/database/backups"),
+            (Method::GET, "/api/config/database"),
+            (Method::POST, "/api/config/database"),
+            (Method::GET, "/api/plugin-debug/plugin-kv"),
+            (Method::DELETE, "/api/plugin-debug/plugin-kv"),
+            (Method::POST, "/api/plugin-debug/plugin-kv/clear"),
+        ] {
+            assert_eq!(
+                route_capability(&method, path),
+                Capability::ManageDatabase,
+                "{method} {path} 必须收紧到 ManageDatabase"
+            );
+        }
+        assert!(Role::Owner.has(Capability::ManageDatabase));
+        assert!(!Role::Admin.has(Capability::ManageDatabase));
+        assert!(!Role::User.has(Capability::ManageDatabase));
     }
 
     #[test]

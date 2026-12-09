@@ -91,6 +91,46 @@ pub enum ConversationAccess {
     },
 }
 
+/// 群显示名称允许保留的最大字符数（与手动改名校验上限保持一致）。
+pub const MAX_GROUP_DISPLAY_NAME_CHARS: usize = 120;
+
+/// 剔除群名中的 NUL 字节与其他不可见控制字符，并合并多余空白。
+///
+/// QQ 炫彩或特殊编码群名常夹带 `\0` 与 C0/C1 控制字节，SQLite `CHECK (instr(..., char(0)) = 0)`
+/// 与 PostgreSQL UTF-8 均会拒绝写入，必须在落库前统一清洗。
+pub(crate) fn strip_group_name_controls(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(256));
+    let mut pending_space = false;
+    for ch in raw.chars() {
+        if ch == '\0' {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+            continue;
+        }
+        if ch.is_control() {
+            continue;
+        }
+        if pending_space {
+            out.push(' ');
+            pending_space = false;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// 清洗平台同步或入站消息携带的群名：去除 `\0` 与控制字符、规整空白并裁剪到安全长度上限。
+pub fn sanitize_group_display_name(raw: &str) -> String {
+    strip_group_name_controls(raw)
+        .chars()
+        .take(MAX_GROUP_DISPLAY_NAME_CHARS)
+        .collect()
+}
+
 /// 新发现群组的默认启用状态配置键（存储在 `nuono_global_configs`，缺省为 `true`）。
 const NEW_GROUP_DEFAULT_ENABLED_KEY: &str = "groups.default_enabled";
 
@@ -209,15 +249,15 @@ impl Database {
         {
             return Err(NuonoError::Validation("群身份不完整".into()));
         }
+        let clean_name = sanitize_group_display_name(display_name);
         if let Some(existing) = identity.query().one(self.orm()).await? {
-            let trimmed = display_name.trim();
-            if existing.display_name.trim().is_empty() && !trimmed.is_empty() {
+            if existing.display_name.trim().is_empty() && !clean_name.is_empty() {
                 let now = chrono::Utc::now().timestamp_millis();
                 self.orm()
                     .execute_raw(Statement::from_sql_and_values(
                         self.backend(),
-                        "UPDATE nuono_groups SET display_name=$1,updated_at_ms=$2,revision=revision+1 WHERE id=$3 AND display_name=''",
-                        [trimmed.into(), now.into(), existing.id.into()],
+                        "UPDATE nuono_groups SET display_name=$1,updated_at_ms=$2,revision=revision+1 WHERE id=$3 AND TRIM(display_name)=''",
+                        [clean_name.into(), now.into(), existing.id.into()],
                     ))
                     .await?;
                 if let Some(updated) = self.group_by_id(existing.id).await? {
@@ -234,7 +274,7 @@ impl Database {
             conversation_kind: Set(identity.conversation_kind.clone()),
             native_parent_id: Set(identity.native_parent_id.clone()),
             native_group_id: Set(identity.native_group_id.clone()),
-            display_name: Set(display_name.to_owned()),
+            display_name: Set(clean_name),
             enabled: Set(default_enabled),
             revision: Set(1),
             created_at_ms: Set(now),
@@ -416,6 +456,80 @@ mod tests {
             .await
             .unwrap();
         assert!(!msg_group.enabled);
+        db.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn special_control_and_nul_group_names_never_block_access_or_sync() {
+        let db = crate::test_support::test_db(4).await;
+        let raw_name = "异鸣环潮\u{0000}\u{0001}\u{0014} ǿ\u{0000}C<$ÿĀ\u{0000}\u{0000}><$ÿĀ\u{0000}\u{0000}> ǿ C";
+        let expected = "异鸣环潮 ǿC<$ÿĀ><$ÿĀ> ǿ C";
+
+        // 模拟历史上先建档了空名群，随后收到带 NUL/控制字符群名的消息时能够正常回填并放行。
+        let existing = db
+            .ensure_group(&GroupIdentity::onebot("1053444860"), "")
+            .await
+            .unwrap();
+        assert_eq!(existing.display_name, "");
+
+        let conversation = ConversationRef::group(
+            nuono_domain::IdentityRef::new(
+                nuono_domain::Platform::OneBot,
+                nuono_domain::IdentityKind::Group,
+                nuono_domain::IdentityScheme::Native,
+                "1053444860",
+                None::<String>,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let access = db
+            .conversation_access_with_context(
+                &conversation,
+                raw_name,
+                Some(("onebot", "3836412345")),
+            )
+            .await
+            .unwrap();
+        assert_eq!(access, ConversationAccess::Allowed);
+
+        let updated = db.group_for_onebot("1053444860").await.unwrap().unwrap();
+        assert_eq!(updated.display_name, expected);
+
+        // 群列表同步遇到含 NUL 的新群名与纯控制字符群名时均不得失败。
+        let (synced_id, created) = db
+            .upsert_synced_group(&serde_json::json!({
+                "group_id": 1053444861,
+                "group_name": raw_name
+            }))
+            .await
+            .unwrap();
+        assert!(created);
+        assert_eq!(
+            db.group_by_id(synced_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .display_name,
+            expected
+        );
+
+        let (empty_ctrl_id, _) = db
+            .upsert_synced_group(&serde_json::json!({
+                "group_id": 1053444862,
+                "group_name": "\u{0000}\u{0014}  "
+            }))
+            .await
+            .unwrap();
+        assert_eq!(
+            db.group_by_id(empty_ctrl_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .display_name,
+            ""
+        );
+
         db.shutdown().await.unwrap();
     }
 }

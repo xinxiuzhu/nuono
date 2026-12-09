@@ -2,17 +2,17 @@ import { animateDialog } from './snippets/nuono-dashboard-ea99e092bceff8e6/src/d
 import { attachPluginView } from './snippets/nuono-dashboard-ea99e092bceff8e6/src/plugin_view_host.mjs';
 import { restoreWorkspace } from './snippets/nuono-dashboard-ea99e092bceff8e6/src/workspace_ui.mjs';
 import * as import1 from "./snippets/nuono-dashboard-ea99e092bceff8e6/src/plugin_view_host.mjs"
-import * as import2 from "./snippets/nuono-dashboard-ea99e092bceff8e6/src/select.mjs"
-import * as import3 from "./snippets/nuono-dashboard-ea99e092bceff8e6/src/frosted_dock.mjs"
-import * as import4 from "./snippets/nuono-dashboard-ea99e092bceff8e6/src/frosted_dock.mjs"
-import * as import5 from "./snippets/nuono-dashboard-ea99e092bceff8e6/src/workspace_ui.mjs"
-import * as import6 from "./snippets/nuono-dashboard-ea99e092bceff8e6/src/disclosure.mjs"
-import * as import7 from "./snippets/nuono-dashboard-ea99e092bceff8e6/src/workspace_ui.mjs"
-import * as import8 from "./snippets/nuono-dashboard-ea99e092bceff8e6/src/select.mjs"
+import * as import2 from "./snippets/nuono-dashboard-ea99e092bceff8e6/src/disclosure.mjs"
+import * as import3 from "./snippets/nuono-dashboard-ea99e092bceff8e6/src/disclosure.mjs"
+import * as import4 from "./snippets/nuono-dashboard-ea99e092bceff8e6/src/disclosure.mjs"
+import * as import5 from "./snippets/nuono-dashboard-ea99e092bceff8e6/src/select.mjs"
+import * as import6 from "./snippets/nuono-dashboard-ea99e092bceff8e6/src/select.mjs"
+import * as import7 from "./snippets/nuono-dashboard-ea99e092bceff8e6/src/frosted_dock.mjs"
+import * as import8 from "./snippets/nuono-dashboard-ea99e092bceff8e6/src/frosted_dock.mjs"
 import * as import9 from "./snippets/nuono-dashboard-ea99e092bceff8e6/src/frosted_dock.mjs"
 import * as import10 from "./snippets/nuono-dashboard-ea99e092bceff8e6/src/workspace_ui.mjs"
-import * as import11 from "./snippets/nuono-dashboard-ea99e092bceff8e6/src/disclosure.mjs"
-import * as import12 from "./snippets/nuono-dashboard-ea99e092bceff8e6/src/disclosure.mjs"
+import * as import11 from "./snippets/nuono-dashboard-ea99e092bceff8e6/src/workspace_ui.mjs"
+import * as import12 from "./snippets/nuono-dashboard-ea99e092bceff8e6/src/workspace_ui.mjs"
 import * as import13 from "./snippets/nuono-dashboard-ea99e092bceff8e6/src/dialog_motion.mjs"
 
 
@@ -321,6 +321,10 @@ function __wbg_get_imports() {
         },
         __wbg_clientX_a7dcb4081126cd4b: function(arg0) {
             const ret = arg0.clientX;
+            return ret;
+        },
+        __wbg_clientY_c0560910b20ee192: function(arg0) {
+            const ret = arg0.clientY;
             return ret;
         },
         __wbg_cloneNode_5f99da4333e10617: function() { return handleError(function (arg0, arg1) {
@@ -1548,7 +1552,7 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_cast_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 28515, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 29507, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_29cb7c6d6c06826d___convert__closures_____invoke___wasm_bindgen_29cb7c6d6c06826d___JsValue______true_);
             return ret;
         },
@@ -1558,7 +1562,7 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_cast_0000000000000004: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Event")], shim_idx: 28515, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Event")], shim_idx: 29507, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_29cb7c6d6c06826d___convert__closures_____invoke___wasm_bindgen_29cb7c6d6c06826d___JsValue______true__3);
             return ret;
         },
@@ -1573,7 +1577,7 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_cast_0000000000000007: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 28514, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 29506, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_29cb7c6d6c06826d___convert__closures_____invoke_______true__2_);
             return ret;
         },
@@ -1611,17 +1615,17 @@ function __wbg_get_imports() {
         __proto__: null,
         "./nuono-dashboard_bg.js": import0,
         "./snippets/nuono-dashboard-ea99e092bceff8e6/src/plugin_view_host.mjs": import1,
-        "./snippets/nuono-dashboard-ea99e092bceff8e6/src/select.mjs": import2,
-        "./snippets/nuono-dashboard-ea99e092bceff8e6/src/frosted_dock.mjs": import3,
-        "./snippets/nuono-dashboard-ea99e092bceff8e6/src/frosted_dock.mjs": import4,
-        "./snippets/nuono-dashboard-ea99e092bceff8e6/src/workspace_ui.mjs": import5,
-        "./snippets/nuono-dashboard-ea99e092bceff8e6/src/disclosure.mjs": import6,
-        "./snippets/nuono-dashboard-ea99e092bceff8e6/src/workspace_ui.mjs": import7,
-        "./snippets/nuono-dashboard-ea99e092bceff8e6/src/select.mjs": import8,
+        "./snippets/nuono-dashboard-ea99e092bceff8e6/src/disclosure.mjs": import2,
+        "./snippets/nuono-dashboard-ea99e092bceff8e6/src/disclosure.mjs": import3,
+        "./snippets/nuono-dashboard-ea99e092bceff8e6/src/disclosure.mjs": import4,
+        "./snippets/nuono-dashboard-ea99e092bceff8e6/src/select.mjs": import5,
+        "./snippets/nuono-dashboard-ea99e092bceff8e6/src/select.mjs": import6,
+        "./snippets/nuono-dashboard-ea99e092bceff8e6/src/frosted_dock.mjs": import7,
+        "./snippets/nuono-dashboard-ea99e092bceff8e6/src/frosted_dock.mjs": import8,
         "./snippets/nuono-dashboard-ea99e092bceff8e6/src/frosted_dock.mjs": import9,
         "./snippets/nuono-dashboard-ea99e092bceff8e6/src/workspace_ui.mjs": import10,
-        "./snippets/nuono-dashboard-ea99e092bceff8e6/src/disclosure.mjs": import11,
-        "./snippets/nuono-dashboard-ea99e092bceff8e6/src/disclosure.mjs": import12,
+        "./snippets/nuono-dashboard-ea99e092bceff8e6/src/workspace_ui.mjs": import11,
+        "./snippets/nuono-dashboard-ea99e092bceff8e6/src/workspace_ui.mjs": import12,
         "./snippets/nuono-dashboard-ea99e092bceff8e6/src/dialog_motion.mjs": import13,
     };
 }

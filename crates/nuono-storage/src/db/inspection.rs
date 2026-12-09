@@ -100,6 +100,14 @@ pub(super) fn table_owner(name: &str) -> TableOwner {
     }
 }
 
+/// 判断数据表是否允许通过后台管理界面删除表结构。
+///
+/// 所有宿主核心表与以 `nuono_` 开头的框架保留表均受保护，禁止删除。
+#[must_use]
+pub fn is_droppable_table(name: &str) -> bool {
+    table_owner(name) != TableOwner::Core && !name.starts_with("nuono_")
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct TableInspection {
     pub name: String,
@@ -110,6 +118,9 @@ pub struct TableInspection {
     pub browsable: bool,
     #[serde(default)]
     pub management: TableManagement,
+    /// 是否允许管理员在后台删除整张数据表（核心框架表恒为 `false`）。
+    #[serde(default)]
+    pub droppable: bool,
     pub restriction: Option<String>,
 }
 
@@ -330,8 +341,10 @@ fn readable_columns(table: &str) -> &'static [&'static str] {
 fn restriction(table: &str) -> Option<String> {
     if !writable_columns(table).is_empty() {
         Some("可管理业务记录；保存和删除会检查并发修改，并记录操作审计".into())
+    } else if is_droppable_table(table) {
+        Some("非核心表默认对站长开放增删改查与导出，并支持清空数据或删除表".into())
     } else if readable_columns(table).is_empty() {
-        Some("此表仅开放结构查看；凭据、配置及未经审核的扩展表不开放记录浏览或导出".into())
+        Some("核心敏感表仅开放结构查看；凭据、密钥、会话与原始配置不开放记录浏览或导出".into())
     } else {
         Some("仅显示已审核的列；密钥、配置及原始载荷等字段不会进入查询或导出".into())
     }
@@ -466,6 +479,7 @@ impl Database {
             let declared = policies
                 .get(&name)
                 .filter(|_| table_owner(&name) != TableOwner::Core);
+            let droppable = is_droppable_table(&name);
             let (browsable, management, restriction) = if let Some(declared) = declared {
                 let columns = self
                     .inspection_columns_with_policy(&name, Some(declared))
@@ -474,6 +488,13 @@ impl Database {
                     columns.iter().any(|column| column.readable),
                     policy::management(&name, &columns, Some(declared)),
                     Some("插件声明开放的字段；保存和删除会检查并发修改并记录审计".into()),
+                )
+            } else if droppable {
+                let columns = self.inspection_columns_with_policy(&name, None).await?;
+                (
+                    columns.iter().any(|column| column.readable),
+                    TableManagement::for_schema(&name, &columns),
+                    restriction(&name),
                 )
             } else {
                 (
@@ -486,6 +507,7 @@ impl Database {
                 owner: table_owner(&name),
                 browsable,
                 management,
+                droppable,
                 restriction,
                 name,
                 row_count: None,
@@ -509,6 +531,7 @@ impl Database {
         {
             return Err(NuonoError::NotFound(format!("数据库表不存在: {table}")));
         }
+        let open_all_readable = declared.is_none() && is_droppable_table(table);
         let allowed = declared
             .map(|policy| {
                 policy
@@ -585,6 +608,8 @@ impl Database {
                                 )
                             })
                             .map(|kind| kind.label().to_owned())
+                    } else if open_all_readable {
+                        super::management::infer_non_core_edit_type(&data_type).map(str::to_owned)
                     } else if !primary_key {
                         edit_type(table, &name, &data_type).map(str::to_owned)
                     } else {
@@ -595,7 +620,7 @@ impl Database {
                 };
                 let default_value: Option<String> = row.try_get("", "default_value")?;
                 let has_default = default_value.is_some() || generated;
-                let readable = allowed.contains(&name.as_str());
+                let readable = open_all_readable || allowed.contains(&name.as_str());
                 let filter_kind = filters::column_kind(
                     table,
                     &name,
@@ -611,10 +636,10 @@ impl Database {
                     insertable: edit_type.is_some(),
                     edit_type,
                     has_default,
-                    default_value: default_value.filter(|_| allowed.contains(&name.as_str())),
+                    default_value: default_value.filter(|_| readable),
                     generated,
                     max_length,
-                    readable: allowed.contains(&name.as_str()),
+                    readable,
                     name,
                     data_type,
                     nullable: row.try_get("", "nullable")?,
@@ -643,6 +668,7 @@ impl Database {
                 row_count: None,
                 browsable: columns.iter().any(|column| column.readable),
                 management: policy::management(table, &columns, declared),
+                droppable: is_droppable_table(table),
                 restriction: if declared.is_some() {
                     Some("插件声明开放的字段；保存和删除会检查并发修改并记录审计".into())
                 } else {
@@ -963,7 +989,8 @@ mod tests {
         assert_eq!(table.row_count, None);
         assert!(tables.iter().all(|table| table.row_count.is_none()));
         assert_eq!(table.owner, TableOwner::Unassigned);
-        assert!(!table.browsable);
+        assert!(table.browsable);
+        assert!(table.droppable);
         assert!(table.restriction.is_some());
         assert!(
             !tables
@@ -980,7 +1007,13 @@ mod tests {
         assert!(!schema.columns[0].nullable);
         assert!(!schema.columns[1].nullable);
         assert!(schema.columns[2].nullable);
-        assert!(schema.columns.iter().all(|column| !column.readable));
+        assert!(schema.columns.iter().all(|column| column.readable));
+        assert!(schema.table.management.create);
+        assert!(schema.table.management.update);
+        assert!(schema.table.management.delete);
+        assert!(!schema.columns[0].writable);
+        assert!(schema.columns[1].writable);
+        assert!(schema.columns[2].writable);
         // SQLite 允许普通复合主键列包含 NULL，这与隐式作为非空 rowid 别名的单列 INTEGER PRIMARY KEY 不同。
         execute(&db, "CREATE TABLE inspection_composite (first INTEGER, second INTEGER, PRIMARY KEY (first, second))", vec![]).await;
         let composite = db.inspect_table("inspection_composite").await.unwrap();
@@ -992,11 +1025,12 @@ mod tests {
                 .all(|column| column.nullable == (db.backend() == DbBackend::Sqlite))
         );
         assert!(db.database_size_bytes().await.unwrap() > 0);
-        assert!(matches!(
-            db.browse_table("plugin_inspection_fixture", &BrowseRequest::default())
-                .await,
-            Err(NuonoError::PermissionDenied(_))
-        ));
+        let plugin_page = db
+            .browse_table("plugin_inspection_fixture", &BrowseRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(plugin_page.total, 1);
+        assert_eq!(plugin_page.rows[0]["label"], "plugin row");
         assert!(matches!(
             db.inspect_table("does_not_exist").await,
             Err(NuonoError::NotFound(_))

@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     ColumnInspection, Database,
-    inspection::{identifier, parameter, qualified_table},
+    inspection::{identifier, is_droppable_table, parameter, qualified_table},
     policy::{self, DatabaseTablePolicy},
 };
 use crate::{
@@ -46,7 +46,7 @@ pub struct TableManagement {
 
 impl TableManagement {
     pub(super) fn for_table(table: &str) -> Self {
-        let enabled = !writable_columns(table).is_empty();
+        let enabled = !writable_columns(table).is_empty() || is_droppable_table(table);
         Self {
             create: enabled,
             update: enabled,
@@ -83,6 +83,42 @@ pub(super) fn writable_columns(table: &str) -> &'static [&'static str] {
         ],
         _ => &[],
     }
+}
+
+/// 根据非核心表的物理列类型推断通用可视化编辑类型；二进制或未知特殊类型保持只读。
+pub(super) fn infer_non_core_edit_type(data_type: &str) -> Option<&'static str> {
+    let lower = data_type.trim().to_ascii_lowercase();
+    if lower.contains("blob") || lower.contains("bytea") || lower.contains("binary") {
+        return None;
+    }
+    if lower.contains("bool") {
+        return Some("boolean");
+    }
+    if lower.contains("int") {
+        return Some("integer");
+    }
+    if lower.contains("real")
+        || lower.contains("floa")
+        || lower.contains("doub")
+        || lower.contains("numeric")
+        || lower.contains("decimal")
+    {
+        return Some("number");
+    }
+    if lower == "json" || lower == "jsonb" {
+        return Some("json");
+    }
+    if lower.is_empty()
+        || lower.contains("text")
+        || lower.contains("char")
+        || lower.contains("clob")
+        || lower.contains("date")
+        || lower.contains("time")
+        || lower.contains("uuid")
+    {
+        return Some("text");
+    }
+    None
 }
 
 pub(super) fn edit_type(table: &str, column: &str, data_type: &str) -> Option<&'static str> {
@@ -152,6 +188,36 @@ pub struct MutationResult {
     pub key: Map<String, Value>,
 }
 
+/// 批量行级变更中的单条操作项。
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BatchMutationItem {
+    pub operation: MutationOperation,
+    #[serde(default)]
+    pub values: Map<String, Value>,
+    #[serde(default)]
+    pub original: Option<Map<String, Value>>,
+}
+
+/// 在同一事务内原子提交多条记录增删改的请求载荷。
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BatchMutationRequest {
+    pub request_id: String,
+    pub operations: Vec<BatchMutationItem>,
+}
+
+/// 批量行级变更的执行回执。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct BatchMutationResult {
+    pub table: String,
+    pub created: u64,
+    pub updated: u64,
+    pub deleted: u64,
+}
+
+const MAX_BATCH_OPERATIONS: usize = 200;
+
 fn invalid(message: impl Into<String>) -> NuonoError {
     NuonoError::InvalidInput(message.into())
 }
@@ -181,16 +247,24 @@ fn value_binding(
         }
         return Ok((
             SqlValue::String(None),
-            if column.edit_type.as_deref() == Some("boolean") {
-                "BOOLEAN"
-            } else if column.edit_type.as_deref() == Some("integer") {
-                "BIGINT"
-            } else if column.data_type == "jsonb" {
-                "JSONB"
-            } else if column.data_type == "json" {
-                "JSON"
-            } else {
-                "TEXT"
+            match column.edit_type.as_deref() {
+                Some("boolean") => "BOOLEAN",
+                Some("integer") => "BIGINT",
+                Some("number") => {
+                    let lower = column.data_type.to_ascii_lowercase();
+                    if backend == DbBackend::Postgres
+                        && (lower.contains("numeric") || lower.contains("decimal"))
+                    {
+                        "NUMERIC"
+                    } else if backend == DbBackend::Postgres {
+                        "DOUBLE PRECISION"
+                    } else {
+                        "REAL"
+                    }
+                }
+                Some("json") if column.data_type.eq_ignore_ascii_case("jsonb") => "JSONB",
+                Some("json") if column.data_type.eq_ignore_ascii_case("json") => "JSON",
+                _ => text_sql_cast(&column.data_type, backend),
             },
         ));
     }
@@ -218,6 +292,30 @@ fn value_binding(
         }
         return Ok((integer.to_string().into(), "BIGINT"));
     }
+    if column.edit_type.as_deref() == Some("number") {
+        let raw = match value {
+            Value::String(text) => text.trim().to_owned(),
+            Value::Number(num) => num.to_string(),
+            _ => return Err(invalid(format!("{} 必须为有效数值", column.name))),
+        };
+        let parsed = raw
+            .parse::<f64>()
+            .map_err(|_| invalid(format!("{} 必须为有效数值", column.name)))?;
+        if !parsed.is_finite() {
+            return Err(invalid(format!("{} 不能为无限值或 NaN", column.name)));
+        }
+        let lower = column.data_type.to_ascii_lowercase();
+        let cast = if backend == DbBackend::Postgres
+            && (lower.contains("numeric") || lower.contains("decimal"))
+        {
+            "NUMERIC"
+        } else if backend == DbBackend::Postgres {
+            "DOUBLE PRECISION"
+        } else {
+            "REAL"
+        };
+        return Ok((raw.into(), cast));
+    }
     if column.edit_type.as_deref() == Some("json") {
         let text = value
             .as_str()
@@ -242,8 +340,7 @@ fn value_binding(
             },
         ));
     }
-    let data_type = column.data_type.to_lowercase();
-    if !data_type.contains("text") && !data_type.contains("char") {
+    if infer_non_core_edit_type(&column.data_type) != Some("text") {
         return Err(invalid(format!(
             "{} 的字段类型暂不支持通用编辑",
             column.name
@@ -262,7 +359,27 @@ fn value_binding(
     if (!column.nullable || column.primary_key) && value.trim().is_empty() {
         return Err(invalid(format!("{} 不能为空", column.name)));
     }
-    Ok((value.into(), "TEXT"))
+    Ok((value.into(), text_sql_cast(&column.data_type, backend)))
+}
+
+fn text_sql_cast(data_type: &str, backend: DbBackend) -> &'static str {
+    if backend != DbBackend::Postgres {
+        return "TEXT";
+    }
+    let lower = data_type.trim().to_ascii_lowercase();
+    if lower == "date" {
+        "DATE"
+    } else if lower == "uuid" {
+        "UUID"
+    } else if lower.contains("timestamp with time zone") || lower == "timestamptz" {
+        "TIMESTAMPTZ"
+    } else if lower.contains("timestamp") {
+        "TIMESTAMP"
+    } else if lower == "time" || lower.contains("time without time zone") {
+        "TIME"
+    } else {
+        "TEXT"
+    }
 }
 
 fn validate_business(table: &str, values: &Map<String, Value>) -> Result<()> {
@@ -410,6 +527,7 @@ impl Database {
             return Err(invalid("操作内容超过 2 MiB"));
         }
         if writable_columns(table).is_empty()
+            && !is_droppable_table(table)
             && declared_policy.is_none_or(|policy| match operation {
                 MutationOperation::Create => !policy.create,
                 MutationOperation::Update => !policy.update,
@@ -658,5 +776,238 @@ impl Database {
             NuonoError::DatabaseQuery("提交结果尚未确认，请保留原操作编号重试确认结果".into())
         })?;
         Ok(result)
+    }
+
+    /// 在同一写事务中原子提交多条记录增删改，逐条执行乐观并发比对并记录审计日志。
+    pub async fn apply_table_batch_with_policy(
+        &self,
+        table: &str,
+        request: &BatchMutationRequest,
+        actor: &str,
+        declared_policy: Option<&DatabaseTablePolicy>,
+    ) -> Result<BatchMutationResult> {
+        policy::check_policy(table, declared_policy)?;
+        let _request_id = uuid::Uuid::parse_str(&request.request_id)
+            .map_err(|_| invalid("request_id 必须为 UUID"))?;
+        if actor.trim().is_empty() {
+            return Err(NuonoError::PermissionDenied("缺少操作身份".into()));
+        }
+        if request.operations.is_empty() {
+            return Err(invalid("批量提交至少需要一条变更操作"));
+        }
+        if request.operations.len() > MAX_BATCH_OPERATIONS {
+            return Err(invalid(format!(
+                "单次最多提交 {MAX_BATCH_OPERATIONS} 条记录变更"
+            )));
+        }
+        if serde_json::to_vec(request)?.len() > 4 * 1024 * 1024 {
+            return Err(invalid("批量操作内容超过 4 MiB"));
+        }
+        if writable_columns(table).is_empty()
+            && !is_droppable_table(table)
+            && declared_policy.is_none()
+        {
+            return Err(NuonoError::PermissionDenied(
+                "此表不开放记录操作，请使用对应的业务管理页面".into(),
+            ));
+        }
+        let columns = self
+            .inspection_columns_with_policy(table, declared_policy)
+            .await?;
+        let policy = policy::management(table, &columns, declared_policy);
+        let table_sql = qualified_table(self.backend(), table)?;
+        let returning = columns
+            .iter()
+            .filter(|column| column.primary_key)
+            .map(|column| {
+                let name = identifier(&column.name)?;
+                Ok(format!("CAST({name} AS TEXT) AS {name}"))
+            })
+            .collect::<Result<Vec<_>>>()?
+            .join(", ");
+
+        let mut statements = Vec::with_capacity(request.operations.len());
+        for (idx, item) in request.operations.iter().enumerate() {
+            let allowed = match item.operation {
+                MutationOperation::Create => policy.create,
+                MutationOperation::Update => policy.update,
+                MutationOperation::Delete => policy.delete,
+            };
+            if !allowed {
+                return Err(NuonoError::PermissionDenied(
+                    "此表不开放该记录操作，请使用对应的业务管理页面".into(),
+                ));
+            }
+            let create = matches!(item.operation, MutationOperation::Create);
+            let delete = matches!(item.operation, MutationOperation::Delete);
+            if create && item.original.is_some()
+                || !create && item.original.is_none()
+                || delete && !item.values.is_empty()
+                || !delete && !create && item.values.is_empty()
+            {
+                return Err(invalid(format!(
+                    "第 {} 条变更缺少记录快照或修改字段",
+                    idx + 1
+                )));
+            }
+            let mut bindings = Vec::<SqlValue>::new();
+            let mut names = Vec::new();
+            let mut expressions = Vec::new();
+            for (name, value) in &item.values {
+                let column = columns
+                    .iter()
+                    .find(|column| {
+                        column.name == *name
+                            && if create {
+                                column.insertable
+                            } else {
+                                column.writable
+                            }
+                    })
+                    .ok_or_else(|| invalid(format!("{name} 不允许修改")))?;
+                let (binding, cast) = value_binding(column, value, self.backend())?;
+                bindings.push(binding);
+                names.push(identifier(name)?);
+                expressions.push(format!(
+                    "CAST({} AS {cast})",
+                    parameter(self.backend(), bindings.len())
+                ));
+            }
+            if create {
+                for column in &columns {
+                    if column.insertable
+                        && (!column.nullable || column.primary_key)
+                        && !column.generated
+                        && !column.has_default
+                        && !item.values.contains_key(&column.name)
+                    {
+                        return Err(invalid(format!("必须填写 {}", column.name)));
+                    }
+                }
+            }
+            if !delete {
+                let mut candidate = item.original.clone().unwrap_or_default();
+                candidate.extend(item.values.clone());
+                validate_business(table, &candidate)?;
+            }
+            let mut predicates = Vec::new();
+            if let Some(original) = &item.original {
+                let readable: Vec<_> = columns.iter().filter(|column| column.readable).collect();
+                if original.len() != readable.len()
+                    || readable
+                        .iter()
+                        .any(|column| !original.contains_key(&column.name))
+                {
+                    return Err(invalid("记录快照与当前表结构不一致，请刷新后重试"));
+                }
+                for column in readable {
+                    let value = &original[&column.name];
+                    if !value.is_null() && !value.is_string()
+                        || column.primary_key && value.is_null()
+                    {
+                        return Err(invalid("快照值必须是浏览返回的文本或 NULL，主键不可为空"));
+                    }
+                    bindings.push(value.as_str().map(String::from).into());
+                    let comparison = if self.backend() == DbBackend::Postgres {
+                        "IS NOT DISTINCT FROM"
+                    } else {
+                        "IS"
+                    };
+                    predicates.push(format!(
+                        "CAST({} AS TEXT) {comparison} {}",
+                        identifier(&column.name)?,
+                        parameter(self.backend(), bindings.len())
+                    ));
+                }
+            }
+            let sql = if create && names.is_empty() {
+                format!("INSERT INTO {table_sql} DEFAULT VALUES RETURNING {returning}")
+            } else if create {
+                format!(
+                    "INSERT INTO {table_sql} ({}) VALUES ({}) RETURNING {returning}",
+                    names.join(", "),
+                    expressions.join(", ")
+                )
+            } else if delete {
+                format!(
+                    "DELETE FROM {table_sql} WHERE {} RETURNING {returning}",
+                    predicates.join(" AND ")
+                )
+            } else {
+                let assignments = names
+                    .iter()
+                    .zip(expressions)
+                    .map(|(name, value)| format!("{name} = {value}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    "UPDATE {table_sql} SET {assignments} WHERE {} RETURNING {returning}",
+                    predicates.join(" AND ")
+                )
+            };
+            statements.push((item.operation, sql, bindings));
+        }
+
+        let tx = self.begin_write().await?;
+        if self.backend() == DbBackend::Postgres {
+            tx.execute_unprepared("SET LOCAL statement_timeout = '10s'")
+                .await?;
+            tx.execute_unprepared("SET LOCAL lock_timeout = '3s'")
+                .await?;
+        }
+        let mut created = 0u64;
+        let mut updated = 0u64;
+        let mut deleted = 0u64;
+        for (idx, (operation, sql, bindings)) in statements.into_iter().enumerate() {
+            let rows = tx
+                .query_all_raw(Statement::from_sql_and_values(
+                    self.backend(),
+                    sql,
+                    bindings,
+                ))
+                .await
+                .map_err(write_error)?;
+            if rows.len() != 1 {
+                return Err(NuonoError::Conflict(format!(
+                    "第 {} 条变更对应的记录已被修改或删除，整批修改已回滚，请刷新后重试",
+                    idx + 1
+                )));
+            }
+            match operation {
+                MutationOperation::Create => created += 1,
+                MutationOperation::Update => updated += 1,
+                MutationOperation::Delete => deleted += 1,
+            }
+        }
+        let now = crate::clock::db_now();
+        audit_events::Entity::insert(audit_events::ActiveModel {
+            category: Set(crate::audit::CATEGORY_EVENT.to_string()),
+            occurred_at_ms: Set(now.timestamp_millis()),
+            action: Set("database.records_batch".to_string()),
+            bot_id: Set(None),
+            details_json: Set(serde_json::json!({
+                "table": table,
+                "request_id": request.request_id,
+                "created": created,
+                "updated": updated,
+                "deleted": deleted,
+            })
+            .to_string()),
+            actor_label: Set(Some(actor.into())),
+            result: Set("ok".into()),
+            ..Default::default()
+        })
+        .exec(&tx)
+        .await
+        .map_err(write_error)?;
+        tx.commit().await.map_err(|_| {
+            NuonoError::DatabaseQuery("批量提交结果尚未确认，请刷新数据核对".into())
+        })?;
+        Ok(BatchMutationResult {
+            table: table.into(),
+            created,
+            updated,
+            deleted,
+        })
     }
 }

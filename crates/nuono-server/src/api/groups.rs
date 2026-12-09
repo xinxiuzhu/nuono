@@ -519,6 +519,57 @@ pub async fn toggle(
     }
 }
 
+async fn resolve_qq_official_route(
+    state: &AppState,
+    bot_id: &str,
+    preferred_namespace: Option<&str>,
+) -> Option<(nuono_core::core::RuntimeBotRoute, Option<String>)> {
+    let target = bot_id.trim();
+    let preferred_ns = preferred_namespace
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let routes: Vec<_> = state
+        .manager
+        .event_kernel
+        .action_router()
+        .connected_routes()
+        .into_iter()
+        .filter(|route| route.platform == "qq_official")
+        .collect();
+    if routes.is_empty() {
+        return None;
+    }
+    let instances = state.bot_instances.list().await.unwrap_or_default();
+    let instance_app = |instance_id: &str| -> Option<String> {
+        instances
+            .iter()
+            .find(|inst| inst.adapter_type == "qq_official" && inst.id == instance_id)
+            .and_then(|inst| inst.config.get("app_id"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned)
+    };
+    if !target.is_empty()
+        && let Some(route) = routes.iter().find(|route| {
+            route.bot_self_id == target
+                || route.instance_id == target
+                || instance_app(&route.instance_id).as_deref() == Some(target)
+        })
+    {
+        let ns = instance_app(&route.instance_id).or_else(|| preferred_ns.map(ToOwned::to_owned));
+        return Some((route.clone(), ns));
+    }
+    if let Some(ns) = preferred_ns
+        && let Some(route) = routes
+            .iter()
+            .find(|route| instance_app(&route.instance_id).as_deref() == Some(ns))
+    {
+        return Some((route.clone(), Some(ns.to_owned())));
+    }
+    None
+}
+
 #[utoipa::path(
     post,
     path = "/sync/{bot_id}",
@@ -535,39 +586,105 @@ pub async fn sync_groups(
     if !caller.has(Capability::ManageAllGroups) {
         return ApiResponse::forbidden(Capability::ManageAllGroups.denial_message());
     }
-    let Ok(bot_id_i64) = bot_id.parse::<i64>() else {
-        return ApiResponse::bad_request(format!("bot_id '{}' 无法解析为整数", bot_id));
-    };
+    if let Ok(bot_id_i64) = bot_id.parse::<i64>()
+        && let Some(tx) = state.manager.bot_txs.get(&bot_id_i64)
+    {
+        let tx = tx.clone();
+        // bot 身份就是这里解析出来的 `bot_id_i64`（OneBot 的 self_id），
+        // 共享的 api_client 只按 echo 关联，进不去函数里就再也认不出来是哪个 bot。
+        return match nuono_core::service::groups::sync_groups_from_bot(
+            &state.db,
+            bot_id_i64,
+            &state.manager.api_client,
+            &tx,
+        )
+        .await
+        {
+            Ok(summary) => ApiResponse::ok(summary),
+            Err(e) => ApiResponse::from_err(&e),
+        };
+    }
 
-    let tx = match state.manager.bot_txs.get(&bot_id_i64) {
-        Some(tx) => tx.clone(),
-        None => {
-            let online_ids: Vec<String> = state
-                .manager
-                .bot_txs
-                .iter()
-                .map(|entry| entry.key().to_string())
-                .collect();
-            return ApiResponse::conflict(format!(
-                "Bot {} 未在线。当前在线 Bot: {:?}",
-                bot_id, online_ids
-            ));
+    if let Some((route, namespace)) = resolve_qq_official_route(&state, &bot_id, None).await {
+        let router = state.manager.event_kernel.action_router();
+        return match nuono_core::service::groups::sync_qq_official_groups(
+            &state.db,
+            &router,
+            &route,
+            namespace.as_deref(),
+        )
+        .await
+        {
+            Ok(summary) => ApiResponse::ok(summary),
+            Err(e) => ApiResponse::from_err(&e),
+        };
+    }
+
+    ApiResponse::conflict(format!("Bot {} 未在线或未连接", bot_id))
+}
+
+#[utoipa::path(
+    post,
+    path = "/{group_id}/sync-info/{bot_id}",
+    operation_id = "groups_sync_group_info",
+    tag = "groups",
+    params(("group_id" = String, Path), ("bot_id" = String, Path)),
+    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<nuono_core::service::groups::GroupPlatformInfo>))
+)]
+pub async fn sync_group_info(
+    State(state): State<AppState>,
+    crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
+    crate::api::input::ApiPath((group_id, bot_id)): crate::api::input::ApiPath<(i64, String)>,
+) -> ApiReply<nuono_core::service::groups::GroupPlatformInfo> {
+    if let Err(resp) = guard(&state, &caller, group_id).await {
+        return resp;
+    }
+    if let Err(resp) = service_gate(&state, &caller, group_id).await {
+        return resp;
+    }
+    let target = match nuono_core::service::groups::managed_group_target(&state.db, group_id).await
+    {
+        Ok(value) => value,
+        Err(error) => return ApiResponse::from_err(&error),
+    };
+    let info = match target.platform {
+        nuono_core::service::groups::ManagedGroupPlatform::OneBot => {
+            let tx = match get_bot_tx(&state, &bot_id) {
+                Ok(tx) => tx,
+                Err(resp) => return resp,
+            };
+            nuono_core::service::groups::get_onebot_group_info(
+                &state.manager.api_client,
+                &tx,
+                &target.native_group_id,
+            )
+            .await
+        }
+        nuono_core::service::groups::ManagedGroupPlatform::QqOfficial => {
+            let Some((route, _)) =
+                resolve_qq_official_route(&state, &bot_id, Some(&target.namespace)).await
+            else {
+                return ApiResponse::conflict(format!("QQ 官方机器人 {} 未在线", bot_id));
+            };
+            let router = state.manager.event_kernel.action_router();
+            nuono_core::service::groups::get_qq_official_group_info(
+                &router,
+                &route,
+                &target.native_group_id,
+            )
+            .await
         }
     };
-
-    // bot 身份就是这里解析出来的 `bot_id_i64`（OneBot 的 self_id），
-    // 共享的 api_client 只按 echo 关联，进不去函数里就再也认不出来是哪个 bot。
-    match nuono_core::service::groups::sync_groups_from_bot(
-        &state.db,
-        bot_id_i64,
-        &state.manager.api_client,
-        &tx,
-    )
-    .await
+    let info = match info {
+        Ok(info) => info,
+        Err(e) => return ApiResponse::from_err(&e),
+    };
+    if let Some(name) = info.group_name.as_deref()
+        && let Err(e) = state.db.sync_group_display_name(target.id, name).await
     {
-        Ok(summary) => ApiResponse::ok(summary),
-        Err(e) => ApiResponse::from_err(&e),
+        return ApiResponse::from_err(&e);
     }
+    ApiResponse::ok(info)
 }
 
 fn get_bot_tx<T: serde::Serialize>(
@@ -607,17 +724,40 @@ pub async fn get_members(
     if let Err(resp) = service_gate(&state, &caller, group_id).await {
         return resp;
     }
-    let group_id = match nuono_core::service::groups::onebot_group_id(&state.db, group_id).await {
+    let target = match nuono_core::service::groups::managed_group_target(&state.db, group_id).await
+    {
         Ok(value) => value,
         Err(error) => return ApiResponse::from_err(&error),
     };
-    let tx = match get_bot_tx(&state, &bot_id) {
-        Ok(tx) => tx,
-        Err(resp) => return resp,
+    let result = match target.platform {
+        nuono_core::service::groups::ManagedGroupPlatform::OneBot => {
+            let tx = match get_bot_tx(&state, &bot_id) {
+                Ok(tx) => tx,
+                Err(resp) => return resp,
+            };
+            nuono_core::service::groups::get_group_members(
+                &state.manager.api_client,
+                &tx,
+                &target.native_group_id,
+            )
+            .await
+        }
+        nuono_core::service::groups::ManagedGroupPlatform::QqOfficial => {
+            let Some((route, _)) =
+                resolve_qq_official_route(&state, &bot_id, Some(&target.namespace)).await
+            else {
+                return ApiResponse::conflict(format!("QQ 官方机器人 {} 未在线", bot_id));
+            };
+            let router = state.manager.event_kernel.action_router();
+            nuono_core::service::groups::get_qq_official_group_members(
+                &router,
+                &route,
+                &target.native_group_id,
+            )
+            .await
+        }
     };
-    match nuono_core::service::groups::get_group_members(&state.manager.api_client, &tx, &group_id)
-        .await
-    {
+    match result {
         Ok(members) => ApiResponse::ok(members),
         Err(e) => ApiResponse::from_err(&e),
     }
@@ -650,22 +790,42 @@ pub async fn send_message(
     if let Err(resp) = service_gate(&state, &caller, group_id).await {
         return resp;
     }
-    let group_id = match nuono_core::service::groups::onebot_group_id(&state.db, group_id).await {
+    let target = match nuono_core::service::groups::managed_group_target(&state.db, group_id).await
+    {
         Ok(value) => value,
         Err(error) => return ApiResponse::from_err(&error),
     };
-    let tx = match get_bot_tx(&state, &bot_id) {
-        Ok(tx) => tx,
-        Err(resp) => return resp,
+    let result = match target.platform {
+        nuono_core::service::groups::ManagedGroupPlatform::OneBot => {
+            let tx = match get_bot_tx(&state, &bot_id) {
+                Ok(tx) => tx,
+                Err(resp) => return resp,
+            };
+            nuono_core::service::groups::send_group_message(
+                &state.manager.api_client,
+                &tx,
+                &target.native_group_id,
+                &body.content,
+            )
+            .await
+        }
+        nuono_core::service::groups::ManagedGroupPlatform::QqOfficial => {
+            let Some((route, _)) =
+                resolve_qq_official_route(&state, &bot_id, Some(&target.namespace)).await
+            else {
+                return ApiResponse::conflict(format!("QQ 官方机器人 {} 未在线", bot_id));
+            };
+            let router = state.manager.event_kernel.action_router();
+            nuono_core::service::groups::send_qq_official_group_message(
+                &router,
+                &route,
+                &target.native_group_id,
+                &body.content,
+            )
+            .await
+        }
     };
-    match nuono_core::service::groups::send_group_message(
-        &state.manager.api_client,
-        &tx,
-        &group_id,
-        &body.content,
-    )
-    .await
-    {
+    match result {
         Ok(()) => ApiResponse::ok("消息已发送".to_string()),
         Err(e) => ApiResponse::from_err(&e),
     }
@@ -699,23 +859,44 @@ pub async fn ban_member(
     if let Err(resp) = service_gate(&state, &caller, group_id).await {
         return resp;
     }
-    let group_id = match nuono_core::service::groups::onebot_group_id(&state.db, group_id).await {
+    let target = match nuono_core::service::groups::managed_group_target(&state.db, group_id).await
+    {
         Ok(value) => value,
         Err(error) => return ApiResponse::from_err(&error),
     };
-    let tx = match get_bot_tx(&state, &bot_id) {
-        Ok(tx) => tx,
-        Err(resp) => return resp,
+    let result = match target.platform {
+        nuono_core::service::groups::ManagedGroupPlatform::OneBot => {
+            let tx = match get_bot_tx(&state, &bot_id) {
+                Ok(tx) => tx,
+                Err(resp) => return resp,
+            };
+            nuono_core::service::groups::set_group_ban(
+                &state.manager.api_client,
+                &tx,
+                &target.native_group_id,
+                &body.user_id,
+                body.duration_secs,
+            )
+            .await
+        }
+        nuono_core::service::groups::ManagedGroupPlatform::QqOfficial => {
+            let Some((route, _)) =
+                resolve_qq_official_route(&state, &bot_id, Some(&target.namespace)).await
+            else {
+                return ApiResponse::conflict(format!("QQ 官方机器人 {} 未在线", bot_id));
+            };
+            let router = state.manager.event_kernel.action_router();
+            nuono_core::service::groups::set_qq_official_group_ban(
+                &router,
+                &route,
+                &target.native_group_id,
+                &body.user_id,
+                body.duration_secs,
+            )
+            .await
+        }
     };
-    match nuono_core::service::groups::set_group_ban(
-        &state.manager.api_client,
-        &tx,
-        &group_id,
-        &body.user_id,
-        body.duration_secs,
-    )
-    .await
-    {
+    match result {
         Ok(()) => ApiResponse::ok(format!("已禁言 {} 秒", body.duration_secs)),
         Err(e) => ApiResponse::from_err(&e),
     }
@@ -781,22 +962,42 @@ pub async fn kick_member(
     if let Err(resp) = service_gate(&state, &caller, group_id).await {
         return resp;
     }
-    let group_id = match nuono_core::service::groups::onebot_group_id(&state.db, group_id).await {
+    let target = match nuono_core::service::groups::managed_group_target(&state.db, group_id).await
+    {
         Ok(value) => value,
         Err(error) => return ApiResponse::from_err(&error),
     };
-    let tx = match get_bot_tx(&state, &bot_id) {
-        Ok(tx) => tx,
-        Err(resp) => return resp,
+    let result = match target.platform {
+        nuono_core::service::groups::ManagedGroupPlatform::OneBot => {
+            let tx = match get_bot_tx(&state, &bot_id) {
+                Ok(tx) => tx,
+                Err(resp) => return resp,
+            };
+            nuono_core::service::groups::set_group_kick(
+                &state.manager.api_client,
+                &tx,
+                &target.native_group_id,
+                &body.user_id,
+            )
+            .await
+        }
+        nuono_core::service::groups::ManagedGroupPlatform::QqOfficial => {
+            let Some((route, _)) =
+                resolve_qq_official_route(&state, &bot_id, Some(&target.namespace)).await
+            else {
+                return ApiResponse::conflict(format!("QQ 官方机器人 {} 未在线", bot_id));
+            };
+            let router = state.manager.event_kernel.action_router();
+            nuono_core::service::groups::set_qq_official_group_kick(
+                &router,
+                &route,
+                &target.native_group_id,
+                &body.user_id,
+            )
+            .await
+        }
     };
-    match nuono_core::service::groups::set_group_kick(
-        &state.manager.api_client,
-        &tx,
-        &group_id,
-        &body.user_id,
-    )
-    .await
-    {
+    match result {
         Ok(()) => ApiResponse::ok("已踢出群".to_string()),
         Err(e) => ApiResponse::from_err(&e),
     }
@@ -1061,6 +1262,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(get_ai_quota, set_ai_quota))
         .routes(routes!(list_by_user))
         .routes(routes!(sync_groups))
+        .routes(routes!(sync_group_info))
         .routes(routes!(get_members))
         .routes(routes!(send_message))
         .routes(routes!(ban_member))

@@ -54,6 +54,10 @@ pub enum Capability {
     /// 只给 owner：admin 之间互相建号等于让任一 admin 无限扩权，一个被盗的 admin
     /// 会话就能自我复制出永久驻留的后备账号。
     AssignRoles,
+    /// 访问与管理数据库：数据浏览、插件键值存储、清空/删表、备份恢复与连接配置。
+    ///
+    /// 只给 owner：数据库包含站点级底层数据与备份文件，不应向普通管理员暴露。
+    ManageDatabase,
 }
 
 impl Capability {
@@ -71,6 +75,7 @@ impl Capability {
         Self::ViewObservability,
         Self::ManageUsers,
         Self::AssignRoles,
+        Self::ManageDatabase,
     ];
 
     /// 稳定的文本标识，用于审计日志和拒绝时的指标标签。
@@ -86,6 +91,7 @@ impl Capability {
             Self::ViewObservability => "view_observability",
             Self::ManageUsers => "manage_users",
             Self::AssignRoles => "assign_roles",
+            Self::ManageDatabase => "manage_database",
         }
     }
 
@@ -97,6 +103,7 @@ impl Capability {
         match self {
             Self::ViewAllGroups | Self::ManageAllGroups => "该操作仅限你有管理权限的群组",
             Self::AssignRoles => "只有所有者能变更账号角色",
+            Self::ManageDatabase => "只有站点所有者能访问数据库管理",
             _ => "当前账号无权访问该功能",
         }
     }
@@ -133,6 +140,7 @@ impl Role {
                 ViewObservability,
                 ManageUsers,
                 AssignRoles,
+                ManageDatabase,
             ],
             Role::Admin => &[
                 ManageOwnAccount,
@@ -170,6 +178,7 @@ mod tests {
             ViewObservability,
             ManageUsers,
             AssignRoles,
+            ManageDatabase,
         ] {
             assert!(!Role::User.has(capability), "普通用户不应拥有 {capability}");
         }
@@ -181,6 +190,14 @@ mod tests {
         assert!(Role::Owner.has(AssignRoles));
         assert!(!Role::Admin.has(AssignRoles));
         assert!(!Role::User.has(AssignRoles));
+    }
+
+    /// 数据库管理只有 owner 能访问，admin 和普通用户都不可见。
+    #[test]
+    fn only_owner_manages_database() {
+        assert!(Role::Owner.has(ManageDatabase));
+        assert!(!Role::Admin.has(ManageDatabase));
+        assert!(!Role::User.has(ManageDatabase));
     }
 
     /// 可达性和跨归属是两件事：三种角色都够得着群接口，只有管理侧能跨归属。
@@ -246,6 +263,7 @@ mod tests {
             ViewObservability,
             ManageUsers,
             AssignRoles,
+            ManageDatabase,
         ];
         let names: std::collections::HashSet<_> = all.iter().map(|c| c.as_str()).collect();
         assert_eq!(names.len(), all.len(), "存在重名的能力标识");

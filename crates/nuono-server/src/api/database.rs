@@ -20,12 +20,14 @@ mod backups;
 mod browser;
 mod policies;
 mod records;
+mod tables;
 mod transfers;
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .merge(browser::router())
         .merge(records::router())
+        .merge(tables::router())
         .merge(backups::router())
         .merge(transfers::router())
         .routes(routes!(list_tables))
@@ -52,8 +54,7 @@ pub struct DbStats {
     pub auto_backup_enabled: bool,
     pub auto_backup_interval_days: u64,
     pub auto_backup_schedule_time: String,
-    pub auto_backup_retention_days: u64,
-    pub auto_backup_min_keep_count: u64,
+    pub auto_backup_keep_count: u64,
     pub total_backup_bytes: u64,
 }
 
@@ -161,8 +162,7 @@ async fn db_stats_inner(state: AppState) -> crate::api::ApiReply<DbStats> {
         auto_backup_enabled: cfg.backup.enabled,
         auto_backup_interval_days: cfg.backup.interval_days,
         auto_backup_schedule_time: cfg.backup.schedule_time.clone(),
-        auto_backup_retention_days: cfg.backup.retention_days,
-        auto_backup_min_keep_count: cfg.backup.min_keep_count,
+        auto_backup_keep_count: cfg.backup.keep_count,
         total_backup_bytes,
     })
 }

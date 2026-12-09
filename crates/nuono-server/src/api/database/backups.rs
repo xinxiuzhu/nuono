@@ -1,4 +1,4 @@
-//! 备份文件管理；路由统一由管理 API 的 ManageRuntime 权限保护。
+//! 备份文件管理；路由统一由站长专属的 ManageDatabase 权限保护。
 
 use crate::api::input::{ApiJson as Json, ApiPath as UrlPath};
 use nuono_core::{NuonoError, Result as NuonoResult};
@@ -313,8 +313,7 @@ pub struct BackupPolicyView {
     pub enabled: bool,
     pub interval_days: u64,
     pub schedule_time: String,
-    pub retention_days: u64,
-    pub min_keep_count: u64,
+    pub keep_count: u64,
     /// `ready`、`scheduled`、`disabled`、`overdue` 或 `unknown`。
     pub status: String,
     pub next_scheduled_at: Option<String>,
@@ -334,8 +333,7 @@ pub struct UpdateBackupPolicyRequest {
     pub enabled: bool,
     pub interval_days: u64,
     pub schedule_time: String,
-    pub retention_days: u64,
-    pub min_keep_count: u64,
+    pub keep_count: u64,
 }
 
 fn server_timezone_label() -> String {
@@ -397,8 +395,7 @@ async fn build_backup_policy_view(state: &AppState) -> BackupPolicyView {
         enabled: policy.enabled,
         interval_days: policy.interval_days,
         schedule_time: policy.schedule_time,
-        retention_days: policy.retention_days,
-        min_keep_count: policy.min_keep_count,
+        keep_count: policy.keep_count,
         status,
         next_scheduled_at,
         last_auto_backup_at,
@@ -445,8 +442,7 @@ async fn update_backup_policy(
         enabled: body.enabled,
         interval_days: body.interval_days,
         schedule_time: body.schedule_time.trim().to_string(),
-        retention_days: body.retention_days,
-        min_keep_count: body.min_keep_count,
+        keep_count: body.keep_count,
     };
     if let Err(error) = next.validate() {
         return ApiResponse::bad_request(error);
@@ -471,8 +467,7 @@ async fn update_backup_policy(
             "enabled": next.enabled,
             "interval_days": next.interval_days,
             "schedule_time": next.schedule_time,
-            "retention_days": next.retention_days,
-            "min_keep_count": next.min_keep_count,
+            "keep_count": next.keep_count,
         }),
     )
     .await;
@@ -652,7 +647,7 @@ mod tests {
     }
 
     #[test]
-    fn backup_management_routes_require_runtime_management_capability() {
+    fn backup_management_routes_require_database_management_capability() {
         use axum::http::Method;
         use nuono_core::auth::Capability;
 
@@ -668,7 +663,7 @@ mod tests {
         ] {
             assert_eq!(
                 crate::middleware::route_capability(&method, &path),
-                Capability::ManageRuntime
+                Capability::ManageDatabase
             );
         }
     }

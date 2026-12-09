@@ -71,6 +71,29 @@ impl BrowseQuery {
     }
 }
 
+async fn assign_persisted_plugin_owners(state: &AppState, tables: &mut [TableInspection]) {
+    let Ok(plugins) = nuono_core::db::portable::registered_plugins(state.db.orm()).await else {
+        return;
+    };
+    let mut persisted = std::collections::BTreeMap::<String, String>::new();
+    for plugin in plugins {
+        if let Ok(owned) = nuono_core::db::portable::manifest_tables(&plugin.manifest) {
+            for table in owned {
+                persisted.insert(table, plugin.plugin_id.clone());
+            }
+        }
+    }
+    for table in tables {
+        if table.owner == nuono_core::db::TableOwner::Unassigned
+            && let Some(plugin_id) = persisted.get(&table.name)
+        {
+            table.owner = nuono_core::db::TableOwner::Plugin {
+                name: plugin_id.clone(),
+            };
+        }
+    }
+}
+
 #[utoipa::path(get, path = "/catalog", operation_id = "database_catalog", tag = "database",
     responses((status = 200, description = "实际表与浏览策略", body = ApiResponse<Vec<TableInspection>>), (status = 504, description = "查询超时")))]
 async fn catalog(State(state): State<AppState>) -> Response {
@@ -81,6 +104,7 @@ async fn catalog(State(state): State<AppState>) -> Response {
             .inspect_tables_with_policies(&policies.tables)
             .await?;
         policies.assign_owners(&mut tables);
+        assign_persisted_plugin_owners(&state, &mut tables).await;
         Ok(tables)
     })
     .await
@@ -105,6 +129,7 @@ async fn schema(State(state): State<AppState>, Path(table): Path<String>) -> Res
             .inspect_table_with_policy(&table, policies.policy(&table))
             .await?;
         policies.assign_owners(std::slice::from_mut(&mut schema.table));
+        assign_persisted_plugin_owners(&state, std::slice::from_mut(&mut schema.table)).await;
         Ok(schema)
     })
     .await
