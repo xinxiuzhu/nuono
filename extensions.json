@@ -1,0 +1,65 @@
+{
+  "extensions": [
+    {
+      "author": "Nuono Team",
+      "commit": "6073efe155d3368c4dd514e5a377f1a29fcc94fa",
+      "description": "多平台链接解析、图文卡片渲染与音视频下载插件",
+      "id": "linkshownn",
+      "kind": "plugin",
+      "license": "Apache-2.0",
+      "name": "LinkShowNN",
+      "repo": "https://github.com/xinxiuzhu/LinkShowNN.git",
+      "updated_at": "2026-12-09T21:29:15+08:00",
+      "version": "0.1.1"
+    },
+    {
+      "author": "MoonShadow1976",
+      "commit": "fd2631118472d99072333cb5d6e0d7fefb9f4ead",
+      "description": "Nuono 与 GsCore（早柚核心）之间的 WebSocket 连接件：统一消息体上报、元事件（戳一戳/进退群）、平台回复透传、断线自动重连",
+      "id": "nuono-plugin-gscore-connector",
+      "kind": "plugin",
+      "license": "GPL-3.0-only",
+      "name": "早柚核心连接",
+      "repo": "https://github.com/MoonShadow1976/nuono-plugin-gscore-connector.git",
+      "updated_at": "2026-12-09T08:52:32+08:00",
+      "version": "1.0.7"
+    },
+    {
+      "author": "MoonShadow1976",
+      "commit": "0f6783f085e9997111c9d7d5f998afeb3c88c242",
+      "description": "Nuono 表情包制作插件，对接 meme-generator-rs API，支持选项、快捷指令、图片与 GIF 操作",
+      "id": "nuono-plugin-memes-api",
+      "kind": "plugin",
+      "license": "GPL-3.0-only",
+      "name": "表情包制作",
+      "repo": "https://github.com/MoonShadow1976/nuono-plugin-memes-api.git",
+      "updated_at": "2026-12-11T23:43:16+08:00",
+      "version": "1.9.0"
+    },
+    {
+      "author": "Nuono Team",
+      "commit": "a813caeeba6c05bc363d22aecf470ca167a98f3f",
+      "description": "OneBot v11 协议适配器，为 Nuono 提供反向 WebSocket 连接、事件归一化与消息收发能力",
+      "id": "onebotv11",
+      "kind": "adapter",
+      "license": "Apache-2.0",
+      "name": "OneBot v11",
+      "repo": "https://github.com/xinxiuzhu/nuono-adapter-onebotv11.git",
+      "updated_at": "2026-12-04T23:40:41+08:00",
+      "version": "0.1.0"
+    },
+    {
+      "author": "Nuono Team",
+      "commit": "6fcd03a476075e0213af1726e9c367124da26490",
+      "description": "QQ 官方机器人协议适配器，为 Nuono 提供 WebSocket Gateway、HTTPS Webhook、扫码绑定、富媒体与流式回复能力",
+      "id": "qq_official",
+      "kind": "adapter",
+      "license": "Apache-2.0",
+      "name": "QQ 官方机器人",
+      "repo": "https://github.com/xinxiuzhu/nuono-adapter-qq.git",
+      "updated_at": "2026-12-09T11:48:16+08:00",
+      "version": "0.1.3"
+    }
+  ],
+  "schema_version": 1
+}
