@@ -106,7 +106,6 @@ fn legacy_character_history_is_isolated_by_bot_and_channel() {
         trigger_keywords: Vec::new(),
         poke_enabled: false,
         capability_tier: nuono_app::persona::PersonaCapabilityTier::FollowGlobal,
-        reply_length: nuono_app::persona::PersonaReplyLength::Balanced,
         output_mode: nuono_app::persona::PersonaOutputMode::FollowGlobal,
         quote_reply: nuono_app::persona::PersonaQuoteReply::FollowGlobal,
         expression_style: nuono_app::persona::PersonaExpressionStyle::FollowGlobal,
@@ -131,10 +130,10 @@ fn legacy_character_history_is_isolated_by_bot_and_channel() {
 }
 
 #[test]
-fn persona_keywords_validation_matching_and_reply_length_guidance() {
+fn persona_keywords_validation_matching_and_delivery_preferences() {
     use nuono_app::persona::{
         MAX_TRIGGER_KEYWORDS, PersonaCapabilityTier, PersonaExpressionStyle, PersonaOutputMode,
-        PersonaQuoteReply, PersonaReplyLength, normalize_trigger_keywords,
+        PersonaQuoteReply, normalize_trigger_keywords,
     };
 
     let normalized = normalize_trigger_keywords(&[
@@ -172,7 +171,6 @@ fn persona_keywords_validation_matching_and_reply_length_guidance() {
         trigger_keywords: normalized,
         poke_enabled: true,
         capability_tier: PersonaCapabilityTier::ChatOnly,
-        reply_length: PersonaReplyLength::Brief,
         output_mode: PersonaOutputMode::Segmented,
         quote_reply: PersonaQuoteReply::Never,
         expression_style: PersonaExpressionStyle::Lively,
@@ -184,10 +182,6 @@ fn persona_keywords_validation_matching_and_reply_length_guidance() {
     assert!(record.matches_trigger_keyword("hello PHOEBE!"));
     assert!(!record.matches_trigger_keyword("今天天气不错"));
     assert!(!record.matches_trigger_keyword("   "));
-
-    assert!(PersonaReplyLength::Balanced.prompt_guidance().is_none());
-    assert!(PersonaReplyLength::Brief.prompt_guidance().is_some());
-    assert!(PersonaReplyLength::Detailed.prompt_guidance().is_some());
 
     assert_eq!(
         PersonaOutputMode::Segmented.resolve(nuono_app::agent::output::OutputMode::Complete),

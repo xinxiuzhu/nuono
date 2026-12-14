@@ -9,7 +9,7 @@ use axum::{
 };
 use nuono_app::persona::{
     PersonaBinding, PersonaCapabilityTier, PersonaExpressionStyle, PersonaInput, PersonaOutputMode,
-    PersonaQuoteReply, PersonaRecord, PersonaReplyLength, PersonaScope,
+    PersonaQuoteReply, PersonaRecord, PersonaScope,
 };
 use nuono_core::Capability;
 use serde::{Deserialize, Serialize};
@@ -65,7 +65,6 @@ pub(super) struct PersonaResponse {
     trigger_keywords: Vec<String>,
     poke_enabled: bool,
     capability_tier: PersonaCapabilityTier,
-    reply_length: PersonaReplyLength,
     output_mode: PersonaOutputMode,
     quote_reply: PersonaQuoteReply,
     expression_style: PersonaExpressionStyle,
@@ -112,7 +111,6 @@ impl From<PersonaRecord> for PersonaResponse {
             trigger_keywords: record.trigger_keywords,
             poke_enabled: record.poke_enabled,
             capability_tier: record.capability_tier,
-            reply_length: record.reply_length,
             output_mode: record.output_mode,
             quote_reply: record.quote_reply,
             expression_style: record.expression_style,
@@ -150,8 +148,6 @@ struct PersonaWrite {
     #[serde(default)]
     capability_tier: PersonaCapabilityTier,
     #[serde(default)]
-    reply_length: PersonaReplyLength,
-    #[serde(default)]
     output_mode: PersonaOutputMode,
     #[serde(default)]
     quote_reply: PersonaQuoteReply,
@@ -186,7 +182,6 @@ impl PersonaWrite {
             trigger_keywords: self.trigger_keywords,
             poke_enabled: self.poke_enabled,
             capability_tier: self.capability_tier,
-            reply_length: self.reply_length,
             output_mode: self.output_mode,
             quote_reply: self.quote_reply,
             expression_style: self.expression_style,

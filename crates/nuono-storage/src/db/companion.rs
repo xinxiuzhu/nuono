@@ -50,7 +50,6 @@ fn input_model(user_id: i64, id: &str, input: CompanionInput) -> cards::ActiveMo
         trigger_keywords: Set("[]".into()),
         poke_enabled: Set(false),
         capability_tier: Set("follow_global".into()),
-        reply_length: Set("balanced".into()),
         output_mode: Set("follow_global".into()),
         quote_reply: Set("follow_global".into()),
         expression_style: Set("follow_global".into()),

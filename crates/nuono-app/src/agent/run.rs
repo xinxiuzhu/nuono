@@ -984,10 +984,6 @@ impl AgentRuntime {
                 "当前角色名称：{}\n角色性格与表现设定：\n{}",
                 persona.name, persona.system_prompt
             );
-            if let Some(guidance) = persona.reply_length.prompt_guidance() {
-                prompt.push_str("\n\n");
-                prompt.push_str(guidance);
-            }
             if let Some(sticker_guidance) = persona.sticker_prompt_guidance() {
                 prompt.push_str("\n\n");
                 prompt.push_str(&sticker_guidance);

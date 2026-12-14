@@ -3874,8 +3874,8 @@ async fn persona_switch_isolates_history_and_disabled_binding_uses_global_prompt
 }
 
 #[tokio::test]
-async fn persona_keyword_trigger_reply_length_and_chat_only_tier() {
-    use nuono_app::persona::{PersonaCapabilityTier, PersonaReplyLength};
+async fn persona_keyword_trigger_and_chat_only_tier() {
+    use nuono_app::persona::PersonaCapabilityTier;
 
     let h = Harness::new(vec![step("收到啦，今天吃拉面", vec![])]).await;
     h.config.0.write().await.agent_autonomy = "low_risk_tools".into();
@@ -3883,7 +3883,6 @@ async fn persona_keyword_trigger_reply_length_and_chat_only_tier() {
     let mut cfg = persona_input("小菲比", "元气活泼的群聊伙伴");
     cfg.trigger_keywords = vec!["小菲比".into(), "Phoebe".into()];
     cfg.capability_tier = PersonaCapabilityTier::ChatOnly;
-    cfg.reply_length = PersonaReplyLength::Brief;
     h.db.create_ai_persona(PERSONA_A, cfg).await.unwrap();
     bind_persona(&h, PERSONA_A).await;
 
@@ -3893,7 +3892,7 @@ async fn persona_keyword_trigger_reply_length_and_chat_only_tier() {
     ignored.group_id = Some(300);
     assert!(h.runtime().submit_text(ignored).await.unwrap().is_none());
 
-    // 命中角色触发关键词时无需 @ 或 /ai 即可直接触发，且生效纯聊天档位与简短篇幅引导。
+    // 命中角色触发关键词时无需 @ 或 /ai 即可直接触发，且生效纯聊天档位，不额外注入隐藏篇幅提示词。
     let mut matched = context("小菲比 今晚吃什么");
     matched.message_type = "group".into();
     matched.group_id = Some(300);
@@ -3910,7 +3909,7 @@ async fn persona_keyword_trigger_reply_length_and_chat_only_tier() {
     let requests = h.script.requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
     assert!(has_prompt(&requests[0], "元气活泼的群聊伙伴"));
-    assert!(has_prompt(&requests[0], "回复篇幅偏好：尽量简短自然"));
+    assert!(!has_prompt(&requests[0], "回复篇幅偏好"));
     assert!(
         requests[0].tools.is_empty(),
         "纯聊天档位不得向模型暴露任何工具"

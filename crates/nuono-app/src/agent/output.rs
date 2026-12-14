@@ -98,7 +98,7 @@ mod tests {
     use super::*;
     use crate::persona::{
         PersonaCapabilityTier, PersonaExpressionStyle, PersonaOutputMode, PersonaQuoteReply,
-        PersonaRecord, PersonaReplyLength, PersonaScope,
+        PersonaRecord, PersonaScope,
     };
 
     fn sample_persona(output_mode: PersonaOutputMode) -> PersonaRecord {
@@ -119,7 +119,6 @@ mod tests {
             trigger_keywords: Vec::new(),
             poke_enabled: false,
             capability_tier: PersonaCapabilityTier::FollowGlobal,
-            reply_length: PersonaReplyLength::Balanced,
             output_mode,
             quote_reply: PersonaQuoteReply::FollowGlobal,
             expression_style: PersonaExpressionStyle::FollowGlobal,

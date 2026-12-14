@@ -23,7 +23,6 @@ pub struct Model {
     pub trigger_keywords: String,
     pub poke_enabled: bool,
     pub capability_tier: String,
-    pub reply_length: String,
     pub output_mode: String,
     pub quote_reply: String,
     pub expression_style: String,

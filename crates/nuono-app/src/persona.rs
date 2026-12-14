@@ -100,49 +100,6 @@ impl PersonaCapabilityTier {
     }
 }
 
-/// 单角色回复篇幅偏好，通过追加系统提示词引导表达风格。
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum PersonaReplyLength {
-    /// 适中，不额外限制篇幅。
-    #[default]
-    Balanced,
-    /// 简短自然，贴近日常群聊节奏。
-    Brief,
-    /// 详细展开，条理清晰地完整说明。
-    Detailed,
-}
-
-impl PersonaReplyLength {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Balanced => "balanced",
-            Self::Brief => "brief",
-            Self::Detailed => "detailed",
-        }
-    }
-
-    pub fn from_db(value: &str) -> Self {
-        match value {
-            "brief" => Self::Brief,
-            "detailed" => Self::Detailed,
-            _ => Self::Balanced,
-        }
-    }
-
-    pub const fn prompt_guidance(self) -> Option<&'static str> {
-        match self {
-            Self::Balanced => None,
-            Self::Brief => Some(
-                "回复篇幅偏好：尽量简短自然，控制在 1～2 句话左右（约 60 字以内），贴近真实群聊节奏，不要长篇大论。",
-            ),
-            Self::Detailed => {
-                Some("回复篇幅偏好：可以充分展开并详细说明，条理清晰，必要时补充背景与细节。")
-            }
-        }
-    }
-}
-
 /// 单角色回复方式偏好，优先于全局「对话设置」中的默认回复方式。
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -424,8 +381,6 @@ pub struct PersonaRecord {
     #[serde(default)]
     pub capability_tier: PersonaCapabilityTier,
     #[serde(default)]
-    pub reply_length: PersonaReplyLength,
-    #[serde(default)]
     pub output_mode: PersonaOutputMode,
     #[serde(default)]
     pub quote_reply: PersonaQuoteReply,
@@ -465,8 +420,6 @@ pub struct PersonaInput {
     #[serde(default)]
     pub capability_tier: PersonaCapabilityTier,
     #[serde(default)]
-    pub reply_length: PersonaReplyLength,
-    #[serde(default)]
     pub output_mode: PersonaOutputMode,
     #[serde(default)]
     pub quote_reply: PersonaQuoteReply,
@@ -494,7 +447,6 @@ impl Default for PersonaInput {
             trigger_keywords: Vec::new(),
             poke_enabled: false,
             capability_tier: PersonaCapabilityTier::FollowGlobal,
-            reply_length: PersonaReplyLength::Balanced,
             output_mode: PersonaOutputMode::FollowGlobal,
             quote_reply: PersonaQuoteReply::FollowGlobal,
             expression_style: PersonaExpressionStyle::FollowGlobal,
