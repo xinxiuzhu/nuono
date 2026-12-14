@@ -107,6 +107,9 @@ fn legacy_character_history_is_isolated_by_bot_and_channel() {
         poke_enabled: false,
         capability_tier: nuono_app::persona::PersonaCapabilityTier::FollowGlobal,
         reply_length: nuono_app::persona::PersonaReplyLength::Balanced,
+        output_mode: nuono_app::persona::PersonaOutputMode::FollowGlobal,
+        quote_reply: nuono_app::persona::PersonaQuoteReply::FollowGlobal,
+        expression_style: nuono_app::persona::PersonaExpressionStyle::FollowGlobal,
         stickers: Vec::new(),
         revision: 1,
         updated_at: String::new(),
@@ -130,7 +133,8 @@ fn legacy_character_history_is_isolated_by_bot_and_channel() {
 #[test]
 fn persona_keywords_validation_matching_and_reply_length_guidance() {
     use nuono_app::persona::{
-        MAX_TRIGGER_KEYWORDS, PersonaCapabilityTier, PersonaReplyLength, normalize_trigger_keywords,
+        MAX_TRIGGER_KEYWORDS, PersonaCapabilityTier, PersonaExpressionStyle, PersonaOutputMode,
+        PersonaQuoteReply, PersonaReplyLength, normalize_trigger_keywords,
     };
 
     let normalized = normalize_trigger_keywords(&[
@@ -169,6 +173,9 @@ fn persona_keywords_validation_matching_and_reply_length_guidance() {
         poke_enabled: true,
         capability_tier: PersonaCapabilityTier::ChatOnly,
         reply_length: PersonaReplyLength::Brief,
+        output_mode: PersonaOutputMode::Segmented,
+        quote_reply: PersonaQuoteReply::Never,
+        expression_style: PersonaExpressionStyle::Lively,
         stickers: Vec::new(),
         revision: 1,
         updated_at: String::new(),
@@ -181,6 +188,24 @@ fn persona_keywords_validation_matching_and_reply_length_guidance() {
     assert!(PersonaReplyLength::Balanced.prompt_guidance().is_none());
     assert!(PersonaReplyLength::Brief.prompt_guidance().is_some());
     assert!(PersonaReplyLength::Detailed.prompt_guidance().is_some());
+
+    assert_eq!(
+        PersonaOutputMode::Segmented.resolve(nuono_app::agent::output::OutputMode::Complete),
+        nuono_app::agent::output::OutputMode::Segmented
+    );
+    assert_eq!(
+        PersonaOutputMode::FollowGlobal.resolve(nuono_app::agent::output::OutputMode::Native),
+        nuono_app::agent::output::OutputMode::Native
+    );
+    assert!(!PersonaQuoteReply::Never.resolve(true));
+    assert!(PersonaQuoteReply::Always.resolve(false));
+    assert!(PersonaQuoteReply::FollowGlobal.resolve(true));
+    assert!((PersonaExpressionStyle::Precise.resolve_temperature(0.7) - 0.3).abs() < f32::EPSILON);
+    assert!((PersonaExpressionStyle::Lively.resolve_temperature(0.7) - 1.0).abs() < f32::EPSILON);
+    assert!(
+        (PersonaExpressionStyle::FollowGlobal.resolve_temperature(0.55) - 0.55).abs()
+            < f32::EPSILON
+    );
 }
 
 #[test]

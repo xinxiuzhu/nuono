@@ -148,31 +148,42 @@ impl Schema {
         for migration in &migrations {
             let pg = parse(&migration.postgres_sql, true)?;
             let sqlite = parse(&migration.sqlite_sql, false)?;
-            if pg.keys().collect::<Vec<_>>() != sqlite.keys().collect::<Vec<_>>() {
+            if pg.tables.keys().collect::<Vec<_>>() != sqlite.tables.keys().collect::<Vec<_>>() {
                 return Err(invalid(format!("{}：两端表名不一致", migration.name)));
             }
-            for (name, table) in pg {
-                let counterpart = &sqlite[&name];
+            for (name, table) in pg.tables {
+                let counterpart = &sqlite.tables[&name];
                 if table.primary_key != counterpart.primary_key
                     || table.columns.len() != counterpart.columns.len()
                 {
                     return Err(invalid(format!("{name}：两端主键或列不一致")));
                 }
                 for (a, b) in table.columns.iter().zip(&counterpart.columns) {
-                    let compatible = a.kind == b.kind
-                        || matches!(
-                            (a.kind, b.kind),
-                            (LogicalType::Boolean, LogicalType::Integer)
-                        );
-                    if a.name != b.name || !compatible || a.generated_id != b.generated_id {
-                        return Err(invalid(format!(
-                            "{name}.{}：两端类型或自增语义不一致",
-                            a.name
-                        )));
-                    }
+                    check_column_parity(&name, a, b)?;
                 }
                 if tables.insert(name.clone(), table).is_some() {
                     return Err(invalid(format!("重复表 {name}")));
+                }
+            }
+            if pg.added_columns.keys().collect::<Vec<_>>()
+                != sqlite.added_columns.keys().collect::<Vec<_>>()
+            {
+                return Err(invalid(format!("{}：两端变更表名不一致", migration.name)));
+            }
+            for (name, pg_cols) in pg.added_columns {
+                let sqlite_cols = &sqlite.added_columns[&name];
+                if pg_cols.len() != sqlite_cols.len() {
+                    return Err(invalid(format!("{name}：两端新增列数量不一致")));
+                }
+                let table = tables
+                    .get_mut(&name)
+                    .ok_or_else(|| invalid(format!("{name}：ALTER TABLE 目标表尚未声明")))?;
+                for (a, b) in pg_cols.iter().zip(sqlite_cols) {
+                    check_column_parity(&name, a, b)?;
+                    if table.columns.iter().any(|existing| existing.name == a.name) {
+                        return Err(invalid(format!("{name}.{}：重复新增列", a.name)));
+                    }
+                    table.columns.push(a.clone());
                 }
             }
         }
@@ -284,7 +295,96 @@ fn validate_declarative_functions(sql: &str, _tables: &BTreeMap<String, Table>) 
     Ok(())
 }
 
-pub(super) fn parse(sql: &str, pg: bool) -> Result<BTreeMap<String, Table>> {
+struct ParsedMigration {
+    tables: BTreeMap<String, Table>,
+    added_columns: BTreeMap<String, Vec<Column>>,
+}
+
+fn check_column_parity(table: &str, pg: &Column, sqlite: &Column) -> Result<()> {
+    let compatible = pg.kind == sqlite.kind
+        || matches!(
+            (pg.kind, sqlite.kind),
+            (LogicalType::Boolean, LogicalType::Integer)
+        );
+    if pg.name != sqlite.name || !compatible || pg.generated_id != sqlite.generated_id {
+        return Err(invalid(format!(
+            "{table}.{}：两端类型或自增语义不一致",
+            pg.name
+        )));
+    }
+    Ok(())
+}
+
+fn parse_column(table_name: &str, field: &str, pg: bool) -> Result<(Column, bool)> {
+    let (name, definition) = field
+        .split_once(char::is_whitespace)
+        .ok_or_else(|| invalid("缺少列类型"))?;
+    let name = name.trim_matches('"').to_owned();
+    quoted(&name)?;
+    let definition = definition.trim().to_ascii_uppercase();
+    let kind = if pg
+        && (definition.starts_with("BIGINT")
+            || definition.starts_with("INTEGER")
+            || definition.starts_with("SMALLINT"))
+        || !pg && definition.starts_with("INTEGER")
+    {
+        LogicalType::Integer
+    } else if pg && definition.starts_with("BOOLEAN") {
+        LogicalType::Boolean
+    } else if definition.starts_with("TIMESTAMPTZ")
+        || definition.starts_with("TIMESTAMP WITH TIME ZONE")
+    {
+        return Err(invalid(
+            "时间必须使用 UTC 毫秒 BIGINT/INTEGER；不接受 timestamptz/TEXT 隐式转换",
+        ));
+    } else if definition.starts_with("TEXT") {
+        LogicalType::Text
+    } else if pg && definition.starts_with("BYTEA") || !pg && definition.starts_with("BLOB") {
+        LogicalType::Binary
+    } else if pg && definition.starts_with("DOUBLE PRECISION")
+        || !pg && definition.starts_with("REAL")
+    {
+        LogicalType::Float
+    } else {
+        return Err(invalid(format!("{table_name}.{name}：未支持的列类型")));
+    };
+    let is_primary_key = definition.contains("PRIMARY KEY");
+    let generated_id = if pg {
+        if definition.contains("IDENTITY")
+            && (!definition.contains("GENERATED BY DEFAULT AS IDENTITY")
+                || definition
+                    .split("IDENTITY")
+                    .nth(1)
+                    .is_some_and(|tail| tail.trim_start().starts_with('(')))
+        {
+            return Err(invalid(
+                "便携自增必须使用无参数的 BIGINT GENERATED BY DEFAULT AS IDENTITY",
+            ));
+        }
+        definition.contains("GENERATED BY DEFAULT AS IDENTITY")
+    } else {
+        definition.contains("AUTOINCREMENT")
+    };
+    let column = Column {
+        name,
+        kind,
+        generated_id,
+        integer_bits: if kind == LogicalType::Integer {
+            Some(if pg && definition.starts_with("INTEGER") {
+                32
+            } else if pg && definition.starts_with("SMALLINT") {
+                16
+            } else {
+                64
+            })
+        } else {
+            None
+        },
+    };
+    Ok((column, is_primary_key))
+}
+
+fn parse(sql: &str, pg: bool) -> Result<ParsedMigration> {
     let cleaned = strip_line_comments(sql);
     let qualified = Regex::new(r#"(?i)\b(?:REFERENCES|ON|TABLE)\s+\"?[a-z][a-z0-9_]*\"?\s*\."#)
         .map_err(|e| invalid(e.to_string()))?;
@@ -297,11 +397,16 @@ pub(super) fn parse(sql: &str, pg: bool) -> Result<BTreeMap<String, Table>> {
         r#"(?i)^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?\"?([a-z][a-z0-9_]*)\"?\s*\("#,
     )
     .map_err(|e| invalid(e.to_string()))?;
+    let alter_re = Regex::new(r#"(?is)^ALTER\s+TABLE\s+\"?([a-z][a-z0-9_]*)\"?\s+(.+)$"#)
+        .map_err(|e| invalid(e.to_string()))?;
+    let add_col_re =
+        Regex::new(r"(?is)^ADD\s+COLUMN\s+(.+)$").map_err(|e| invalid(e.to_string()))?;
     let index_re =
         Regex::new(r"(?i)^CREATE\s+(UNIQUE\s+)?INDEX\s").map_err(|e| invalid(e.to_string()))?;
     let pk_re =
         Regex::new(r"(?i)PRIMARY\s+KEY\s*\(([^)]*)\)").map_err(|e| invalid(e.to_string()))?;
     let mut tables = BTreeMap::new();
+    let mut added_columns: BTreeMap<String, Vec<Column>> = BTreeMap::new();
     for statement in split_sql(&cleaned, ';')? {
         let statement = statement.trim();
         if statement.is_empty() {
@@ -310,8 +415,31 @@ pub(super) fn parse(sql: &str, pg: bool) -> Result<BTreeMap<String, Table>> {
         if index_re.is_match(statement) {
             continue;
         }
+        if let Some(alter_caps) = alter_re.captures(statement) {
+            let table_name = alter_caps[1].to_owned();
+            quoted(&table_name)?;
+            let clauses = split_sql(&alter_caps[2], ',')?;
+            if clauses.is_empty() {
+                return Err(invalid("ALTER TABLE 缺少列定义"));
+            }
+            let target = added_columns.entry(table_name.clone()).or_default();
+            for clause in clauses {
+                let clause = clause.trim();
+                let col_caps = add_col_re.captures(clause).ok_or_else(|| {
+                    invalid("便携结构仅接受完整 CREATE TABLE/INDEX 或 ALTER TABLE ADD COLUMN，不执行数据修复或任意 SQL")
+                })?;
+                let (column, is_pk) = parse_column(&table_name, col_caps[1].trim(), pg)?;
+                if is_pk || column.generated_id {
+                    return Err(invalid(format!(
+                        "{table_name}：ALTER TABLE 不允许新增主键或自增列"
+                    )));
+                }
+                target.push(column);
+            }
+            continue;
+        }
         let caps = table_re.captures(statement).ok_or_else(|| {
-            invalid("便携结构仅接受完整 CREATE TABLE/INDEX，不执行数据修复或任意 SQL")
+            invalid("便携结构仅接受完整 CREATE TABLE/INDEX 或 ALTER TABLE ADD COLUMN，不执行数据修复或任意 SQL")
         })?;
         let name = caps[1].to_owned();
         quoted(&name)?;
@@ -342,77 +470,11 @@ pub(super) fn parse(sql: &str, pg: bool) -> Result<BTreeMap<String, Table>> {
                 }
                 continue;
             }
-            let (name, definition) = field
-                .split_once(char::is_whitespace)
-                .ok_or_else(|| invalid("缺少列类型"))?;
-            let name = name.trim_matches('"').to_owned();
-            quoted(&name)?;
-            let definition = definition.trim().to_ascii_uppercase();
-            let kind = if pg
-                && (definition.starts_with("BIGINT")
-                    || definition.starts_with("INTEGER")
-                    || definition.starts_with("SMALLINT"))
-                || !pg && definition.starts_with("INTEGER")
-            {
-                LogicalType::Integer
-            } else if pg && definition.starts_with("BOOLEAN") {
-                LogicalType::Boolean
-            } else if definition.starts_with("TIMESTAMPTZ")
-                || definition.starts_with("TIMESTAMP WITH TIME ZONE")
-            {
-                return Err(invalid(
-                    "时间必须使用 UTC 毫秒 BIGINT/INTEGER；不接受 timestamptz/TEXT 隐式转换",
-                ));
-            } else if definition.starts_with("TEXT") {
-                LogicalType::Text
-            } else if pg && definition.starts_with("BYTEA") || !pg && definition.starts_with("BLOB")
-            {
-                LogicalType::Binary
-            } else if pg && definition.starts_with("DOUBLE PRECISION")
-                || !pg && definition.starts_with("REAL")
-            {
-                LogicalType::Float
-            } else {
-                return Err(invalid(format!(
-                    "{}.{name}：未支持的列类型",
-                    caps[1].to_owned()
-                )));
-            };
-            if definition.contains("PRIMARY KEY") {
-                primary_key.push(name.clone());
+            let (column, is_pk) = parse_column(&name, field, pg)?;
+            if is_pk {
+                primary_key.push(column.name.clone());
             }
-            let generated_id = if pg {
-                if definition.contains("IDENTITY")
-                    && (!definition.contains("GENERATED BY DEFAULT AS IDENTITY")
-                        || definition
-                            .split("IDENTITY")
-                            .nth(1)
-                            .is_some_and(|tail| tail.trim_start().starts_with('(')))
-                {
-                    return Err(invalid(
-                        "便携自增必须使用无参数的 BIGINT GENERATED BY DEFAULT AS IDENTITY",
-                    ));
-                }
-                definition.contains("GENERATED BY DEFAULT AS IDENTITY")
-            } else {
-                definition.contains("AUTOINCREMENT")
-            };
-            columns.push(Column {
-                name,
-                kind,
-                generated_id,
-                integer_bits: if kind == LogicalType::Integer {
-                    Some(if pg && definition.starts_with("INTEGER") {
-                        32
-                    } else if pg && definition.starts_with("SMALLINT") {
-                        16
-                    } else {
-                        64
-                    })
-                } else {
-                    None
-                },
-            });
+            columns.push(column);
         }
         if primary_key.is_empty()
             || primary_key
@@ -435,7 +497,10 @@ pub(super) fn parse(sql: &str, pg: bool) -> Result<BTreeMap<String, Table>> {
             return Err(invalid(format!("重复表 {name}")));
         }
     }
-    Ok(tables)
+    Ok(ParsedMigration {
+        tables,
+        added_columns,
+    })
 }
 
 pub(super) fn strip_line_comments(sql: &str) -> String {

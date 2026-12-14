@@ -143,6 +143,136 @@ impl PersonaReplyLength {
     }
 }
 
+/// 单角色回复方式偏好，优先于全局「对话设置」中的默认回复方式。
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PersonaOutputMode {
+    /// 跟随全局默认回复方式。
+    #[default]
+    FollowGlobal,
+    /// 等待答案生成完毕后一次性完整发送。
+    Complete,
+    /// 将长回复拆分为多条消息逐段发送，贴近日常聊天节奏。
+    Segmented,
+    /// 优先使用平台原生流式（如 QQ 官机私聊），不支持时自动退回完整回复。
+    Native,
+}
+
+impl PersonaOutputMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FollowGlobal => "follow_global",
+            Self::Complete => "complete",
+            Self::Segmented => "segmented",
+            Self::Native => "native",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value {
+            "complete" => Self::Complete,
+            "segmented" => Self::Segmented,
+            "native" => Self::Native,
+            _ => Self::FollowGlobal,
+        }
+    }
+
+    pub const fn resolve(
+        self,
+        global: crate::agent::output::OutputMode,
+    ) -> crate::agent::output::OutputMode {
+        match self {
+            Self::FollowGlobal => global,
+            Self::Complete => crate::agent::output::OutputMode::Complete,
+            Self::Segmented => crate::agent::output::OutputMode::Segmented,
+            Self::Native => crate::agent::output::OutputMode::Native,
+        }
+    }
+}
+
+/// 单角色回复时是否引用原消息的偏好，优先于全局默认设置。
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PersonaQuoteReply {
+    /// 跟随全局默认引用原消息开关。
+    #[default]
+    FollowGlobal,
+    /// 回复时始终附带原消息引用条。
+    Always,
+    /// 直接发送纯回复（QQ 官机受协议限制仍保留关联）。
+    Never,
+}
+
+impl PersonaQuoteReply {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FollowGlobal => "follow_global",
+            Self::Always => "always",
+            Self::Never => "never",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value {
+            "always" => Self::Always,
+            "never" => Self::Never,
+            _ => Self::FollowGlobal,
+        }
+    }
+
+    pub const fn resolve(self, global: bool) -> bool {
+        match self {
+            Self::FollowGlobal => global,
+            Self::Always => true,
+            Self::Never => false,
+        }
+    }
+}
+
+/// 单角色表达风格档位：控制模型采样发散度（Temperature），优先于全局默认温度。
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PersonaExpressionStyle {
+    /// 跟随全局回答变化程度（Temperature）。
+    #[default]
+    FollowGlobal,
+    /// 严谨稳定（Temperature = 0.3），适合客服、问答与技术助手。
+    Precise,
+    /// 自然平衡（Temperature = 0.7），兼顾稳定与自然语气。
+    Balanced,
+    /// 活泼发散（Temperature = 1.0），适合陪聊与轻松互动角色。
+    Lively,
+}
+
+impl PersonaExpressionStyle {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FollowGlobal => "follow_global",
+            Self::Precise => "precise",
+            Self::Balanced => "balanced",
+            Self::Lively => "lively",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value {
+            "precise" => Self::Precise,
+            "balanced" => Self::Balanced,
+            "lively" => Self::Lively,
+            _ => Self::FollowGlobal,
+        }
+    }
+
+    pub const fn resolve_temperature(self, global: f32) -> f32 {
+        match self {
+            Self::FollowGlobal => global,
+            Self::Precise => 0.3,
+            Self::Balanced => 0.7,
+            Self::Lively => 1.0,
+        }
+    }
+}
+
 /// 单个角色最多允许配置的触发关键词数量。
 pub const MAX_TRIGGER_KEYWORDS: usize = 20;
 
@@ -296,6 +426,12 @@ pub struct PersonaRecord {
     #[serde(default)]
     pub reply_length: PersonaReplyLength,
     #[serde(default)]
+    pub output_mode: PersonaOutputMode,
+    #[serde(default)]
+    pub quote_reply: PersonaQuoteReply,
+    #[serde(default)]
+    pub expression_style: PersonaExpressionStyle,
+    #[serde(default)]
     pub stickers: Vec<PersonaSticker>,
     #[serde(with = "nuono_domain::scalar::i64_string")]
     pub revision: i64,
@@ -330,6 +466,12 @@ pub struct PersonaInput {
     pub capability_tier: PersonaCapabilityTier,
     #[serde(default)]
     pub reply_length: PersonaReplyLength,
+    #[serde(default)]
+    pub output_mode: PersonaOutputMode,
+    #[serde(default)]
+    pub quote_reply: PersonaQuoteReply,
+    #[serde(default)]
+    pub expression_style: PersonaExpressionStyle,
 }
 fn enabled_default() -> bool {
     true
@@ -353,6 +495,9 @@ impl Default for PersonaInput {
             poke_enabled: false,
             capability_tier: PersonaCapabilityTier::FollowGlobal,
             reply_length: PersonaReplyLength::Balanced,
+            output_mode: PersonaOutputMode::FollowGlobal,
+            quote_reply: PersonaQuoteReply::FollowGlobal,
+            expression_style: PersonaExpressionStyle::FollowGlobal,
         }
     }
 }

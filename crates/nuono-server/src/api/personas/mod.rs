@@ -8,8 +8,8 @@ use axum::{
     http::StatusCode,
 };
 use nuono_app::persona::{
-    PersonaBinding, PersonaCapabilityTier, PersonaInput, PersonaRecord, PersonaReplyLength,
-    PersonaScope,
+    PersonaBinding, PersonaCapabilityTier, PersonaExpressionStyle, PersonaInput, PersonaOutputMode,
+    PersonaQuoteReply, PersonaRecord, PersonaReplyLength, PersonaScope,
 };
 use nuono_core::Capability;
 use serde::{Deserialize, Serialize};
@@ -66,6 +66,9 @@ pub(super) struct PersonaResponse {
     poke_enabled: bool,
     capability_tier: PersonaCapabilityTier,
     reply_length: PersonaReplyLength,
+    output_mode: PersonaOutputMode,
+    quote_reply: PersonaQuoteReply,
+    expression_style: PersonaExpressionStyle,
     stickers: Vec<PersonaStickerResponse>,
     #[serde(with = "nuono_domain::scalar::i64_string")]
     #[schema(value_type = String)]
@@ -110,6 +113,9 @@ impl From<PersonaRecord> for PersonaResponse {
             poke_enabled: record.poke_enabled,
             capability_tier: record.capability_tier,
             reply_length: record.reply_length,
+            output_mode: record.output_mode,
+            quote_reply: record.quote_reply,
+            expression_style: record.expression_style,
             stickers,
             revision: record.revision,
             updated_at: record.updated_at,
@@ -145,6 +151,12 @@ struct PersonaWrite {
     capability_tier: PersonaCapabilityTier,
     #[serde(default)]
     reply_length: PersonaReplyLength,
+    #[serde(default)]
+    output_mode: PersonaOutputMode,
+    #[serde(default)]
+    quote_reply: PersonaQuoteReply,
+    #[serde(default)]
+    expression_style: PersonaExpressionStyle,
     /// 更新必填；创建时忽略。素材单独提交，不接受客户端文件路径。
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
     #[schema(value_type = Option<String>)]
@@ -175,6 +187,9 @@ impl PersonaWrite {
             poke_enabled: self.poke_enabled,
             capability_tier: self.capability_tier,
             reply_length: self.reply_length,
+            output_mode: self.output_mode,
+            quote_reply: self.quote_reply,
+            expression_style: self.expression_style,
         }
     }
 }

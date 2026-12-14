@@ -1,9 +1,7 @@
 //! AI 回复的输出投递策略配置（完整发送、原生流式、分段发送）及流式输出进度快照。
 use super::AgentContext;
-use nuono_domain::{BotIdentity, ConversationRef};
 use nuono_error::{NuonoError, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 
 /// 单次流式模型请求可发布的累计文本上限。
 pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
@@ -57,97 +55,29 @@ impl OutputPolicy {
     }
 }
 
-/// 精确的 bot 覆盖项，可再限定到单个原生会话。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OutputOverride {
-    /// 完整 bot 身份，含实例、账号与租户。
-    pub bot: BotIdentity,
-    /// 完整原生会话；缺省则作用于整个 bot。
-    #[serde(default)]
-    pub conversation: Option<ConversationRef>,
-    /// 对所选作用域的完整替换策略。
-    pub policy: OutputPolicy,
-}
-
-/// 会话覆盖优先于 bot 覆盖与默认策略。
+/// 全局默认输出策略；角色卡自身显式指定回复方式时优先于全局默认。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct OutputSettings {
-    /// 没有精确原生覆盖匹配时使用的策略。
+    /// 当角色未单独指定（选择「跟随全局」）时使用的默认回复策略。
     pub default: OutputPolicy,
-    /// 最多 256 条 bot 或会话策略。
-    pub overrides: Vec<OutputOverride>,
 }
 impl OutputSettings {
-    /// 在不改变身份作用域的前提下选择会话、bot 或默认策略。
+    /// 结合当前上下文关联的角色卡解析最终回复方式（角色显式设置优先于全局默认）。
     pub fn resolve(&self, ctx: &AgentContext) -> OutputPolicy {
-        let Some(native) = &ctx.native else {
-            return self.default.clone();
-        };
-        self.overrides
-            .iter()
-            .find(|item| {
-                item.bot == native.bot
-                    && item.conversation.is_some()
-                    && item.conversation == native.conversation
-            })
-            .or_else(|| {
-                self.overrides
-                    .iter()
-                    .find(|item| item.bot == native.bot && item.conversation.is_none())
-            })
-            .map(|item| &item.policy)
-            .unwrap_or(&self.default)
-            .clone()
+        let mut policy = self.default.clone();
+        if let Some(persona) = ctx.persona.as_ref() {
+            policy.mode = persona.output_mode.resolve(policy.mode);
+        }
+        policy
     }
-    /// 校验策略、作用域唯一性与汇总设置预算。
+
+    /// 校验全局默认输出策略边界。
     ///
     /// # Errors
-    /// 拒绝无效参数、重复作用域与超限设置。
+    /// 拒绝越界的发送间隔与分段长度设置。
     pub fn validate(&self) -> Result<()> {
-        self.default.validate()?;
-        if self.overrides.len() > 256 || serde_json::to_vec(self)?.len() > 128 * 1024 {
-            return Err(NuonoError::ConfigValidation(
-                "AI 输出覆盖设置超出数量或大小限制".into(),
-            ));
-        }
-        let mut seen = HashSet::new();
-        for item in &self.overrides {
-            item.policy.validate()?;
-            if !seen.insert((&item.bot, &item.conversation)) {
-                return Err(NuonoError::ConfigValidation(
-                    "AI 输出包含重复会话覆盖".into(),
-                ));
-            }
-            if let Some(conversation) = &item.conversation {
-                let matches = match conversation {
-                    ConversationRef::Direct {
-                        participant,
-                        conversation,
-                    } => {
-                        participant.platform() == item.bot.platform()
-                            && conversation
-                                .as_ref()
-                                .is_none_or(|id| id.platform() == item.bot.platform())
-                    }
-                    ConversationRef::Group { group } => group.platform() == item.bot.platform(),
-                    ConversationRef::Channel { channel, parent } => {
-                        channel.platform() == item.bot.platform()
-                            && parent
-                                .as_ref()
-                                .is_none_or(|id| id.platform() == item.bot.platform())
-                    }
-                    _ => conversation.platform() == item.bot.platform(),
-                };
-                if !matches {
-                    return Err(NuonoError::ConfigValidation(
-                        "AI 输出覆盖的机器人与会话平台不一致".into(),
-                    ));
-                }
-            }
-        }
-        Ok(())
+        self.default.validate()
     }
 }
 
@@ -166,8 +96,41 @@ pub struct OutputProgress {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::persona::{
+        PersonaCapabilityTier, PersonaExpressionStyle, PersonaOutputMode, PersonaQuoteReply,
+        PersonaRecord, PersonaReplyLength, PersonaScope,
+    };
+
+    fn sample_persona(output_mode: PersonaOutputMode) -> PersonaRecord {
+        PersonaRecord {
+            id: "persona-output-test".into(),
+            name: "测试角色".into(),
+            description: String::new(),
+            system_prompt: String::new(),
+            enabled: true,
+            avatar_filename: None,
+            portrait_filename: None,
+            reference_audio_filename: None,
+            reference_text: String::new(),
+            language: "zh".into(),
+            tts_provider: None,
+            voice_id: None,
+            scope: PersonaScope::Global,
+            trigger_keywords: Vec::new(),
+            poke_enabled: false,
+            capability_tier: PersonaCapabilityTier::FollowGlobal,
+            reply_length: PersonaReplyLength::Balanced,
+            output_mode,
+            quote_reply: PersonaQuoteReply::FollowGlobal,
+            expression_style: PersonaExpressionStyle::FollowGlobal,
+            stickers: Vec::new(),
+            revision: 1,
+            updated_at: String::new(),
+        }
+    }
+
     #[test]
-    fn legacy_config_defaults_to_complete_and_invalid_modes_are_rejected() {
+    fn empty_config_defaults_to_complete_and_invalid_modes_are_rejected() {
         let settings: OutputSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(settings.default.mode, OutputMode::Complete);
         settings.validate().unwrap();
@@ -185,75 +148,29 @@ mod tests {
     }
 
     #[test]
-    fn exact_conversation_overrides_win_without_crossing_instances_or_namespaces() {
-        use nuono_domain::{IdentityKind, IdentityRef, IdentityScheme, Platform};
-        let identity = |kind, value: &str| {
-            IdentityRef::new(
-                Platform::QqOfficial,
-                kind,
-                IdentityScheme::OpenId,
-                value,
-                Some("app"),
-            )
-            .unwrap()
-        };
-        let bot = BotIdentity::new("instance", identity(IdentityKind::Bot, "app"), None).unwrap();
-        let conversation =
-            ConversationRef::group(identity(IdentityKind::Group, "native-group")).unwrap();
+    fn persona_output_mode_overrides_global_default_while_preserving_timing() {
         let mut ctx = AgentContext::from_runtime_event(
             1,
             &serde_json::json!({"post_type":"message","user_id":2,"message":"hi"}),
         )
         .unwrap();
-        ctx.native = Some(super::super::AgentNativeContext {
-            bot: bot.clone(),
-            actor: identity(IdentityKind::User, "member"),
-            conversation: Some(conversation.clone()),
-            mentioned: true,
-        });
-        let mut settings = OutputSettings {
-            default: Default::default(),
-            overrides: vec![
-                OutputOverride {
-                    bot: bot.clone(),
-                    conversation: None,
-                    policy: OutputPolicy {
-                        mode: OutputMode::Native,
-                        ..Default::default()
-                    },
-                },
-                OutputOverride {
-                    bot,
-                    conversation: Some(conversation),
-                    policy: OutputPolicy {
-                        mode: OutputMode::Segmented,
-                        ..Default::default()
-                    },
-                },
-            ],
+        let settings = OutputSettings {
+            default: OutputPolicy {
+                mode: OutputMode::Complete,
+                interval_ms: 800,
+                segment_chars: 260,
+            },
         };
         settings.validate().unwrap();
-        assert_eq!(settings.resolve(&ctx).mode, OutputMode::Segmented);
-        ctx.native.as_mut().unwrap().conversation = None;
-        assert_eq!(settings.resolve(&ctx).mode, OutputMode::Native);
-        ctx.native.as_mut().unwrap().bot.instance_id =
-            nuono_domain::NativeId::new("another").unwrap();
         assert_eq!(settings.resolve(&ctx).mode, OutputMode::Complete);
-        ctx.native.as_mut().unwrap().bot = BotIdentity::new(
-            "instance",
-            IdentityRef::new(
-                Platform::QqOfficial,
-                IdentityKind::Bot,
-                IdentityScheme::OpenId,
-                "app",
-                Some("other-app"),
-            )
-            .unwrap(),
-            None,
-        )
-        .unwrap();
+
+        ctx.persona = Some(sample_persona(PersonaOutputMode::Segmented));
+        let resolved = settings.resolve(&ctx);
+        assert_eq!(resolved.mode, OutputMode::Segmented);
+        assert_eq!(resolved.interval_ms, 800);
+        assert_eq!(resolved.segment_chars, 260);
+
+        ctx.persona = Some(sample_persona(PersonaOutputMode::FollowGlobal));
         assert_eq!(settings.resolve(&ctx).mode, OutputMode::Complete);
-        settings.overrides.push(settings.overrides[1].clone());
-        assert!(settings.validate().is_err());
     }
 }

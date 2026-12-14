@@ -14,11 +14,18 @@ const FRAMEWORK_MIGRATIONS: &[(&str, &str, &str)] = &[(
     include_str!("../../migrations/m0001_baseline.sql"),
     include_str!("../../migrations_sqlite/m0001_baseline.sql"),
 )];
-const AI_MODULE_MIGRATIONS: &[(&str, &str, &str)] = &[(
-    "ai_m0001_baseline",
-    include_str!("../../migrations/ai_m0001_baseline.sql"),
-    include_str!("../../migrations_sqlite/ai_m0001_baseline.sql"),
-)];
+const AI_MODULE_MIGRATIONS: &[(&str, &str, &str)] = &[
+    (
+        "ai_m0001_baseline",
+        include_str!("../../migrations/ai_m0001_baseline.sql"),
+        include_str!("../../migrations_sqlite/ai_m0001_baseline.sql"),
+    ),
+    (
+        "ai_m0002_persona_expression",
+        include_str!("../../migrations/ai_m0002_persona_expression.sql"),
+        include_str!("../../migrations_sqlite/ai_m0002_persona_expression.sql"),
+    ),
+];
 
 /// 供数据库初始化与跨数据库可移植迁移使用的框架核心双端不可变建表 SQL 定义。
 pub fn framework_migration_sources() -> Vec<(&'static str, &'static str, &'static str)> {

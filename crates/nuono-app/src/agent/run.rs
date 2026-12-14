@@ -1708,9 +1708,19 @@ impl AgentRuntime {
                 if let Some(prompt) = self.tool_compat_prompt(autonomy, &tools) {
                     messages.insert(0, ChatMessage::system(prompt));
                 }
+                let temperature =
+                    state
+                        .context
+                        .persona
+                        .as_ref()
+                        .map_or(cfg.temperature, |persona| {
+                            persona
+                                .expression_style
+                                .resolve_temperature(cfg.temperature)
+                        });
                 let request = ChatRequest::new(messages)
                     .with_model(ai_cfg.model.clone())
-                    .with_temperature(cfg.temperature)
+                    .with_temperature(temperature)
                     .with_max_tokens(
                         cfg.max_tokens.min(
                             limits

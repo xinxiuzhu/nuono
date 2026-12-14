@@ -9,7 +9,7 @@ use crate::api::ApiResponse;
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[schema(as = api::ai::AiConfigResponse)]
 pub struct AiConfigResponse {
-    /// AI 回复呈现策略；包含 default 与按完整机器人/会话身份匹配的 overrides。
+    /// 全局默认 AI 回复呈现策略；角色卡显式指定回复方式时优先于此默认值。
     pub output: serde_json::Value,
     pub provider: String,
     pub model: String,

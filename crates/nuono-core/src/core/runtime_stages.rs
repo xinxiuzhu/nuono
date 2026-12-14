@@ -814,6 +814,31 @@ impl RuntimeEventStageHandler for AgentRuntimeStage {
         let Some(mut context) = context else {
             return Ok(());
         };
+        // 在解析回复方式与引用策略前先确定生效角色，确保角色专属表达方式优先于全局默认。
+        if context.account_chat.is_none() && context.persona.is_none() {
+            let bound = match nuono_app::persona::PersonaBindingKey::from_context(&context) {
+                Some(key) => self.db.resolve_ai_persona(&key).await.ok().flatten(),
+                None => None,
+            };
+            context.persona = match bound {
+                Some(found) => Some(found),
+                None => self
+                    .db
+                    .resolve_default_ai_persona(matches!(
+                        context.message_type.as_str(),
+                        "group" | "channel"
+                    ))
+                    .await
+                    .ok()
+                    .flatten(),
+            };
+        }
+        let effective_quote_reply = context
+            .persona
+            .as_ref()
+            .map_or(ai_cfg.quote_reply, |persona| {
+                persona.quote_reply.resolve(ai_cfg.quote_reply)
+            });
         let reply_message_type = context.message_type.clone();
         context.quota_account_id = resolved_account_id;
         context.quota_group_id = resolved_group_id;
@@ -847,6 +872,7 @@ impl RuntimeEventStageHandler for AgentRuntimeStage {
         };
         // 提取并保留原生传输通道或旧版发送端供后台回复任务使用，同时立即释放入站事件循环。
         let mut reply_context = ctx.reply_context();
+        reply_context.quote_reply = effective_quote_reply;
         if ctx.is_notice
             && let Some(obj) = reply_context.event.as_object_mut()
         {

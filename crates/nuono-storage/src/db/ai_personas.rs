@@ -6,9 +6,10 @@ use crate::error::{NuonoError, Result};
 use nuono_app::persona::{
     DEFAULT_ASSISTANT_PERSONA_DESC, DEFAULT_ASSISTANT_PERSONA_ID, DEFAULT_ASSISTANT_PERSONA_NAME,
     DEFAULT_ASSISTANT_PERSONA_PROMPT, MAX_PERSONA_STICKERS, PersonaAssetKind, PersonaBinding,
-    PersonaBindingKey, PersonaCapabilityTier, PersonaInput, PersonaRecord, PersonaReplyLength,
-    PersonaScope, PersonaSticker, normalize_trigger_keywords, validate_asset_filename,
-    validate_persona_id, validate_sticker_label,
+    PersonaBindingKey, PersonaCapabilityTier, PersonaExpressionStyle, PersonaInput,
+    PersonaOutputMode, PersonaQuoteReply, PersonaRecord, PersonaReplyLength, PersonaScope,
+    PersonaSticker, normalize_trigger_keywords, validate_asset_filename, validate_persona_id,
+    validate_sticker_label,
 };
 use sea_orm::sea_query::{OnConflict, Query};
 use sea_orm::{
@@ -38,6 +39,9 @@ impl From<ai_personas::Model> for PersonaRecord {
             poke_enabled: row.poke_enabled,
             capability_tier: PersonaCapabilityTier::from_db(&row.capability_tier),
             reply_length: PersonaReplyLength::from_db(&row.reply_length),
+            output_mode: PersonaOutputMode::from_db(&row.output_mode),
+            quote_reply: PersonaQuoteReply::from_db(&row.quote_reply),
+            expression_style: PersonaExpressionStyle::from_db(&row.expression_style),
             stickers: serde_json::from_str(&row.stickers).unwrap_or_default(),
             revision: row.revision,
             updated_at: crate::clock::format_wire_ts(row.updated_at),
@@ -225,6 +229,9 @@ impl Database {
                     poke_enabled: Set(false),
                     capability_tier: Set(PersonaCapabilityTier::FollowGlobal.as_str().to_owned()),
                     reply_length: Set(PersonaReplyLength::Balanced.as_str().to_owned()),
+                    output_mode: Set(PersonaOutputMode::FollowGlobal.as_str().to_owned()),
+                    quote_reply: Set(PersonaQuoteReply::FollowGlobal.as_str().to_owned()),
+                    expression_style: Set(PersonaExpressionStyle::FollowGlobal.as_str().to_owned()),
                     stickers: Set("[]".to_owned()),
                     revision: Set(1),
                     updated_at: Set(crate::clock::store_time(now)),
@@ -268,6 +275,9 @@ impl Database {
             poke_enabled: Set(input.poke_enabled),
             capability_tier: Set(input.capability_tier.as_str().to_owned()),
             reply_length: Set(input.reply_length.as_str().to_owned()),
+            output_mode: Set(input.output_mode.as_str().to_owned()),
+            quote_reply: Set(input.quote_reply.as_str().to_owned()),
+            expression_style: Set(input.expression_style.as_str().to_owned()),
             stickers: Set("[]".to_owned()),
             revision: Set(1),
             updated_at: Set(crate::clock::store_time(crate::clock::db_now())),
@@ -313,6 +323,9 @@ impl Database {
             poke_enabled: Set(input.poke_enabled),
             capability_tier: Set(input.capability_tier.as_str().to_owned()),
             reply_length: Set(input.reply_length.as_str().to_owned()),
+            output_mode: Set(input.output_mode.as_str().to_owned()),
+            quote_reply: Set(input.quote_reply.as_str().to_owned()),
+            expression_style: Set(input.expression_style.as_str().to_owned()),
             revision: Set(revision),
             updated_at: Set(crate::clock::store_time(crate::clock::db_now())),
             ..Default::default()

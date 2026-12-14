@@ -185,7 +185,10 @@ async fn stale_unbinding_never_removes_a_reassigned_persona() {
 
 #[tokio::test]
 async fn persona_controls_persist_across_create_update_and_resolve() {
-    use nuono_app::persona::{PersonaCapabilityTier, PersonaReplyLength};
+    use nuono_app::persona::{
+        PersonaCapabilityTier, PersonaExpressionStyle, PersonaOutputMode, PersonaQuoteReply,
+        PersonaReplyLength,
+    };
 
     let db = test_support::test_db(3).await;
     let mut create = input("小菲比");
@@ -198,12 +201,18 @@ async fn persona_controls_persist_across_create_update_and_resolve() {
     create.poke_enabled = true;
     create.capability_tier = PersonaCapabilityTier::ChatOnly;
     create.reply_length = PersonaReplyLength::Brief;
+    create.output_mode = PersonaOutputMode::Segmented;
+    create.quote_reply = PersonaQuoteReply::Never;
+    create.expression_style = PersonaExpressionStyle::Lively;
 
     let created = db.create_ai_persona(FIRST, create).await.unwrap();
     assert_eq!(created.trigger_keywords, vec!["小菲比", "Phoebe"]);
     assert!(created.poke_enabled);
     assert_eq!(created.capability_tier, PersonaCapabilityTier::ChatOnly);
     assert_eq!(created.reply_length, PersonaReplyLength::Brief);
+    assert_eq!(created.output_mode, PersonaOutputMode::Segmented);
+    assert_eq!(created.quote_reply, PersonaQuoteReply::Never);
+    assert_eq!(created.expression_style, PersonaExpressionStyle::Lively);
 
     let b = binding(FIRST);
     let key = b.key();
@@ -213,17 +222,26 @@ async fn persona_controls_persist_across_create_update_and_resolve() {
     assert!(resolved.poke_enabled);
     assert_eq!(resolved.capability_tier, PersonaCapabilityTier::ChatOnly);
     assert_eq!(resolved.reply_length, PersonaReplyLength::Brief);
+    assert_eq!(resolved.output_mode, PersonaOutputMode::Segmented);
+    assert_eq!(resolved.quote_reply, PersonaQuoteReply::Never);
+    assert_eq!(resolved.expression_style, PersonaExpressionStyle::Lively);
 
     let mut update = input("小菲比");
     update.trigger_keywords = vec!["菲比".into()];
     update.poke_enabled = false;
     update.capability_tier = PersonaCapabilityTier::LowRisk;
     update.reply_length = PersonaReplyLength::Detailed;
+    update.output_mode = PersonaOutputMode::Complete;
+    update.quote_reply = PersonaQuoteReply::Always;
+    update.expression_style = PersonaExpressionStyle::Precise;
     let updated = db.update_ai_persona(FIRST, 1, update).await.unwrap();
     assert_eq!(updated.trigger_keywords, vec!["菲比"]);
     assert!(!updated.poke_enabled);
     assert_eq!(updated.capability_tier, PersonaCapabilityTier::LowRisk);
     assert_eq!(updated.reply_length, PersonaReplyLength::Detailed);
+    assert_eq!(updated.output_mode, PersonaOutputMode::Complete);
+    assert_eq!(updated.quote_reply, PersonaQuoteReply::Always);
+    assert_eq!(updated.expression_style, PersonaExpressionStyle::Precise);
     db.shutdown().await.unwrap();
 }
 

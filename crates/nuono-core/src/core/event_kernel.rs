@@ -763,8 +763,16 @@ impl EventKernel {
                     actor: native.actor.clone(),
                 },
             };
-            let quote = self.config.snapshot().await.ai.quote_reply
-                || native.bot.platform() == &crate::domain::Platform::QqOfficial;
+            let global_quote = self.config.snapshot().await.ai.quote_reply;
+            let persona_quote = reply
+                .context
+                .persona
+                .as_ref()
+                .map_or(global_quote, |persona| {
+                    persona.quote_reply.resolve(global_quote)
+                });
+            let quote =
+                persona_quote || native.bot.platform() == &crate::domain::Platform::QqOfficial;
             let action = OutboundAction::SendMessage {
                 target,
                 segments: vec![MessageSegment::Text {
