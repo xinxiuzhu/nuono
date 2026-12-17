@@ -94,7 +94,7 @@ fn nuono_config_controls_cargo_children_without_changing_process_environment() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("nuono.toml");
     let mut command = Command::new("cargo");
-    let config = BuildConfig::load(&path).unwrap();
+    let config = load_build_config(&path).unwrap();
     assert_eq!(
         apply_overrides(&mut command, config.incremental, None, None),
         "开启"
@@ -108,7 +108,7 @@ fn nuono_config_controls_cargo_children_without_changing_process_environment() {
     std::fs::write(&path, "[build]\nincremental = true\n").unwrap();
     let mut command = Command::new("cargo");
     // 解析与生产环境相同格式的配置文件，通过参数注入环境变量覆盖项，避免修改当前测试进程的全局环境变量。
-    let config = BuildConfig::load(&path).unwrap();
+    let config = load_build_config(&path).unwrap();
     assert_eq!(
         apply_overrides(&mut command, config.incremental, None, None),
         "开启"
@@ -119,7 +119,7 @@ fn nuono_config_controls_cargo_children_without_changing_process_environment() {
             .any(|(key, value)| key == "CARGO_INCREMENTAL" && value == Some("1".as_ref()))
     );
     std::fs::write(&path, "[build]\nincremental = false\n").unwrap();
-    let config = BuildConfig::load(&path).unwrap();
+    let config = load_build_config(&path).unwrap();
     apply_overrides(&mut command, config.incremental, None, None);
     assert!(
         command
@@ -298,7 +298,12 @@ fn build_environment_fingerprint_ignores_proxy_and_parent_package_vars_but_track
             old_bin.join(&rustc_name).into_os_string(),
         ),
     ]);
-    let baseline = build_environment_fingerprint_entries_from(true, &base);
+    let default_cfg = BuildConfig::default();
+    let non_incremental_cfg = BuildConfig {
+        incremental: false,
+        ..BuildConfig::default()
+    };
+    let baseline = build_environment_fingerprint_entries_from(&default_cfg, &base);
 
     // 代理、并发数及外层 `cargo run` 注入的包级环境变量不得改变指纹。
     let mut with_noise = base.clone();
@@ -317,25 +322,102 @@ fn build_environment_fingerprint_ignores_proxy_and_parent_package_vars_but_track
         OsString::from("CARGO_TARGET_TMPDIR"),
         OsString::from("/tmp/target-tmp"),
     );
+    let with_jobs_cfg = BuildConfig {
+        jobs: Some(2),
+        ..BuildConfig::default()
+    };
     assert_eq!(
-        build_environment_fingerprint_entries_from(true, &with_noise),
+        build_environment_fingerprint_entries_from(&with_jobs_cfg, &with_noise),
         baseline
     );
 
-    // 真实编译参数（RUSTFLAGS、自定义 RUSTC、incremental 配置）变化必须反映在指纹中。
+    // 真实编译参数（RUSTFLAGS、自定义 RUSTC、incremental 及 profile 覆盖项）变化必须反映在指纹中。
     assert_ne!(
-        build_environment_fingerprint_entries_from(false, &base),
+        build_environment_fingerprint_entries_from(&non_incremental_cfg, &base),
+        baseline
+    );
+    let low_mem_cfg = BuildConfig {
+        opt_level: Some("2".into()),
+        lto: Some("off".into()),
+        debug: Some("0".into()),
+        ..BuildConfig::default()
+    };
+    assert_ne!(
+        build_environment_fingerprint_entries_from(&low_mem_cfg, &base),
         baseline
     );
     base.insert(
         OsString::from("RUSTFLAGS"),
         OsString::from("-C target-cpu=native"),
     );
-    let with_flags = build_environment_fingerprint_entries_from(true, &base);
+    let with_flags = build_environment_fingerprint_entries_from(&default_cfg, &base);
     assert_ne!(with_flags, baseline);
     base.insert(OsString::from("RUSTC"), OsString::from("/custom/rustc"));
     assert_ne!(
-        build_environment_fingerprint_entries_from(true, &base),
+        build_environment_fingerprint_entries_from(&default_cfg, &base),
         with_flags
     );
+}
+
+#[test]
+fn build_profile_overrides_apply_from_nuono_toml_and_yield_to_explicit_env() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nuono.toml");
+    std::fs::write(
+        &path,
+        "[build]\nincremental = false\njobs = 2\nopt-level = 2\nlto = false\ndebug = 0\n",
+    )
+    .unwrap();
+    let config = load_build_config(&path).unwrap();
+    assert_eq!(config.jobs, Some(2));
+    assert_eq!(config.opt_level.as_deref(), Some("2"));
+    assert_eq!(config.lto.as_deref(), Some("off"));
+    assert_eq!(config.debug.as_deref(), Some("0"));
+
+    // 外部环境变量未设置时，从 nuono.toml 注入全部构建参数。
+    let mut cmd = Command::new("cargo");
+    apply_build_profile_overrides(&mut cmd, &config, |_| None);
+    let envs: std::collections::BTreeMap<_, _> = cmd.get_envs().collect();
+    assert_eq!(
+        envs.get(OsStr::new("CARGO_BUILD_JOBS")),
+        Some(&Some(OsStr::new("2")))
+    );
+    assert_eq!(
+        envs.get(OsStr::new("CARGO_PROFILE_RELEASE_OPT_LEVEL")),
+        Some(&Some(OsStr::new("2")))
+    );
+    assert_eq!(
+        envs.get(OsStr::new("CARGO_PROFILE_RELEASE_LTO")),
+        Some(&Some(OsStr::new("off")))
+    );
+    assert_eq!(
+        envs.get(OsStr::new("CARGO_PROFILE_RELEASE_DEBUG")),
+        Some(&Some(OsStr::new("0")))
+    );
+
+    // 显式外部环境变量优先于 nuono.toml。
+    let mut cmd_override = Command::new("cargo");
+    apply_build_profile_overrides(&mut cmd_override, &config, |key| match key {
+        "CARGO_BUILD_JOBS" => Some(OsString::from("4")),
+        "CARGO_PROFILE_RELEASE_OPT_LEVEL" => Some(OsString::from("3")),
+        _ => None,
+    });
+    let envs_override: std::collections::BTreeMap<_, _> = cmd_override.get_envs().collect();
+    assert!(!envs_override.contains_key(OsStr::new("CARGO_BUILD_JOBS")));
+    assert!(!envs_override.contains_key(OsStr::new("CARGO_PROFILE_RELEASE_OPT_LEVEL")));
+    assert_eq!(
+        envs_override.get(OsStr::new("CARGO_PROFILE_RELEASE_LTO")),
+        Some(&Some(OsStr::new("off")))
+    );
+
+    // 非法取值必须拒绝加载。
+    for bad in [
+        "[build]\njobs = 0\n",
+        "[build]\nopt_level = 9\n",
+        "[build]\nlto = \"invalid\"\n",
+        "[build]\ndebug = \"ultra\"\n",
+    ] {
+        std::fs::write(&path, bad).unwrap();
+        assert!(load_build_config(&path).is_err(), "应拒绝非法配置: {bad}");
+    }
 }

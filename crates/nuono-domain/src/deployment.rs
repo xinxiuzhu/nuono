@@ -1,6 +1,225 @@
-//! 宿主运行时与源码构建工具共用的轻量部署常量与命名规则（不含任何文件 I/O）。
+//! 宿主运行时与源码构建工具共用的轻量部署常量、构建配置与命名规则（不含任何文件 I/O）。
+
+use serde::de::{self, Deserializer, Visitor};
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
 pub const DEFAULT_BUILD_INCREMENTAL: bool = true;
 
 pub fn is_reserved_plugin_name(name: &str) -> bool {
     name.eq_ignore_ascii_case("hub")
+}
+
+/// 源码构建参数；仅从 `nuono.toml` 的 `[build]` 段读取，修改后在下一次构建时生效。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BuildConfig {
+    /// 是否开启增量编译（对应 `CARGO_INCREMENTAL`）。
+    pub incremental: bool,
+    /// 并行编译任务数上限（对应 `CARGO_BUILD_JOBS`，不填则交由 Cargo 自动决定）。
+    pub jobs: Option<u32>,
+    /// Release 优化等级（对应 `CARGO_PROFILE_RELEASE_OPT_LEVEL`，支持 `0` / `1` / `2` / `3` / `"s"` / `"z"`）。
+    #[serde(
+        default,
+        alias = "opt-level",
+        deserialize_with = "deserialize_opt_level"
+    )]
+    pub opt_level: Option<String>,
+    /// Release 链接期优化（对应 `CARGO_PROFILE_RELEASE_LTO`，支持 `false` / `true` / `"off"` / `"thin"` / `"fat"`）。
+    #[serde(default, deserialize_with = "deserialize_lto")]
+    pub lto: Option<String>,
+    /// Release 调试信息级别（对应 `CARGO_PROFILE_RELEASE_DEBUG`，支持 `0` / `1` / `2` / `false` / `true` / `"none"` / `"line-tables-only"` / `"limited"` / `"full"`）。
+    #[serde(default, deserialize_with = "deserialize_debug")]
+    pub debug: Option<String>,
+}
+
+impl Default for BuildConfig {
+    fn default() -> Self {
+        Self {
+            incremental: DEFAULT_BUILD_INCREMENTAL,
+            jobs: None,
+            opt_level: None,
+            lto: None,
+            debug: None,
+        }
+    }
+}
+
+impl BuildConfig {
+    /// 校验 `[build]` 段字段取值是否合法，返回面向用户的中文错误列表。
+    pub fn validate(&self) -> Result<(), Vec<String>> {
+        let mut errors = Vec::new();
+        if let Some(jobs) = self.jobs
+            && jobs == 0
+        {
+            errors.push("build.jobs 必须大于 0".to_string());
+        }
+        if let Some(opt_level) = self.opt_level.as_deref()
+            && !matches!(opt_level, "0" | "1" | "2" | "3" | "s" | "z")
+        {
+            errors.push("build.opt_level 必须是 0/1/2/3/\"s\"/\"z\" 之一".to_string());
+        }
+        if let Some(lto) = self.lto.as_deref()
+            && !matches!(lto, "off" | "thin" | "fat")
+        {
+            errors.push("build.lto 必须是 false/true/\"off\"/\"thin\"/\"fat\" 之一".to_string());
+        }
+        if let Some(debug) = self.debug.as_deref()
+            && !matches!(
+                debug,
+                "0" | "1" | "2" | "none" | "line-tables-only" | "limited" | "full"
+            )
+        {
+            errors.push(
+                "build.debug 必须是 0/1/2/false/true/\"none\"/\"line-tables-only\"/\"limited\"/\"full\" 之一"
+                    .to_string(),
+            );
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
+}
+
+fn deserialize_opt_level<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct OptLevelVisitor;
+    impl<'de> Visitor<'de> for OptLevelVisitor {
+        type Value = Option<String>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("整数 0..=3 或字符串 \"0\"/\"1\"/\"2\"/\"3\"/\"s\"/\"z\"")
+        }
+
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D2: Deserializer<'de>>(
+            self,
+            deserializer: D2,
+        ) -> Result<Self::Value, D2::Error> {
+            deserializer.deserialize_any(self)
+        }
+
+        fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+            Ok(Some(v.to_string()))
+        }
+
+        fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+            Ok(Some(v.to_string()))
+        }
+
+        fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            let normalized = v.trim().to_ascii_lowercase();
+            Ok((!normalized.is_empty()).then_some(normalized))
+        }
+    }
+    deserializer.deserialize_option(OptLevelVisitor)
+}
+
+fn deserialize_lto<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct LtoVisitor;
+    impl<'de> Visitor<'de> for LtoVisitor {
+        type Value = Option<String>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("布尔值或字符串 \"off\"/\"thin\"/\"fat\"")
+        }
+
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D2: Deserializer<'de>>(
+            self,
+            deserializer: D2,
+        ) -> Result<Self::Value, D2::Error> {
+            deserializer.deserialize_any(self)
+        }
+
+        fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+            Ok(Some(if v { "fat" } else { "off" }.to_string()))
+        }
+
+        fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            let normalized = match v.trim().to_ascii_lowercase().as_str() {
+                "" => return Ok(None),
+                "false" => "off".to_string(),
+                "true" => "fat".to_string(),
+                other => other.to_string(),
+            };
+            Ok(Some(normalized))
+        }
+    }
+    deserializer.deserialize_option(LtoVisitor)
+}
+
+fn deserialize_debug<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct DebugVisitor;
+    impl<'de> Visitor<'de> for DebugVisitor {
+        type Value = Option<String>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str(
+                "整数 0..=2、布尔值或字符串 \"none\"/\"line-tables-only\"/\"limited\"/\"full\"",
+            )
+        }
+
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D2: Deserializer<'de>>(
+            self,
+            deserializer: D2,
+        ) -> Result<Self::Value, D2::Error> {
+            deserializer.deserialize_any(self)
+        }
+
+        fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+            Ok(Some(if v { "2" } else { "0" }.to_string()))
+        }
+
+        fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+            Ok(Some(v.to_string()))
+        }
+
+        fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+            Ok(Some(v.to_string()))
+        }
+
+        fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            let normalized = match v.trim().to_ascii_lowercase().as_str() {
+                "" => return Ok(None),
+                "false" => "0".to_string(),
+                "true" => "2".to_string(),
+                other => other.to_string(),
+            };
+            Ok(Some(normalized))
+        }
+    }
+    deserializer.deserialize_option(DebugVisitor)
 }

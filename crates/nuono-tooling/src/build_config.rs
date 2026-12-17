@@ -1,36 +1,35 @@
 //! 读取本地启动配置中的构建偏好，并应用到 Cargo 子进程环境变量。
 use anyhow::{Context, Result};
+use nuono_domain::deployment::BuildConfig;
 use serde::Deserialize;
-#[derive(Deserialize)]
-#[serde(default)]
-struct BuildConfig {
-    incremental: bool,
-}
-impl Default for BuildConfig {
-    fn default() -> Self {
-        Self {
-            incremental: nuono_domain::deployment::DEFAULT_BUILD_INCREMENTAL,
+
+fn load_build_config(path: &Path) -> Result<BuildConfig> {
+    let content = match std::fs::read_to_string(path) {
+        Ok(value) => value,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(BuildConfig::default());
         }
+        Err(error) => anyhow::bail!("读取 {} 失败: {error}", path.display()),
+    };
+    if content.trim().is_empty() {
+        return Ok(BuildConfig::default());
     }
-}
-impl BuildConfig {
-    fn load(path: &Path) -> Result<Self> {
-        let content = match std::fs::read_to_string(path) {
-            Ok(value) => value,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self::default());
-            }
-            Err(error) => anyhow::bail!("读取 {} 失败: {error}", path.display()),
-        };
-        #[derive(Default, Deserialize)]
-        struct BootstrapBuild {
-            #[serde(default)]
-            build: BuildConfig,
-        }
-        toml::from_str::<BootstrapBuild>(&content)
-            .map(|config| config.build)
-            .map_err(|error| anyhow::anyhow!("解析 {} 失败: {error}", path.display()))
+    #[derive(Default, Deserialize)]
+    struct BootstrapBuild {
+        #[serde(default)]
+        build: BuildConfig,
     }
+    let build = toml::from_str::<BootstrapBuild>(&content)
+        .map(|config| config.build)
+        .map_err(|error| anyhow::anyhow!("解析 {} 失败: {error}", path.display()))?;
+    if let Err(errors) = build.validate() {
+        anyhow::bail!(
+            "{} 的 [build] 配置无效：{}",
+            path.display(),
+            errors.join("；")
+        );
+    }
+    Ok(build)
 }
 use std::{
     ffi::{OsStr, OsString},
@@ -196,11 +195,10 @@ pub(crate) fn rustc_command_for(environment: impl Fn(&str) -> Option<OsString>) 
 pub(crate) fn build_environment_fingerprint_entries(
     config_path: &Path,
 ) -> Result<Vec<(String, String)>> {
-    let config = BuildConfig::load(config_path)?;
+    let config = load_build_config(config_path)?;
     let env_map: std::collections::BTreeMap<OsString, OsString> = std::env::vars_os().collect();
     Ok(build_environment_fingerprint_entries_from(
-        config.incremental,
-        &env_map,
+        &config, &env_map,
     ))
 }
 
@@ -222,7 +220,7 @@ fn is_build_affecting_env(key: &str) -> bool {
 }
 
 pub(crate) fn build_environment_fingerprint_entries_from(
-    configured_incremental: bool,
+    configured: &BuildConfig,
     environment: &std::collections::BTreeMap<OsString, OsString>,
 ) -> Vec<(String, String)> {
     let lookup = |key: &str| environment.get(OsStr::new(key)).cloned();
@@ -241,8 +239,24 @@ pub(crate) fn build_environment_fingerprint_entries_from(
     } else {
         entries.push((
             "CARGO_INCREMENTAL".to_string(),
-            if configured_incremental { "1" } else { "0" }.to_string(),
+            if configured.incremental { "1" } else { "0" }.to_string(),
         ));
+    }
+
+    // `nuono.toml` 中会影响最终编译产物字节的 profile 覆盖项（外部环境变量优先，避免重复记录）。
+    for (env_key, configured_value) in [
+        (
+            "CARGO_PROFILE_RELEASE_OPT_LEVEL",
+            configured.opt_level.as_deref(),
+        ),
+        ("CARGO_PROFILE_RELEASE_LTO", configured.lto.as_deref()),
+        ("CARGO_PROFILE_RELEASE_DEBUG", configured.debug.as_deref()),
+    ] {
+        if lookup(env_key).is_none()
+            && let Some(value) = configured_value
+        {
+            entries.push((env_key.to_string(), value.to_string()));
+        }
     }
 
     if let Some(rustc) = lookup("RUSTC")
@@ -275,15 +289,49 @@ fn toolchain_bin_of(program: &Path, toolchains: Option<&Path>) -> Option<PathBuf
 }
 
 pub fn apply(command: &mut Command, config_path: &Path) -> Result<&'static str> {
-    let config = BuildConfig::load(config_path)?;
+    let config = load_build_config(config_path)?;
     clear_parent_package_environment(command, std::env::vars_os().map(|(key, _)| key));
-    // 编译并行度交由 Cargo 根据可用 CPU 核心数或用户配置（含继承的 CARGO_BUILD_JOBS）自行决定。
+    apply_build_profile_overrides(command, &config, |key| std::env::var_os(key));
     Ok(apply_overrides(
         command,
         config.incremental,
         std::env::var_os("CARGO_INCREMENTAL"),
         std::env::var_os("CARGO_BUILD_INCREMENTAL"),
     ))
+}
+
+fn command_has_env(command: &Command, target: &str) -> bool {
+    command
+        .get_envs()
+        .any(|(key, value)| key == OsStr::new(target) && value.is_some())
+}
+
+fn apply_build_profile_overrides(
+    command: &mut Command,
+    config: &BuildConfig,
+    environment: impl Fn(&str) -> Option<OsString>,
+) {
+    if let Some(jobs) = config.jobs
+        && environment("CARGO_BUILD_JOBS").is_none()
+        && !command_has_env(command, "CARGO_BUILD_JOBS")
+    {
+        command.env("CARGO_BUILD_JOBS", jobs.to_string());
+    }
+    for (env_key, configured) in [
+        (
+            "CARGO_PROFILE_RELEASE_OPT_LEVEL",
+            config.opt_level.as_deref(),
+        ),
+        ("CARGO_PROFILE_RELEASE_LTO", config.lto.as_deref()),
+        ("CARGO_PROFILE_RELEASE_DEBUG", config.debug.as_deref()),
+    ] {
+        if let Some(value) = configured
+            && environment(env_key).is_none()
+            && !command_has_env(command, env_key)
+        {
+            command.env(env_key, value);
+        }
+    }
 }
 
 fn is_package_environment(key: &OsStr) -> bool {

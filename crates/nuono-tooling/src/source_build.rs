@@ -1265,8 +1265,15 @@ fn build_prepared_application_locked(
     let mut command = crate::build_config::cargo_command()?;
     let incremental = crate::build_config::apply(&mut command, config_path)?;
     network.apply_cargo_env(&mut command);
-    let jobs =
-        std::env::var("CARGO_BUILD_JOBS").unwrap_or_else(|_| "自动（Cargo 配置或可用 CPU）".into());
+    let jobs = command
+        .get_envs()
+        .find_map(|(key, value)| {
+            (key == std::ffi::OsStr::new("CARGO_BUILD_JOBS"))
+                .then(|| value.map(|v| v.to_string_lossy().into_owned()))
+                .flatten()
+        })
+        .or_else(|| std::env::var("CARGO_BUILD_JOBS").ok())
+        .unwrap_or_else(|| "自动（Cargo 配置或可用 CPU）".into());
     eprintln!(
         "构建应用：{} 个已安装源码扩展，增量编译：{}，并行任务：{}（配置：{}；正在编译宿主及源码扩展，尚未启动服务）",
         prepared.selected.len(),

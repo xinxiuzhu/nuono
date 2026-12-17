@@ -275,52 +275,42 @@ impl CoreCommandsConfig {
 }
 
 /// 源码构建参数；只从 bootstrap 文件读取，修改后在下一次构建时生效。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct BuildConfig {
-    pub incremental: bool,
-}
+pub use nuono_domain::deployment::BuildConfig;
 
-impl Default for BuildConfig {
-    fn default() -> Self {
-        Self {
-            incremental: nuono_domain::deployment::DEFAULT_BUILD_INCREMENTAL,
+/// 在启动源码构建前同步读取 `[build]`，不连接数据库或校验运行模块。
+///
+/// 缺失或空文件使用默认值，不生成或改写文件；完整 bootstrap 模板由宿主首次
+/// 启动生成。未知的其他配置段不参与构建参数解析。
+pub fn load_build_config(path: &Path) -> Result<BuildConfig> {
+    let content = match std::fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(BuildConfig::default());
         }
+        Err(error) => {
+            return Err(NuonoError::ConfigLoad(format!(
+                "读取 {} 失败: {error}",
+                path.display()
+            )));
+        }
+    };
+    if content.trim().is_empty() {
+        return Ok(BuildConfig::default());
     }
-}
-
-impl BuildConfig {
-    /// 在启动源码构建前同步读取 `[build]`，不连接数据库或校验运行模块。
-    ///
-    /// 缺失或空文件使用默认值，不生成或改写文件；完整 bootstrap 模板由宿主首次
-    /// 启动生成。未知的其他配置段不参与构建参数解析。
-    pub fn load(path: &Path) -> Result<Self> {
-        let content = match std::fs::read_to_string(path) {
-            Ok(content) => content,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self::default());
-            }
-            Err(error) => {
-                return Err(NuonoError::ConfigLoad(format!(
-                    "读取 {} 失败: {error}",
-                    path.display()
-                )));
-            }
-        };
-        if content.trim().is_empty() {
-            return Ok(Self::default());
-        }
-        #[derive(Default, Deserialize)]
-        struct BootstrapBuild {
-            #[serde(default)]
-            build: BuildConfig,
-        }
-        toml::from_str::<BootstrapBuild>(&content)
-            .map(|config| config.build)
-            .map_err(|error| {
-                NuonoError::ConfigLoad(format!("解析 {} 失败: {error}", path.display()))
-            })
+    #[derive(Default, Deserialize)]
+    struct BootstrapBuild {
+        #[serde(default)]
+        build: BuildConfig,
     }
+    let build = toml::from_str::<BootstrapBuild>(&content)
+        .map(|config| config.build)
+        .map_err(|error| {
+            NuonoError::ConfigLoad(format!("解析 {} 失败: {error}", path.display()))
+        })?;
+    build
+        .validate()
+        .map_err(|errors| NuonoError::ConfigValidation(errors.join("; ")))?;
+    Ok(build)
 }
 
 /// 自动备份策略。
@@ -982,6 +972,9 @@ impl NuonoConfig {
         if self.security.rate_limit_per_minute > 1_000_000 {
             errors.push("security.rate_limit_per_minute 不能超过 1000000".to_string());
         }
+        if let Err(build_errors) = self.build.validate() {
+            errors.extend(build_errors);
+        }
         if !self.security.admin_auth_enabled
             && self
                 .host
@@ -1168,6 +1161,9 @@ impl NuonoConfig {
         ) {
             errors.push("log.level 必须是 TRACE/DEBUG/INFO/WARN/ERROR/OFF 之一".to_string());
         }
+        if let Err(build_errors) = self.build.validate() {
+            errors.extend(build_errors);
+        }
         if !self.security.admin_auth_enabled
             && self
                 .host
@@ -1283,6 +1279,11 @@ max_connections = 5
 [build]
 # 默认开启增量编译；改为 false 可关闭后续源码构建的增量缓存。
 incremental = true
+# 低内存机器可按需取消注释以降低编译峰值内存（修改后下次构建生效）：
+# jobs = 2
+# opt_level = 2
+# lto = "off"
+# debug = 0
 "#;
 
 /// 源码启动器在构建或初始化运行时前生成缺失的 bootstrap 文件。
@@ -1728,23 +1729,35 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nuono-build-config-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("nuono.toml");
-        assert_eq!(BuildConfig::load(&path).unwrap(), BuildConfig::default());
+        assert_eq!(load_build_config(&path).unwrap(), BuildConfig::default());
         assert!(!path.exists());
 
-        let content = "# user configuration\n[database]\nurl = 123\n[telegram]\nenabled = true\n[build]\nincremental = false\n";
+        let content = "# user configuration\n[database]\nurl = 123\n[telegram]\nenabled = true\n[build]\nincremental = false\njobs = 2\nopt_level = 2\nlto = \"off\"\ndebug = 0\n";
         std::fs::write(&path, content).unwrap();
-        assert!(!BuildConfig::load(&path).unwrap().incremental);
+        let parsed = load_build_config(&path).unwrap();
+        assert!(!parsed.incremental);
+        assert_eq!(parsed.jobs, Some(2));
+        assert_eq!(parsed.opt_level.as_deref(), Some("2"));
+        assert_eq!(parsed.lto.as_deref(), Some("off"));
+        assert_eq!(parsed.debug.as_deref(), Some("0"));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
 
         std::fs::write(&path, "[build]\nincremental = \"yes\"\n").unwrap();
         assert!(
-            BuildConfig::load(&path)
+            load_build_config(&path)
                 .unwrap_err()
                 .to_string()
                 .contains("nuono.toml")
         );
+        std::fs::write(&path, "[build]\njobs = 0\n").unwrap();
+        assert!(
+            load_build_config(&path)
+                .unwrap_err()
+                .to_string()
+                .contains("build.jobs")
+        );
         std::fs::write(&path, " \n").unwrap();
-        assert_eq!(BuildConfig::load(&path).unwrap(), BuildConfig::default());
+        assert_eq!(load_build_config(&path).unwrap(), BuildConfig::default());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1855,7 +1868,11 @@ mod tests {
         assert!(content.contains("bootstrap 配置"));
         assert!(content.contains("[build]"));
         assert!(!content.contains("[upstream]"));
-        assert!(!content.contains("level ="));
+        assert!(
+            !content
+                .lines()
+                .any(|line| line.trim_start().starts_with("level ="))
+        );
         let parsed: NuonoConfig = toml::from_str(&content).unwrap();
         assert!(parsed.validate_bootstrap().is_ok());
         assert_eq!(parsed.host, config.host);
@@ -1876,7 +1893,10 @@ mod tests {
                     .into(),
                 max_connections: 7,
             },
-            build: BuildConfig { incremental: false },
+            build: BuildConfig {
+                incremental: false,
+                ..BuildConfig::default()
+            },
             ..NuonoConfig::default()
         };
         user.save(&path).await.unwrap();

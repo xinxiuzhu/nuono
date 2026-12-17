@@ -329,8 +329,16 @@ pub fn build(
     let mut command = Command::new("cargo");
     crate::build_config::apply(&mut command, config)?;
     for (key, value) in command.get_envs() {
-        if matches!(key.to_str(), Some("CARGO_INCREMENTAL" | "CARGO_BUILD_JOBS"))
-            && let Some(value) = value
+        if matches!(
+            key.to_str(),
+            Some(
+                "CARGO_INCREMENTAL"
+                    | "CARGO_BUILD_JOBS"
+                    | "CARGO_PROFILE_RELEASE_OPT_LEVEL"
+                    | "CARGO_PROFILE_RELEASE_LTO"
+                    | "CARGO_PROFILE_RELEASE_DEBUG"
+            )
+        ) && let Some(value) = value
         {
             parameters.insert(
                 key.to_string_lossy().into_owned(),
