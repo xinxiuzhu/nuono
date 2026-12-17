@@ -25,6 +25,12 @@ const REPLY_ENRICH_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_ENRICH_REPLIES_PER_EVENT: usize = 3;
 /// 单条被引用消息快照最多保留的图片数量。
 const MAX_ENRICH_IMAGES_PER_REPLY: usize = 16;
+/// 被引用消息本身是合并转发卡片时，展开内容的额外反查次数上限。
+const MAX_ENRICH_FORWARD_FETCHES: usize = 4;
+/// 合并转发展开的嵌套层数上限（卡片 -> 聊天记录 -> 子转发）。
+const MAX_ENRICH_FORWARD_DEPTH: usize = 2;
+/// 引用快照从合并转发中提取正文的字符上限。
+const MAX_ENRICH_FORWARD_TEXT_CHARS: usize = 1000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct EnrichedReplySnapshot {
@@ -258,7 +264,7 @@ async fn lookup_reply_snapshot(
     }
 
     let fetched = FetchedMessage::from_platform_value(reply_id, value);
-    let text = {
+    let mut text = {
         let trimmed = fetched.text.trim();
         (!trimmed.is_empty()).then(|| trimmed.to_owned())
     };
@@ -268,8 +274,31 @@ async fn lookup_reply_snapshot(
         .map(str::trim)
         .filter(|id| !id.is_empty())
         .map(str::to_owned);
-    let images: Vec<FileSource> = fetched
-        .image_sources()
+    let mut images: Vec<FileSource> = fetched.image_sources();
+
+    // 被引用的消息本身可能就是合并转发卡片：卡片内容里没有顶层图片/正文，
+    // 需要沿转发 ID 再反查一次聊天记录，把其中每一张图片都并入引用快照，
+    // 这样插件侧（如角色面板图上传）才能从引用里读到全部图片。
+    if let Some((forward_text, forward_images)) = expand_reply_forward_content(
+        action_router,
+        action_sink,
+        route,
+        can_route,
+        &fetched.segments,
+    )
+    .await
+    {
+        if text.is_none() && !forward_text.trim().is_empty() {
+            text = Some(forward_text.trim().to_owned());
+        }
+        for image in forward_images {
+            if !images.contains(&image) {
+                images.push(image);
+            }
+        }
+    }
+
+    let images: Vec<FileSource> = images
         .into_iter()
         .take(MAX_ENRICH_IMAGES_PER_REPLY)
         .collect();
@@ -280,6 +309,189 @@ async fn lookup_reply_snapshot(
         images,
     };
     snapshot.is_populated().then_some(snapshot)
+}
+
+/// 展开被引用消息里的合并转发：返回聊天记录中的正文与图片。
+///
+/// 只处理 forward / node / forward_msg 段，按 get_forward_msg 反查内容；
+/// 任何一步失败都 fail-open 返回已收集到的部分，不影响引用快照其它字段。
+async fn expand_reply_forward_content(
+    action_router: &RuntimeActionRouter,
+    action_sink: Option<&Arc<dyn RuntimeActionSink>>,
+    route: &RuntimeBotRoute,
+    can_route: bool,
+    segments: &[MessageSegment],
+) -> Option<(String, Vec<FileSource>)> {
+    let mut pending: Vec<(String, usize)> = segments
+        .iter()
+        .filter_map(forward_segment_id)
+        .map(|id| (id, 0))
+        .collect();
+    if pending.is_empty() {
+        return None;
+    }
+
+    let mut text = String::new();
+    let mut images: Vec<FileSource> = Vec::new();
+    let mut queried: Vec<String> = Vec::new();
+    let mut fetches = 0;
+    while let Some((id, depth)) = pending.pop() {
+        if fetches >= MAX_ENRICH_FORWARD_FETCHES {
+            break;
+        }
+        if queried.iter().any(|existing| existing == &id) {
+            continue;
+        }
+        queried.push(id.clone());
+        fetches += 1;
+        let payload = json!({
+            "action": "get_forward_msg",
+            "params": { "id": id, "message_id": id }
+        });
+        let result = if can_route {
+            tokio::time::timeout(REPLY_ENRICH_TIMEOUT, action_router.call(route, payload)).await
+        } else {
+            let sink = action_sink?;
+            tokio::time::timeout(REPLY_ENRICH_TIMEOUT, sink.call_action(payload)).await
+        };
+        let Ok(Ok(value)) = result else {
+            debug!(
+                platform = %route.platform,
+                forward_id = %id,
+                "被引用的合并转发自动展开失败，已保留已收集内容"
+            );
+            continue;
+        };
+        walk_forward_payload(&value, depth, &mut pending, &mut text, &mut images);
+    }
+
+    (!text.trim().is_empty() || !images.is_empty()).then_some((text, images))
+}
+
+/// 从 forward / node / forward_msg 段里取转发 ID。
+fn forward_segment_id(segment: &MessageSegment) -> Option<String> {
+    let MessageSegment::Unknown { kind, data } = segment else {
+        return None;
+    };
+    if !matches!(kind.as_str(), "forward" | "node" | "forward_msg") {
+        return None;
+    }
+    forward_id_of(data)
+}
+
+fn forward_id_of(data: &Value) -> Option<String> {
+    if let Some(id) = data
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && *id != "0")
+    {
+        return Some(id.to_owned());
+    }
+    for key in ["id", "message_id", "forward_id", "res_id"] {
+        if let Some(id) = exact_id(data.get(key)) {
+            let id = id.trim();
+            if !id.is_empty() && id != "0" {
+                return Some(id.to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// 递归遍历 get_forward_msg 返回的聊天记录，抽取正文、图片与更深层的转发 ID。
+fn walk_forward_payload(
+    value: &Value,
+    depth: usize,
+    pending: &mut Vec<(String, usize)>,
+    text: &mut String,
+    images: &mut Vec<FileSource>,
+) {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                walk_forward_payload(item, depth, pending, text, images);
+            }
+        }
+        Value::Object(map) => {
+            if let Some(content) = map
+                .get("content")
+                .or_else(|| map.get("message"))
+                .or_else(|| map.get("messages"))
+            {
+                walk_forward_payload(content, depth, pending, text, images);
+                return;
+            }
+            let Some(kind) = map.get("type").and_then(Value::as_str) else {
+                // 协议端原始响应外层通常还包着 status/data。
+                if let Some(data) = map.get("data") {
+                    walk_forward_payload(data, depth, pending, text, images);
+                }
+                return;
+            };
+            let data = map.get("data").unwrap_or(&Value::Null);
+            match kind {
+                "text" => {
+                    let text_value = data
+                        .as_str()
+                        .map(str::to_owned)
+                        .or_else(|| data.get("text").and_then(Value::as_str).map(str::to_owned));
+                    if let Some(text_value) = text_value {
+                        push_forward_text(text, text_value.trim());
+                    }
+                }
+                "image" => {
+                    for key in ["url", "file"] {
+                        let source =
+                            data.get(key)
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|source| {
+                                    source.starts_with("http://") || source.starts_with("https://")
+                                });
+                        if let Some(source) = source {
+                            let source = FileSource::from_wire(source.to_owned());
+                            if !images.contains(&source) {
+                                images.push(source);
+                            }
+                            break;
+                        }
+                    }
+                }
+                "forward" | "node" | "forward_msg" => {
+                    if let Some(nested) = message_content_of(data) {
+                        walk_forward_payload(nested, depth, pending, text, images);
+                    } else if depth < MAX_ENRICH_FORWARD_DEPTH
+                        && let Some(id) = forward_id_of(data)
+                    {
+                        pending.push((id, depth + 1));
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+fn message_content_of<'a>(data: &'a Value) -> Option<&'a Value> {
+    data.get("content")
+        .or_else(|| data.get("message"))
+        .or_else(|| data.get("messages"))
+}
+
+fn push_forward_text(text: &mut String, value: &str) {
+    if value.is_empty() || text.chars().count() >= MAX_ENRICH_FORWARD_TEXT_CHARS {
+        return;
+    }
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    text.push_str(value);
+    if text.chars().count() > MAX_ENRICH_FORWARD_TEXT_CHARS
+        && let Some((cut, _)) = text.char_indices().nth(MAX_ENRICH_FORWARD_TEXT_CHARS)
+    {
+        text.truncate(cut);
+    }
 }
 
 fn apply_to_domain_event(
@@ -739,6 +951,106 @@ mod tests {
         assert_eq!(
             domain.as_ref().unwrap().message().unwrap().segments[0],
             MessageSegment::reply("404")
+        );
+    }
+
+    #[tokio::test]
+    async fn enriches_reply_to_merged_forward_with_all_images() {
+        use std::collections::VecDeque;
+
+        struct ScriptedSink {
+            calls: Mutex<Vec<Value>>,
+            responses: Mutex<VecDeque<crate::error::Result<Value>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl RuntimeActionSink for ScriptedSink {
+            async fn send_action(&self, _: Value) -> crate::error::Result<()> {
+                Ok(())
+            }
+
+            async fn call_action(&self, action: Value) -> crate::error::Result<Value> {
+                self.calls.lock().unwrap().push(action);
+                self.responses
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or(Ok(json!({})))
+            }
+        }
+
+        let router = RuntimeActionRouter::new();
+        let route = RuntimeBotRoute::new("onebot", "inst-1", "10000");
+        let sink = Arc::new(ScriptedSink {
+            calls: Mutex::default(),
+            responses: Mutex::new(VecDeque::from(vec![
+                Ok(json!({
+                    "message_id": "forward-card-1",
+                    "sender": { "user_id": 4242 },
+                    "message": [{ "type": "forward", "data": { "id": "fwd-9" } }]
+                })),
+                Ok(json!({
+                    "status": "ok",
+                    "data": { "messages": [
+                        { "sender": { "nickname": "a" }, "message": [
+                            { "type": "image", "data": { "url": "https://example.com/panel-1.png" } }
+                        ] },
+                        { "message": [
+                            { "type": "image", "data": { "url": "https://example.com/panel-2.png" } },
+                            { "type": "text", "data": { "text": "面板图" } }
+                        ] }
+                    ] }
+                })),
+            ])),
+        });
+        router.register(route.clone(), sink.clone());
+
+        let mut runtime_event = json!({
+            "post_type": "message",
+            "message_type": "group",
+            "self_id": 10000,
+            "user_id": 20000,
+            "group_id": 30000,
+            "message_id": 600,
+            "raw_message": "上传今汐面板图",
+            "route": route,
+            "message": [
+                { "type": "reply", "data": { "id": "forward-card-1" } },
+                { "type": "text", "data": { "text": "上传今汐面板图" } }
+            ]
+        });
+        let mut domain = Some(onebot_domain_event(vec![
+            MessageSegment::reply("forward-card-1"),
+            MessageSegment::text("上传今汐面板图"),
+        ]));
+
+        enrich_inbound_message(&router, None, 10000, &mut runtime_event, &mut domain, None).await;
+
+        let calls = sink.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1]["action"], "get_forward_msg");
+        assert_eq!(calls[1]["params"]["id"], "fwd-9");
+
+        let reply_data = &runtime_event["message"][0]["data"];
+        assert_eq!(
+            reply_data["images"],
+            json!([
+                "https://example.com/panel-1.png",
+                "https://example.com/panel-2.png"
+            ])
+        );
+        assert_eq!(reply_data["text"], "面板图");
+
+        let sdk_event = nuono_plugin::Event::with_domain(&runtime_event, domain.as_ref());
+        let snapshot = sdk_event
+            .reply_snapshot()
+            .expect("合并转发引用应读到完整快照");
+        assert_eq!(
+            snapshot.image_sources(),
+            vec![
+                "https://example.com/panel-1.png",
+                "https://example.com/panel-2.png"
+            ]
         );
     }
 }
