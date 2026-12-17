@@ -6,7 +6,7 @@
 //! 统一 `get_message` 动作（OneBot 自动映射为 `get_msg`），并将补齐结果同步写回领域事件、
 //! 运行时 JSON 与统一事件。所有反查均受超时与数量上限约束且严格 fail-open，绝不阻塞或丢弃正常消息。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -322,7 +322,7 @@ async fn expand_reply_forward_content(
     can_route: bool,
     segments: &[MessageSegment],
 ) -> Option<(String, Vec<FileSource>)> {
-    let mut pending: Vec<(String, usize)> = segments
+    let mut pending: VecDeque<(String, usize)> = segments
         .iter()
         .filter_map(forward_segment_id)
         .map(|id| (id, 0))
@@ -335,7 +335,7 @@ async fn expand_reply_forward_content(
     let mut images: Vec<FileSource> = Vec::new();
     let mut queried: Vec<String> = Vec::new();
     let mut fetches = 0;
-    while let Some((id, depth)) = pending.pop() {
+    while let Some((id, depth)) = pending.pop_front() {
         if fetches >= MAX_ENRICH_FORWARD_FETCHES {
             break;
         }
@@ -402,7 +402,7 @@ fn forward_id_of(data: &Value) -> Option<String> {
 fn walk_forward_payload(
     value: &Value,
     depth: usize,
-    pending: &mut Vec<(String, usize)>,
+    pending: &mut VecDeque<(String, usize)>,
     text: &mut String,
     images: &mut Vec<FileSource>,
 ) {
@@ -463,7 +463,7 @@ fn walk_forward_payload(
                     } else if depth < MAX_ENRICH_FORWARD_DEPTH
                         && let Some(id) = forward_id_of(data)
                     {
-                        pending.push((id, depth + 1));
+                        pending.push_back((id, depth + 1));
                     }
                 }
                 _ => {}
@@ -473,7 +473,7 @@ fn walk_forward_payload(
     }
 }
 
-fn message_content_of<'a>(data: &'a Value) -> Option<&'a Value> {
+fn message_content_of(data: &Value) -> Option<&Value> {
     data.get("content")
         .or_else(|| data.get("message"))
         .or_else(|| data.get("messages"))
