@@ -120,7 +120,7 @@ if level == PermissionLevel::Banned { ... }
   ```bash
   cargo run -- plugin new my-plugin
   ```
-- 插件由各自独立仓库维护，请勿将本机业务插件源码或 `target/` 产物提交到框架仓库。详见 [插件开发指南](docs/plugins/README.md)。
+- 插件由各自独立仓库维护，请勿将本机业务插件源码或 `target/` 产物提交到框架仓库。详见 [Nuono 文档站](https://docs.nuono.win)。
 
 ---
 

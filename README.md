@@ -44,7 +44,7 @@ cargo run --release -- build --output dist/nuono
 
 ## 文档导航
 
-- [插件开发指南](docs/plugins/README.md) — 指令、监听、配置表单、存储与测试工具
+- [开发文档与插件指南](https://docs.nuono.win) — 安装部署、指令、监听、配置表单、存储与测试工具
 - [扩展目录与投稿](registry/README.md) — 通过本仓库 Issue 提交 GitHub 插件或适配器
 - [参与贡献](CONTRIBUTING.md) — 代码结构、测试规范与提交流程
 - [安全策略](SECURITY.md) — 漏洞反馈方式与安全边界说明
