@@ -108,10 +108,11 @@ async fn qq_inline_reusable_images_keep_their_order_and_host_button_registration
     );
 }
 #[tokio::test]
-async fn single_markdown_is_segment_array_and_plain_chat_never_reads_policy() {
+async fn single_markdown_is_segment_array_and_plain_chat_respects_quote_policy() {
     let (bot, sink, port, _) = fixture("telegram", Default::default());
     bot.send("plain").await.unwrap();
-    assert_eq!(port.reads.load(std::sync::atomic::Ordering::SeqCst), 0);
+    // 普通回复需读取一次平台交互策略以决定是否引用原消息（Telegram 默认开启，OneBot 默认关闭）。
+    assert_eq!(port.reads.load(std::sync::atomic::Ordering::SeqCst), 1);
     bot.send_markdown("*bold*").await.unwrap();
     let calls = sink.0.lock().unwrap();
     assert_eq!(calls[1]["params"]["message"][0]["type"], "markdown");

@@ -498,6 +498,14 @@ pub(super) struct SetUserAiQuotaRequest {
     pub day_tokens: Option<u64>,
     #[serde(default)]
     pub month_tokens: Option<u64>,
+    #[serde(default)]
+    pub minute_requests: Option<u64>,
+    #[serde(default)]
+    pub hour_requests: Option<u64>,
+    #[serde(default)]
+    pub day_requests: Option<u64>,
+    #[serde(default)]
+    pub month_requests: Option<u64>,
 }
 
 /// GET /api/users/{id}/ai-quota
@@ -529,6 +537,11 @@ pub(super) async fn get_user_ai_quota_handler(
         .tz_offset
         .unwrap_or_else(|| chrono::Local::now().offset().local_minus_utc() / 60)
         .clamp(-720, 840);
+    let default_limits = state
+        .db
+        .get_default_user_ai_quota_limits()
+        .await
+        .unwrap_or_default();
     match state
         .db
         .get_ai_token_quota(nuono_app::entitlement::SUBJECT_USER, target_id, tz_offset)
@@ -538,6 +551,7 @@ pub(super) async fn get_user_ai_quota_handler(
             "user_id": target_id.to_string(),
             "username": target.username,
             "limits": snapshot.limits,
+            "default_limits": default_limits,
             "usage": snapshot.usage,
         }))
         .into_response(),
@@ -582,6 +596,10 @@ pub(super) async fn set_user_ai_quota_handler(
         hour_tokens: body.hour_tokens,
         day_tokens: body.day_tokens,
         month_tokens: body.month_tokens,
+        minute_requests: body.minute_requests,
+        hour_requests: body.hour_requests,
+        day_requests: body.day_requests,
+        month_requests: body.month_requests,
     };
     let snapshot = match state
         .db

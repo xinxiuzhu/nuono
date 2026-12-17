@@ -54,10 +54,23 @@ async fn old_settings_default_then_exact_routes_and_partial_policy_persist_witho
         message_interactions_revision(&manager.snapshot().await.message_interactions).unwrap();
     manager.update_message_interactions_patch(patch(json!({"message_interactions":{
         "default":{"button_columns":4},
+        "platforms":[{"platform":"qq_official","buttons":"native","button_columns":3}],
         "routes":[{"platform":"onebot","instance_id":"adapter/甲","bot_self_id":"00042","markdown":"plain"}]
     }})), &revision).await.unwrap();
     let settings = manager.snapshot().await.message_interactions.clone();
     assert_eq!(settings.default.button_columns, 4);
+    assert_eq!(
+        settings
+            .resolve("qq_official", "any-instance", "any-bot")
+            .buttons,
+        ButtonMode::Native
+    );
+    assert_eq!(
+        settings
+            .resolve("qq_official", "any-instance", "any-bot")
+            .button_columns,
+        3
+    );
     assert_eq!(
         settings.resolve("onebot", "adapter/甲", "00042").markdown,
         MarkdownMode::Plain

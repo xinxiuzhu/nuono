@@ -90,9 +90,6 @@ pub struct AIConfig {
     /// 机器人自动回复子开关（群聊 @机器人 / 私聊触发）；仅在 AI 总开关开启时生效。
     #[serde(default)]
     pub reply_enabled: bool,
-    /// 机器人自动回复时是否引用原消息（QQ 官机因平台协议强制要求仍保留被动回复关联）。
-    #[serde(default = "default_quote_reply")]
-    pub quote_reply: bool,
     pub provider: String,
     pub model: String,
     pub api_key: Option<String>,
@@ -190,10 +187,6 @@ fn default_agent_memory_auto_extract_enabled() -> bool {
     true
 }
 
-fn default_quote_reply() -> bool {
-    true
-}
-
 fn default_run_max_rounds() -> u32 {
     25
 }
@@ -218,7 +211,6 @@ impl Default for AIConfig {
             web: Default::default(),
             enabled: false,
             reply_enabled: false,
-            quote_reply: default_quote_reply(),
             provider: String::new(),
             model: String::new(),
             api_key: None,

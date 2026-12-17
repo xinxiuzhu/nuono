@@ -2,7 +2,7 @@
 //!
 //! 启用 `nuono-plugin` 的 `obscura` feature 即可链接该引擎。Nuono 宿主会在主线程完成 V8 初始化；
 //! 独立运行的二进制或测试程序在发起浏览器任务前，必须在主线程调用一次 [`initialize`]。
-//! 每次页面抓取都会创建独立的浏览器上下文；构建要求与取消语义的限制详见 `docs/plugins/OBSCURA.md`。
+//! 每次页面抓取都会创建独立的浏览器上下文；在不支持的平台或未启用 `obscura` feature 时可通过 [`is_available`] 检测。
 
 use std::{sync::Arc, time::Duration};
 #[cfg(any(feature = "obscura", test))]

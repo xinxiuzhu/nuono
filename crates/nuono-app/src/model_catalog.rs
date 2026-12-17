@@ -116,11 +116,109 @@ impl fmt::Debug for AiProviderRecord {
     }
 }
 
+/// 模型扩展能力与运行参数档案：协议覆盖、思考等级、多模态/工具支持、并发上限与上下文窗口。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelProfile {
+    #[serde(default)]
+    pub protocol_override: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default = "default_true")]
+    pub supports_vision: bool,
+    #[serde(default)]
+    pub supports_audio: bool,
+    #[serde(default)]
+    pub supports_video: bool,
+    #[serde(default = "default_true")]
+    pub supports_tools: bool,
+    #[serde(default)]
+    pub max_concurrency: Option<u32>,
+    #[serde(default)]
+    pub context_window: Option<u32>,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+impl Default for ModelProfile {
+    fn default() -> Self {
+        Self {
+            protocol_override: None,
+            reasoning_effort: None,
+            supports_vision: true,
+            supports_audio: false,
+            supports_video: false,
+            supports_tools: true,
+            max_concurrency: None,
+            context_window: None,
+        }
+    }
+}
+
+/// 校验协议标识符（允许 None 表示跟随所属渠道）。
+pub fn validate_model_protocol(protocol: Option<&str>) -> Result<Option<String>> {
+    let Some(raw) = protocol.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if matches!(
+        raw,
+        "openai_compatible" | "responses" | "anthropic" | "gemini"
+    ) {
+        Ok(Some(raw.to_owned()))
+    } else {
+        Err(NuonoError::Validation(
+            "接口协议仅支持跟随渠道或选择 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Google Gemini".into(),
+        ))
+    }
+}
+
+/// 校验思考等级（允许 None 表示保持模型默认行为）。
+pub fn validate_reasoning_effort(effort: Option<&str>) -> Result<Option<String>> {
+    let Some(raw) = effort.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let norm = raw.to_ascii_lowercase();
+    if matches!(norm.as_str(), "none" | "low" | "medium" | "high") {
+        Ok(Some(norm))
+    } else {
+        Err(NuonoError::Validation(
+            "思考等级仅支持默认、关闭（none）、低（low）、中（medium）或高（high）".into(),
+        ))
+    }
+}
+
+/// 校验单模型并发上限（1–256，None 表示不限）。
+pub fn validate_max_concurrency(value: Option<u32>) -> Result<Option<u32>> {
+    if let Some(n) = value
+        && !(1..=256).contains(&n)
+    {
+        return Err(NuonoError::Validation(
+            "模型并发上限须在 1 至 256 之间，留空表示不限制".into(),
+        ));
+    }
+    Ok(value)
+}
+
+/// 校验上下文窗口长度（1024–10000000 Token，None 表示自动/未指定）。
+pub fn validate_context_window(value: Option<u32>) -> Result<Option<u32>> {
+    if let Some(n) = value
+        && !(1024..=10_000_000).contains(&n)
+    {
+        return Err(NuonoError::Validation(
+            "上下文窗口须在 1024 至 10000000 Token 之间，留空表示自动".into(),
+        ));
+    }
+    Ok(value)
+}
+
+#[derive(Default)]
 pub struct CreateAiModel<'a> {
     pub provider_id: i64,
     pub name: &'a str,
     pub model_id: &'a str,
     pub capability: ModelCapability,
+    pub profile: ModelProfile,
 }
 
 #[derive(Default)]
@@ -130,6 +228,14 @@ pub struct UpdateAiModel<'a> {
     pub model_id: Option<&'a str>,
     pub capability: Option<ModelCapability>,
     pub enabled: Option<bool>,
+    pub protocol_override: Option<Option<&'a str>>,
+    pub reasoning_effort: Option<Option<&'a str>>,
+    pub supports_vision: Option<bool>,
+    pub supports_audio: Option<bool>,
+    pub supports_video: Option<bool>,
+    pub supports_tools: Option<bool>,
+    pub max_concurrency: Option<Option<u32>>,
+    pub context_window: Option<Option<u32>>,
 }
 
 pub enum ModelChange<'a> {
@@ -153,7 +259,18 @@ pub struct AiModelRecord {
     pub provider_id: i64,
     pub provider_name: String,
     pub vendor: String,
+    /// 当前生效的接口协议（模型覆盖协议优先，未设置时跟随所属渠道）。
     pub protocol: String,
+    /// 所属渠道配置的默认协议。
+    pub provider_protocol: String,
+    pub protocol_override: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub supports_vision: bool,
+    pub supports_audio: bool,
+    pub supports_video: bool,
+    pub supports_tools: bool,
+    pub max_concurrency: Option<u32>,
+    pub context_window: Option<u32>,
     pub base_url: String,
     pub api_key: Option<String>,
     pub provider_enabled: bool,

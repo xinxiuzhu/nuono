@@ -7,7 +7,7 @@ mod ai_models;
 mod ai_usage_shutdown_tests;
 pub use ai_models::{
     AiModelRecord, AiProviderRecord, CreateAiModel, CreateAiProvider, ModelCapability,
-    UpdateAiModel, UpdateAiProvider,
+    ModelProfile, UpdateAiModel, UpdateAiProvider,
 };
 mod ai_personas;
 pub(crate) mod assistant;

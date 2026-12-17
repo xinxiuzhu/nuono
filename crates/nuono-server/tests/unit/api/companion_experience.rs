@@ -224,6 +224,7 @@ async fn companion_experience_isolates_cards_and_honors_forgetting_and_clear_rou
             name: "companion-experience-fixture",
             model_id: "fixture",
             capability: nuono_core::db::ModelCapability::Chat,
+            ..Default::default()
         })
         .await
         .unwrap();

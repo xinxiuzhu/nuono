@@ -2,7 +2,7 @@
 use axum::extract::State;
 use nuono_app::message_interactions::{
     ButtonMode, FallbackMode, MarkdownMode, MessageInteractionSettings, MessagePolicy,
-    MessageRoutePolicy,
+    MessageRoutePolicy, PlatformMessagePolicy,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -30,6 +30,7 @@ pub(super) struct MessagePolicyPatch {
     markdown_template_key: Option<String>,
     button_template_id: Option<String>,
     onebot_extensions: Option<bool>,
+    quote_reply: Option<bool>,
 }
 
 impl MessagePolicyPatch {
@@ -51,6 +52,10 @@ impl MessagePolicyPatch {
         field!(markdown_template_key);
         field!(button_template_id);
         field!(onebot_extensions);
+        if let Some(value) = self.quote_reply {
+            patch.insert("quote_reply".into(), json!(value));
+            policy.quote_reply = Some(value);
+        }
         policy.validate().map_err(|error| error.to_string())?;
         Ok(Value::Object(patch))
     }
@@ -61,6 +66,8 @@ impl MessagePolicyPatch {
 #[schema(as = api::system_config::MessageInteractionPatch)]
 pub(super) struct MessageInteractionPatch {
     default: Option<MessagePolicyPatch>,
+    #[schema(value_type = Option<Vec<Object>>)]
+    platforms: Option<Vec<PlatformMessagePolicy>>,
     #[schema(value_type = Option<Vec<Object>>)]
     routes: Option<Vec<MessageRoutePolicy>>,
 }
@@ -73,6 +80,10 @@ impl MessageInteractionPatch {
         let mut patch = serde_json::Map::new();
         if let Some(default) = self.default {
             patch.insert("default".into(), default.apply(&mut candidate.default)?);
+        }
+        if let Some(platforms) = self.platforms {
+            patch.insert("platforms".into(), json!(platforms));
+            candidate.platforms = platforms;
         }
         if let Some(routes) = self.routes {
             patch.insert("routes".into(), json!(routes));
@@ -166,6 +177,16 @@ mod tests {
                 .unwrap(),
             json!({"routes":[]})
         );
+        let patch: MessageInteractionPatch = serde_json::from_value(json!({
+            "platforms":[{"platform":"qq_official","buttons":"native","button_columns":3}]
+        }))
+        .unwrap();
+        let applied = patch
+            .into_settings(MessageInteractionSettings::default())
+            .unwrap();
+        assert_eq!(applied["platforms"][0]["platform"], "qq_official");
+        assert_eq!(applied["platforms"][0]["buttons"], "native");
+        assert_eq!(applied["platforms"][0]["button_columns"], 3);
     }
 
     #[test]

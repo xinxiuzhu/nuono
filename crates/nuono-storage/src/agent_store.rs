@@ -328,6 +328,16 @@ impl AgentStore for Database {
     ) -> Result<Option<nuono_app::entitlement::AiTokenQuotaExceeded>> {
         Database::check_ai_token_quota(self, account_id, group_id).await
     }
+    async fn check_persona_token_quota(
+        &self,
+        persona_id: &str,
+        persona_name: &str,
+        day_limit: Option<u64>,
+        month_limit: Option<u64>,
+    ) -> Result<Option<nuono_app::persona::PersonaTokenQuotaExceeded>> {
+        Database::check_persona_token_quota(self, persona_id, persona_name, day_limit, month_limit)
+            .await
+    }
     async fn record_event(
         &self,
         event_type: &str,

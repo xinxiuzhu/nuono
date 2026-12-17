@@ -40,7 +40,7 @@ cargo run
   * 简单指令可直接用 `CommandGroup::new().command("问候", greet)` 或 `CommandGroup::with_state(state).command_with("问候", greet, |c| ...)`；
   * 同模块多条指令可通过 `CommandGroup::with_state(state).group("分组名").permission(...)` 共享分组名、权限、优先级与守卫，单条回调内可显式覆写。
 * **指令前缀**：在 `PluginDescriptor::prefix(["..."])`（或 `service_policy(...)`）中声明命令前缀，即可统一接收对应指令与事件回调。
-* **被动监听**（如链接解析、无前缀消息等）：需在 `PluginDescriptor::message_listener(...)` 中声明范围，并在 `MountedLifecycle::on_message_listen()` 中处理。详细规则见[插件消息路由](https://github.com/xinxiuzhu/nuono/blob/main/docs/plugins/MESSAGE_ROUTING.md)。
+* **被动监听**（如链接解析、无前缀消息等）：需在 `PluginDescriptor::message_listener(...)` 中声明范围，并在 `MountedLifecycle::on_message_listen()` 中处理。详细规则见[自动监听指南](https://docs.nuono.win/guide/auto-listening)。
 
 ### 3. 数据库与后台任务
 * **小型运行状态**：全局简单键值使用 `ctx.global_state()?`（`put` / `get_as`），按用户或会话隔离使用 `ctx.state(collection, scope)?`（如 `PluginStateScope::user(event.domain_event()?)`），不要拼接裸用户号。
@@ -69,5 +69,5 @@ cargo run --release -- build --output dist/nuono
 
 ## 📖 更多参考
 
-* 深入阅读：[Nuono 插件开发指南](https://github.com/xinxiuzhu/nuono/blob/main/docs/plugins/README.md)
+* 深入阅读：[Nuono 开发文档站](https://docs.nuono.win)
 * ⚠️ **安全提醒**：插件与宿主运行在同一进程和地址空间中，拥有同等系统权限，请仅加载和运行受信任的代码。

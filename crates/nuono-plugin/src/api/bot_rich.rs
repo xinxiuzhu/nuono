@@ -233,6 +233,46 @@ impl Bot {
         self.send(SendableMessage::Json(json!([{"type":"template_markdown","data":{"template_id":template_id.into(),"params":params,"fallback":fallback.into()}}]).to_string())).await
     }
 
+    /// 判断当前回复目标的平台与策略是否真正支持原生交互按钮（不会降级成「可选操作」文字）。
+    pub async fn supports_native_buttons(&self) -> bool {
+        let target = self.rich_reply_target();
+        let platform = target
+            .as_ref()
+            .map(|t| t.route.platform.as_str())
+            .unwrap_or("onebot");
+        let port = self
+            .action_router
+            .as_ref()
+            .and_then(|r| r.interaction_port());
+        let policy = match (port, target.as_ref()) {
+            (Some(port), Some(target)) => {
+                port.message_policy(&target.route).await.unwrap_or_default()
+            }
+            _ => Default::default(),
+        };
+        nuono_app::rich_message::supports_native_buttons(platform, &policy)
+    }
+
+    /// 按当前回复目标的平台策略判断是否应附带引用原消息。
+    pub(super) async fn should_quote_reply(&self) -> bool {
+        let target = self.rich_reply_target();
+        let platform = target
+            .as_ref()
+            .map(|t| t.route.platform.as_str())
+            .unwrap_or("onebot");
+        let port = self
+            .action_router
+            .as_ref()
+            .and_then(|r| r.interaction_port());
+        let policy = match (port, target.as_ref()) {
+            (Some(port), Some(target)) => {
+                port.message_policy(&target.route).await.unwrap_or_default()
+            }
+            _ => Default::default(),
+        };
+        policy.effective_quote_reply(platform)
+    }
+
     /// 按消息策略配置的列数自动将一维按钮列表排版成多行（若直接使用二维按钮行则保持原样）。
     pub async fn send_options(
         &self,

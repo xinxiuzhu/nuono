@@ -98,6 +98,7 @@ async fn model(db: &Database, name: &str, base: &str) -> i64 {
         name,
         model_id: name,
         capability: nuono_core::db::ModelCapability::Chat,
+        ..Default::default()
     })
     .await
     .unwrap()

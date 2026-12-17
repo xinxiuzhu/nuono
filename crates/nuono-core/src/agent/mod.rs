@@ -130,6 +130,12 @@ impl AgentRuntime {
     ) -> crate::error::Result<Option<nuono_app::agent::run::AgentRunTask>> {
         self.inner.submit_text_with_output(ctx, progress).await
     }
+    pub async fn delivery_policy(
+        &self,
+        ctx: &AgentContext,
+    ) -> nuono_app::agent::output::ResolvedDelivery {
+        self.inner.delivery_policy(ctx).await
+    }
     pub async fn output_policy(
         &self,
         ctx: &AgentContext,

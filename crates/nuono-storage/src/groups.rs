@@ -230,6 +230,80 @@ impl Database {
         }
     }
 
+    /// 在单个写事务内移除群组记录及其附属配置（保留历史会话与审计轨迹，仅解除外键关联）。
+    pub async fn delete_group(&self, group_id: i64) -> Result<Group> {
+        let tx = self.begin_write().await?;
+        let Some(group) = groups::Entity::find_by_id(group_id).one(&tx).await? else {
+            return Err(NuonoError::NotFound("群不存在".into()));
+        };
+        let backend = self.backend();
+        // 保留操作审计轨迹，仅解除指向被删群的外键引用。
+        tx.execute_raw(Statement::from_sql_and_values(
+            backend,
+            "UPDATE nuono_audit_events SET group_id = NULL WHERE group_id = $1",
+            [group_id.into()],
+        ))
+        .await?;
+        // 清理该群的插件覆盖、管理授权与周期配额权益。
+        tx.execute_raw(Statement::from_sql_and_values(
+            backend,
+            "DELETE FROM nuono_plugin_overrides WHERE group_id = $1",
+            [group_id.into()],
+        ))
+        .await?;
+        tx.execute_raw(Statement::from_sql_and_values(
+            backend,
+            "DELETE FROM nuono_group_authorizations WHERE group_id = $1",
+            [group_id.into()],
+        ))
+        .await?;
+        tx.execute_raw(Statement::from_sql_and_values(
+            backend,
+            "DELETE FROM nuono_entitlements WHERE subject_type = 'group' AND subject_id = $1",
+            [group_id.into()],
+        ))
+        .await?;
+        // 清理按平台 + 原生群号绑定的群专属 AI 角色（仅在 AI 扩展表已初始化时执行，兼容纯核心库）。
+        let has_persona_bindings = match backend {
+            sea_orm::DatabaseBackend::Sqlite => tx
+                .query_one_raw(Statement::from_string(
+                    backend,
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='nuono_ai_persona_bindings'",
+                ))
+                .await?
+                .is_some(),
+            _ => tx
+                .query_one_raw(Statement::from_string(
+                    backend,
+                    "SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='nuono_ai_persona_bindings'",
+                ))
+                .await?
+                .is_some(),
+        };
+        if has_persona_bindings {
+            tx.execute_raw(Statement::from_sql_and_values(
+                backend,
+                "DELETE FROM nuono_ai_persona_bindings \
+                 WHERE platform = $1 AND group_id = $2 AND COALESCE(namespace, '') = $3",
+                [
+                    group.platform.clone().into(),
+                    group.native_group_id.clone().into(),
+                    group.namespace.clone().into(),
+                ],
+            ))
+            .await?;
+        }
+        // 删除群主记录：nuono_group_bots 通过外键级联清理，nuono_conversations.group_id 自动置空。
+        tx.execute_raw(Statement::from_sql_and_values(
+            backend,
+            "DELETE FROM nuono_groups WHERE id = $1",
+            [group_id.into()],
+        ))
+        .await?;
+        tx.commit().await?;
+        Ok(group)
+    }
+
     pub async fn ensure_group(
         &self,
         identity: &GroupIdentity,
@@ -535,6 +609,83 @@ mod tests {
                 .display_name,
             ""
         );
+
+        db.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn delete_group_cleans_associated_records_and_preserves_audit_trail() {
+        let db = crate::test_support::test_db(2).await;
+        let group = db
+            .ensure_group(&GroupIdentity::onebot("1060600128"), "阴阳师萌新交流群")
+            .await
+            .unwrap();
+        db.record_group_bot(group.id, "onebot", "3297047183")
+            .await
+            .unwrap();
+
+        // 模拟退群自动摘除机器人归属。
+        assert!(
+            db.remove_group_bot(group.id, "onebot", "3297047183")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !db.list_group_bots(&[group.id])
+                .await
+                .unwrap()
+                .contains_key(&group.id)
+        );
+
+        // 写入关联的审计记录、权益与群内机器人后再删除群记录，必须事务完整清理且不丢审计。
+        db.record_group_bot(group.id, "onebot", "3297047183")
+            .await
+            .unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        db.orm()
+            .execute_raw(Statement::from_sql_and_values(
+                db.backend(),
+                "INSERT INTO nuono_audit_events (category, occurred_at_ms, action, result, group_id, details_json) \
+                 VALUES ('audit', $1, 'group.toggle', 'ok', $2, '{}')",
+                [now.into(), group.id.into()],
+            ))
+            .await
+            .unwrap();
+        db.orm()
+            .execute_raw(Statement::from_sql_and_values(
+                db.backend(),
+                "INSERT INTO nuono_entitlements (subject_type, subject_id, feature_key, source, status, starts_at_ms, limits_json, updated_at_ms) \
+                 VALUES ('group', $1, 'ai.token_quota', 'manual', 'active', $2, '{}', $2)",
+                [group.id.into(), now.into()],
+            ))
+            .await
+            .unwrap();
+
+        let deleted = db.delete_group(group.id).await.unwrap();
+        assert_eq!(deleted.native_group_id, "1060600128");
+        assert!(db.group_by_id(group.id).await.unwrap().is_none());
+        assert!(db.list_group_bots(&[group.id]).await.unwrap().is_empty());
+
+        // 审计记录仍保留，但 group_id 已置空；再次删同一群返回 NotFound。
+        let audit_rows = db
+            .orm()
+            .query_all_raw(Statement::from_string(
+                db.backend(),
+                "SELECT group_id FROM nuono_audit_events WHERE action = 'group.toggle'",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(audit_rows.len(), 1);
+        assert_eq!(
+            audit_rows[0]
+                .try_get::<Option<i64>>("", "group_id")
+                .unwrap(),
+            None
+        );
+        assert!(matches!(
+            db.delete_group(group.id).await,
+            Err(NuonoError::NotFound(_))
+        ));
 
         db.shutdown().await.unwrap();
     }

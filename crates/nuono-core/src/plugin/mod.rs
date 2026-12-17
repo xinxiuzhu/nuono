@@ -123,6 +123,10 @@ impl LoadedPlugin {
         self.descriptor().effective_service_policy()
     }
 
+    pub fn help(&self) -> Option<nuono_plugin::help::PluginHelp> {
+        self.descriptor().help.clone()
+    }
+
     pub fn event_filter(&self) -> PluginEventFilter {
         self.descriptor().event_filter
     }

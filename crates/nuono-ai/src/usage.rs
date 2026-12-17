@@ -34,7 +34,10 @@ pub struct UsageContext {
     /// 触发本次请求的宿主群组 ID（`nuono_groups.id`）；私聊或系统后台任务为空。
     #[serde(default, with = "nuono_domain::scalar::optional_i64_string")]
     pub group_id: Option<i64>,
-    /// 是否计入群组/个人 Token 限额（仅用户触发的对话与工具轮次为真；后台记忆整理与向量生成不扣减配额）。
+    /// 触发本次请求的 AI 角色 ID（`nuono_ai_personas.id`）；未绑定角色或系统后台任务为空。
+    #[serde(default)]
+    pub persona_id: Option<String>,
+    /// 是否计入群组/个人/角色 Token 限额（仅用户触发的对话与工具轮次为真；后台记忆整理与向量生成不扣减配额）。
     #[serde(default)]
     pub quota_counted: bool,
 }

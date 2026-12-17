@@ -222,6 +222,7 @@ async fn excessive_model_groups_are_rejected_explicitly_and_a_shorter_range_stil
             reasoning_output_tokens: Set(None),
             account_id: Set(None),
             group_id: Set(None),
+            persona_id: Set(None),
             quota_counted: Set(false),
         });
     }
@@ -242,7 +243,7 @@ async fn excessive_model_groups_are_rejected_explicitly_and_a_shorter_range_stil
 async fn token_trend_and_multi_period_group_user_quotas_work_independently() {
     use chrono::TimeZone;
     use nuono_app::entitlement::{
-        AiTokenQuotaLimits, AiTokenQuotaPeriod, SUBJECT_GROUP, SUBJECT_USER,
+        AiQuotaKind, AiTokenQuotaLimits, AiTokenQuotaPeriod, SUBJECT_GROUP, SUBJECT_USER,
     };
 
     let db = crate::test_support::test_db(2).await;
@@ -272,6 +273,7 @@ async fn token_trend_and_multi_period_group_user_quotas_work_independently() {
             source: "agent".into(),
             account_id: Some(20),
             group_id: Some(10),
+            persona_id: None,
             quota_counted: true,
         },
         model: "deepseek-chat".into(),
@@ -296,6 +298,7 @@ async fn token_trend_and_multi_period_group_user_quotas_work_independently() {
             source: "agent".into(),
             account_id: Some(20),
             group_id: Some(10),
+            persona_id: None,
             quota_counted: true,
         },
         model: "deepseek-chat".into(),
@@ -320,6 +323,7 @@ async fn token_trend_and_multi_period_group_user_quotas_work_independently() {
             source: "memory_maintenance".into(),
             account_id: Some(20),
             group_id: Some(10),
+            persona_id: None,
             quota_counted: false,
         },
         model: "deepseek-chat".into(),
@@ -344,6 +348,7 @@ async fn token_trend_and_multi_period_group_user_quotas_work_independently() {
             source: "agent".into(),
             account_id: Some(20),
             group_id: Some(10),
+            persona_id: None,
             quota_counted: true,
         },
         model: "deepseek-chat".into(),
@@ -379,6 +384,10 @@ async fn token_trend_and_multi_period_group_user_quotas_work_independently() {
     assert_eq!(usage.hour_tokens, 700);
     assert_eq!(usage.day_tokens, 700);
     assert_eq!(usage.month_tokens, 1700);
+    assert_eq!(usage.minute_requests, 1);
+    assert_eq!(usage.hour_requests, 2);
+    assert_eq!(usage.day_requests, 2);
+    assert_eq!(usage.month_requests, 3);
 
     // 3. 个人分钟超限拦截，且不影响未超限的群成员。
     db.set_ai_token_quota(
@@ -386,9 +395,7 @@ async fn token_trend_and_multi_period_group_user_quotas_work_independently() {
         20,
         &AiTokenQuotaLimits {
             minute_tokens: Some(200),
-            hour_tokens: None,
-            day_tokens: None,
-            month_tokens: None,
+            ..Default::default()
         },
         480,
     )
@@ -400,6 +407,7 @@ async fn token_trend_and_multi_period_group_user_quotas_work_independently() {
         .unwrap()
         .expect("个人分钟限额应触发拦截");
     assert_eq!(exceeded.subject_type, SUBJECT_USER);
+    assert_eq!(exceeded.kind, AiQuotaKind::Tokens);
     assert_eq!(exceeded.period, AiTokenQuotaPeriod::Minute);
     assert!(
         db.check_ai_token_quota_at(Some(21), Some(10), 480, now_utc)
@@ -408,15 +416,58 @@ async fn token_trend_and_multi_period_group_user_quotas_work_independently() {
             .is_none()
     );
 
-    // 4. 群月度超限会拦截群内所有成员。
+    // 4. 全站默认用户次数限额：清空账号 20 个人限额后，自动继承全站默认每日次数并被拦截；单独配置宽松限额后覆盖默认。
+    db.set_ai_token_quota(SUBJECT_USER, 20, &AiTokenQuotaLimits::default(), 480)
+        .await
+        .unwrap();
+    db.set_default_user_ai_quota(&AiTokenQuotaLimits {
+        day_requests: Some(2),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let default_exceeded = db
+        .check_ai_token_quota_at(Some(20), Some(10), 480, now_utc)
+        .await
+        .unwrap()
+        .expect("未单独配置限额的账号应继承全站默认每日次数上限");
+    assert_eq!(default_exceeded.subject_type, SUBJECT_USER);
+    assert_eq!(default_exceeded.kind, AiQuotaKind::Requests);
+    assert_eq!(default_exceeded.period, AiTokenQuotaPeriod::Day);
+    assert!(default_exceeded.user_message().contains("对话次数已用完"));
+
+    // 为账号 20 单独设置更高的每日次数后，应覆盖全站默认限额并放行。
+    db.set_ai_token_quota(
+        SUBJECT_USER,
+        20,
+        &AiTokenQuotaLimits {
+            day_requests: Some(10),
+            ..Default::default()
+        },
+        480,
+    )
+    .await
+    .unwrap();
+    assert!(
+        db.check_ai_token_quota_at(Some(20), Some(10), 480, now_utc)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    db.set_default_user_ai_quota(&AiTokenQuotaLimits::default())
+        .await
+        .unwrap();
+    db.set_ai_token_quota(SUBJECT_USER, 20, &AiTokenQuotaLimits::default(), 480)
+        .await
+        .unwrap();
+
+    // 5. 群月度超限会拦截群内所有成员。
     db.set_ai_token_quota(
         SUBJECT_GROUP,
         10,
         &AiTokenQuotaLimits {
-            minute_tokens: None,
-            hour_tokens: None,
-            day_tokens: None,
             month_tokens: Some(1500),
+            ..Default::default()
         },
         480,
     )
@@ -430,7 +481,7 @@ async fn token_trend_and_multi_period_group_user_quotas_work_independently() {
     assert_eq!(group_exceeded.subject_type, SUBJECT_GROUP);
     assert_eq!(group_exceeded.period, AiTokenQuotaPeriod::Month);
 
-    // 5. 全清空即撤销限制。
+    // 6. 全清空即撤销限制。
     db.set_ai_token_quota(SUBJECT_GROUP, 10, &AiTokenQuotaLimits::default(), 480)
         .await
         .unwrap();
@@ -524,5 +575,79 @@ async fn cache_hit_rate_denominator_excludes_unreported_requests_and_clamps_over
     assert_eq!(summary.totals.cached_input_matched_tokens, Some(130));
     assert_eq!(summary.totals.cached_input_reported_requests, 3);
     assert_eq!(summary.totals.cache_hit_requests, 2);
+    db.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn persona_token_quota_usage_tracks_day_and_month_windows() {
+    let db = crate::test_support::test_db(2).await;
+    let now = DateTime::parse_from_rfc3339("2026-10-14T12:00:00+08:00")
+        .unwrap()
+        .with_timezone(&Utc);
+    let observer = db.ai_usage_observer();
+    let persona_id = "11111111-1111-4111-8111-111111111111";
+
+    let make =
+        |id: &str, at: DateTime<Utc>, tokens: u64, counted: bool, pid: Option<&str>| UsageEvent {
+            request_id: id.into(),
+            started_at_ms: at.timestamp_millis() as u64,
+            elapsed_ms: 20,
+            context: UsageContext {
+                model_id: Some(1),
+                name: "Fixture".into(),
+                provider: "Local".into(),
+                source: "agent".into(),
+                persona_id: pid.map(ToOwned::to_owned),
+                quota_counted: counted,
+                ..Default::default()
+            },
+            model: "fixture".into(),
+            operation: UsageOperation::Chat,
+            outcome: UsageOutcome::Succeeded,
+            usage: ReportedUsage {
+                total_tokens: Some(tokens),
+                ..Default::default()
+            },
+        };
+
+    // 当日计费请求：计入日与月
+    observer.observe(make(
+        "p-today",
+        now - Duration::minutes(10),
+        1200,
+        true,
+        Some(persona_id),
+    ));
+    // 本月前一日计费请求：只计入月，不计入今日
+    observer.observe(make(
+        "p-earlier-month",
+        now - Duration::days(2),
+        3000,
+        true,
+        Some(persona_id),
+    ));
+    // 后台记忆任务（quota_counted = false）：不计入配额
+    observer.observe(make(
+        "p-bg",
+        now - Duration::minutes(5),
+        5000,
+        false,
+        Some(persona_id),
+    ));
+    // 其他角色：互不干扰
+    observer.observe(make(
+        "p-other",
+        now - Duration::minutes(3),
+        9999,
+        true,
+        Some("22222222-2222-4222-8222-222222222222"),
+    ));
+
+    let usage = db
+        .persona_token_quota_usage_at(persona_id, 480, now)
+        .await
+        .unwrap();
+    assert_eq!(usage.day_tokens, 1200);
+    assert_eq!(usage.month_tokens, 4200);
     db.shutdown().await.unwrap();
 }

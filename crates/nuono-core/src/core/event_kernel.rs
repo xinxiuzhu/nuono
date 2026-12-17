@@ -226,6 +226,10 @@ pub struct RuntimeEventContext<'a> {
     pub service_only: bool,
     /// 是否在 AI 自动回复时引用原消息（QQ 官机因平台协议限制始终保留关联）。
     pub quote_reply: bool,
+    /// 插件与系统指令回复时是否引用原消息（由平台/单机消息策略决定，OneBot 默认关闭）。
+    pub command_quote_reply: bool,
+    /// 是否以平台原生 Markdown 发送 AI 回复（当前仅 QQ 官机生效）。
+    pub markdown_reply: bool,
     /// 本消息累计的回复发送尝试与成功次数，不参与消费语义。
     pub reply_attempts: std::sync::atomic::AtomicUsize,
     pub reply_ok: std::sync::atomic::AtomicUsize,
@@ -251,6 +255,8 @@ impl RuntimeEventContext<'_> {
             is_notice: false,
             service_only: false,
             quote_reply: self.quote_reply,
+            command_quote_reply: self.command_quote_reply,
+            markdown_reply: self.markdown_reply,
             reply_attempts: std::sync::atomic::AtomicUsize::new(0),
             reply_ok: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -271,11 +277,34 @@ impl RuntimeEventContext<'_> {
             .domain_event
             .as_ref()
             .is_some_and(|event| event.bot.platform() == &crate::domain::Platform::QqOfficial);
-        is_qq_official || !matches!(stage, "AgentRuntime" | "Assistant") || self.quote_reply
+        if is_qq_official {
+            return true;
+        }
+        if matches!(stage, "AgentRuntime" | "Assistant") {
+            self.quote_reply
+        } else {
+            self.command_quote_reply
+        }
     }
 
     pub(crate) async fn send_reply_text(&self, text: String, stage: &str) -> bool {
         let quote = self.should_quote_reply(stage);
+        let is_qq_official = self
+            .domain_event
+            .as_ref()
+            .is_some_and(|event| event.bot.platform() == &crate::domain::Platform::QqOfficial);
+        if self.markdown_reply
+            && stage == "AgentRuntime"
+            && is_qq_official
+            && !text.trim().is_empty()
+        {
+            let mut action = self.build_text_reply_action_with_quote(String::new(), quote);
+            action["params"]["message"] = serde_json::json!([{
+                "type": "markdown",
+                "data": {"content": text}
+            }]);
+            return self.send_text(action.to_string(), stage).await;
+        }
         self.send_text(
             self.build_text_reply_action_with_quote(text, quote)
                 .to_string(),
@@ -763,21 +792,27 @@ impl EventKernel {
                     actor: native.actor.clone(),
                 },
             };
-            let global_quote = self.config.snapshot().await.ai.quote_reply;
-            let persona_quote = reply
-                .context
-                .persona
-                .as_ref()
-                .map_or(global_quote, |persona| {
-                    persona.quote_reply.resolve(global_quote)
-                });
-            let quote =
-                persona_quote || native.bot.platform() == &crate::domain::Platform::QqOfficial;
+            let delivery = self
+                .config
+                .snapshot()
+                .await
+                .ai
+                .output
+                .resolve_delivery(&reply.context);
+            let quote = delivery.quote_reply
+                || native.bot.platform() == &crate::domain::Platform::QqOfficial;
+            let segment = if delivery.markdown_enabled && !reply.content.trim().is_empty() {
+                MessageSegment::Markdown {
+                    content: reply.content.clone(),
+                }
+            } else {
+                MessageSegment::Text {
+                    text: reply.content.clone(),
+                }
+            };
             let action = OutboundAction::SendMessage {
                 target,
-                segments: vec![MessageSegment::Text {
-                    text: reply.content.clone(),
-                }],
+                segments: vec![segment],
                 reply_to: quote
                     .then(|| {
                         reply
@@ -918,6 +953,8 @@ impl EventKernel {
             is_notice,
             service_only: false,
             quote_reply: true,
+            command_quote_reply: false,
+            markdown_reply: false,
             reply_attempts: std::sync::atomic::AtomicUsize::new(0),
             reply_ok: std::sync::atomic::AtomicUsize::new(0),
         };
@@ -1053,6 +1090,8 @@ impl EventKernel {
             is_notice,
             service_only: false,
             quote_reply: true,
+            command_quote_reply: false,
+            markdown_reply: false,
             reply_attempts: std::sync::atomic::AtomicUsize::new(0),
             reply_ok: std::sync::atomic::AtomicUsize::new(0),
         };
@@ -1118,6 +1157,8 @@ impl EventKernel {
             is_notice,
             service_only: false,
             quote_reply: true,
+            command_quote_reply: false,
+            markdown_reply: false,
             reply_attempts: std::sync::atomic::AtomicUsize::new(0),
             reply_ok: std::sync::atomic::AtomicUsize::new(0),
         };
@@ -1134,7 +1175,33 @@ impl EventKernel {
                 is_message: ctx.is_message,
             };
         }
-        ctx.quote_reply = self.config.snapshot().await.ai.quote_reply;
+        let platform = ctx
+            .domain_event
+            .as_ref()
+            .map(|event| event.bot.platform().as_str())
+            .unwrap_or("onebot");
+        let config_snapshot = self.config.snapshot().await;
+        ctx.quote_reply = config_snapshot.ai.output.default_quote_reply(platform);
+        let route_key = ctx
+            .event
+            .get("route")
+            .and_then(|v| serde_json::from_value::<super::RuntimeBotRoute>(v.clone()).ok())
+            .unwrap_or_else(|| {
+                let bot_str = ctx
+                    .domain_event
+                    .as_ref()
+                    .map(|event| event.bot.account_id.value().as_str().to_owned())
+                    .unwrap_or_else(|| ctx.bot_id.to_string());
+                super::RuntimeBotRoute::new(platform, bot_str.clone(), bot_str)
+            });
+        ctx.command_quote_reply = config_snapshot
+            .message_interactions
+            .resolve(
+                &route_key.platform,
+                &route_key.instance_id,
+                &route_key.bot_self_id,
+            )
+            .effective_quote_reply(&route_key.platform);
         if ctx
             .event
             .get("post_type")
@@ -1153,47 +1220,66 @@ impl EventKernel {
                 .unwrap_or("");
             let bot_platform = domain_event.bot.account_id.platform().as_str();
             let bot_id = domain_event.bot.account_id.value().as_str();
-            match self
-                .db
-                .conversation_access_with_context(
-                    conversation,
-                    hinted_name,
-                    Some((bot_platform, bot_id)),
-                )
-                .await
-            {
-                Ok(nuono_storage::groups::ConversationAccess::Allowed) => {}
-                Ok(nuono_storage::groups::ConversationAccess::Disabled) => {
+            // 机器人退群/被踢事件：自动摘除该机器人在群记录，不再写入在群关系，也不为已删群重建群档。
+            if is_bot_left_group_event(&ctx.event, domain_event) {
+                if let Err(error) = self
+                    .db
+                    .remove_group_bot_for_conversation(conversation, bot_platform, bot_id)
+                    .await
+                {
+                    warn!(%error, bot_platform, bot_id, "清理退群机器人归属失败");
+                }
+                if let Ok(Some(group)) = self.db.group_for_conversation(conversation).await
+                    && !group.enabled
+                {
                     return RuntimeEventProcessResult {
                         blocked: true,
                         is_message: ctx.is_message,
                     };
                 }
-                Ok(nuono_storage::groups::ConversationAccess::EntitlementDenied {
-                    decision,
-                    ..
-                }) => {
-                    if self.targets_service_plugin(ctx).await {
-                        ctx.service_only = true;
-                    } else {
-                        if let Some(reply) = decision.reply_message()
-                            && self.is_explicit_group_interaction(ctx).await
-                        {
-                            ctx.send_reply_text(reply.to_owned(), "ServiceEntitlement")
-                                .await;
-                        }
+            } else {
+                match self
+                    .db
+                    .conversation_access_with_context(
+                        conversation,
+                        hinted_name,
+                        Some((bot_platform, bot_id)),
+                    )
+                    .await
+                {
+                    Ok(nuono_storage::groups::ConversationAccess::Allowed) => {}
+                    Ok(nuono_storage::groups::ConversationAccess::Disabled) => {
                         return RuntimeEventProcessResult {
                             blocked: true,
                             is_message: ctx.is_message,
                         };
                     }
-                }
-                Err(error) => {
-                    warn!(error_kind = error.kind(), "群服务状态不可用，拒绝分发");
-                    return RuntimeEventProcessResult {
-                        blocked: true,
-                        is_message: ctx.is_message,
-                    };
+                    Ok(nuono_storage::groups::ConversationAccess::EntitlementDenied {
+                        decision,
+                        ..
+                    }) => {
+                        if self.targets_service_plugin(ctx).await {
+                            ctx.service_only = true;
+                        } else {
+                            if let Some(reply) = decision.reply_message()
+                                && self.is_explicit_group_interaction(ctx).await
+                            {
+                                ctx.send_reply_text(reply.to_owned(), "ServiceEntitlement")
+                                    .await;
+                            }
+                            return RuntimeEventProcessResult {
+                                blocked: true,
+                                is_message: ctx.is_message,
+                            };
+                        }
+                    }
+                    Err(error) => {
+                        warn!(error_kind = error.kind(), "群服务状态不可用，拒绝分发");
+                        return RuntimeEventProcessResult {
+                            blocked: true,
+                            is_message: ctx.is_message,
+                        };
+                    }
                 }
             }
         }
@@ -1610,6 +1696,44 @@ impl EventKernel {
     }
 }
 
+/// 判断入站事件是否为「机器人自身退群或被移出群」（同时兼容统一 `BotLeft` 通知与 OneBot `group_decrease`）。
+fn is_bot_left_group_event(
+    event: &serde_json::Value,
+    domain_event: &nuono_domain::DomainEvent,
+) -> bool {
+    if matches!(
+        domain_event.kind,
+        nuono_domain::DomainEventKind::Notice(nuono_domain::NoticeKind::BotLeft)
+    ) {
+        return true;
+    }
+    if event.get("post_type").and_then(serde_json::Value::as_str) != Some("notice") {
+        return false;
+    }
+    let notice_type = event
+        .get("notice_type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    if notice_type == "group_del_robot" {
+        return true;
+    }
+    if notice_type != "group_decrease" {
+        return false;
+    }
+    let sub_type = event
+        .get("sub_type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    if sub_type == "kick_me" {
+        return true;
+    }
+    let bot_id = domain_event.bot.account_id.value().as_str();
+    event.get("user_id").is_some_and(|value| {
+        value.as_str().is_some_and(|text| text == bot_id)
+            || value.as_i64().is_some_and(|num| num.to_string() == bot_id)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1871,6 +1995,8 @@ mod tests {
             is_notice: false,
             service_only: false,
             quote_reply: true,
+            command_quote_reply: false,
+            markdown_reply: false,
             reply_attempts: std::sync::atomic::AtomicUsize::new(0),
             reply_ok: std::sync::atomic::AtomicUsize::new(0),
         };

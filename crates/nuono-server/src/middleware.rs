@@ -280,7 +280,7 @@ pub(crate) fn route_capability(method: &axum::http::Method, path: &str) -> Capab
             ["batch-toggle"] if *method == Method::POST => {
                 return Capability::ManageGroups;
             }
-            [gid] if !gid.is_empty() && *method == Method::PATCH => {
+            [gid] if !gid.is_empty() && matches!(*method, Method::PATCH | Method::DELETE) => {
                 return Capability::ManageAllGroups;
             }
             [gid, "ai-access"] if !gid.is_empty() && *method == Method::PATCH => {

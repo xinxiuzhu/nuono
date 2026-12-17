@@ -1,6 +1,7 @@
+use sea_orm::sea_query::{Expr, Func, LikeExpr};
 use sea_orm::{
-    ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter,
-    QueryOrder, QuerySelect,
+    ActiveModelTrait, ActiveValue::Set, ColumnTrait, Condition, ConnectionTrait, EntityTrait,
+    ExprTrait, QueryFilter, QueryOrder, QuerySelect,
 };
 
 use crate::db::Database;
@@ -78,9 +79,58 @@ pub struct CommandLogRecord {
     pub timestamp: Option<String>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct CommandLogFilter {
+    pub keyword: Option<String>,
+    /// 游标分页：只取 id 小于该值的行（配合 id 倒序）。
+    pub before_id: Option<i64>,
+}
+
 pub async fn get_command_logs(db: &Database, limit: u64) -> Result<Vec<CommandLogRecord>> {
-    let (rows, _) = get_command_logs_page(db, limit, None).await?;
+    let (rows, _) = get_command_logs_page(db, CommandLogFilter::default(), limit).await?;
     Ok(rows)
+}
+
+fn normalize_text(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn lower_like_pattern(keyword: &str) -> String {
+    let mut escaped = String::with_capacity(keyword.len() + 2);
+    escaped.push('%');
+    for ch in keyword.to_lowercase().chars() {
+        if matches!(ch, '%' | '_' | '\\') {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped.push('%');
+    escaped
+}
+
+fn lower_contains(column: audit_events::Column, pattern: &str) -> Expr {
+    Expr::expr(Func::lower(Expr::col(column))).like(LikeExpr::new(pattern).escape('\\'))
+}
+
+fn command_logs_select(filter: &CommandLogFilter) -> sea_orm::Select<audit_events::Entity> {
+    let mut select =
+        audit_events::Entity::find().filter(audit_events::Column::Category.eq(CATEGORY_COMMAND));
+    if let Some(keyword) = normalize_text(filter.keyword.as_deref()) {
+        let pattern = lower_like_pattern(&keyword);
+        select = select.filter(
+            Condition::any()
+                .add(lower_contains(audit_events::Column::Action, &pattern))
+                .add(lower_contains(audit_events::Column::ActorLabel, &pattern))
+                .add(lower_contains(audit_events::Column::BotId, &pattern)),
+        );
+    }
+    if let Some(before) = filter.before_id {
+        select = select.filter(audit_events::Column::Id.lt(before));
+    }
+    select
 }
 
 /// 命令日志的游标分页查询：`before_id` 为 `None` 取第一页，返回 `(本页, 是否还有更旧)`。
@@ -88,15 +138,10 @@ pub async fn get_command_logs(db: &Database, limit: u64) -> Result<Vec<CommandLo
 /// 与事件日志同一套 limit+1 判尾，不扫全表 count。
 pub async fn get_command_logs_page(
     db: &Database,
+    filter: CommandLogFilter,
     limit: u64,
-    before_id: Option<i64>,
 ) -> Result<(Vec<CommandLogRecord>, bool)> {
-    let mut select =
-        audit_events::Entity::find().filter(audit_events::Column::Category.eq(CATEGORY_COMMAND));
-    if let Some(before) = before_id {
-        select = select.filter(audit_events::Column::Id.lt(before));
-    }
-    let rows: Vec<audit_events::Model> = select
+    let rows: Vec<audit_events::Model> = command_logs_select(&filter)
         .order_by_desc(audit_events::Column::Id)
         .limit(limit.saturating_add(1))
         .all(db.orm())
@@ -123,9 +168,11 @@ fn command_log_record(r: audit_events::Model) -> CommandLogRecord {
 }
 
 /// 导出的全量查询：按 id 升序，给一个明确的安全上限防止误伤。
-pub async fn get_command_logs_for_export(db: &Database) -> Result<Vec<CommandLogRecord>> {
-    let rows = audit_events::Entity::find()
-        .filter(audit_events::Column::Category.eq(CATEGORY_COMMAND))
+pub async fn get_command_logs_for_export(
+    db: &Database,
+    filter: CommandLogFilter,
+) -> Result<Vec<CommandLogRecord>> {
+    let rows = command_logs_select(&filter)
         .order_by_asc(audit_events::Column::Id)
         .limit(100_000)
         .all(db.orm())
@@ -148,9 +195,28 @@ pub struct EventLogRecord {
 
 pub use nuono_app::agent::store::ProviderHealthRecord;
 
+/// 高频底层运行事件：默认从后台管理审计视图中过滤，避免冲淡登录、权限与数据变更等核心审计记录。
+const RUNTIME_NOISE_EVENTS: &[&str] = &[
+    "action.execution",
+    "agent.memory_loaded",
+    "agent.memory_auto_captured",
+    "agent.provider_attempt",
+    "agent.provider_selected",
+    "agent.provider_failed",
+    "agent.provider_timeout",
+];
+
 #[derive(Debug, Clone, Default)]
 pub struct EventLogFilter {
     pub event_type: Option<String>,
+    /// 领域大类筛选：`account` / `bot` / `database` / `agent` / `system`。
+    pub category: Option<String>,
+    /// 全库关键词检索（匹配事件名、操作者、机器人 ID 与详情 JSON）。
+    pub keyword: Option<String>,
+    /// 仅保留失败或超时类异常记录。
+    pub only_failed: bool,
+    /// 排除高频底层运行事件（用户主动指定 `event_type` 时自动放行）。
+    pub exclude_runtime: bool,
     pub run_id: Option<i64>,
     /// 游标分页：只取 id 小于该值的行（配合 id 倒序）。
     pub before_id: Option<i64>,
@@ -169,25 +235,78 @@ pub async fn get_event_logs_filtered(
     Ok(rows)
 }
 
-fn normalize_event_type(filter: &EventLogFilter) -> Option<String> {
-    filter
-        .event_type
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-}
-
 /// run_id 过滤等价于原 `data.contains("\"run_id\":{run_id}")`：在 JSON 文本里做子串匹配。
 fn run_id_pattern(filter: &EventLogFilter) -> Option<String> {
     filter.run_id.map(|rid| format!("%\"run_id\":{rid}%"))
 }
 
+fn category_condition(category: &str) -> Option<Condition> {
+    match category {
+        "account" => Some(
+            Condition::any()
+                .add(audit_events::Column::Action.like("auth.%"))
+                .add(audit_events::Column::Action.like("account.%"))
+                .add(
+                    audit_events::Column::Action
+                        .is_in(["admin.first_user_created", "admin.assistant_grant_updated"]),
+                ),
+        ),
+        "bot" => Some(
+            Condition::any()
+                .add(audit_events::Column::Action.like("group.%"))
+                .add(audit_events::Column::Action.like("groups.%"))
+                .add(audit_events::Column::Action.like("admin.bot_%"))
+                .add(audit_events::Column::Action.like("admin.message_%"))
+                .add(audit_events::Column::Action.like("action.%")),
+        ),
+        "database" => Some(Condition::any().add(audit_events::Column::Action.like("database.%"))),
+        "agent" => Some(Condition::any().add(audit_events::Column::Action.like("agent.%"))),
+        "system" => Some(
+            Condition::any()
+                .add(audit_events::Column::Action.like("config.%"))
+                .add(audit_events::Column::Action.like("core_command.%"))
+                .add(audit_events::Column::Action.like("core_commands.%")),
+        ),
+        _ => None,
+    }
+}
+
 fn event_logs_select(filter: &EventLogFilter) -> sea_orm::Select<audit_events::Entity> {
     let mut select =
         audit_events::Entity::find().filter(audit_events::Column::Category.eq(CATEGORY_EVENT));
-    if let Some(event_type) = normalize_event_type(filter) {
-        select = select.filter(audit_events::Column::Action.eq(event_type));
+    let explicit_event_type = normalize_text(filter.event_type.as_deref());
+    if let Some(ref event_type) = explicit_event_type {
+        select = select.filter(audit_events::Column::Action.eq(event_type.as_str()));
+    } else if filter.exclude_runtime {
+        select = select
+            .filter(audit_events::Column::Action.is_not_in(RUNTIME_NOISE_EVENTS.iter().copied()));
+    }
+    if let Some(category) = normalize_text(filter.category.as_deref())
+        && let Some(cond) = category_condition(&category.to_ascii_lowercase())
+    {
+        select = select.filter(cond);
+    }
+    if filter.only_failed {
+        select = select.filter(
+            Condition::any()
+                .add(audit_events::Column::Action.like("%_failed"))
+                .add(audit_events::Column::Action.like("%_timeout"))
+                .add(
+                    Condition::all()
+                        .add(audit_events::Column::Action.eq("action.execution"))
+                        .add(audit_events::Column::DetailsJson.like("%\"error_kind\":\"%")),
+                ),
+        );
+    }
+    if let Some(keyword) = normalize_text(filter.keyword.as_deref()) {
+        let pattern = lower_like_pattern(&keyword);
+        select = select.filter(
+            Condition::any()
+                .add(lower_contains(audit_events::Column::Action, &pattern))
+                .add(lower_contains(audit_events::Column::ActorLabel, &pattern))
+                .add(lower_contains(audit_events::Column::BotId, &pattern))
+                .add(lower_contains(audit_events::Column::DetailsJson, &pattern)),
+        );
     }
     if let Some(pattern) = run_id_pattern(filter) {
         select = select.filter(audit_events::Column::DetailsJson.like(pattern));
@@ -271,6 +390,20 @@ pub async fn delete_event_logs_older_than(db: &Database, days: u64) -> Result<u6
         .exec(db.orm())
         .await?;
     Ok(result.rows_affected)
+}
+
+/// 查询最近的管理端手动发送/广播记录（最新优先），供「消息广播」页展示持久化历史。
+pub async fn get_admin_message_history(db: &Database, limit: u64) -> Result<Vec<EventLogRecord>> {
+    let rows = audit_events::Entity::find()
+        .filter(audit_events::Column::Category.eq(CATEGORY_EVENT))
+        .filter(
+            audit_events::Column::Action.is_in(["admin.message_sent", "admin.message_send_failed"]),
+        )
+        .order_by_desc(audit_events::Column::Id)
+        .limit(limit.clamp(1, 100))
+        .all(db.orm())
+        .await?;
+    Ok(rows.into_iter().map(event_log_record).collect())
 }
 
 pub async fn list_provider_health(db: &Database, limit: u64) -> Result<Vec<ProviderHealthRecord>> {
@@ -766,21 +899,37 @@ mod tests {
                 .unwrap();
         }
 
-        let (page1, has1) = get_command_logs_page(&db, 2, None).await.unwrap();
+        let (page1, has1) = get_command_logs_page(&db, CommandLogFilter::default(), 2)
+            .await
+            .unwrap();
         assert_eq!(page1.len(), 2);
         assert!(has1);
         assert!(page1[0].id > page1[1].id);
 
-        let (page2, has2) = get_command_logs_page(&db, 2, Some(page1[1].id))
-            .await
-            .unwrap();
+        let (page2, has2) = get_command_logs_page(
+            &db,
+            CommandLogFilter {
+                before_id: Some(page1[1].id),
+                ..Default::default()
+            },
+            2,
+        )
+        .await
+        .unwrap();
         assert_eq!(page2.len(), 2);
         assert!(has2);
         assert!(page2.iter().all(|r| r.id < page1[1].id));
 
-        let (page3, has3) = get_command_logs_page(&db, 2, Some(page2[1].id))
-            .await
-            .unwrap();
+        let (page3, has3) = get_command_logs_page(
+            &db,
+            CommandLogFilter {
+                before_id: Some(page2[1].id),
+                ..Default::default()
+            },
+            2,
+        )
+        .await
+        .unwrap();
         assert_eq!(page3.len(), 1);
         assert!(!has3);
 
@@ -794,10 +943,123 @@ mod tests {
         ids.dedup();
         assert_eq!(ids.len(), 5);
 
+        // 关键词筛选同时生效于分页与导出。
+        let (matched, has_more_matched) = get_command_logs_page(
+            &db,
+            CommandLogFilter {
+                keyword: Some("CMD3".to_string()),
+                ..Default::default()
+            },
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!(matched.len(), 1);
+        assert!(!has_more_matched);
+        assert_eq!(matched[0].command, "/cmd3");
+
         // 导出升序且包含全部。
-        let export = get_command_logs_for_export(&db).await.unwrap();
+        let export = get_command_logs_for_export(&db, CommandLogFilter::default())
+            .await
+            .unwrap();
         assert_eq!(export.len(), 5);
         assert!(export.windows(2).all(|w| w[0].id < w[1].id));
+
+        db.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn event_logs_support_runtime_exclusion_category_failed_and_keyword() {
+        let db = test_db().await;
+        record_event(
+            &db,
+            "auth.login_failed",
+            None,
+            Some("alice"),
+            serde_json::json!({"ip": "10.0.0.8"}),
+        )
+        .await
+        .unwrap();
+        record_event(
+            &db,
+            "database.tables_dropped",
+            None,
+            Some("orion"),
+            serde_json::json!({"table": "legacy_cache"}),
+        )
+        .await
+        .unwrap();
+        record_event(
+            &db,
+            "action.execution",
+            Some("bot1"),
+            Some("system"),
+            serde_json::json!({"operation": "raw_platform", "phase": "completed", "error_kind": null}),
+        )
+        .await
+        .unwrap();
+        record_event(
+            &db,
+            "action.execution",
+            Some("bot1"),
+            Some("system"),
+            serde_json::json!({"operation": "raw_platform", "phase": "failed", "error_kind": "Timeout"}),
+        )
+        .await
+        .unwrap();
+
+        let (clean, _) = get_event_logs_page(
+            &db,
+            EventLogFilter {
+                exclude_runtime: true,
+                ..Default::default()
+            },
+            20,
+        )
+        .await
+        .unwrap();
+        assert_eq!(clean.len(), 2);
+        assert!(clean.iter().all(|r| r.event_type != "action.execution"));
+
+        let (account_only, _) = get_event_logs_page(
+            &db,
+            EventLogFilter {
+                category: Some("account".to_string()),
+                exclude_runtime: true,
+                ..Default::default()
+            },
+            20,
+        )
+        .await
+        .unwrap();
+        assert_eq!(account_only.len(), 1);
+        assert_eq!(account_only[0].event_type, "auth.login_failed");
+
+        let (failed_all, _) = get_event_logs_page(
+            &db,
+            EventLogFilter {
+                only_failed: true,
+                ..Default::default()
+            },
+            20,
+        )
+        .await
+        .unwrap();
+        assert_eq!(failed_all.len(), 2);
+
+        let (by_keyword, _) = get_event_logs_page(
+            &db,
+            EventLogFilter {
+                keyword: Some("LEGACY_CACHE".to_string()),
+                exclude_runtime: true,
+                ..Default::default()
+            },
+            20,
+        )
+        .await
+        .unwrap();
+        assert_eq!(by_keyword.len(), 1);
+        assert_eq!(by_keyword[0].event_type, "database.tables_dropped");
 
         db.shutdown().await.unwrap();
     }

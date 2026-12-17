@@ -52,3 +52,26 @@ fn partial_route_and_overlong_unicode_messages_are_rejected() {
             .is_err()
     );
 }
+#[test]
+fn image_only_and_text_plus_image_payloads_normalize_cleanly() {
+    let body: SendMessagePayload = serde_json::from_value(json!({
+        "route": {"platform": "onebot", "instance_id": "42", "bot_self_id": "42"},
+        "target": {
+            "type": "conversation",
+            "conversation": {
+                "type": "group",
+                "group": {"platform": "one_bot", "kind": "group", "scheme": "native", "value": "10001"}
+            }
+        },
+        "message": "",
+        "image": "https://example.com/notice.png",
+        "target_label": "测试群"
+    }))
+    .unwrap();
+    let request = normalize_message(&body, &[]).unwrap();
+    let OutboundAction::SendMessage { segments, .. } = request.action().unwrap() else {
+        panic!("send")
+    };
+    assert_eq!(segments.len(), 1);
+    assert!(matches!(&segments[0], MessageSegment::Image { .. }));
+}

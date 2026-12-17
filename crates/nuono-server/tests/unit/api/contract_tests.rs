@@ -616,6 +616,7 @@ async fn upstream_failures_are_sanitized_in_json_and_in_committed_sse_streams() 
             name: "fixture",
             model_id: "fixture",
             capability: nuono_core::db::ModelCapability::Chat,
+            ..Default::default()
         })
         .await
         .unwrap();

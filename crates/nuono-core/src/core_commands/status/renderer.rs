@@ -3,12 +3,10 @@
 //! 本模块不依赖数据库、宿主运行环境或插件 SDK；
 //! 状态数据采集与最终图片编码均由调用方负责。
 
-use std::sync::LazyLock;
-
 use anyhow::{Context, Result};
 use nuono_canvas::{
-    Canvas as NuonoCanvas, Color, FontBook, Image, Point, Radius, Rect, Stroke, TextAnchor,
-    TextMetrics, TextOverflow, TextStyle,
+    Canvas as NuonoCanvas, Color, Image, Point, Radius, Rect, Stroke, TextAnchor, TextMetrics,
+    TextOverflow, TextStyle,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -63,13 +61,6 @@ const BLUE: Color = Color::rgb(67, 88, 214);
 const TEAL: Color = Color::rgb(12, 164, 157);
 const PURPLE: Color = Color::rgb(153, 105, 208);
 const AMBER: Color = Color::rgb(205, 135, 53);
-const FONT_BYTES: &[u8] = include_bytes!("../../../assets/status/NuonoStatusSans.ttf");
-
-static STATUS_FONTS: LazyLock<FontBook> = LazyLock::new(|| {
-    let mut fonts = FontBook::new();
-    fonts.load_bytes(FONT_BYTES);
-    fonts
-});
 
 /// 在分配位图内存前预先算好各区块坐标；列表项数量不会撑大固定画布尺寸，确保内存占用有界。
 #[derive(Debug)]
@@ -729,8 +720,13 @@ impl Canvas {
             .max_width(maximum)
             .overflow(TextOverflow::Ellipsis { max_lines: 1 })
             .anchor(anchor);
-        self.inner
-            .draw_text(&STATUS_FONTS, &normalized, x, y, &style)
+        self.inner.draw_text(
+            nuono_plugin::help::default_font_book(),
+            &normalized,
+            x,
+            y,
+            &style,
+        )
     }
 }
 

@@ -461,7 +461,8 @@ impl Bot {
     /// 发送消息（回复原消息源）
     pub async fn send(&self, message: impl Into<SendableMessage>) -> Result<()> {
         let (msg, _) = self.prepare_rich(None, message.into()).await?;
-        let api_call_json = self.build_reply_api_call(msg)?;
+        let quote = self.should_quote_reply().await;
+        let api_call_json = self.build_reply_api_call_with_quote(msg, quote)?;
 
         // 优先走宿主装配的统一出站通道（ActionTransport / RuntimeActionSink）；
         // 仅在独立单测或未装配 sink 时回退到原始 WebSocket 帧通道。
@@ -573,7 +574,16 @@ impl Bot {
     }
 
     /// 构造回复消息的 API 调用
+    #[cfg(test)]
     fn build_reply_api_call(&self, message: SendableMessage) -> Result<String> {
+        self.build_reply_api_call_with_quote(message, true)
+    }
+
+    fn build_reply_api_call_with_quote(
+        &self,
+        message: SendableMessage,
+        quote: bool,
+    ) -> Result<String> {
         let ctx = self
             .current_message
             .as_ref()
@@ -622,7 +632,7 @@ impl Bot {
 
         let mut api_call = serde_json::Map::with_capacity(3);
         api_call.insert("action".into(), json!(action));
-        api_call.insert("reply_current".into(), json!(true));
+        api_call.insert("reply_current".into(), json!(quote));
         api_call.insert("params".into(), Value::Object(params));
 
         Ok(serde_json::to_string(&Value::Object(api_call))?)

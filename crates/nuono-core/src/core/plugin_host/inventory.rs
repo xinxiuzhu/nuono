@@ -52,6 +52,7 @@ impl PluginHost {
                             .map(str::to_owned)
                             .collect(),
                         message_listener: plugin.message_listener(),
+                        help: plugin.help(),
                         ..PluginInfoView::default()
                     })
                 })
@@ -140,6 +141,7 @@ fn declaration_info(declaration: &PluginDeclaration) -> PluginInfoView {
         required_dependencies: declaration.required_dependencies.clone(),
         optional_dependencies: declaration.optional_dependencies.clone(),
         message_listener: declaration.message_listener.clone(),
+        help: declaration.help.clone(),
         ..PluginInfoView::default()
     }
 }

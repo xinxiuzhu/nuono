@@ -10,8 +10,13 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-# 图片像素编码按需开启；设置与宿主策略读取始终可用。
-image = ["dep:nuono-canvas"]
+# 图片像素编码与帮助卡片模板渲染按需开启；设置、帮助声明与宿主策略读取始终可用。
+image = [
+    "dep:nuono-canvas",
+    "nuono-canvas/text",
+    "nuono-canvas/svg",
+    "nuono-canvas/blur",
+]
 # 仅当已安装的源码插件显式启用时才链接内置浏览器引擎。
 obscura = ["dep:obscura-browser", "dep:obscura-js"]
 # 接入现有或本地 MCP 服务，并复用统一的插件工具生命周期与权限策略。

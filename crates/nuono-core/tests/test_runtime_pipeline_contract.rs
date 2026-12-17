@@ -497,10 +497,10 @@ async fn core_commands_take_precedence_over_waits_and_plugin_triggers() {
         .set_enabled("status", false)
         .await
         .unwrap();
-    for (command, expected) in [
-        ("nuono帮助", "nuono 状态"),
-        ("nuono状态", "已禁用"),
-        ("nuono重启", "该指令仅限机器人管理员及以上使用。"),
+    for (command, expected_text) in [
+        ("nuono帮助", None),
+        ("nuono状态", Some("已禁用")),
+        ("nuono重启", Some("该指令仅限机器人管理员及以上使用。")),
     ] {
         let mut event = trigger_event();
         event["raw_message"] = json!(command);
@@ -521,7 +521,20 @@ async fn core_commands_take_precedence_over_waits_and_plugin_triggers() {
             panic!("expected text action")
         };
         let reply: Value = serde_json::from_str(&text).unwrap();
-        assert!(reply_plain_text(&reply).contains(expected), "{reply}");
+        if let Some(expected) = expected_text {
+            assert!(reply_plain_text(&reply).contains(expected), "{reply}");
+        } else {
+            let segments = reply["params"]["message"]
+                .as_array()
+                .expect("帮助指令应返回消息段数组");
+            assert!(
+                segments.iter().any(|seg| seg["type"] == "image"
+                    && seg["data"]["file"]
+                        .as_str()
+                        .is_some_and(|f| f.starts_with("base64://"))),
+                "nuono帮助 应返回渲染后的图片帮助卡: {reply}"
+            );
+        }
         assert!(matches!(
             wait.try_recv(),
             Err(tokio::sync::oneshot::error::TryRecvError::Empty)

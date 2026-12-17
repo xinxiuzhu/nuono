@@ -10,7 +10,7 @@ publish.workspace = true
 
 [dependencies]
 nuono-adapter = { workspace = true }
-nuono-plugin = { workspace = true, features = ["image", "obscura"] }
+nuono-plugin = { workspace = true, features = ["image"] }
 nuono-host-ext = { workspace = true }
 nuono-storage = { workspace = true }
 nuono-error = { workspace = true, features = ["database"] }
@@ -82,6 +82,10 @@ rustix = { version = "1.1.5", features = ["fs"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 # 读取当前进程由系统统计的 physical footprint，区别于 RSS。
 libc = "0.2"
+
+[target.'cfg(not(all(windows, target_env = "gnu")))'.dependencies]
+# 可选 Obscura 浏览器引擎依赖 v8，不提供 windows-gnu 预编译产物。
+nuono-plugin = { workspace = true, features = ["obscura"] }
 
 [lints]
 workspace = true

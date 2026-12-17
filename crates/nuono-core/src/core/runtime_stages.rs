@@ -323,6 +323,7 @@ impl PluginHostRuntimeStage {
                 let mut duration = duration;
                 let mut receiver = rx;
                 let bot_id = ctx.bot_id;
+                let command_quote_reply = ctx.command_quote_reply;
                 let reply_tx = ctx.bot_sender.clone();
                 let connection_bound = ctx.bot_sender.is_some() && ctx.action_sink.is_none();
                 let action_sink = ctx.action_sink.clone();
@@ -399,7 +400,7 @@ impl PluginHostRuntimeStage {
                                 RuntimeEventContext::copy_reply_context_fields(
                                     &event.raw, params, true,
                                 );
-                                reply_pkt["reply_current"] = serde_json::json!(true);
+                                reply_pkt["reply_current"] = serde_json::json!(command_quote_reply);
                             }
                             let publish = async {
                                 if let Err(error) = prepare_plugin_response(
@@ -833,16 +834,11 @@ impl RuntimeEventStageHandler for AgentRuntimeStage {
                     .flatten(),
             };
         }
-        let effective_quote_reply = context
-            .persona
-            .as_ref()
-            .map_or(ai_cfg.quote_reply, |persona| {
-                persona.quote_reply.resolve(ai_cfg.quote_reply)
-            });
         let reply_message_type = context.message_type.clone();
         context.quota_account_id = resolved_account_id;
         context.quota_group_id = resolved_group_id;
-        let policy = self.agent_runtime.output_policy(&context).await;
+        let resolved_delivery = self.agent_runtime.delivery_policy(&context).await;
+        let policy = resolved_delivery.policy;
         let observe = policy.mode == nuono_app::agent::output::OutputMode::Segmented
             || (policy.mode == nuono_app::agent::output::OutputMode::Native
                 && crate::agent::output::supports_native(&context));
@@ -872,7 +868,8 @@ impl RuntimeEventStageHandler for AgentRuntimeStage {
         };
         // 提取并保留原生传输通道或旧版发送端供后台回复任务使用，同时立即释放入站事件循环。
         let mut reply_context = ctx.reply_context();
-        reply_context.quote_reply = effective_quote_reply;
+        reply_context.quote_reply = resolved_delivery.quote_reply;
+        reply_context.markdown_reply = resolved_delivery.markdown_enabled;
         if ctx.is_notice
             && let Some(obj) = reply_context.event.as_object_mut()
         {

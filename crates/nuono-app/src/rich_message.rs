@@ -205,6 +205,24 @@ pub fn capabilities(platform: &str) -> RichCapabilities {
     }
 }
 
+/// 判断指定平台与策略组合是否实际会下发原生交互按钮（而非降级成纯文字列表）。
+pub fn supports_native_buttons(
+    platform: &str,
+    policy: &crate::message_interactions::MessagePolicy,
+) -> bool {
+    use crate::message_interactions::ButtonMode;
+    let cap = capabilities(platform);
+    let extension = cap.extension_only && policy.onebot_extensions;
+    if !(cap.buttons || extension) {
+        return false;
+    }
+    match policy.buttons {
+        ButtonMode::Auto => !cap.requires_button_permission,
+        ButtonMode::Native => true,
+        ButtonMode::Text | ButtonMode::Template => false,
+    }
+}
+
 pub struct MessagePlan {
     pub segments: Vec<Value>,
     pub degradations: Vec<String>,

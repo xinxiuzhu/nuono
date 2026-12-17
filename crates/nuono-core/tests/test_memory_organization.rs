@@ -183,6 +183,7 @@ async fn organization_uses_utility_and_isolates_scopes_without_rewriting_sources
             name: "Light",
             model_id: "light-model",
             capability: nuono_core::db::ModelCapability::Chat,
+            ..Default::default()
         })
         .await
         .unwrap();

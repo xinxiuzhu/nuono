@@ -11,7 +11,7 @@ use std::sync::Arc;
 use axum::extract::{FromRef, Query, State};
 use nuono_app::model_catalog::{
     AiModelRecord, AiProviderRecord, CreateAiModel, CreateAiProvider, ModelCapability, ModelChange,
-    ProviderChange, UpdateAiModel, UpdateAiProvider,
+    ModelProfile, ProviderChange, UpdateAiModel, UpdateAiProvider,
 };
 use nuono_core::db::Database;
 use nuono_core::error::NuonoError;
@@ -81,6 +81,15 @@ pub struct AiModelResponse {
     pub provider_name: String,
     pub vendor: String,
     pub protocol: String,
+    pub provider_protocol: String,
+    pub protocol_override: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub supports_vision: bool,
+    pub supports_audio: bool,
+    pub supports_video: bool,
+    pub supports_tools: bool,
+    pub max_concurrency: Option<u32>,
+    pub context_window: Option<u32>,
     pub base_url: String,
     pub provider_enabled: bool,
     pub has_api_key: bool,
@@ -147,6 +156,15 @@ fn model_to_response(m: &AiModelRecord) -> AiModelResponse {
         provider_name: m.provider_name.clone(),
         vendor: m.vendor.clone(),
         protocol: m.protocol.clone(),
+        provider_protocol: m.provider_protocol.clone(),
+        protocol_override: m.protocol_override.clone(),
+        reasoning_effort: m.reasoning_effort.clone(),
+        supports_vision: m.supports_vision,
+        supports_audio: m.supports_audio,
+        supports_video: m.supports_video,
+        supports_tools: m.supports_tools,
+        max_concurrency: m.max_concurrency,
+        context_window: m.context_window,
         base_url: m.base_url.clone(),
         provider_enabled: m.provider_enabled,
         has_api_key: m
@@ -438,6 +456,24 @@ async fn get_model(
     }
 }
 
+fn deserialize_patch_string<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<String>::deserialize(deserializer)?;
+    Ok(Some(
+        value.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+    ))
+}
+
+fn deserialize_patch_u32<'de, D>(deserializer: D) -> Result<Option<Option<u32>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<u32>::deserialize(deserializer)?;
+    Ok(Some(value))
+}
+
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[schema(as = api::models::CreateModelPayload)]
 pub struct CreateModelPayload {
@@ -449,6 +485,22 @@ pub struct CreateModelPayload {
     #[serde(default = "default_capability")]
     pub capability: String,
     pub enabled: Option<bool>,
+    #[serde(default)]
+    pub protocol_override: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub supports_vision: Option<bool>,
+    #[serde(default)]
+    pub supports_audio: Option<bool>,
+    #[serde(default)]
+    pub supports_video: Option<bool>,
+    #[serde(default)]
+    pub supports_tools: Option<bool>,
+    #[serde(default)]
+    pub max_concurrency: Option<u32>,
+    #[serde(default)]
+    pub context_window: Option<u32>,
 }
 
 fn default_capability() -> String {
@@ -471,6 +523,7 @@ async fn create_model(
         Ok(cap) => cap,
         Err(error) => return ApiResponse::from_err(&error),
     };
+    let defaults = ModelProfile::default();
     match state
         .config
         .change_ai_model(
@@ -480,6 +533,16 @@ async fn create_model(
                     name: &body.name,
                     model_id: &body.model_id,
                     capability,
+                    profile: ModelProfile {
+                        protocol_override: body.protocol_override,
+                        reasoning_effort: body.reasoning_effort,
+                        supports_vision: body.supports_vision.unwrap_or(defaults.supports_vision),
+                        supports_audio: body.supports_audio.unwrap_or(defaults.supports_audio),
+                        supports_video: body.supports_video.unwrap_or(defaults.supports_video),
+                        supports_tools: body.supports_tools.unwrap_or(defaults.supports_tools),
+                        max_concurrency: body.max_concurrency,
+                        context_window: body.context_window,
+                    },
                 },
                 enabled: body.enabled.unwrap_or(true),
             },
@@ -504,6 +567,26 @@ pub struct UpdateModelPayload {
     pub model_id: Option<String>,
     pub capability: Option<String>,
     pub enabled: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_patch_string")]
+    #[schema(value_type = Option<String>)]
+    pub protocol_override: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_patch_string")]
+    #[schema(value_type = Option<String>)]
+    pub reasoning_effort: Option<Option<String>>,
+    #[serde(default)]
+    pub supports_vision: Option<bool>,
+    #[serde(default)]
+    pub supports_audio: Option<bool>,
+    #[serde(default)]
+    pub supports_video: Option<bool>,
+    #[serde(default)]
+    pub supports_tools: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_patch_u32")]
+    #[schema(value_type = Option<u32>)]
+    pub max_concurrency: Option<Option<u32>>,
+    #[serde(default, deserialize_with = "deserialize_patch_u32")]
+    #[schema(value_type = Option<u32>)]
+    pub context_window: Option<Option<u32>>,
 }
 
 #[utoipa::path(
@@ -527,6 +610,11 @@ async fn update_model(
         },
         None => None,
     };
+    let protocol_override = body
+        .protocol_override
+        .as_ref()
+        .map(|inner| inner.as_deref());
+    let reasoning_effort = body.reasoning_effort.as_ref().map(|inner| inner.as_deref());
     match state
         .config
         .change_ai_model(
@@ -538,6 +626,14 @@ async fn update_model(
                     model_id: body.model_id.as_deref(),
                     capability,
                     enabled: body.enabled,
+                    protocol_override,
+                    reasoning_effort,
+                    supports_vision: body.supports_vision,
+                    supports_audio: body.supports_audio,
+                    supports_video: body.supports_video,
+                    supports_tools: body.supports_tools,
+                    max_concurrency: body.max_concurrency,
+                    context_window: body.context_window,
                 },
             },
             Default::default(),

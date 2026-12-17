@@ -9,7 +9,7 @@ use axum::{
 };
 use nuono_app::persona::{
     PersonaBinding, PersonaCapabilityTier, PersonaExpressionStyle, PersonaInput, PersonaOutputMode,
-    PersonaQuoteReply, PersonaRecord, PersonaScope,
+    PersonaQuotaUsage, PersonaQuoteReply, PersonaRecord, PersonaScope,
 };
 use nuono_core::Capability;
 use serde::{Deserialize, Serialize};
@@ -68,6 +68,12 @@ pub(super) struct PersonaResponse {
     output_mode: PersonaOutputMode,
     quote_reply: PersonaQuoteReply,
     expression_style: PersonaExpressionStyle,
+    max_output_tokens: Option<u32>,
+    run_max_tokens: Option<u64>,
+    quota_day_tokens: Option<u64>,
+    quota_month_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quota_usage: Option<PersonaQuotaUsage>,
     stickers: Vec<PersonaStickerResponse>,
     #[serde(with = "nuono_domain::scalar::i64_string")]
     #[schema(value_type = String)]
@@ -114,6 +120,11 @@ impl From<PersonaRecord> for PersonaResponse {
             output_mode: record.output_mode,
             quote_reply: record.quote_reply,
             expression_style: record.expression_style,
+            max_output_tokens: record.max_output_tokens,
+            run_max_tokens: record.run_max_tokens,
+            quota_day_tokens: record.quota_day_tokens,
+            quota_month_tokens: record.quota_month_tokens,
+            quota_usage: None,
             stickers,
             revision: record.revision,
             updated_at: record.updated_at,
@@ -153,6 +164,14 @@ struct PersonaWrite {
     quote_reply: PersonaQuoteReply,
     #[serde(default)]
     expression_style: PersonaExpressionStyle,
+    #[serde(default)]
+    max_output_tokens: Option<u32>,
+    #[serde(default)]
+    run_max_tokens: Option<u64>,
+    #[serde(default)]
+    quota_day_tokens: Option<u64>,
+    #[serde(default)]
+    quota_month_tokens: Option<u64>,
     /// 更新必填；创建时忽略。素材单独提交，不接受客户端文件路径。
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
     #[schema(value_type = Option<String>)]
@@ -185,6 +204,10 @@ impl PersonaWrite {
             output_mode: self.output_mode,
             quote_reply: self.quote_reply,
             expression_style: self.expression_style,
+            max_output_tokens: self.max_output_tokens,
+            run_max_tokens: self.run_max_tokens,
+            quota_day_tokens: self.quota_day_tokens,
+            quota_month_tokens: self.quota_month_tokens,
         }
     }
 }
@@ -283,7 +306,9 @@ async fn get_persona(
     Path(id): Path<String>,
 ) -> Result<crate::api::ApiReply<PersonaResponse>, HttpError> {
     authorize_request(&state, caller.as_ref().map(|caller| &caller.0)).await?;
-    Ok(ApiResponse::ok(load_persona(&state, &id).await?.into()))
+    let mut response: PersonaResponse = load_persona(&state, &id).await?.into();
+    response.quota_usage = state.db.persona_token_quota_usage(&id).await.ok();
+    Ok(ApiResponse::ok(response))
 }
 
 async fn load_persona(state: &AppState, id: &str) -> Result<PersonaRecord, HttpError> {
@@ -305,13 +330,13 @@ async fn update_persona(
     let revision = body
         .revision
         .ok_or_else(|| HttpError(StatusCode::BAD_REQUEST, "更新角色必须携带 revision".into()))?;
-    Ok(ApiResponse::ok(
-        state
-            .db
-            .update_ai_persona(&id, revision, body.input())
-            .await?
-            .into(),
-    ))
+    let mut response: PersonaResponse = state
+        .db
+        .update_ai_persona(&id, revision, body.input())
+        .await?
+        .into();
+    response.quota_usage = state.db.persona_token_quota_usage(&id).await.ok();
+    Ok(ApiResponse::ok(response))
 }
 
 #[utoipa::path(delete, path = "/personas/{id}", tag = "personas", params(("id" = String, Path)), request_body = RevisionRequest, responses((status = 200, body = ApiResponse<bool>)))]

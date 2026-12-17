@@ -15,7 +15,7 @@ impl OpenAiCompatibleProvider {
         }
     }
 
-    fn gemini_body(&self, request: &ChatRequest) -> Result<Value, AiError> {
+    pub(super) fn gemini_body(&self, request: &ChatRequest) -> Result<Value, AiError> {
         validate_request_images(request)?;
         let mut contents: Vec<Value> = Vec::new();
         let mut call_id_to_name: HashMap<String, String> = HashMap::new();
@@ -103,6 +103,17 @@ impl OpenAiCompatibleProvider {
             && !stop.is_empty()
         {
             generation_config["stopSequences"] = json!(stop);
+        }
+        if let Some(effort) = self.reasoning_effort.as_deref()
+            && matches!(effort, "none" | "low" | "medium" | "high")
+        {
+            let budget: u32 = match effort {
+                "none" => 0,
+                "low" => 1024,
+                "medium" => 8192,
+                _ => 24576,
+            };
+            generation_config["thinkingConfig"] = json!({ "thinkingBudget": budget });
         }
 
         let mut body = json!({

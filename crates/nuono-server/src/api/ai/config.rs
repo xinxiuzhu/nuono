@@ -26,8 +26,6 @@ pub struct AiConfigResponse {
     pub enabled: bool,
     /// 机器人自动回复子开关。
     pub reply_enabled: bool,
-    /// 机器人自动回复时是否引用原消息。
-    pub quote_reply: bool,
     pub provider_fallback_chain: Vec<String>,
     pub provider_timeout_secs: u64,
     pub provider_health_fuse_enabled: bool,
@@ -98,7 +96,6 @@ pub(super) async fn get_ai_config(
         run_timeout_secs: ai.run_timeout_secs.clamp(10, 900),
         enabled: ai.enabled,
         reply_enabled: ai.reply_enabled,
-        quote_reply: ai.quote_reply,
         provider_fallback_chain: ai.provider_fallback_chain,
         provider_timeout_secs: ai.provider_timeout_secs,
         provider_health_fuse_enabled: ai.provider_health_fuse_enabled,
@@ -144,7 +141,6 @@ pub struct UpdateAiConfigPayload {
     pub run_timeout_secs: Option<u64>,
     pub enabled: Option<bool>,
     pub reply_enabled: Option<bool>,
-    pub quote_reply: Option<bool>,
     pub provider_fallback_chain: Option<Vec<String>>,
     pub provider_timeout_secs: Option<u64>,
     pub provider_health_fuse_enabled: Option<bool>,
@@ -190,7 +186,6 @@ pub(super) fn build_ai_config_patch(
         run_timeout_secs,
         enabled,
         reply_enabled,
-        quote_reply,
         provider_fallback_chain,
         provider_timeout_secs,
         provider_health_fuse_enabled,
@@ -259,9 +254,6 @@ pub(super) fn build_ai_config_patch(
     }
     if let Some(v) = reply_enabled {
         insert("reply_enabled", serde_json::json!(v));
-    }
-    if let Some(v) = quote_reply {
-        insert("quote_reply", serde_json::json!(v));
     }
     if let Some(v) = provider_fallback_chain {
         insert(
@@ -404,4 +396,94 @@ pub(super) fn normalize_policy_list(values: Vec<String>) -> Vec<String> {
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .collect()
+}
+
+#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
+#[schema(as = api::ai::SetDefaultUserQuotaPayload)]
+pub(super) struct SetDefaultUserQuotaPayload {
+    #[serde(default)]
+    pub minute_tokens: Option<u64>,
+    #[serde(default)]
+    pub hour_tokens: Option<u64>,
+    #[serde(default)]
+    pub day_tokens: Option<u64>,
+    #[serde(default)]
+    pub month_tokens: Option<u64>,
+    #[serde(default)]
+    pub minute_requests: Option<u64>,
+    #[serde(default)]
+    pub hour_requests: Option<u64>,
+    #[serde(default)]
+    pub day_requests: Option<u64>,
+    #[serde(default)]
+    pub month_requests: Option<u64>,
+}
+
+/// GET /api/ai/default-user-quota
+///
+/// 读取全站默认用户 AI 周期配额（未单独配置个人限额的账号自动继承）。
+#[utoipa::path(
+    get,
+    path = "/default-user-quota",
+    operation_id = "ai_get_default_user_quota",
+    tag = "ai",
+    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<crate::api::docs::AnyJson>))
+)]
+pub(super) async fn get_default_user_quota(
+    State(state): State<AppState>,
+) -> crate::api::ApiReply<serde_json::Value> {
+    match state.db.get_default_user_ai_quota_limits().await {
+        Ok(limits) => ApiResponse::ok(serde_json::json!({
+            "limits": limits,
+            "usage": nuono_app::entitlement::AiTokenQuotaUsage::default(),
+        })),
+        Err(error) => ApiResponse::from_err(&error),
+    }
+}
+
+/// PUT /api/ai/default-user-quota
+///
+/// 更新或清空全站默认用户 AI 周期配额（支持按次数或按 Token 预算控额）。
+#[utoipa::path(
+    put,
+    path = "/default-user-quota",
+    operation_id = "ai_set_default_user_quota",
+    tag = "ai",
+    request_body = SetDefaultUserQuotaPayload,
+    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<crate::api::docs::AnyJson>))
+)]
+pub(super) async fn set_default_user_quota(
+    State(state): State<AppState>,
+    crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
+    crate::api::input::ApiJson(body): crate::api::input::ApiJson<SetDefaultUserQuotaPayload>,
+) -> crate::api::ApiReply<serde_json::Value> {
+    let limits = nuono_app::entitlement::AiTokenQuotaLimits {
+        minute_tokens: body.minute_tokens,
+        hour_tokens: body.hour_tokens,
+        day_tokens: body.day_tokens,
+        month_tokens: body.month_tokens,
+        minute_requests: body.minute_requests,
+        hour_requests: body.hour_requests,
+        day_requests: body.day_requests,
+        month_requests: body.month_requests,
+    };
+    let saved = match state.db.set_default_user_ai_quota(&limits).await {
+        Ok(saved) => saved,
+        Err(error) => return ApiResponse::from_err(&error),
+    };
+    let _ = nuono_core::audit::record_event(
+        &state.db,
+        "ai.default_user_quota_changed",
+        None,
+        Some(caller.username.as_str()),
+        serde_json::json!({
+            "limits": saved,
+            "actor": caller.username,
+        }),
+    )
+    .await;
+    ApiResponse::ok(serde_json::json!({
+        "limits": saved,
+        "usage": nuono_app::entitlement::AiTokenQuotaUsage::default(),
+    }))
 }

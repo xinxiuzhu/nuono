@@ -73,7 +73,13 @@ pub struct RuntimeLogEvent {
     pub level: String,
     pub bot_id: String,
     pub target: String,
+    /// 与终端一致的中文模块来源标签（如「核心/启动」「消息/接收」「插件/xxx」）。
+    #[serde(default)]
+    pub source: String,
     pub message: String,
+    /// 与终端一致的可读事件摘要，保留原始 `message` 供结构化检查与导出使用。
+    #[serde(default)]
+    pub summary: String,
     pub fields: BTreeMap<String, serde_json::Value>,
     #[serde(with = "nuono_domain::scalar::utc_millis")]
     #[schema(value_type = String)]
@@ -557,6 +563,11 @@ impl LogVisitor {
         let (message, message_truncated) = truncate_utf8(&message, LOG_MESSAGE_MAX_BYTES);
         self.truncated |= message_truncated;
 
+        let display = console::display_for_event(meta, &self, &console::PLUGIN_NAMES, &message);
+        let (source, source_truncated) = truncate_utf8(&display.source, LOG_FIELD_MAX_BYTES);
+        let (summary, summary_truncated) = truncate_utf8(&display.summary, LOG_MESSAGE_MAX_BYTES);
+        self.truncated |= source_truncated || summary_truncated;
+
         let bot_id = self.bot_id.unwrap_or_else(|| "system".to_string());
         let (bot_id, bot_truncated) = truncate_utf8(&redact_text(&bot_id), LOG_FIELD_MAX_BYTES);
         let (target, target_truncated) = truncate_utf8(meta.target(), LOG_FIELD_MAX_BYTES);
@@ -567,7 +578,9 @@ impl LogVisitor {
             level: meta.level().to_string(),
             bot_id,
             target,
+            source,
             message,
+            summary,
             fields: self.fields,
             timestamp: crate::clock::db_now(),
             truncated: self.truncated,

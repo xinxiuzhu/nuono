@@ -328,6 +328,140 @@ fn event_icon(target: &str, level: &tracing::Level, message: &str) -> Option<&'s
     }
 }
 
+/// 面向终端与前端实时日志共用的可读展示摘要（单一真相源，确保两边口径完全一致）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct LogDisplay {
+    pub source: String,
+    pub summary: String,
+}
+
+fn send_state_label(state: Option<&str>) -> &'static str {
+    match state {
+        Some("confirmed") => "接口已确认",
+        Some("submitted") => "请求已发出",
+        Some("queued") => "请求已入队",
+        Some("failed") => "发送失败",
+        Some("timeout") => "回执超时，结果未确认",
+        Some("unconfirmed" | "cancelled") => "发送结果未确认",
+        _ => "",
+    }
+}
+
+struct EventPresentation<'a> {
+    flow: Option<FlowSummary<'a>>,
+    flow_source: Option<&'static str>,
+    plugin: Option<String>,
+    plugin_source: Option<String>,
+    source: String,
+    body: String,
+    send_label: &'static str,
+}
+
+fn resolve_presentation<'a>(
+    meta: &tracing::Metadata<'_>,
+    visitor: &LogVisitor,
+    plugins: &PluginNames,
+    message: &'a str,
+) -> EventPresentation<'a> {
+    let flow = FlowSummary::from_event(meta, visitor, message);
+    let flow_source = flow.as_ref().and_then(FlowSummary::source);
+    let plugin = ["plugin", "plugin_name", "plugin_target"]
+        .into_iter()
+        .find_map(|key| {
+            visitor
+                .fields
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| !value.is_empty())
+        })
+        .map(|name| plugins.display(name).unwrap_or_else(|| name.to_owned()));
+    let bridged = meta.target() == "nuono_plugin::host_log";
+    let core_source = (!bridged).then(|| source_label(meta.target())).flatten();
+    let plugin_source = if core_source.is_none() {
+        plugin.clone().or_else(|| plugins.display(meta.target()))
+    } else {
+        None
+    };
+    let plugin_module = plugin_source.as_ref().and_then(|plugin_name| {
+        let target = if bridged {
+            visitor
+                .fields
+                .get("plugin_target")
+                .and_then(serde_json::Value::as_str)?
+        } else {
+            meta.target()
+        };
+        let module = target.split("::").next().unwrap_or(target);
+        (*meta.level() != tracing::Level::INFO && plugin_key(module) != plugin_key(plugin_name))
+            .then_some(module)
+    });
+    let source = flow_source
+        .map(str::to_owned)
+        .or_else(|| core_source.map(str::to_owned))
+        .or_else(|| {
+            plugin_source.as_ref().map(|name| match plugin_module {
+                Some(module) => format!("插件/{name}/{module}"),
+                None => format!("插件/{name}"),
+            })
+        })
+        .unwrap_or_else(|| {
+            format!(
+                "外部/{}",
+                meta.target().split("::").next().unwrap_or(meta.target())
+            )
+        });
+    let source = one_line(&source);
+    let body = one_line(flow.as_ref().map(FlowSummary::body).unwrap_or(message));
+    let send_label = if flow_source == Some("消息/发送") {
+        send_state_label(
+            visitor
+                .fields
+                .get("send_state")
+                .and_then(serde_json::Value::as_str),
+        )
+    } else {
+        ""
+    };
+    EventPresentation {
+        flow,
+        flow_source,
+        plugin,
+        plugin_source,
+        source,
+        body,
+        send_label,
+    }
+}
+
+/// 生成与终端一致的模块来源标签和可读摘要，供实时日志流直接展示。
+pub(super) fn display_for_event(
+    meta: &tracing::Metadata<'_>,
+    visitor: &LogVisitor,
+    plugins: &PluginNames,
+    message: &str,
+) -> LogDisplay {
+    let pres = resolve_presentation(meta, visitor, plugins, message);
+    let mut summary = String::new();
+    if let Some(plugin) = &pres.plugin
+        && pres.plugin_source.is_none()
+    {
+        summary.push_str(&one_line(plugin));
+        if pres.flow_source == Some("消息/发送") {
+            summary.push_str(" → ");
+        } else {
+            summary.push_str(" · ");
+        }
+    }
+    summary.push_str(&pres.body);
+    if !pres.send_label.is_empty() {
+        summary.push_str(&format!("（{}）", pres.send_label));
+    }
+    LogDisplay {
+        source: pres.source,
+        summary,
+    }
+}
+
 impl<S, N> FormatEvent<S, N> for ConsoleFormat
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
@@ -347,63 +481,10 @@ where
             &redact_text_for_level(&visitor.message, meta.level()),
             LOG_MESSAGE_MAX_BYTES,
         );
-        let flow = FlowSummary::from_event(meta, &visitor, &message);
-        let flow_source = flow.as_ref().and_then(FlowSummary::source);
-        let plugin = ["plugin", "plugin_name", "plugin_target"]
-            .into_iter()
-            .find_map(|key| {
-                visitor
-                    .fields
-                    .get(key)
-                    .and_then(serde_json::Value::as_str)
-                    .filter(|value| !value.is_empty())
-            });
-        let plugin = plugin.map(|name| {
-            self.plugins
-                .display(name)
-                .unwrap_or_else(|| name.to_owned())
-        });
-        let bridged = meta.target() == "nuono_plugin::host_log";
-        let core_source = (!bridged).then(|| source_label(meta.target())).flatten();
-        let plugin_source = if core_source.is_none() {
-            plugin
-                .clone()
-                .or_else(|| self.plugins.display(meta.target()))
-        } else {
-            None
-        };
-        let plugin_module = plugin_source.as_ref().and_then(|plugin| {
-            let target = if bridged {
-                visitor
-                    .fields
-                    .get("plugin_target")
-                    .and_then(serde_json::Value::as_str)?
-            } else {
-                meta.target()
-            };
-            let module = target.split("::").next().unwrap_or(target);
-            (*meta.level() != tracing::Level::INFO && plugin_key(module) != plugin_key(plugin))
-                .then_some(module)
-        });
-        let source = flow_source
-            .map(str::to_owned)
-            .or_else(|| core_source.map(str::to_owned))
-            .or_else(|| {
-                plugin_source.as_ref().map(|name| match plugin_module {
-                    Some(module) => format!("插件/{name}/{module}"),
-                    None => format!("插件/{name}"),
-                })
-            })
-            .unwrap_or_else(|| {
-                format!(
-                    "外部/{}",
-                    meta.target().split("::").next().unwrap_or(meta.target())
-                )
-            });
-        let source = one_line(&source);
-        let source_style = if flow_source.is_some() {
+        let pres = resolve_presentation(meta, &visitor, &self.plugins, &message);
+        let source_style = if pres.flow_source.is_some() {
             "34"
-        } else if plugin_source.is_some() {
+        } else if pres.plugin_source.is_some() {
             "35"
         } else {
             "36"
@@ -425,10 +506,10 @@ where
             .len()
             .saturating_sub(level.len());
         write!(writer, "{:level_padding$} ", "")?;
-        write_styled(&mut writer, source_style, format_args!("[{source}]"))?;
+        write_styled(&mut writer, source_style, format_args!("[{}]", pres.source))?;
         writer.write_char(' ')?;
-        if let Some(plugin) = &plugin
-            && plugin_source.is_none()
+        if let Some(plugin) = &pres.plugin
+            && pres.plugin_source.is_none()
         {
             let plugin = one_line(plugin);
             write_styled(&mut writer, "2", format_args!("{plugin}"))?;
@@ -440,7 +521,7 @@ where
                     .load(Ordering::Relaxed)
                     .saturating_sub(plugin.width());
                 write!(writer, "{:padding$} ", "")?;
-            } else if flow_source == Some("消息/发送") {
+            } else if pres.flow_source == Some("消息/发送") {
                 writer.write_str(" → ")?;
             } else {
                 writer.write_str(" · ")?;
@@ -449,46 +530,28 @@ where
         if let Some(icon) = event_icon(meta.target(), meta.level(), &message) {
             write!(writer, "{icon} ")?;
         }
-        let body = flow.as_ref().map(FlowSummary::body).unwrap_or(&message);
-        let body = one_line(body);
-        let separator = if flow_source == Some("消息/接收") {
+        let separator = if pres.flow_source == Some("消息/接收") {
             ": "
         } else {
             "："
         };
-        if flow_source.is_some()
-            && let Some((context, content)) = body.split_once(separator)
+        if pres.flow_source.is_some()
+            && let Some((context, content)) = pres.body.split_once(separator)
         {
             write_styled(&mut writer, "2", format_args!("{context}{separator}"))?;
             writer.write_str(content)?;
         } else {
-            writer.write_str(&body)?;
+            writer.write_str(&pres.body)?;
         }
-        if flow_source == Some("消息/发送") {
-            let state = visitor
-                .fields
-                .get("send_state")
-                .and_then(serde_json::Value::as_str);
-            let label = match state {
-                Some("confirmed") => "接口已确认",
-                Some("submitted") => "请求已发出",
-                Some("queued") => "请求已入队",
-                Some("failed") => "发送失败",
-                Some("timeout") => "回执超时，结果未确认",
-                Some("unconfirmed" | "cancelled") => "发送结果未确认",
-                _ => "",
+        if !pres.send_label.is_empty() {
+            let style = if matches!(*meta.level(), tracing::Level::WARN | tracing::Level::ERROR) {
+                color
+            } else {
+                "2"
             };
-            if !label.is_empty() {
-                let style = if matches!(*meta.level(), tracing::Level::WARN | tracing::Level::ERROR)
-                {
-                    color
-                } else {
-                    "2"
-                };
-                write_styled(&mut writer, style, format_args!("（{label}）"))?;
-            }
+            write_styled(&mut writer, style, format_args!("（{}）", pres.send_label))?;
         }
-        if flow.is_none()
+        if pres.flow.is_none()
             && let Some(bot_id) = visitor.bot_id
         {
             write_styled(
@@ -501,7 +564,7 @@ where
             if name == "plugin"
                 || name == "plugin_name"
                 || name == "plugin_target"
-                || flow.as_ref().is_some_and(|flow| flow.duplicates(name))
+                || pres.flow.as_ref().is_some_and(|flow| flow.duplicates(name))
             {
                 continue;
             }

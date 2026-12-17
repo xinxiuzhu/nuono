@@ -1,4 +1,6 @@
-//! AI 回复的输出投递策略配置（完整发送、原生流式、分段发送）及流式输出进度快照。
+//! 按聊天平台分流的 AI 输出投递策略配置（完整回复、原生流式、分段发送、引用原消息、平台 Markdown）及流式输出进度快照。
+use std::collections::BTreeMap;
+
 use super::AgentContext;
 use nuono_error::{NuonoError, Result};
 use serde::{Deserialize, Serialize};
@@ -13,10 +15,32 @@ pub enum OutputMode {
     /// 等完整答案就绪后一次性发送。
     #[default]
     Complete,
-    /// 优先使用原生流式；不支持的会话退回完整投递。
+    /// 优先使用平台原生流式（如 QQ 官方私聊）；不支持的会话自动退回完整投递。
     Native,
     /// 将连续文本分段作为多条消息发送。
     Segmented,
+}
+
+fn default_interval_ms() -> u64 {
+    1000
+}
+
+fn default_segment_chars() -> usize {
+    400
+}
+
+fn default_quote_reply() -> bool {
+    true
+}
+
+/// 规整平台标识，兼容适配器商店标识与运行时平台名的写法差异。
+pub fn normalize_platform_key(raw: &str) -> String {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    match trimmed.as_str() {
+        "onebotv11" | "onebot_v11" | "onebot-v11" | "onebot11" => "onebot".to_string(),
+        "qq-official" | "qqofficial" => "qq_official".to_string(),
+        _ => trimmed,
+    }
 }
 
 /// 投递时序与所选模型及其凭据无关。
@@ -26,16 +50,18 @@ pub struct OutputPolicy {
     /// 请求的呈现方式；默认完整投递。
     pub mode: OutputMode,
     /// 原生更新或文本分段之间的间隔（毫秒）。
+    #[serde(default = "default_interval_ms")]
     pub interval_ms: u64,
     /// 单个文本分段的 Unicode 标量值上限。
+    #[serde(default = "default_segment_chars")]
     pub segment_chars: usize,
 }
 impl Default for OutputPolicy {
     fn default() -> Self {
         Self {
             mode: OutputMode::Complete,
-            interval_ms: 1000,
-            segment_chars: 400,
+            interval_ms: default_interval_ms(),
+            segment_chars: default_segment_chars(),
         }
     }
 }
@@ -55,29 +81,182 @@ impl OutputPolicy {
     }
 }
 
-/// 全局默认输出策略；角色卡自身显式指定回复方式时优先于全局默认。
+/// 单个聊天平台的独立回复协议与投递配置。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PlatformDeliveryPolicy {
+    /// 该平台默认（群聊/通用）回复方式。
+    pub mode: OutputMode,
+    /// 私聊回复方式覆盖（留空时沿用 `mode`；QQ 官方私聊可设为 `native` 开启原生流式）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_mode: Option<OutputMode>,
+    /// 该平台默认是否在回复时引用原消息（QQ 官方受协议限制始终关联）。
+    #[serde(default = "default_quote_reply")]
+    pub quote_reply: bool,
+    /// 是否以平台原生 Markdown 发送 AI 回复（当前 QQ 官方支持；不开启时按纯文本发送）。
+    #[serde(default)]
+    pub markdown_enabled: bool,
+    /// 原生流式刷新或文本分段之间的间隔（毫秒）。
+    #[serde(default = "default_interval_ms")]
+    pub interval_ms: u64,
+    /// 分段模式下单段最大字符数。
+    #[serde(default = "default_segment_chars")]
+    pub segment_chars: usize,
+}
+
+impl Default for PlatformDeliveryPolicy {
+    fn default() -> Self {
+        Self {
+            mode: OutputMode::Complete,
+            private_mode: None,
+            quote_reply: default_quote_reply(),
+            markdown_enabled: false,
+            interval_ms: default_interval_ms(),
+            segment_chars: default_segment_chars(),
+        }
+    }
+}
+
+impl PlatformDeliveryPolicy {
+    pub fn validate(&self) -> Result<()> {
+        if !(300..=10_000).contains(&self.interval_ms) || !(80..=2000).contains(&self.segment_chars)
+        {
+            return Err(NuonoError::ConfigValidation(
+                "平台输出间隔须为 300–10000 毫秒，每段须为 80–2000 字符".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// 解析平台配置与角色覆盖后得到的最终单次回复投递方案。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedDelivery {
+    pub policy: OutputPolicy,
+    pub quote_reply: bool,
+    pub markdown_enabled: bool,
+}
+
+/// 按聊天平台分流的 AI 输出与协议配置。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OutputSettings {
-    /// 当角色未单独指定（选择「跟随全局」）时使用的默认回复策略。
+    /// 未单独配置的新接入平台使用的兜底投递参数。
     pub default: OutputPolicy,
+    /// 按规范化平台名（`onebot`、`qq_official` 等）分流的独立投递与协议配置。
+    #[serde(default)]
+    pub platforms: BTreeMap<String, PlatformDeliveryPolicy>,
 }
+
 impl OutputSettings {
-    /// 结合当前上下文关联的角色卡解析最终回复方式（角色显式设置优先于全局默认）。
-    pub fn resolve(&self, ctx: &AgentContext) -> OutputPolicy {
-        let mut policy = self.default.clone();
-        if let Some(persona) = ctx.persona.as_ref() {
-            policy.mode = persona.output_mode.resolve(policy.mode);
+    fn find_platform(&self, platform: &str) -> Option<&PlatformDeliveryPolicy> {
+        let key = normalize_platform_key(platform);
+        if key.is_empty() {
+            return None;
         }
-        policy
+        self.platforms.get(&key).or_else(|| {
+            self.platforms
+                .iter()
+                .find(|(k, _)| normalize_platform_key(k) == key)
+                .map(|(_, v)| v)
+        })
     }
 
-    /// 校验全局默认输出策略边界。
+    /// 查询指定平台的默认引用原消息开关（未单独配置时默认开启；QQ 官方受协议限制始终关联）。
+    pub fn default_quote_reply(&self, platform: &str) -> bool {
+        if normalize_platform_key(platform) == "qq_official" {
+            return true;
+        }
+        self.find_platform(platform)
+            .is_none_or(|policy| policy.quote_reply)
+    }
+
+    /// 结合当前会话所属平台、私聊/群聊类型以及生效角色卡，解析最终投递方案：
+    /// 平台层决定物理能力（原生流式、Markdown、平台默认引用），角色层覆盖说话节奏与引用偏好。
+    pub fn resolve_delivery(&self, ctx: &AgentContext) -> ResolvedDelivery {
+        let platform_raw = ctx
+            .native
+            .as_ref()
+            .map(|native| native.bot.platform().as_str())
+            .unwrap_or(ctx.platform.as_str());
+        let platform = normalize_platform_key(platform_raw);
+        let is_private = !matches!(ctx.message_type.as_str(), "group" | "channel");
+
+        let (mut mode, interval_ms, segment_chars, platform_quote, platform_markdown) =
+            if let Some(plat) = self.find_platform(&platform) {
+                let base_mode = if is_private {
+                    plat.private_mode.unwrap_or(plat.mode)
+                } else {
+                    plat.mode
+                };
+                (
+                    base_mode,
+                    plat.interval_ms,
+                    plat.segment_chars,
+                    plat.quote_reply,
+                    plat.markdown_enabled,
+                )
+            } else {
+                (
+                    self.default.mode,
+                    self.default.interval_ms,
+                    self.default.segment_chars,
+                    true,
+                    false,
+                )
+            };
+
+        if let Some(persona) = ctx.persona.as_ref() {
+            mode = persona.output_mode.resolve(mode);
+        }
+
+        // 仅 QQ 官方私聊支持原生流式，其余场景自动退回完整回复。
+        if mode == OutputMode::Native && !(platform == "qq_official" && is_private) {
+            mode = OutputMode::Complete;
+        }
+
+        let is_qq_official = platform == "qq_official";
+        let quote_reply = if is_qq_official {
+            true
+        } else {
+            ctx.persona
+                .as_ref()
+                .map_or(platform_quote, |p| p.quote_reply.resolve(platform_quote))
+        };
+        let markdown_enabled = is_qq_official && platform_markdown;
+
+        ResolvedDelivery {
+            policy: OutputPolicy {
+                mode,
+                interval_ms,
+                segment_chars,
+            },
+            quote_reply,
+            markdown_enabled,
+        }
+    }
+
+    /// 兼容获取纯输出时序策略。
+    pub fn resolve(&self, ctx: &AgentContext) -> OutputPolicy {
+        self.resolve_delivery(ctx).policy
+    }
+
+    /// 校验兜底与所有平台独立输出策略边界。
     ///
     /// # Errors
-    /// 拒绝越界的发送间隔与分段长度设置。
+    /// 拒绝空平台名或越界的发送间隔与分段长度设置。
     pub fn validate(&self) -> Result<()> {
-        self.default.validate()
+        self.default.validate()?;
+        for (platform, policy) in &self.platforms {
+            let key = normalize_platform_key(platform);
+            if key.is_empty() || key.len() > 64 || key.contains('\0') {
+                return Err(NuonoError::ConfigValidation(
+                    "平台输出配置包含无效平台标识".into(),
+                ));
+            }
+            policy.validate()?;
+        }
+        Ok(())
     }
 }
 
@@ -101,7 +280,10 @@ mod tests {
         PersonaRecord, PersonaScope,
     };
 
-    fn sample_persona(output_mode: PersonaOutputMode) -> PersonaRecord {
+    fn sample_persona(
+        output_mode: PersonaOutputMode,
+        quote_reply: PersonaQuoteReply,
+    ) -> PersonaRecord {
         PersonaRecord {
             id: "persona-output-test".into(),
             name: "测试角色".into(),
@@ -120,8 +302,12 @@ mod tests {
             poke_enabled: false,
             capability_tier: PersonaCapabilityTier::FollowGlobal,
             output_mode,
-            quote_reply: PersonaQuoteReply::FollowGlobal,
+            quote_reply,
             expression_style: PersonaExpressionStyle::FollowGlobal,
+            max_output_tokens: None,
+            run_max_tokens: None,
+            quota_day_tokens: None,
+            quota_month_tokens: None,
             stickers: Vec::new(),
             revision: 1,
             updated_at: String::new(),
@@ -147,29 +333,81 @@ mod tests {
     }
 
     #[test]
-    fn persona_output_mode_overrides_global_default_while_preserving_timing() {
-        let mut ctx = AgentContext::from_runtime_event(
-            1,
-            &serde_json::json!({"post_type":"message","user_id":2,"message":"hi"}),
-        )
-        .unwrap();
-        let settings = OutputSettings {
-            default: OutputPolicy {
+    fn platform_policies_isolate_onebot_and_qq_official_while_persona_overrides_rhythm() {
+        let mut settings = OutputSettings::default();
+        settings.platforms.insert(
+            "onebot".into(),
+            PlatformDeliveryPolicy {
                 mode: OutputMode::Complete,
+                private_mode: None,
+                quote_reply: false,
+                markdown_enabled: true, // OneBot 不支持原生 MD，解析时必须保持关闭。
                 interval_ms: 800,
                 segment_chars: 260,
             },
-        };
+        );
+        settings.platforms.insert(
+            "qq_official".into(),
+            PlatformDeliveryPolicy {
+                mode: OutputMode::Complete,
+                private_mode: Some(OutputMode::Native),
+                quote_reply: false, // QQ 官方受协议限制始终关联。
+                markdown_enabled: true,
+                interval_ms: 600,
+                segment_chars: 400,
+            },
+        );
         settings.validate().unwrap();
-        assert_eq!(settings.resolve(&ctx).mode, OutputMode::Complete);
 
-        ctx.persona = Some(sample_persona(PersonaOutputMode::Segmented));
-        let resolved = settings.resolve(&ctx);
-        assert_eq!(resolved.mode, OutputMode::Segmented);
-        assert_eq!(resolved.interval_ms, 800);
-        assert_eq!(resolved.segment_chars, 260);
+        // OneBot 群聊：平台默认完整回复、不引用、不发 MD；角色可覆盖为分段连发。
+        let mut onebot_group = AgentContext::from_runtime_event(
+            1,
+            &serde_json::json!({"post_type":"message","message_type":"group","group_id":10,"user_id":2,"message":"hi"}),
+        )
+        .unwrap();
+        onebot_group.platform = "onebot".into();
+        let d1 = settings.resolve_delivery(&onebot_group);
+        assert_eq!(d1.policy.mode, OutputMode::Complete);
+        assert_eq!(d1.policy.interval_ms, 800);
+        assert!(!d1.quote_reply);
+        assert!(!d1.markdown_enabled);
 
-        ctx.persona = Some(sample_persona(PersonaOutputMode::FollowGlobal));
-        assert_eq!(settings.resolve(&ctx).mode, OutputMode::Complete);
+        onebot_group.persona = Some(sample_persona(
+            PersonaOutputMode::Segmented,
+            PersonaQuoteReply::Always,
+        ));
+        let d2 = settings.resolve_delivery(&onebot_group);
+        assert_eq!(d2.policy.mode, OutputMode::Segmented);
+        assert!(d2.quote_reply);
+        assert!(!d2.markdown_enabled);
+
+        // QQ 官方私聊：角色跟随平台默认时走原生流式 + MD + 始终关联。
+        let mut qq_dm = AgentContext::from_runtime_event(
+            1,
+            &serde_json::json!({"post_type":"message","message_type":"private","user_id":2,"message":"hi"}),
+        )
+        .unwrap();
+        qq_dm.platform = "qq_official".into();
+        qq_dm.persona = Some(sample_persona(
+            PersonaOutputMode::FollowGlobal,
+            PersonaQuoteReply::Never,
+        ));
+        let d3 = settings.resolve_delivery(&qq_dm);
+        assert_eq!(d3.policy.mode, OutputMode::Native);
+        assert_eq!(d3.policy.interval_ms, 600);
+        assert!(d3.quote_reply);
+        assert!(d3.markdown_enabled);
+
+        // QQ 官方群聊：不走私聊原生流式，按群聊模式完整发送 + MD。
+        let mut qq_group = onebot_group;
+        qq_group.platform = "qq_official".into();
+        qq_group.persona = Some(sample_persona(
+            PersonaOutputMode::FollowGlobal,
+            PersonaQuoteReply::Never,
+        ));
+        let d4 = settings.resolve_delivery(&qq_group);
+        assert_eq!(d4.policy.mode, OutputMode::Complete);
+        assert!(d4.quote_reply);
+        assert!(d4.markdown_enabled);
     }
 }

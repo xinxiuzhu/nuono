@@ -401,5 +401,83 @@ async fn calendar_windows_exclude_future_and_old_days_and_top_lists_are_bounded(
         (55, 55, 50)
     );
     assert!(result.groups.is_empty());
+    assert_eq!(result.previous.as_ref().map(|p| p.messages), Some(1));
+    db.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn offset_window_and_previous_period_comparison_respect_retention_bounds() {
+    let db = crate::test_support::test_db(2).await;
+    observe(
+        &db,
+        &event("app", "u-today", Some("g1")),
+        ActivityKind::Message,
+        "",
+        now(),
+    )
+    .await;
+    observe(
+        &db,
+        &event("app", "u-yest-1", Some("g1")),
+        ActivityKind::Message,
+        "",
+        now() - Duration::days(1),
+    )
+    .await;
+    observe(
+        &db,
+        &event("app", "u-yest-2", Some("g2")),
+        ActivityKind::Command,
+        "p1",
+        now() - Duration::days(1),
+    )
+    .await;
+    observe(
+        &db,
+        &event("app", "u-prev", Some("g1")),
+        ActivityKind::Message,
+        "",
+        now() - Duration::days(2),
+    )
+    .await;
+
+    let yesterday = report(
+        &db,
+        ActivityFilter {
+            days: 1,
+            offset_days: 1,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(yesterday.from, yesterday.to);
+    assert_eq!(yesterday.totals.messages, 1);
+    assert_eq!(yesterday.totals.plugin_calls, 1);
+    assert_eq!(yesterday.totals.active_users, 2);
+    assert_eq!(yesterday.previous.as_ref().map(|p| p.messages), Some(1));
+    assert_eq!(yesterday.previous.as_ref().map(|p| p.active_users), Some(1));
+
+    let ninety = report(
+        &db,
+        ActivityFilter {
+            days: 90,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(ninety.previous.is_none());
+
+    assert!(
+        db.activity_report_at(
+            ActivityFilter {
+                days: 1,
+                offset_days: 90,
+                ..Default::default()
+            },
+            now()
+        )
+        .await
+        .is_err()
+    );
     db.shutdown().await.unwrap();
 }

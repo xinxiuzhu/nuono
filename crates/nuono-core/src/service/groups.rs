@@ -25,6 +25,9 @@ pub async fn toggle_group(db: &Database, id: i64, enabled: bool) -> Result<()> {
 pub async fn rename_group(db: &Database, id: i64, display_name: &str) -> Result<()> {
     nuono_app::groups::GroupStore::rename_group(db, id, display_name).await
 }
+pub async fn delete_group(db: &Database, id: i64) -> Result<nuono_storage::groups::Group> {
+    db.delete_group(id).await
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ManagedGroupPlatform {

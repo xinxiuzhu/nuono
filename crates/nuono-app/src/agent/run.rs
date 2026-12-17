@@ -618,14 +618,24 @@ impl AgentRuntime {
         self
     }
 
-    pub(super) fn effective_run_limits(&self, cfg: &crate::settings::AIConfig) -> RunLimits {
+    pub(super) fn effective_run_limits(
+        &self,
+        cfg: &crate::settings::AIConfig,
+        persona: Option<&crate::persona::PersonaRecord>,
+    ) -> RunLimits {
         if self.limits_override {
             return self.limits.clone();
         }
+        let global_max_tokens = cfg.run_max_tokens.clamp(1_000, 2_000_000);
+        let max_tokens = persona
+            .and_then(|p| p.run_max_tokens)
+            .map_or(global_max_tokens, |limit| {
+                limit.clamp(1_000, 2_000_000).min(global_max_tokens)
+            });
         RunLimits {
             max_rounds: cfg.run_max_rounds.clamp(1, 100),
             max_tool_calls: cfg.run_max_tool_calls.clamp(1, 256),
-            max_tokens: cfg.run_max_tokens.clamp(1_000, 2_000_000),
+            max_tokens,
             timeout: Duration::from_secs(cfg.run_timeout_secs.clamp(10, 900)),
         }
     }
@@ -843,6 +853,20 @@ impl AgentRuntime {
         if ctx.account_chat.is_none() && ctx.persona.is_none() {
             ctx.persona = self.resolve_context_persona(&ctx).await?;
         }
+        if let Some(persona) = ctx.persona.as_ref()
+            && (persona.quota_day_tokens.is_some() || persona.quota_month_tokens.is_some())
+            && let Some(exceeded) = self
+                .db
+                .check_persona_token_quota(
+                    &persona.id,
+                    &persona.name,
+                    persona.quota_day_tokens,
+                    persona.quota_month_tokens,
+                )
+                .await?
+        {
+            return Err(NuonoError::PermissionDenied(exceeded.user_message()));
+        }
         let text = if ctx.account_chat.is_some() {
             Some(ctx.content.trim().to_string())
         } else {
@@ -970,6 +994,20 @@ impl AgentRuntime {
         if ctx.account_chat.is_none() && ctx.persona.is_none() {
             ctx.persona = self.resolve_context_persona(&ctx).await?;
         }
+        if let Some(persona) = ctx.persona.as_ref()
+            && (persona.quota_day_tokens.is_some() || persona.quota_month_tokens.is_some())
+            && let Some(exceeded) = self
+                .db
+                .check_persona_token_quota(
+                    &persona.id,
+                    &persona.name,
+                    persona.quota_day_tokens,
+                    persona.quota_month_tokens,
+                )
+                .await?
+        {
+            return Err(NuonoError::PermissionDenied(exceeded.user_message()));
+        }
         let mut messages = Vec::new();
         if let Some(chat) = &ctx.account_chat {
             messages.push(ChatMessage::system(&chat.system_prompt));
@@ -1046,7 +1084,7 @@ impl AgentRuntime {
             tokens: 0,
             active_ms: 0,
             reply: None,
-            limits: Some(self.effective_run_limits(&cfg)),
+            limits: Some(self.effective_run_limits(&cfg, ctx.persona.as_ref())),
             child_limits: Some(self.child_limits.clone()),
             child_scope: None,
             delegation: None,
@@ -1714,11 +1752,17 @@ impl AgentRuntime {
                                 .expression_style
                                 .resolve_temperature(cfg.temperature)
                         });
+                let persona_max_output = state
+                    .context
+                    .persona
+                    .as_ref()
+                    .and_then(|p| p.max_output_tokens)
+                    .map_or(cfg.max_tokens, |limit| limit.max(1).min(cfg.max_tokens));
                 let request = ChatRequest::new(messages)
                     .with_model(ai_cfg.model.clone())
                     .with_temperature(temperature)
                     .with_max_tokens(
-                        cfg.max_tokens.min(
+                        persona_max_output.min(
                             limits
                                 .max_tokens
                                 .saturating_sub(state.tokens)
@@ -1752,6 +1796,11 @@ impl AgentRuntime {
                     usage_ai_cfg
                         .extra
                         .insert("nuono.usage.group_id".into(), group_id.to_string());
+                }
+                if let Some(persona) = state.context.persona.as_ref() {
+                    usage_ai_cfg
+                        .extra
+                        .insert("nuono.usage.persona_id".into(), persona.id.clone());
                 }
                 let candidates = self
                     .build_provider_candidates(

@@ -336,6 +336,7 @@ async fn assistant_shares_context_and_quota_between_web_and_verified_qq() {
             name: "assistant-fixture",
             model_id: "fixture",
             capability: nuono_core::db::ModelCapability::Chat,
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -577,6 +578,7 @@ async fn fault_model(f: &Fixture) -> (Arc<FaultModel>, tokio::task::JoinHandle<(
             name: "fault-model",
             model_id: "fixture",
             capability: nuono_core::db::ModelCapability::Chat,
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -1076,6 +1078,7 @@ async fn unified_assistant_account_management_keeps_access_and_persona_scoped() 
             name: "assistant-admin-fixture",
             model_id: "fixture",
             capability: nuono_core::db::ModelCapability::Chat,
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -1205,6 +1208,7 @@ async fn user_ai_access_tools_catalog_and_user_group_authorizations_contract() {
             name: "entity-fixture",
             model_id: "fixture",
             capability: nuono_core::db::ModelCapability::Chat,
+            ..Default::default()
         })
         .await
         .unwrap();

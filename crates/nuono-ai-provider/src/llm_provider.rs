@@ -16,6 +16,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use nuono_ai::{
     AiConfig, AiError, AiService, ChatRequest, ChatResponse, ChatStreamChunk,
@@ -66,6 +67,33 @@ pub struct OpenAiCompatibleProvider {
     temperature: f32,
     system_prompt: Option<String>,
     usage_tracking: Option<crate::usage::UsageTracking>,
+    reasoning_effort: Option<String>,
+    supports_vision: bool,
+    supports_tools: bool,
+    concurrency_gate: Option<Arc<tokio::sync::Semaphore>>,
+}
+
+type ConcurrencyGateMap = HashMap<String, (u32, Arc<tokio::sync::Semaphore>)>;
+
+/// 按模型主键与并发上限共享进程级并发信号量，确保跨群与跨会话并发请求统一排队限流。
+pub fn model_concurrency_gate(
+    model_key: &str,
+    max_concurrency: u32,
+) -> Arc<tokio::sync::Semaphore> {
+    static GATES: OnceLock<Mutex<ConcurrencyGateMap>> = OnceLock::new();
+    let limit = max_concurrency.clamp(1, 256);
+    let mut map = GATES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .expect("model concurrency gate lock poisoned");
+    if let Some((existing_limit, sem)) = map.get(model_key)
+        && *existing_limit == limit
+    {
+        return Arc::clone(sem);
+    }
+    let sem = Arc::new(tokio::sync::Semaphore::new(limit as usize));
+    map.insert(model_key.to_owned(), (limit, Arc::clone(&sem)));
+    sem
 }
 
 impl OpenAiCompatibleProvider {
@@ -92,6 +120,10 @@ impl OpenAiCompatibleProvider {
             temperature: 0.7,
             system_prompt: None,
             usage_tracking: None,
+            reasoning_effort: None,
+            supports_vision: true,
+            supports_tools: true,
+            concurrency_gate: None,
         })
     }
 
@@ -102,7 +134,81 @@ impl OpenAiCompatibleProvider {
         provider.max_tokens = config.max_tokens;
         provider.temperature = config.temperature;
         provider.system_prompt = config.system_prompt.clone();
+        if let Some(effort) = config
+            .extra
+            .get("nuono.model.reasoning_effort")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            provider.reasoning_effort = Some(effort.to_ascii_lowercase());
+        }
+        if let Some(v) = config.extra.get("nuono.model.supports_vision") {
+            provider.supports_vision = v != "0" && !v.eq_ignore_ascii_case("false");
+        }
+        if let Some(v) = config.extra.get("nuono.model.supports_tools") {
+            provider.supports_tools = v != "0" && !v.eq_ignore_ascii_case("false");
+        }
+        if let Some(limit) = config
+            .extra
+            .get("nuono.model.max_concurrency")
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .filter(|n| *n > 0)
+        {
+            let gate_key = config
+                .extra
+                .get("nuono.usage.model_id")
+                .map(|id| format!("model:{id}"))
+                .unwrap_or_else(|| format!("raw:{}:{}", config.base_url, config.model));
+            provider.concurrency_gate = Some(model_concurrency_gate(&gate_key, limit));
+        }
         Ok(provider)
+    }
+
+    pub fn with_reasoning_effort(mut self, effort: Option<String>) -> Self {
+        self.reasoning_effort = effort
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        self
+    }
+
+    pub fn with_supports_vision(mut self, supports: bool) -> Self {
+        self.supports_vision = supports;
+        self
+    }
+
+    pub fn with_supports_tools(mut self, supports: bool) -> Self {
+        self.supports_tools = supports;
+        self
+    }
+
+    pub fn with_concurrency_limit(mut self, gate_key: &str, max_concurrency: Option<u32>) -> Self {
+        self.concurrency_gate = max_concurrency
+            .filter(|n| *n > 0)
+            .map(|limit| model_concurrency_gate(gate_key, limit));
+        self
+    }
+
+    /// 依据模型声明的多模态与工具能力裁剪请求，避免把图片或工具定义硬发给不支持的模型触发上游报错。
+    fn prepare_request(&self, mut request: ChatRequest) -> ChatRequest {
+        if !self.supports_tools {
+            request.tools.clear();
+        }
+        if !self.supports_vision {
+            for message in &mut request.messages {
+                if !message.images.is_empty() {
+                    let count = message.images.len();
+                    message.images.clear();
+                    let note = format!("[附带了 {count} 张图片，当前模型不支持图片输入]");
+                    if message.content.trim().is_empty() {
+                        message.content = note;
+                    } else {
+                        message.content.push('\n');
+                        message.content.push_str(&note);
+                    }
+                }
+            }
+        }
+        request
     }
 
     pub fn model(mut self, model: impl Into<String>) -> Self {
@@ -268,6 +374,9 @@ impl OpenAiCompatibleProvider {
         if let Some(stop) = &request.stop {
             body["stop"] = serde_json::json!(stop);
         }
+        if let Some(effort) = self.reasoning_effort.as_deref() {
+            body["reasoning_effort"] = serde_json::json!(effort);
+        }
         if !request.tools.is_empty() {
             body["tools"] = Value::Array(
                 request
@@ -301,6 +410,16 @@ impl OpenAiCompatibleProvider {
 #[async_trait]
 impl AiService for OpenAiCompatibleProvider {
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, AiError> {
+        let request = self.prepare_request(request);
+        let _permit = match &self.concurrency_gate {
+            Some(sem) => Some(
+                Arc::clone(sem)
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| AiError::RequestFailed("模型并发闸门已关闭".into()))?,
+            ),
+            None => None,
+        };
         match self.provider_type {
             ProviderType::Responses => return self.responses_chat(request).await,
             ProviderType::Anthropic => return self.anthropic_chat(request).await,
@@ -379,12 +498,48 @@ impl AiService for OpenAiCompatibleProvider {
         &self,
         request: ChatRequest,
     ) -> Result<tokio::sync::mpsc::Receiver<Result<ChatStreamChunk, AiError>>, AiError> {
-        match self.provider_type {
-            ProviderType::Responses => return self.responses_stream(request).await,
-            ProviderType::Anthropic => return self.anthropic_stream(request).await,
-            ProviderType::Gemini => return self.gemini_stream(request).await,
-            ProviderType::OpenAiCompatible => {}
+        let request = self.prepare_request(request);
+        let permit = match &self.concurrency_gate {
+            Some(sem) => Some(
+                Arc::clone(sem)
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| AiError::RequestFailed("模型并发闸门已关闭".into()))?,
+            ),
+            None => None,
+        };
+        let inner_rx = match self.provider_type {
+            ProviderType::Responses => self.responses_stream(request).await?,
+            ProviderType::Anthropic => self.anthropic_stream(request).await?,
+            ProviderType::Gemini => self.gemini_stream(request).await?,
+            ProviderType::OpenAiCompatible => self.openai_chat_stream(request).await?,
+        };
+        if let Some(permit) = permit {
+            let (tx, rx) = tokio::sync::mpsc::channel(100);
+            tokio::spawn(async move {
+                let _permit = permit;
+                let mut inner = inner_rx;
+                while let Some(item) = inner.recv().await {
+                    if tx.send(item).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            return Ok(rx);
         }
+        Ok(inner_rx)
+    }
+
+    fn service_name(&self) -> &str {
+        self.provider_type.as_str()
+    }
+}
+
+impl OpenAiCompatibleProvider {
+    async fn openai_chat_stream(
+        &self,
+        request: ChatRequest,
+    ) -> Result<tokio::sync::mpsc::Receiver<Result<ChatStreamChunk, AiError>>, AiError> {
         let aliases = tool_aliases(&request)?;
         let model_name = request
             .model
@@ -468,10 +623,6 @@ impl AiService for OpenAiCompatibleProvider {
             attempt.finish(outcome);
         });
         Ok(rx)
-    }
-
-    fn service_name(&self) -> &str {
-        self.provider_type.as_str()
     }
 }
 
@@ -1570,5 +1721,71 @@ mod tests {
         assert!(text.contains("HTTP 400"), "{text}");
         assert!(text.contains("DeepInfra"), "{text}");
         assert!(text.contains("Failed to download image"), "{text}");
+    }
+
+    #[test]
+    fn model_profile_controls_reasoning_and_capabilities_across_all_protocols() {
+        let base_req = ChatRequest::new(vec![
+            ChatMessage::user("看看这张图")
+                .with_images(vec!["data:image/png;base64,iVBORw0KGgo=".into()]),
+        ])
+        .with_temperature(0.5)
+        .with_tools(vec![nuono_ai::ChatTool {
+            name: "web.search".into(),
+            description: "search".into(),
+            parameters_schema: serde_json::json!({"type": "object"}),
+        }]);
+
+        // 1. 纯文本且禁用工具的模型会自动裁剪图片与 tools 定义
+        let restricted = OpenAiCompatibleProvider::new(
+            "key",
+            "https://example.com/v1",
+            ProviderType::OpenAiCompatible,
+        )
+        .unwrap()
+        .with_supports_vision(false)
+        .with_supports_tools(false)
+        .with_reasoning_effort(Some("low".into()));
+        let prepared = restricted.prepare_request(base_req.clone());
+        assert!(prepared.tools.is_empty());
+        assert!(prepared.messages[0].images.is_empty());
+        assert!(prepared.messages[0].content.contains("不支持图片输入"));
+        let openai_body = restricted.build_request_body(&prepared, false).unwrap();
+        assert_eq!(openai_body["reasoning_effort"], "low");
+
+        // 2. OpenAI Responses 协议映射 reasoning.effort
+        let responses =
+            OpenAiCompatibleProvider::new("key", "https://example.com/v1", ProviderType::Responses)
+                .unwrap()
+                .with_reasoning_effort(Some("high".into()));
+        let resp_body = responses.responses_body(&base_req, false).unwrap();
+        assert_eq!(resp_body["reasoning"]["effort"], "high");
+
+        // 3. Anthropic 协议映射 thinking 与 budget_tokens，且移除不兼容的 temperature
+        let anthropic = OpenAiCompatibleProvider::new(
+            "key",
+            "https://api.anthropic.com/v1",
+            ProviderType::Anthropic,
+        )
+        .unwrap()
+        .with_reasoning_effort(Some("medium".into()));
+        let anth_body = anthropic.anthropic_body(&base_req, false).unwrap();
+        assert_eq!(anth_body["thinking"]["type"], "enabled");
+        assert_eq!(anth_body["thinking"]["budget_tokens"], 8192);
+        assert!(anth_body.get("temperature").is_none());
+
+        // 4. Gemini 协议映射 thinkingConfig.thinkingBudget（none -> 0）
+        let gemini = OpenAiCompatibleProvider::new(
+            "key",
+            "https://generativelanguage.googleapis.com/v1beta",
+            ProviderType::Gemini,
+        )
+        .unwrap()
+        .with_reasoning_effort(Some("none".into()));
+        let gem_body = gemini.gemini_body(&base_req).unwrap();
+        assert_eq!(
+            gem_body["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+            0
+        );
     }
 }

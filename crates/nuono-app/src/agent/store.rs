@@ -84,6 +84,20 @@ pub struct ProviderModel {
     pub provider_name: String,
     pub vendor: String,
     pub protocol: String,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default = "default_true")]
+    pub supports_vision: bool,
+    #[serde(default)]
+    pub supports_audio: bool,
+    #[serde(default)]
+    pub supports_video: bool,
+    #[serde(default = "default_true")]
+    pub supports_tools: bool,
+    #[serde(default)]
+    pub max_concurrency: Option<u32>,
+    #[serde(default)]
+    pub context_window: Option<u32>,
     pub base_url: String,
     pub api_key: Option<String>,
     pub provider_enabled: bool,
@@ -97,6 +111,10 @@ pub struct ProviderModel {
     #[serde(with = "nuono_domain::scalar::optional_utc_millis")]
     #[serde(default)]
     pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 impl ProviderModel {
@@ -113,6 +131,13 @@ impl From<crate::model_catalog::AiModelRecord> for ProviderModel {
             provider_name: row.provider_name,
             vendor: row.vendor,
             protocol: row.protocol,
+            reasoning_effort: row.reasoning_effort,
+            supports_vision: row.supports_vision,
+            supports_audio: row.supports_audio,
+            supports_video: row.supports_video,
+            supports_tools: row.supports_tools,
+            max_concurrency: row.max_concurrency,
+            context_window: row.context_window,
             base_url: row.base_url,
             api_key: row.api_key,
             provider_enabled: row.provider_enabled,
@@ -437,6 +462,16 @@ pub trait AgentStore: Send + Sync + std::fmt::Debug {
         _account_id: Option<i64>,
         _group_id: Option<i64>,
     ) -> Result<Option<crate::entitlement::AiTokenQuotaExceeded>> {
+        Ok(None)
+    }
+    /// 校验角色卡每日/每月 AI Token 周期配额（任一超限时返回超限明细，默认不限制）。
+    async fn check_persona_token_quota(
+        &self,
+        _persona_id: &str,
+        _persona_name: &str,
+        _day_limit: Option<u64>,
+        _month_limit: Option<u64>,
+    ) -> Result<Option<crate::persona::PersonaTokenQuotaExceeded>> {
         Ok(None)
     }
     async fn record_event(

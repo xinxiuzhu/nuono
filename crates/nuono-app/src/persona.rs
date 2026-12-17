@@ -100,19 +100,18 @@ impl PersonaCapabilityTier {
     }
 }
 
-/// 单角色回复方式偏好，优先于全局「对话设置」中的默认回复方式。
+/// 单角色回复节奏偏好，优先于所属平台的默认回复方式。
+/// 平台原生流式属于平台协议能力，归「对话设置」按平台管理；角色只控制「跟随平台 / 一次性发完 / 分段连发」。
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PersonaOutputMode {
-    /// 跟随全局默认回复方式。
+    /// 跟随所属平台的默认回复方式（例如 QQ 官机私聊走原生流式、OneBot 走平台默认）。
     #[default]
     FollowGlobal,
     /// 等待答案生成完毕后一次性完整发送。
     Complete,
     /// 将长回复拆分为多条消息逐段发送，贴近日常聊天节奏。
     Segmented,
-    /// 优先使用平台原生流式（如 QQ 官机私聊），不支持时自动退回完整回复。
-    Native,
 }
 
 impl PersonaOutputMode {
@@ -121,7 +120,6 @@ impl PersonaOutputMode {
             Self::FollowGlobal => "follow_global",
             Self::Complete => "complete",
             Self::Segmented => "segmented",
-            Self::Native => "native",
         }
     }
 
@@ -129,20 +127,18 @@ impl PersonaOutputMode {
         match value {
             "complete" => Self::Complete,
             "segmented" => Self::Segmented,
-            "native" => Self::Native,
             _ => Self::FollowGlobal,
         }
     }
 
     pub const fn resolve(
         self,
-        global: crate::agent::output::OutputMode,
+        platform_default: crate::agent::output::OutputMode,
     ) -> crate::agent::output::OutputMode {
         match self {
-            Self::FollowGlobal => global,
+            Self::FollowGlobal => platform_default,
             Self::Complete => crate::agent::output::OutputMode::Complete,
             Self::Segmented => crate::agent::output::OutputMode::Segmented,
-            Self::Native => crate::agent::output::OutputMode::Native,
         }
     }
 }
@@ -386,6 +382,18 @@ pub struct PersonaRecord {
     pub quote_reply: PersonaQuoteReply,
     #[serde(default)]
     pub expression_style: PersonaExpressionStyle,
+    /// 角色单次输出 Token 上限（留空时沿用全局配置，且始终受全局上限封顶）。
+    #[serde(default)]
+    pub max_output_tokens: Option<u32>,
+    /// 角色单次任务 Token 预算（留空时沿用全局配置，且始终受全局上限封顶）。
+    #[serde(default)]
+    pub run_max_tokens: Option<u64>,
+    /// 角色每日 Token 配额上限（自然日 0 点重置；留空表示不限）。
+    #[serde(default)]
+    pub quota_day_tokens: Option<u64>,
+    /// 角色每月 Token 配额上限（自然月 1 日重置；留空表示不限）。
+    #[serde(default)]
+    pub quota_month_tokens: Option<u64>,
     #[serde(default)]
     pub stickers: Vec<PersonaSticker>,
     #[serde(with = "nuono_domain::scalar::i64_string")]
@@ -425,6 +433,14 @@ pub struct PersonaInput {
     pub quote_reply: PersonaQuoteReply,
     #[serde(default)]
     pub expression_style: PersonaExpressionStyle,
+    #[serde(default)]
+    pub max_output_tokens: Option<u32>,
+    #[serde(default)]
+    pub run_max_tokens: Option<u64>,
+    #[serde(default)]
+    pub quota_day_tokens: Option<u64>,
+    #[serde(default)]
+    pub quota_month_tokens: Option<u64>,
 }
 fn enabled_default() -> bool {
     true
@@ -450,6 +466,10 @@ impl Default for PersonaInput {
             output_mode: PersonaOutputMode::FollowGlobal,
             quote_reply: PersonaQuoteReply::FollowGlobal,
             expression_style: PersonaExpressionStyle::FollowGlobal,
+            max_output_tokens: None,
+            run_max_tokens: None,
+            quota_day_tokens: None,
+            quota_month_tokens: None,
         }
     }
 }
@@ -469,6 +489,33 @@ impl PersonaInput {
             }
         }
         normalize_trigger_keywords(&self.trigger_keywords)?;
+        if let Some(limit) = self.max_output_tokens
+            && limit == 0
+        {
+            return Err(NuonoError::Validation(
+                "角色单次输出 Token 上限必须大于 0".into(),
+            ));
+        }
+        if let Some(limit) = self.run_max_tokens
+            && !(1_000..=2_000_000).contains(&limit)
+        {
+            return Err(NuonoError::Validation(
+                "角色单次任务 Token 预算须在 1000 至 2000000 之间".into(),
+            ));
+        }
+        const MAX_PERIOD_QUOTA: u64 = 1_000_000_000_000;
+        for (label, value) in [
+            ("角色每日 Token 配额", self.quota_day_tokens),
+            ("角色每月 Token 配额", self.quota_month_tokens),
+        ] {
+            if let Some(limit) = value
+                && (limit == 0 || limit > MAX_PERIOD_QUOTA)
+            {
+                return Err(NuonoError::Validation(format!(
+                    "{label}须在 1 至 {MAX_PERIOD_QUOTA} 之间"
+                )));
+            }
+        }
         Ok(())
     }
 }
@@ -624,6 +671,36 @@ pub fn validate_asset_filename(kind: PersonaAssetKind, filename: &str) -> Result
         Ok(())
     } else {
         Err(NuonoError::Validation("角色素材格式不支持".into()))
+    }
+}
+
+/// 角色当前自然日/自然月已消耗的计费 Token 统计。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct PersonaQuotaUsage {
+    pub day_tokens: u64,
+    pub month_tokens: u64,
+}
+
+/// 触发角色周期 Token 配额拦截时的超限明细。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonaTokenQuotaExceeded {
+    pub persona_id: String,
+    pub persona_name: String,
+    pub period: crate::entitlement::AiTokenQuotaPeriod,
+    pub used: u64,
+    pub limit: u64,
+}
+
+impl PersonaTokenQuotaExceeded {
+    pub fn user_message(&self) -> String {
+        format!(
+            "角色「{}」{} AI Token 配额已用完（已用 {} / 上限 {}），{}",
+            self.persona_name,
+            self.period.label(),
+            self.used,
+            self.limit,
+            self.period.retry_hint()
+        )
     }
 }
 

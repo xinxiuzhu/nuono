@@ -40,6 +40,7 @@ fn input<'a>(provider_id: i64, name: &'a str, capability: ModelCapability) -> Cr
         name,
         model_id: name,
         capability,
+        ..Default::default()
     }
 }
 

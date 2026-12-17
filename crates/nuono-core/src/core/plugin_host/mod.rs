@@ -164,6 +164,7 @@ pub struct PluginInfoView {
     pub required_dependencies: Vec<String>,
     pub optional_dependencies: Vec<String>,
     pub message_listener: Option<crate::plugin::PluginMessageListener>,
+    pub help: Option<nuono_plugin::help::PluginHelp>,
     pub enabled: bool,
     pub config_schema: serde_json::Value,
 }
@@ -178,6 +179,7 @@ impl Default for PluginInfoView {
             required_dependencies: Vec::new(),
             optional_dependencies: Vec::new(),
             message_listener: None,
+            help: None,
             enabled: false,
             config_schema: serde_json::json!({}),
         }

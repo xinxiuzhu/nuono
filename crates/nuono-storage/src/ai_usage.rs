@@ -8,8 +8,8 @@ use chrono::{DateTime, Datelike, Duration, FixedOffset, Timelike, Utc};
 use nuono_ai::usage::{UsageEvent, UsageObserver};
 use nuono_app::entitlement::{
     AiTokenQuotaExceeded, AiTokenQuotaLimits, AiTokenQuotaSnapshot, AiTokenQuotaUsage,
-    EntitlementUpsert, FEATURE_AI_TOKEN_QUOTA, SOURCE_MANUAL, STATUS_ACTIVE, SUBJECT_GROUP,
-    SUBJECT_USER,
+    DEFAULT_USER_QUOTA_SUBJECT_ID, EntitlementUpsert, FEATURE_AI_DEFAULT_USER_QUOTA,
+    FEATURE_AI_TOKEN_QUOTA, SOURCE_MANUAL, STATUS_ACTIVE, SUBJECT_GROUP, SUBJECT_USER,
 };
 use sea_orm::{
     AccessMode, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait,
@@ -163,6 +163,11 @@ async fn insert(conn: &DatabaseConnection, event: UsageEvent) -> Result<()> {
     if event.request_id.is_empty() {
         return Err(NuonoError::Validation("AI 用量请求编号缺失".into()));
     }
+    if let Some(pid) = event.context.persona_id.as_deref()
+        && (pid.len() > 64 || pid.contains('\0'))
+    {
+        return Err(NuonoError::Validation("AI 用量角色标识无效".into()));
+    }
     let usage = event.usage;
     let row = ai_usage_events::ActiveModel {
         request_id: Set(event.request_id),
@@ -183,6 +188,7 @@ async fn insert(conn: &DatabaseConnection, event: UsageEvent) -> Result<()> {
         reasoning_output_tokens: Set(usage.reasoning_output_tokens.map(integer).transpose()?),
         account_id: Set(event.context.account_id),
         group_id: Set(event.context.group_id),
+        persona_id: Set(event.context.persona_id),
         quota_counted: Set(event.context.quota_counted),
     };
     ai_usage_events::Entity::insert(row)
@@ -648,11 +654,12 @@ impl Database {
             .collect())
     }
 
-    /// 读取群组或个人当前生效的 AI Token 周期配额上限（优先取站长手动配置，否则取其他生效来源）。
-    pub async fn get_ai_token_quota_limits(
+    /// 按指定功能键读取生效的 AI 周期配额上限（优先取站长手动配置，否则取其他生效来源）。
+    async fn get_ai_quota_limits_by_feature(
         &self,
         subject_type: &str,
         subject_id: i64,
+        feature_key: &str,
     ) -> Result<AiTokenQuotaLimits> {
         if subject_id <= 0 {
             return Ok(AiTokenQuotaLimits::default());
@@ -661,7 +668,7 @@ impl Database {
         let rows = entitlements::Entity::find()
             .filter(entitlements::Column::SubjectType.eq(subject_type))
             .filter(entitlements::Column::SubjectId.eq(subject_id))
-            .filter(entitlements::Column::FeatureKey.eq(FEATURE_AI_TOKEN_QUOTA))
+            .filter(entitlements::Column::FeatureKey.eq(feature_key))
             .filter(entitlements::Column::Status.eq(STATUS_ACTIVE))
             .all(self.orm())
             .await?;
@@ -681,6 +688,16 @@ impl Database {
         };
         serde_json::from_str::<AiTokenQuotaLimits>(&row.limits_json)
             .map_err(|_| NuonoError::DatabaseQuery("Token 配额配置格式异常".into()))
+    }
+
+    /// 读取群组或个人当前生效的 AI 周期配额上限。
+    pub async fn get_ai_token_quota_limits(
+        &self,
+        subject_type: &str,
+        subject_id: i64,
+    ) -> Result<AiTokenQuotaLimits> {
+        self.get_ai_quota_limits_by_feature(subject_type, subject_id, FEATURE_AI_TOKEN_QUOTA)
+            .await
     }
 
     /// 查询群组或个人在当前「分钟 / 小时 / 日 / 月」内已计入配额的 Token 消耗。
@@ -717,7 +734,11 @@ impl Database {
                     CAST(COALESCE(SUM(CASE WHEN started_at_ms >= $2 THEN {token_expr} ELSE 0 END), 0) AS TEXT) AS minute_tokens, \
                     CAST(COALESCE(SUM(CASE WHEN started_at_ms >= $3 THEN {token_expr} ELSE 0 END), 0) AS TEXT) AS hour_tokens, \
                     CAST(COALESCE(SUM(CASE WHEN started_at_ms >= $4 THEN {token_expr} ELSE 0 END), 0) AS TEXT) AS day_tokens, \
-                    CAST(COALESCE(SUM({token_expr}), 0) AS TEXT) AS month_tokens \
+                    CAST(COALESCE(SUM({token_expr}), 0) AS TEXT) AS month_tokens, \
+                    CAST(COALESCE(SUM(CASE WHEN started_at_ms >= $2 THEN 1 ELSE 0 END), 0) AS TEXT) AS minute_requests, \
+                    CAST(COALESCE(SUM(CASE WHEN started_at_ms >= $3 THEN 1 ELSE 0 END), 0) AS TEXT) AS hour_requests, \
+                    CAST(COALESCE(SUM(CASE WHEN started_at_ms >= $4 THEN 1 ELSE 0 END), 0) AS TEXT) AS day_requests, \
+                    CAST(COUNT(*) AS TEXT) AS month_requests \
                  FROM nuono_ai_usage_events \
                  WHERE {subject_col} = $1 AND quota_counted = TRUE AND started_at_ms >= $5"
             ),
@@ -726,7 +747,11 @@ impl Database {
                     CAST(COALESCE(SUM(CASE WHEN started_at_ms >= ?2 THEN {token_expr} ELSE 0 END), 0) AS TEXT) AS minute_tokens, \
                     CAST(COALESCE(SUM(CASE WHEN started_at_ms >= ?3 THEN {token_expr} ELSE 0 END), 0) AS TEXT) AS hour_tokens, \
                     CAST(COALESCE(SUM(CASE WHEN started_at_ms >= ?4 THEN {token_expr} ELSE 0 END), 0) AS TEXT) AS day_tokens, \
-                    CAST(COALESCE(SUM({token_expr}), 0) AS TEXT) AS month_tokens \
+                    CAST(COALESCE(SUM({token_expr}), 0) AS TEXT) AS month_tokens, \
+                    CAST(COALESCE(SUM(CASE WHEN started_at_ms >= ?2 THEN 1 ELSE 0 END), 0) AS TEXT) AS minute_requests, \
+                    CAST(COALESCE(SUM(CASE WHEN started_at_ms >= ?3 THEN 1 ELSE 0 END), 0) AS TEXT) AS hour_requests, \
+                    CAST(COALESCE(SUM(CASE WHEN started_at_ms >= ?4 THEN 1 ELSE 0 END), 0) AS TEXT) AS day_requests, \
+                    CAST(COUNT(*) AS TEXT) AS month_requests \
                  FROM nuono_ai_usage_events \
                  WHERE {subject_col} = ?1 AND quota_counted = 1 AND started_at_ms >= ?5"
             ),
@@ -756,6 +781,10 @@ impl Database {
             hour_tokens: parsed(&row, "hour_tokens")?,
             day_tokens: parsed(&row, "day_tokens")?,
             month_tokens: parsed(&row, "month_tokens")?,
+            minute_requests: parsed(&row, "minute_requests")?,
+            hour_requests: parsed(&row, "hour_requests")?,
+            day_requests: parsed(&row, "day_requests")?,
+            month_requests: parsed(&row, "month_requests")?,
         })
     }
 
@@ -818,7 +847,51 @@ impl Database {
             .await
     }
 
-    /// 独立校验群组与个人 Token 周期配额；任一超限即返回具体超限信息，未配置配额时跳过统计查询。
+    /// 读取全站默认用户 AI 周期配额上限（未单独配置个人配额的账号自动继承）。
+    pub async fn get_default_user_ai_quota_limits(&self) -> Result<AiTokenQuotaLimits> {
+        self.get_ai_quota_limits_by_feature(
+            SUBJECT_USER,
+            DEFAULT_USER_QUOTA_SUBJECT_ID,
+            FEATURE_AI_DEFAULT_USER_QUOTA,
+        )
+        .await
+    }
+
+    /// 保存或清空全站默认用户 AI 周期配额（全部留空时撤销默认限制）。
+    pub async fn set_default_user_ai_quota(
+        &self,
+        limits: &AiTokenQuotaLimits,
+    ) -> Result<AiTokenQuotaLimits> {
+        limits.validate()?;
+        if limits.is_empty() {
+            let _ = self
+                .revoke_entitlement(
+                    SUBJECT_USER,
+                    DEFAULT_USER_QUOTA_SUBJECT_ID,
+                    FEATURE_AI_DEFAULT_USER_QUOTA,
+                    SOURCE_MANUAL,
+                )
+                .await?;
+        } else {
+            let limits_json = serde_json::to_string(limits)
+                .map_err(|_| NuonoError::Validation("默认用户配额序列化失败".into()))?;
+            let now_ms = crate::clock::db_now().timestamp_millis();
+            self.upsert_entitlement(&EntitlementUpsert {
+                subject_type: SUBJECT_USER.to_owned(),
+                subject_id: DEFAULT_USER_QUOTA_SUBJECT_ID,
+                feature_key: FEATURE_AI_DEFAULT_USER_QUOTA.to_owned(),
+                source: SOURCE_MANUAL.to_owned(),
+                source_ref: None,
+                starts_at_ms: now_ms,
+                expires_at_ms: None,
+                limits_json,
+            })
+            .await?;
+        }
+        self.get_default_user_ai_quota_limits().await
+    }
+
+    /// 独立校验群组与个人 AI 周期配额（覆盖 Token 与对话次数）；个人未单独设限时自动继承全站默认用户额度。
     pub async fn check_ai_token_quota(
         &self,
         account_id: Option<i64>,
@@ -836,21 +909,131 @@ impl Database {
         tz_offset_minutes: i32,
         now_utc: DateTime<Utc>,
     ) -> Result<Option<AiTokenQuotaExceeded>> {
-        // 先校验群额度，再校验个人额度，两条轨道完全独立、任一超限即拦截。
-        for (subject_type, subject_id) in [(SUBJECT_GROUP, group_id), (SUBJECT_USER, account_id)] {
-            let Some(id) = subject_id.filter(|id| *id > 0) else {
-                continue;
-            };
-            let limits = self.get_ai_token_quota_limits(subject_type, id).await?;
+        // 先校验群额度，再校验个人额度（个人未设限时自动回退全站默认用户额度），任一超限即拦截。
+        if let Some(id) = group_id.filter(|id| *id > 0) {
+            let limits = self.get_ai_token_quota_limits(SUBJECT_GROUP, id).await?;
+            if !limits.is_empty() {
+                let usage = self
+                    .ai_token_quota_usage_at(SUBJECT_GROUP, id, tz_offset_minutes, now_utc)
+                    .await?;
+                if let Some(exceeded) = limits.first_exceeded(SUBJECT_GROUP, id, &usage) {
+                    return Ok(Some(exceeded));
+                }
+            }
+        }
+        if let Some(id) = account_id.filter(|id| *id > 0) {
+            let mut limits = self.get_ai_token_quota_limits(SUBJECT_USER, id).await?;
             if limits.is_empty() {
-                continue;
+                limits = self.get_default_user_ai_quota_limits().await?;
             }
-            let usage = self
-                .ai_token_quota_usage_at(subject_type, id, tz_offset_minutes, now_utc)
-                .await?;
-            if let Some(exceeded) = limits.first_exceeded(subject_type, id, &usage) {
-                return Ok(Some(exceeded));
+            if !limits.is_empty() {
+                let usage = self
+                    .ai_token_quota_usage_at(SUBJECT_USER, id, tz_offset_minutes, now_utc)
+                    .await?;
+                if let Some(exceeded) = limits.first_exceeded(SUBJECT_USER, id, &usage) {
+                    return Ok(Some(exceeded));
+                }
             }
+        }
+        Ok(None)
+    }
+
+    /// 查询单个角色在当前自然日与自然月内已计入配额的 Token 消耗。
+    pub async fn persona_token_quota_usage_at(
+        &self,
+        persona_id: &str,
+        tz_offset_minutes: i32,
+        now_utc: DateTime<Utc>,
+    ) -> Result<nuono_app::persona::PersonaQuotaUsage> {
+        if persona_id.trim().is_empty() {
+            return Ok(nuono_app::persona::PersonaQuotaUsage::default());
+        }
+        self.flush_ai_usage().await?;
+        if !self.is_ai_module_installed().await? {
+            return Ok(nuono_app::persona::PersonaQuotaUsage::default());
+        }
+        let (_, _, day_start, month_start) = quota_window_starts(tz_offset_minutes, now_utc)?;
+        let token_expr =
+            "COALESCE(total_tokens, COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0))";
+        let sql = match self.backend() {
+            DbBackend::Postgres => format!(
+                "SELECT \
+                    CAST(COALESCE(SUM(CASE WHEN started_at_ms >= $2 THEN {token_expr} ELSE 0 END), 0) AS TEXT) AS day_tokens, \
+                    CAST(COALESCE(SUM({token_expr}), 0) AS TEXT) AS month_tokens \
+                 FROM nuono_ai_usage_events \
+                 WHERE persona_id = $1 AND quota_counted = TRUE AND started_at_ms >= $3"
+            ),
+            DbBackend::Sqlite => format!(
+                "SELECT \
+                    CAST(COALESCE(SUM(CASE WHEN started_at_ms >= ?2 THEN {token_expr} ELSE 0 END), 0) AS TEXT) AS day_tokens, \
+                    CAST(COALESCE(SUM({token_expr}), 0) AS TEXT) AS month_tokens \
+                 FROM nuono_ai_usage_events \
+                 WHERE persona_id = ?1 AND quota_counted = 1 AND started_at_ms >= ?3"
+            ),
+            other => {
+                return Err(NuonoError::NotImplemented(format!(
+                    "角色 Token 配额查询不支持后端 {other:?}"
+                )));
+            }
+        };
+        let row = self
+            .orm()
+            .query_one_raw(Statement::from_sql_and_values(
+                self.backend(),
+                sql,
+                [persona_id.into(), day_start.into(), month_start.into()],
+            ))
+            .await?
+            .ok_or_else(|| NuonoError::DatabaseQuery("角色 Token 配额统计缺失".into()))?;
+        Ok(nuono_app::persona::PersonaQuotaUsage {
+            day_tokens: parsed(&row, "day_tokens")?,
+            month_tokens: parsed(&row, "month_tokens")?,
+        })
+    }
+
+    /// 按服务器本地时区查询角色当前自然日/自然月已消耗 Token。
+    pub async fn persona_token_quota_usage(
+        &self,
+        persona_id: &str,
+    ) -> Result<nuono_app::persona::PersonaQuotaUsage> {
+        let tz_offset = chrono::Local::now().offset().local_minus_utc() / 60;
+        self.persona_token_quota_usage_at(persona_id, tz_offset, *crate::clock::db_now())
+            .await
+    }
+
+    /// 校验角色卡每日与每月 Token 周期配额；未配置配额时跳过统计查询。
+    pub async fn check_persona_token_quota(
+        &self,
+        persona_id: &str,
+        persona_name: &str,
+        day_limit: Option<u64>,
+        month_limit: Option<u64>,
+    ) -> Result<Option<nuono_app::persona::PersonaTokenQuotaExceeded>> {
+        if day_limit.is_none() && month_limit.is_none() {
+            return Ok(None);
+        }
+        let usage = self.persona_token_quota_usage(persona_id).await?;
+        if let Some(limit) = day_limit
+            && usage.day_tokens >= limit
+        {
+            return Ok(Some(nuono_app::persona::PersonaTokenQuotaExceeded {
+                persona_id: persona_id.to_owned(),
+                persona_name: persona_name.to_owned(),
+                period: nuono_app::entitlement::AiTokenQuotaPeriod::Day,
+                used: usage.day_tokens,
+                limit,
+            }));
+        }
+        if let Some(limit) = month_limit
+            && usage.month_tokens >= limit
+        {
+            return Ok(Some(nuono_app::persona::PersonaTokenQuotaExceeded {
+                persona_id: persona_id.to_owned(),
+                persona_name: persona_name.to_owned(),
+                period: nuono_app::entitlement::AiTokenQuotaPeriod::Month,
+                used: usage.month_tokens,
+                limit,
+            }));
         }
         Ok(None)
     }

@@ -11,10 +11,13 @@ use sea_orm::{
 use super::Database;
 use crate::entity::{ai_models, ai_providers, global_configs};
 use crate::error::{NuonoError, Result};
-use nuono_app::model_catalog::validate_references;
 pub use nuono_app::model_catalog::{
     AiModelRecord, AiProviderRecord, CreateAiModel, CreateAiProvider, ModelCapability, ModelChange,
-    ProviderChange, UpdateAiModel, UpdateAiProvider,
+    ModelProfile, ProviderChange, UpdateAiModel, UpdateAiProvider,
+};
+use nuono_app::model_catalog::{
+    validate_context_window, validate_max_concurrency, validate_model_protocol,
+    validate_reasoning_effort, validate_references,
 };
 
 fn provider_record(row: ai_providers::Model, model_count: i64) -> AiProviderRecord {
@@ -34,12 +37,30 @@ fn provider_record(row: ai_providers::Model, model_count: i64) -> AiProviderReco
 
 fn resolve_model(row: ai_models::Model, provider: &ai_providers::Model) -> Result<AiModelRecord> {
     let capability = ModelCapability::from_str(&row.capability)?;
+    let protocol_override = row
+        .protocol_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let effective_protocol = protocol_override
+        .clone()
+        .unwrap_or_else(|| provider.protocol.clone());
     Ok(AiModelRecord {
         id: row.id,
         provider_id: provider.id,
         provider_name: provider.name.clone(),
         vendor: provider.vendor.clone(),
-        protocol: provider.protocol.clone(),
+        protocol: effective_protocol,
+        provider_protocol: provider.protocol.clone(),
+        protocol_override,
+        reasoning_effort: row.reasoning_effort,
+        supports_vision: row.supports_vision,
+        supports_audio: row.supports_audio,
+        supports_video: row.supports_video,
+        supports_tools: row.supports_tools,
+        max_concurrency: row.max_concurrency.and_then(|v| u32::try_from(v).ok()),
+        context_window: row.context_window.and_then(|v| u32::try_from(v).ok()),
         base_url: provider.base_url.clone(),
         api_key: provider.api_key.clone(),
         provider_enabled: provider.enabled,
@@ -409,15 +430,31 @@ pub(super) async fn apply_change(
             }
             return Ok(None);
         }
-        ModelChange::Create { input, enabled } => ai_models::ActiveModel {
-            provider_id: Set(input.provider_id),
-            name: Set(input.name.trim().into()),
-            model_id: Set(input.model_id.trim().into()),
-            capability: Set(input.capability.as_str().into()),
-            enabled: Set(enabled),
-            created_at: Set(crate::clock::store_time(Some(crate::clock::db_now()))),
-            ..Default::default()
-        },
+        ModelChange::Create { input, enabled } => {
+            let protocol_override =
+                validate_model_protocol(input.profile.protocol_override.as_deref())?;
+            let reasoning_effort =
+                validate_reasoning_effort(input.profile.reasoning_effort.as_deref())?;
+            let max_concurrency = validate_max_concurrency(input.profile.max_concurrency)?;
+            let context_window = validate_context_window(input.profile.context_window)?;
+            ai_models::ActiveModel {
+                provider_id: Set(input.provider_id),
+                name: Set(input.name.trim().into()),
+                model_id: Set(input.model_id.trim().into()),
+                capability: Set(input.capability.as_str().into()),
+                enabled: Set(enabled),
+                protocol_override: Set(protocol_override),
+                reasoning_effort: Set(reasoning_effort),
+                supports_vision: Set(input.profile.supports_vision),
+                supports_audio: Set(input.profile.supports_audio),
+                supports_video: Set(input.profile.supports_video),
+                supports_tools: Set(input.profile.supports_tools),
+                max_concurrency: Set(max_concurrency.map(|v| v as i32)),
+                context_window: Set(context_window.map(|v| v as i32)),
+                created_at: Set(crate::clock::store_time(Some(crate::clock::db_now()))),
+                ..Default::default()
+            }
+        }
         ModelChange::Update { id, patch } => {
             let existing = ai_models::Entity::find_by_id(id)
                 .one(tx)
@@ -438,6 +475,30 @@ pub(super) async fn apply_change(
             }
             if let Some(v) = patch.enabled {
                 row.enabled = Set(v);
+            }
+            if let Some(v) = patch.protocol_override {
+                row.protocol_override = Set(validate_model_protocol(v)?);
+            }
+            if let Some(v) = patch.reasoning_effort {
+                row.reasoning_effort = Set(validate_reasoning_effort(v)?);
+            }
+            if let Some(v) = patch.supports_vision {
+                row.supports_vision = Set(v);
+            }
+            if let Some(v) = patch.supports_audio {
+                row.supports_audio = Set(v);
+            }
+            if let Some(v) = patch.supports_video {
+                row.supports_video = Set(v);
+            }
+            if let Some(v) = patch.supports_tools {
+                row.supports_tools = Set(v);
+            }
+            if let Some(v) = patch.max_concurrency {
+                row.max_concurrency = Set(validate_max_concurrency(v)?.map(|n| n as i32));
+            }
+            if let Some(v) = patch.context_window {
+                row.context_window = Set(validate_context_window(v)?.map(|n| n as i32));
             }
             row
         }

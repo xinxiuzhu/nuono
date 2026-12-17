@@ -18,6 +18,7 @@ use crate::core::config_schema::PluginConfigField;
 use crate::core::plugin_service::{PluginArea, ServicePolicy};
 use crate::core::trigger::Trigger;
 use crate::extract::CommandGroup;
+use crate::help::{AutoHelpConfig, PluginHelp, build_auto_help_command};
 use crate::plugin::{
     Event, PluginAgentSkill, PluginContext, PluginEventFilter, PluginMessageListener,
     PluginResponse, PluginSecretField, PluginWebPage, PluginWebRoute,
@@ -60,6 +61,7 @@ pub struct PluginDescriptor {
     #[doc(hidden)]
     pub database_management: Vec<DatabaseTablePolicy>,
     pub service_policy: Option<ServicePolicy>,
+    pub help: Option<PluginHelp>,
     pub event_filter: PluginEventFilter,
     pub message_listener: Option<PluginMessageListener>,
     pub web_pages: Vec<PluginWebPage>,
@@ -110,6 +112,7 @@ impl PluginDescriptor {
             database_tables: Vec::new(),
             database_management: Vec::new(),
             service_policy: None,
+            help: None,
             event_filter: PluginEventFilter::MESSAGES,
             message_listener: None,
             web_pages: Vec::new(),
@@ -158,6 +161,24 @@ impl PluginDescriptor {
     /// 显式提供完整的插件级服务路由策略。
     pub fn service_policy(mut self, policy: ServicePolicy) -> Self {
         self.service_policy = Some(policy);
+        self
+    }
+
+    /// 声明本插件在一级菜单（`nuono帮助`）中的二级帮助入口、简介与图标。
+    pub fn help(mut self, help: PluginHelp) -> Self {
+        self.help = Some(help);
+        self
+    }
+
+    /// 快捷声明本插件的二级帮助入口子指令名（不含前缀，如 `"帮助"`）；简介默认复用插件 `description`。
+    pub fn help_entry(mut self, entry: impl Into<String>) -> Self {
+        self.help = Some(PluginHelp::new(entry));
+        self
+    }
+
+    /// 将本插件从面向普通用户的 `nuono帮助` 一级菜单中隐藏（适合纯后台或运维类插件）。
+    pub fn hide_from_help(mut self) -> Self {
+        self.help = Some(PluginHelp::hidden());
         self
     }
 
@@ -367,6 +388,16 @@ impl MountedPlugin {
         let (commands, triggers) = group.build_parts();
         self.commands.extend(commands);
         self.triggers.extend(triggers);
+        self
+    }
+
+    /// **指令即帮助**：自动基于当前已挂载的全部业务指令注册二级帮助菜单指令。
+    ///
+    /// 请在挂载完所有业务 [`CommandGroup`] 之后调用本方法；运行时会自动读取实时前缀与调用者权限，
+    /// 渲染带图标、皮肤与指纹自失效缓存的帮助图片卡（不支持图片时自动回退纯文本）。
+    pub fn with_auto_help(mut self, ctx: PluginContext, config: AutoHelpConfig) -> Self {
+        let cmd = build_auto_help_command(ctx, self.commands.clone(), config);
+        self.commands.push(cmd);
         self
     }
 

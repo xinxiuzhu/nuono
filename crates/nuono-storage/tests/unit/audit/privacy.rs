@@ -68,12 +68,14 @@ async fn command_pages_and_exports_contain_only_declared_metadata() {
     crate::status_commands::record_status_command(&db, "bot", "user", "greet")
         .await
         .unwrap();
-    let (page, _) = crate::audit::get_command_logs_page(&db, 10, None)
-        .await
-        .unwrap();
-    let export = crate::audit::get_command_logs_for_export(&db)
-        .await
-        .unwrap();
+    let (page, _) =
+        crate::audit::get_command_logs_page(&db, crate::audit::CommandLogFilter::default(), 10)
+            .await
+            .unwrap();
+    let export =
+        crate::audit::get_command_logs_for_export(&db, crate::audit::CommandLogFilter::default())
+            .await
+            .unwrap();
     for row in page.iter().chain(&export) {
         assert_eq!(row.command, "greet");
         let json = serde_json::to_value(row).unwrap();

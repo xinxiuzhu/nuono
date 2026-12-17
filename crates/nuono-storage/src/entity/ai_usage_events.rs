@@ -23,6 +23,7 @@ pub struct Model {
     pub reasoning_output_tokens: Option<i64>,
     pub account_id: Option<i64>,
     pub group_id: Option<i64>,
+    pub persona_id: Option<String>,
     pub quota_counted: bool,
 }
 

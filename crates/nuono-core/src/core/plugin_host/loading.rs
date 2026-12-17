@@ -83,6 +83,7 @@ pub(super) struct PluginDeclaration {
     pub(super) optional_dependencies: Vec<String>,
     pub(super) storage: nuono_host_ext::storage_manifest::PluginStorageDeclaration,
     pub(super) service_config: ServicePolicy,
+    pub(super) help: Option<nuono_plugin::help::PluginHelp>,
     pub(super) message_listener: Option<crate::plugin::PluginMessageListener>,
     pub(super) config_default: Value,
     pub(super) config_version: i64,
@@ -205,6 +206,10 @@ fn collect_named_declaration(
     if let Some(listener) = &message_listener {
         listener.validate()?;
     }
+    let help = plugin.help();
+    if let Some(help) = &help {
+        help.validate()?;
+    }
     let mut service_config = plugin.service_config();
     service_config.auto_listen_enabled = message_listener
         .as_ref()
@@ -228,6 +233,7 @@ fn collect_named_declaration(
         optional_dependencies,
         storage,
         service_config,
+        help,
         message_listener,
         config_default: nuono_plugin::config_validation::config_defaults(&fields),
         config_version: plugin.config_version(),

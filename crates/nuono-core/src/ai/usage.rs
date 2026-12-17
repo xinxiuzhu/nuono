@@ -17,6 +17,7 @@ pub(crate) fn model_context(model: &crate::db::AiModelRecord, source: &str) -> U
         source: source.into(),
         account_id: None,
         group_id: None,
+        persona_id: None,
         quota_counted: false,
     }
 }
@@ -28,6 +29,7 @@ pub(crate) fn legacy_context(ai: &AIConfig, source: &str) -> UsageContext {
         source: source.into(),
         account_id: None,
         group_id: None,
+        persona_id: None,
         quota_counted: false,
     }
 }
@@ -63,6 +65,11 @@ pub(crate) fn from_config(
             .extra
             .get("nuono.usage.group_id")
             .and_then(|id| id.parse().ok()),
+        persona_id: config
+            .extra
+            .get("nuono.usage.persona_id")
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty()),
         quota_counted: config
             .extra
             .get("nuono.usage.quota_counted")

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 #[serde(default, deny_unknown_fields)]
 pub struct ActivityFilter {
     pub days: u32,
+    pub offset_days: u32,
     pub platform: String,
     pub user_id: String,
     pub scope_id: String,
@@ -17,6 +18,7 @@ impl Default for ActivityFilter {
     fn default() -> Self {
         Self {
             days: 30,
+            offset_days: 0,
             platform: String::new(),
             user_id: String::new(),
             scope_id: String::new(),
@@ -81,6 +83,7 @@ pub struct ActivityReport {
     #[schema(value_type = String)]
     pub dau: i64,
     pub totals: ActivityCounts,
+    pub previous: Option<ActivityCounts>,
     pub daily: Vec<ActivityDay>,
     pub platforms: Vec<ActivityBreakdown>,
     pub groups: Vec<ActivityBreakdown>,
@@ -125,10 +128,13 @@ impl Database {
         if !(1..=90).contains(&filter.days) {
             return Err(NuonoError::Validation("统计天数须为 1–90 天".into()));
         }
-        let from = (now - Duration::days(i64::from(filter.days) - 1))
-            .format("%Y-%m-%d")
-            .to_string();
-        let to = now.format("%Y-%m-%d").to_string();
+        if filter.offset_days >= 90 {
+            return Err(NuonoError::Validation("统计偏移天数须小于 90 天".into()));
+        }
+        let end = now - Duration::days(i64::from(filter.offset_days));
+        let start = end - Duration::days(i64::from(filter.days) - 1);
+        let from = start.format("%Y-%m-%d").to_string();
+        let to = end.format("%Y-%m-%d").to_string();
         let mut values: Vec<sea_orm::Value> = vec![from.clone().into(), to.clone().into()];
         let mut predicate = "day >= $1 AND day <= $2".to_string();
         for (column, value, limit) in [
@@ -167,10 +173,34 @@ impl Database {
             )))
             .await?
             .ok_or_else(|| NuonoError::DatabaseQuery("统计汇总缺失".into()))?;
+        // 仅当上一等长周期完整落在 90 天留存窗口内时计算环比，避免因历史裁剪造成虚高涨跌幅。
+        let previous = if filter
+            .days
+            .checked_mul(2)
+            .and_then(|span| span.checked_add(filter.offset_days))
+            .is_some_and(|total_span| total_span <= 90)
+        {
+            let prev_end = start - Duration::days(1);
+            let prev_start = prev_end - Duration::days(i64::from(filter.days) - 1);
+            let mut prev_values = values.clone();
+            prev_values[0] = prev_start.format("%Y-%m-%d").to_string().into();
+            prev_values[1] = prev_end.format("%Y-%m-%d").to_string().into();
+            let prev_row = tx
+                .query_one_raw(Statement::from_sql_and_values(
+                    self.backend(),
+                    format!("SELECT {COUNTS} FROM nuono_activity_daily WHERE {predicate}"),
+                    prev_values,
+                ))
+                .await?
+                .ok_or_else(|| NuonoError::DatabaseQuery("上一周期统计汇总缺失".into()))?;
+            Some(counts(&prev_row)?)
+        } else {
+            None
+        };
         let mut days = std::collections::BTreeMap::new();
         for offset in 0..filter.days {
             days.insert(
-                (now - Duration::days(i64::from(offset)))
+                (end - Duration::days(i64::from(offset)))
                     .format("%Y-%m-%d")
                     .to_string(),
                 ActivityCounts::default(),
@@ -233,6 +263,7 @@ impl Database {
             days: filter.days,
             dau,
             totals: counts(&total)?,
+            previous,
             daily,
             platforms: dimensions.next().unwrap_or_default(),
             groups: dimensions.next().unwrap_or_default(),

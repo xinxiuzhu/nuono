@@ -69,6 +69,7 @@ pub mod db;
 pub mod embedding;
 pub mod extract;
 pub mod factory;
+pub mod help;
 pub mod image_output;
 #[cfg(feature = "mcp")]
 pub mod mcp;
@@ -170,6 +171,10 @@ pub use crate::extract::{
     RawArgs, SenderId, TypedCommandHandler, guard_fn,
 };
 pub use crate::factory::{MountedLifecycle, MountedPlugin, Plugin, PluginDescriptor};
+pub use crate::help::{
+    AutoHelpConfig, CommandHelpOptions, HelpAppearance, HelpCard, HelpColumns, HelpIcon,
+    HelpIconSet, HelpItem, HelpSection, HelpTheme, PluginHelp,
+};
 pub use crate::image_output::{
     ImageOutputFormat, ImageOutputSettings, ImageOutputSettingsSource, PluginImageOutput,
 };
@@ -229,9 +234,9 @@ pub mod prelude {
         GroupId, LiveConfig, MatchData, MessageBuilder, MessageLookup, MessageSegment,
         MessageTarget, MountedLifecycle, MountedPlugin, NoticeKind, NuonoError, NuonoResult,
         OptionalGroupId, ParsedArg, PermissionLevel, Plugin, PluginArea, PluginContext,
-        PluginDescriptor, PluginEventFilter, PluginResponse, PluginStateScope, PluginStateStore,
-        PluginStateValue, RawArgs, ReplySnapshot, SenderId, ServicePolicy, TriggerType, Value,
-        async_trait, guard_fn, register_plugin,
+        PluginDescriptor, PluginEventFilter, PluginHelp, PluginResponse, PluginStateScope,
+        PluginStateStore, PluginStateValue, RawArgs, ReplySnapshot, SenderId, ServicePolicy,
+        TriggerType, Value, async_trait, guard_fn, register_plugin,
     };
 }
 

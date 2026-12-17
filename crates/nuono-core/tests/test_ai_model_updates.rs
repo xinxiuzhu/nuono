@@ -33,6 +33,7 @@ async fn provider_and_model_patches_preserve_omitted_fields_and_support_explicit
             name: "original",
             model_id: "fixture-model",
             capability: ModelCapability::Chat,
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -43,6 +44,7 @@ async fn provider_and_model_patches_preserve_omitted_fields_and_support_explicit
             name: "second",
             model_id: "second-model",
             capability: ModelCapability::Embedding,
+            ..Default::default()
         })
         .await
         .unwrap();

@@ -260,6 +260,8 @@ async fn test_wait_session_runtime_stage_blocks_waiting_session() {
         is_notice: false,
         service_only: false,
         quote_reply: true,
+        command_quote_reply: false,
+        markdown_reply: false,
         reply_attempts: std::sync::atomic::AtomicUsize::new(0),
         reply_ok: std::sync::atomic::AtomicUsize::new(0),
     };

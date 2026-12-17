@@ -1192,6 +1192,14 @@ pub struct SetGroupAiQuotaBody {
     pub day_tokens: Option<u64>,
     #[serde(default)]
     pub month_tokens: Option<u64>,
+    #[serde(default)]
+    pub minute_requests: Option<u64>,
+    #[serde(default)]
+    pub hour_requests: Option<u64>,
+    #[serde(default)]
+    pub day_requests: Option<u64>,
+    #[serde(default)]
+    pub month_requests: Option<u64>,
 }
 
 /// GET /api/groups/{group_id}/ai-quota
@@ -1269,6 +1277,10 @@ pub async fn set_ai_quota(
         hour_tokens: body.hour_tokens,
         day_tokens: body.day_tokens,
         month_tokens: body.month_tokens,
+        minute_requests: body.minute_requests,
+        hour_requests: body.hour_requests,
+        day_requests: body.day_requests,
+        month_requests: body.month_requests,
     };
     let snapshot = match state
         .db
@@ -1352,11 +1364,73 @@ pub async fn update_settings(
     })
 }
 
+/// DELETE /api/groups/{group_id}
+///
+/// 移除后台群记录及其附属插件/配额/授权配置（仅管理员可操作，不会让机器人主动退群）。
+#[utoipa::path(
+    delete,
+    path = "/{group_id}",
+    operation_id = "groups_delete",
+    tag = "groups",
+    params(("group_id" = String, Path)),
+    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<super::docs::AnyJson>))
+)]
+pub async fn delete_group(
+    State(state): State<AppState>,
+    crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
+    crate::api::input::ApiPath(group_id): crate::api::input::ApiPath<i64>,
+) -> ApiReply<serde_json::Value> {
+    if !caller.has(Capability::ManageAllGroups) {
+        return ApiResponse::forbidden(Capability::ManageAllGroups.denial_message());
+    }
+    let deleted = match nuono_core::service::groups::delete_group(&state.db, group_id).await {
+        Ok(group) => group,
+        Err(e) => return ApiResponse::from_err(&e),
+    };
+    // 若该群曾被加入 AI 暂停名单，顺手从运行配置里清理残留 ID。
+    let current_blocked = state.config.snapshot().await.ai.blocked_groups.clone();
+    if current_blocked.contains(&group_id) {
+        let next_blocked: Vec<i64> = current_blocked
+            .into_iter()
+            .filter(|id| *id != group_id)
+            .collect();
+        let _ = state
+            .config
+            .update_patch(nuono_app::settings::RuntimeConfigPatch {
+                settings: serde_json::json!({
+                    "ai": {
+                        "blocked_groups": next_blocked,
+                    }
+                }),
+                secrets: Vec::new(),
+            })
+            .await;
+    }
+    let _ = nuono_core::audit::record_event(
+        &state.db,
+        "group.deleted",
+        None,
+        Some(caller.username.as_str()),
+        serde_json::json!({
+            "group_id": deleted.id.to_string(),
+            "platform": deleted.platform,
+            "native_group_id": deleted.native_group_id,
+            "display_name": deleted.display_name,
+            "actor": caller.username,
+        }),
+    )
+    .await;
+    ApiResponse::ok(serde_json::json!({
+        "deleted": true,
+        "group_id": deleted.id.to_string(),
+    }))
+}
+
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list))
         .routes(routes!(get_settings, update_settings))
-        .routes(routes!(rename))
+        .routes(routes!(rename, delete_group))
         .routes(routes!(toggle))
         .routes(routes!(batch_toggle))
         .routes(routes!(set_ai_access))

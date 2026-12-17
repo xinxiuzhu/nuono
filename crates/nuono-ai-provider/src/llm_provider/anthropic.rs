@@ -19,7 +19,11 @@ impl OpenAiCompatibleProvider {
         format!("{base}/messages")
     }
 
-    fn anthropic_body(&self, request: &ChatRequest, stream: bool) -> Result<Value, AiError> {
+    pub(super) fn anthropic_body(
+        &self,
+        request: &ChatRequest,
+        stream: bool,
+    ) -> Result<Value, AiError> {
         validate_request_images(request)?;
         let model = request.model.as_deref().unwrap_or(&self.default_model);
         let mut messages: Vec<Value> = Vec::new();
@@ -111,6 +115,34 @@ impl OpenAiCompatibleProvider {
             && !stop.is_empty()
         {
             body["stop_sequences"] = json!(stop);
+        }
+        if let Some(effort) = self.reasoning_effort.as_deref() {
+            match effort {
+                "none" => {
+                    body["thinking"] = json!({ "type": "disabled" });
+                }
+                "low" | "medium" | "high" => {
+                    let budget: u32 = match effort {
+                        "low" => 2048,
+                        "medium" => 8192,
+                        _ => 16384,
+                    };
+                    let cur_max = request.max_tokens.unwrap_or(self.max_tokens);
+                    if cur_max <= budget {
+                        body["max_tokens"] = json!(budget + 1024);
+                    }
+                    // Anthropic 启用扩展思考时要求不传自定义 temperature / top_p。
+                    if let Some(obj) = body.as_object_mut() {
+                        obj.remove("temperature");
+                        obj.remove("top_p");
+                    }
+                    body["thinking"] = json!({
+                        "type": "enabled",
+                        "budget_tokens": budget,
+                    });
+                }
+                _ => {}
+            }
         }
         if let Some(prompt) = build_preamble(request, &self.system_prompt) {
             body["system"] = Value::String(prompt);

@@ -4169,6 +4169,7 @@ async fn assigned_models_drive_advanced_and_tool_rounds_and_inherit_when_empty()
                 name: "Advanced",
                 model_id: "advanced-model",
                 capability: nuono_core::db::ModelCapability::Chat,
+                ..Default::default()
             })
             .await
             .unwrap();
@@ -4178,6 +4179,7 @@ async fn assigned_models_drive_advanced_and_tool_rounds_and_inherit_when_empty()
                 name: "Utility",
                 model_id: "utility-model",
                 capability: nuono_core::db::ModelCapability::Chat,
+                ..Default::default()
             })
             .await
             .unwrap();

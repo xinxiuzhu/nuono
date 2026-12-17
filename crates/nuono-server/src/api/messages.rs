@@ -8,7 +8,9 @@ use crate::AppState;
 use crate::api::ApiResponse;
 
 pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(send_message))
+    OpenApiRouter::new()
+        .routes(routes!(send_message))
+        .routes(routes!(message_history))
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -20,15 +22,47 @@ pub struct SendMessagePayload {
     pub target_type: String,
     #[serde(default)]
     pub target_id: String,
+    #[serde(default)]
     pub message: String,
     #[serde(default)]
     pub message_type: nuono_app::managed_messages::MessageType,
+    #[serde(default)]
+    pub image: Option<String>,
+    /// 目标可读名称（如群名），仅用于持久化发送历史展示，不参与路由。
+    #[serde(default)]
+    pub target_label: Option<String>,
     #[serde(default)]
     #[schema(value_type = Option<Object>)]
     pub route: Option<nuono_app::transport::RuntimeBotRoute>,
     #[serde(default)]
     #[schema(value_type = Option<Object>)]
     pub target: Option<nuono_core::domain::DeliveryTarget>,
+}
+
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct MessageHistoryQuery {
+    #[serde(default)]
+    limit: Option<u64>,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[schema(as = api::messages::MessageHistoryItem)]
+pub struct MessageHistoryItem {
+    pub id: String,
+    pub occurred_at: String,
+    pub success: bool,
+    pub actor: String,
+    pub platform: String,
+    pub bot_id: String,
+    pub target_type: String,
+    pub target_id: String,
+    pub target_label: String,
+    pub message_type: String,
+    pub preview: String,
+    pub has_image: bool,
+    pub degradations: Vec<String>,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -90,6 +124,21 @@ async fn send_message(
         }
         None => return ApiResponse::forbidden("请先登录"),
     };
+    let target_label = body
+        .target_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(120).collect::<String>());
+    let preview: String = request.message.trim().chars().take(160).collect();
+    let has_image = request
+        .image
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty());
+    let message_type_str = match request.message_type {
+        nuono_app::managed_messages::MessageType::Text => "text",
+        nuono_app::managed_messages::MessageType::Markdown => "markdown",
+    };
     match nuono_core::service::managed_messages::send(&router, &request, authority).await {
         Ok(receipt) => {
             let message_id = receipt
@@ -106,7 +155,12 @@ async fn send_message(
                     "route": request.route,
                     "target_type": target_type,
                     "target_id": target_id,
+                    "target_label": target_label,
+                    "message_type": message_type_str,
                     "message_len": request.message.chars().count(),
+                    "preview": preview,
+                    "has_image": has_image,
+                    "degradations": receipt.degradations,
                     "message_id": message_id.map(|id|id.to_string()),
                 }),
             )
@@ -131,7 +185,11 @@ async fn send_message(
                     "route": request.route,
                     "target_type": target_type,
                     "target_id": target_id,
+                    "target_label": target_label,
+                    "message_type": message_type_str,
                     "message_len": request.message.chars().count(),
+                    "preview": preview,
+                    "has_image": has_image,
                     "error": e.to_string(),
                 }),
             )
@@ -139,6 +197,98 @@ async fn send_message(
             ApiResponse::upstream(format!("发送失败: {}", e))
         }
     }
+}
+
+#[utoipa::path(
+    get,
+    path = "/history",
+    operation_id = "messages_history",
+    tag = "messages",
+    params(MessageHistoryQuery),
+    responses((status = 200, description = "持久化手动发送与广播历史记录", body = ApiResponse<Vec<MessageHistoryItem>>))
+)]
+async fn message_history(
+    State(state): State<AppState>,
+    crate::api::input::ApiQuery(query): crate::api::input::ApiQuery<MessageHistoryQuery>,
+) -> crate::api::ApiReply<Vec<MessageHistoryItem>> {
+    let limit = query.limit.unwrap_or(30).clamp(1, 100);
+    let rows = match nuono_core::audit::get_admin_message_history(&state.db, limit).await {
+        Ok(rows) => rows,
+        Err(error) => return ApiResponse::from_err(&error),
+    };
+    let items = rows
+        .into_iter()
+        .map(|row| {
+            let details = row
+                .data
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                .unwrap_or(Value::Null);
+            let route = details.get("route").unwrap_or(&Value::Null);
+            let degradations = details
+                .get("degradations")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            MessageHistoryItem {
+                id: row.id.to_string(),
+                occurred_at: row.timestamp.unwrap_or_default(),
+                success: row.event_type == "admin.message_sent",
+                actor: row.actor.unwrap_or_default(),
+                platform: route
+                    .get("platform")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                bot_id: route
+                    .get("bot_self_id")
+                    .and_then(Value::as_str)
+                    .or(row.bot_id.as_deref())
+                    .unwrap_or_default()
+                    .to_owned(),
+                target_type: details
+                    .get("target_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("group")
+                    .to_owned(),
+                target_id: details
+                    .get("target_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                target_label: details
+                    .get("target_label")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                message_type: details
+                    .get("message_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("text")
+                    .to_owned(),
+                preview: details
+                    .get("preview")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                has_image: details
+                    .get("has_image")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                degradations,
+                error: details
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            }
+        })
+        .collect();
+    ApiResponse::ok(items)
 }
 
 fn normalize_message(
@@ -217,6 +367,12 @@ fn normalize_message(
         target,
         message: body.message.clone(),
         message_type: body.message_type,
+        image: body
+            .image
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned),
     };
     request.validate()?;
     Ok(request)

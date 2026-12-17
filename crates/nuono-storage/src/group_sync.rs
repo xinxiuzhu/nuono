@@ -142,6 +142,42 @@ impl Database {
         Ok(())
     }
 
+    /// 机器人退群或被踢出群时，移除该机器人在指定群内的存在记录；返回 `true` 表示确实移除了记录。
+    pub async fn remove_group_bot(
+        &self,
+        group_id: i64,
+        platform: &str,
+        bot_id: &str,
+    ) -> Result<bool> {
+        let platform = platform.trim();
+        let bot_id = bot_id.trim();
+        if platform.is_empty() || bot_id.is_empty() {
+            return Ok(false);
+        }
+        let result = self
+            .orm()
+            .execute_raw(Statement::from_sql_and_values(
+                self.backend(),
+                "DELETE FROM nuono_group_bots WHERE group_id=$1 AND platform=$2 AND bot_id=$3",
+                [group_id.into(), platform.into(), bot_id.into()],
+            ))
+            .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// 按会话定位已建档群组并移除指定机器人的在群记录（群不存在时静默忽略，不会新建群档）。
+    pub async fn remove_group_bot_for_conversation(
+        &self,
+        conversation: &nuono_domain::ConversationRef,
+        platform: &str,
+        bot_id: &str,
+    ) -> Result<bool> {
+        let Some(group) = self.group_for_conversation(conversation).await? else {
+            return Ok(false);
+        };
+        self.remove_group_bot(group.id, platform, bot_id).await
+    }
+
     /// 按一次全量群列表同步结果覆盖某个机器人的在群集合（补齐新入群并清理已退群的关联）。
     pub async fn replace_bot_groups(
         &self,

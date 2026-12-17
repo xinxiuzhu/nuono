@@ -37,6 +37,15 @@ pub struct Command {
     /// 可选的管理端功能分组名。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// 可选的帮助卡片图标键名（未设置时自动按 `display_name` 或 `name` 从图标集匹配）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// 可选的帮助卡片状态角标（如 `"常用"`、`"需登录"`、`"免前缀"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub help_tag: Option<String>,
+    /// 是否在自动派生的二级帮助卡片中隐藏该指令（适合内部调试或重复入口）。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden_in_help: bool,
     #[serde(default)]
     pub trigger_type: TriggerType,
     pub enabled: bool,
@@ -129,6 +138,26 @@ impl Command {
         self
     }
 
+    /// 绑定帮助卡片图标键名（搭配 `HelpIconSet` 使用，例如 `.icon("panel")`）。
+    pub fn icon(mut self, key: impl Into<String>) -> Self {
+        let key = key.into();
+        self.icon = (!key.trim().is_empty()).then_some(key);
+        self
+    }
+
+    /// 设置展示在帮助卡片上的短状态角标（如 `"常用"`、`"需登录"`）。
+    pub fn help_tag(mut self, tag: impl Into<String>) -> Self {
+        let tag = tag.into();
+        self.help_tag = (!tag.trim().is_empty()).then_some(tag);
+        self
+    }
+
+    /// 将当前指令从自动生成的插件帮助卡片中隐藏（不影响正常指令匹配）。
+    pub fn hide_from_help(mut self) -> Self {
+        self.hidden_in_help = true;
+        self
+    }
+
     /// 设置匹配前是否剥离插件命令前缀（支持双向覆写组级默认值）。
     pub fn strip_prefix(mut self, strip: bool) -> Self {
         self.strip_prefix = strip;
@@ -193,6 +222,9 @@ impl Default for Command {
             handler: None,
             plugin_name: None,
             group: None,
+            icon: None,
+            help_tag: None,
+            hidden_in_help: false,
             trigger_type: TriggerType::EventCommand,
             enabled: true,
             strip_prefix: true,
@@ -202,6 +234,10 @@ impl Default for Command {
 
 fn default_command_block() -> bool {
     true
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[cfg(test)]

@@ -167,8 +167,13 @@ fn provider_from_record(
     let provider_type = parse_provider_type(&model.protocol);
     let mut provider = OpenAiCompatibleProvider::new(api_key, &model.base_url, provider_type)
         .map_err(|e| NuonoError::ConfigValidation(e.to_string()))?;
-    provider = provider.model(&model.model_id);
-    provider = provider.with_usage_observer(crate::ai::usage_tracking::tracking(db, context));
+    provider = provider
+        .model(&model.model_id)
+        .with_reasoning_effort(model.reasoning_effort.clone())
+        .with_supports_vision(model.supports_vision)
+        .with_supports_tools(model.supports_tools)
+        .with_concurrency_limit(&format!("model:{}", model.id), model.max_concurrency)
+        .with_usage_observer(crate::ai::usage_tracking::tracking(db, context));
     let model_name = model_override.unwrap_or(&model.model_id).to_string();
     Ok((provider, model_name))
 }
@@ -268,6 +273,7 @@ mod tests {
             name,
             model_id: &format!("{name}-model"),
             capability,
+            profile: nuono_app::model_catalog::ModelProfile::default(),
         })
         .await
         .unwrap()
@@ -334,6 +340,7 @@ mod tests {
                 name: "advanced",
                 model_id: "reasoner",
                 capability: ModelCapability::Chat,
+                ..Default::default()
             })
             .await
             .unwrap();

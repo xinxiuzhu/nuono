@@ -56,6 +56,10 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(config::get_ai_config))
         .routes(routes!(config::update_ai_config))
+        .routes(routes!(
+            config::get_default_user_quota,
+            config::set_default_user_quota
+        ))
         .routes(routes!(chat::chat))
         .routes(routes!(chat::chat_stream))
         .routes(routes!(chat::list_conversations))

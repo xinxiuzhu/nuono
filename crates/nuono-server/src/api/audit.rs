@@ -14,6 +14,8 @@ use crate::api::ApiResponse;
 #[schema(as = api::audit::ListCommandLogsQuery)]
 #[into_params(parameter_in = Query)]
 pub struct ListCommandLogsQuery {
+    /// 全库关键词检索（匹配命令名、用户 ID 或机器人 ID）。
+    pub q: Option<String>,
     pub limit: Option<u64>,
     /// 游标分页：上一页最后一条的 id。
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
@@ -47,7 +49,11 @@ pub async fn list_command_logs(
     Query(query): Query<ListCommandLogsQuery>,
 ) -> crate::api::ApiReply<CommandLogsPage> {
     let limit = query.limit.unwrap_or(200).clamp(1, 500);
-    match nuono_core::audit::get_command_logs_page(&state.db, limit, query.before_id).await {
+    let filter = nuono_core::audit::CommandLogFilter {
+        keyword: query.q,
+        before_id: query.before_id,
+    };
+    match nuono_core::audit::get_command_logs_page(&state.db, filter, limit).await {
         Ok((items, has_more)) => {
             let next_before_id = has_more.then(|| items.last().map(|r| r.id)).flatten();
             ApiResponse::ok(CommandLogsPage {
@@ -65,10 +71,18 @@ pub async fn list_command_logs(
     path = "/command-logs/export",
     operation_id = "audit_export_command_logs",
     tag = "audit",
+    params(ListCommandLogsQuery),
     responses((status = 200, description = "CSV 导出", body = String, content_type = "text/csv"))
 )]
-pub async fn export_command_logs(State(state): State<AppState>) -> Response {
-    let rows = match nuono_core::audit::get_command_logs_for_export(&state.db).await {
+pub async fn export_command_logs(
+    State(state): State<AppState>,
+    Query(query): Query<ListCommandLogsQuery>,
+) -> Response {
+    let filter = nuono_core::audit::CommandLogFilter {
+        keyword: query.q,
+        before_id: None,
+    };
+    let rows = match nuono_core::audit::get_command_logs_for_export(&state.db, filter).await {
         Ok(rows) => rows,
         Err(e) => {
             return (
@@ -108,6 +122,14 @@ pub async fn export_command_logs(State(state): State<AppState>) -> Response {
 #[into_params(parameter_in = Query)]
 pub struct ListEventLogsQuery {
     pub event_type: Option<String>,
+    /// 领域大类筛选：`account` / `bot` / `database` / `agent` / `system`。
+    pub category: Option<String>,
+    /// 全库关键词检索（匹配事件名、操作者、机器人 ID 或详情 JSON）。
+    pub q: Option<String>,
+    /// 仅返回失败/超时类异常记录。
+    pub only_failed: Option<bool>,
+    /// 是否包含底层高频运行动作（传 `false` 时排除 `action.execution` 等运行态噪音）。
+    pub include_runtime: Option<bool>,
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
     #[schema(value_type = Option<String>)]
     #[serde(default)]
@@ -147,6 +169,10 @@ pub async fn list_event_logs(
     let limit = query.limit.unwrap_or(200).clamp(1, 500);
     let filter = nuono_core::audit::EventLogFilter {
         event_type: query.event_type,
+        category: query.category,
+        keyword: query.q,
+        only_failed: query.only_failed.unwrap_or(false),
+        exclude_runtime: query.include_runtime == Some(false),
         run_id: query.run_id,
         before_id: query.before_id,
     };
@@ -178,8 +204,12 @@ pub async fn export_event_logs(
 ) -> Response {
     let filter = nuono_core::audit::EventLogFilter {
         event_type: query.event_type,
+        category: query.category,
+        keyword: query.q,
+        only_failed: query.only_failed.unwrap_or(false),
+        exclude_runtime: query.include_runtime == Some(false),
         run_id: query.run_id,
-        before_id: query.before_id,
+        before_id: None,
     };
 
     let rows = match nuono_core::audit::get_event_logs_for_export(&state.db, filter).await {

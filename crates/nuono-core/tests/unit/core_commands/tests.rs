@@ -53,6 +53,20 @@ impl Replies {
             .unwrap()
             .to_owned()
     }
+
+    fn last_image(&self) -> nuono_canvas::Image {
+        let replies = self.0.lock().unwrap();
+        let last = replies.last().unwrap();
+        assert_eq!(last["params"]["message"][0]["type"], "image");
+        let source = last["params"]["message"][0]["data"]["file"]
+            .as_str()
+            .unwrap();
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(source.strip_prefix("base64://").unwrap())
+            .unwrap();
+        nuono_canvas::Image::decode(&bytes).unwrap()
+    }
 }
 
 #[derive(Default)]
@@ -150,6 +164,8 @@ impl Fixture {
             is_notice: false,
             service_only: false,
             quote_reply: true,
+            command_quote_reply: true,
+            markdown_reply: false,
             reply_attempts: AtomicUsize::new(0),
             reply_ok: AtomicUsize::new(0),
         }
@@ -244,15 +260,28 @@ async fn custom_prefix_aliases_and_permission_floor_work() {
     fixture.commands.handle(&mut old_prefix).await.unwrap();
     assert!(!old_prefix.blocked);
 
-    // 新前缀 + 中文/英文/自定义别名均可正常命中。
+    // 新前缀 + 中文/英文/自定义别名均可正常命中并生成帮助图片卡。
     for trigger in ["小助手 帮助", "小助手帮助", "/小助手 help", "菜单"] {
         let mut ctx = fixture.context("member", trigger);
         fixture.commands.handle(&mut ctx).await.unwrap();
         assert!(ctx.blocked, "expected match for {trigger}");
-        let reply = fixture.replies.last_text();
-        assert!(reply.contains("小助手 帮助"), "{trigger}: {reply}");
-        assert!(reply.contains("菜单"), "{trigger}: {reply}");
+        let image = fixture.replies.last_image();
+        assert_eq!(image.width(), 1040);
+        assert!(image.height() > 200);
     }
+    let snapshot = fixture.config.snapshot().await;
+    let member_card = help::build_overview_card(
+        &fixture.commands,
+        &snapshot.core_commands,
+        crate::core::permission::ActorPermission::everyone(),
+        Locale::ZhCn,
+    )
+    .await;
+    let member_text = member_card.to_plain_text();
+    assert!(member_text.contains("小助手 帮助"), "{member_text}");
+    assert!(member_text.contains("菜单"), "{member_text}");
+    assert!(!member_text.contains("小助手 状态"), "{member_text}");
+    assert!(!member_text.contains("小助手 重启"), "{member_text}");
 
     // 上调 status 权限为 BotAdmin 后，普通成员被拦截。
     let mut denied_status = fixture.context("member", "/status");
@@ -361,15 +390,18 @@ async fn disabled_command_uses_latest_snapshot_and_never_calls_handler() {
     fixture.commands.handle(&mut alias_ctx).await.unwrap();
     assert!(!alias_ctx.blocked);
 
-    let mut help = fixture.context("member", "nuono帮助");
-    fixture.commands.handle(&mut help).await.unwrap();
-    assert!(
-        fixture
-            .replies
-            .last_text()
-            .contains("安全重启 Nuono 服务进程（机器人管理员）")
-    );
-    assert!(fixture.replies.last_text().contains("［已禁用］"));
+    let mut help_ctx = fixture.context("master", "nuono帮助");
+    fixture.commands.handle(&mut help_ctx).await.unwrap();
+    assert_eq!(fixture.replies.last_image().width(), 1040);
+    let snapshot = fixture.config.snapshot().await;
+    let master_card = help::build_overview_card(
+        &fixture.commands,
+        &snapshot.core_commands,
+        crate::core::permission::ActorPermission::Allowed(PermissionLevel::BotOwner),
+        Locale::ZhCn,
+    )
+    .await;
+    assert!(!master_card.to_plain_text().contains("nuono 重启"));
 
     let mut config = fixture.config.get().await;
     config.core_commands.policies.clear();
@@ -770,10 +802,29 @@ async fn update_all_requires_bot_admin_matches_triggers_and_reports_progress() {
     assert!(fixture.commands.handle(&mut conflict).await.is_err());
     assert!(fixture.replies.last_text().contains("已有源码构建正在运行"));
 
-    // 帮助输出包含「全部更新」。
-    let mut help = fixture.context("member", "nuono 帮助");
-    fixture.commands.handle(&mut help).await.unwrap();
-    assert!(fixture.replies.last_text().contains("nuono 全部更新"));
+    // 管理员帮助卡片包含「全部更新」，普通成员视图则自动隐藏管理指令。
+    let mut help_ctx = fixture.context("master", "nuono 帮助");
+    fixture.commands.handle(&mut help_ctx).await.unwrap();
+    assert_eq!(fixture.replies.last_image().width(), 1040);
+    let snapshot = fixture.config.snapshot().await;
+    let master_text = help::build_overview_card(
+        &fixture.commands,
+        &snapshot.core_commands,
+        crate::core::permission::ActorPermission::Allowed(PermissionLevel::BotOwner),
+        Locale::ZhCn,
+    )
+    .await
+    .to_plain_text();
+    let member_text = help::build_overview_card(
+        &fixture.commands,
+        &snapshot.core_commands,
+        crate::core::permission::ActorPermission::everyone(),
+        Locale::ZhCn,
+    )
+    .await
+    .to_plain_text();
+    assert!(master_text.contains("nuono 全部更新"), "{master_text}");
+    assert!(!member_text.contains("nuono 全部更新"), "{member_text}");
 }
 
 #[tokio::test]
@@ -875,6 +926,8 @@ async fn chat_bind_and_account_commands_complete_cross_platform_handshake_and_we
             is_notice: false,
             service_only: false,
             quote_reply: true,
+            command_quote_reply: false,
+            markdown_reply: false,
             reply_attempts: AtomicUsize::new(0),
             reply_ok: AtomicUsize::new(0),
         }
@@ -1011,4 +1064,236 @@ async fn chat_bind_and_account_commands_complete_cross_platform_handshake_and_we
         .unwrap();
     assert_eq!(view.state, "candidate");
     let _ = db.shutdown().await;
+}
+
+#[tokio::test]
+async fn help_card_renders_plugin_level2_entries_prefix_changes_and_permissions() {
+    use nuono_plugin::help::{HelpIcon, PluginHelp};
+    use nuono_plugin::prelude::*;
+
+    const MINI_SVG: &[u8] =
+        br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="#000"/></svg>"##;
+
+    #[derive(Default)]
+    struct WavesPlugin;
+    #[async_trait]
+    impl Plugin for WavesPlugin {
+        fn describe(&self) -> PluginDescriptor {
+            PluginDescriptor::new("waves", "1.0.0", "鸣潮游戏数据助手")
+                .display_name("鸣潮助手")
+                .prefix(["ww"])
+                .help(
+                    PluginHelp::new("帮助")
+                        .summary("角色面板、抽卡记录与深塔战绩")
+                        .category("游戏")
+                        .icon(HelpIcon::svg(MINI_SVG)),
+                )
+        }
+
+        async fn mount(&self, _ctx: PluginContext) -> NuonoResult<MountedPlugin> {
+            let group = CommandGroup::new().command_with(
+                "面板",
+                |bot: Bot| async move {
+                    bot.send("panel").await?;
+                    Ok::<(), CommandRejection>(())
+                },
+                |c| {
+                    c.display_name("角色面板")
+                        .description("查询指定角色声骸评分")
+                        .usage("面板 <角色>")
+                },
+            );
+            Ok(MountedPlugin::new().with_group(group))
+        }
+    }
+
+    #[derive(Default)]
+    struct YuanheLegacyPlugin;
+    #[async_trait]
+    impl Plugin for YuanheLegacyPlugin {
+        fn describe(&self) -> PluginDescriptor {
+            PluginDescriptor::new("yuanhe", "1.0.0", "原核战绩与配装工具")
+                .display_name("原核工具")
+                .prefix(["yh"])
+        }
+
+        async fn mount(&self, _ctx: PluginContext) -> NuonoResult<MountedPlugin> {
+            let group = CommandGroup::new().command_with(
+                "帮助",
+                |bot: Bot| async move {
+                    bot.send("yh help").await?;
+                    Ok::<(), CommandRejection>(())
+                },
+                |c| c.description("查看原核全部指令"),
+            );
+            Ok(MountedPlugin::new().with_group(group))
+        }
+    }
+
+    #[derive(Default)]
+    struct HiddenInternalPlugin;
+    #[async_trait]
+    impl Plugin for HiddenInternalPlugin {
+        fn describe(&self) -> PluginDescriptor {
+            PluginDescriptor::new("internal_bg", "1.0.0", "内部后台组件")
+                .prefix(["bg"])
+                .hide_from_help()
+        }
+
+        async fn mount(&self, _ctx: PluginContext) -> NuonoResult<MountedPlugin> {
+            Ok(MountedPlugin::new())
+        }
+    }
+
+    #[derive(Default)]
+    struct AdminOnlyPlugin;
+    #[async_trait]
+    impl Plugin for AdminOnlyPlugin {
+        fn describe(&self) -> PluginDescriptor {
+            PluginDescriptor::new("admin_ops", "1.0.0", "仅站长可用的运维面板")
+                .display_name("运维工具")
+                .prefix(["ops"])
+                .min_permission(PermissionLevel::BotAdmin)
+                .help_entry("帮助")
+        }
+
+        async fn mount(&self, _ctx: PluginContext) -> NuonoResult<MountedPlugin> {
+            Ok(MountedPlugin::new())
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!("nuono-help-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let db = nuono_storage::test_support::test_db(4).await;
+    let config = Arc::new(ConfigManager::for_test(
+        NuonoConfig::default(),
+        root.join("nuono.toml"),
+    ));
+    let event_bus = Arc::new(crate::core::event_bus::EventBus::new());
+    let permissions = Arc::new(PermissionManager::new(TestPermissions {
+        fail: Arc::new(AtomicBool::new(false)),
+    }));
+    let wait_manager = Arc::new(crate::api::waiter::WaitManager::new());
+    let plugin_config_manager = Arc::new(crate::config::PluginConfigManager::with_database(
+        root.join("plugin-config"),
+        db.clone(),
+    ));
+    let host = crate::core::plugin_host::PluginHost::new(
+        db.clone(),
+        event_bus,
+        permissions.clone(),
+        crate::core::paths::Paths::with_root(&root),
+        wait_manager,
+        crate::core::framework_control::FrameworkControl::new(),
+        plugin_config_manager,
+    )
+    .await
+    .unwrap();
+
+    host.init_with_plugins(vec![
+        crate::plugin::LoadedPlugin::new(WavesPlugin),
+        crate::plugin::LoadedPlugin::new(YuanheLegacyPlugin),
+        crate::plugin::LoadedPlugin::new(HiddenInternalPlugin),
+        crate::plugin::LoadedPlugin::new(AdminOnlyPlugin),
+    ])
+    .await
+    .unwrap();
+
+    let commands = CoreCommands::new(config.clone(), permissions, SystemMonitor::new())
+        .with_status_source(db.clone(), host.clone(), root.join("data"));
+    let replies = Arc::new(Replies::default());
+    let make_ctx = |user: &str, text: &str| RuntimeEventContext {
+        locale: nuono_app::localization::LocaleContext::default(),
+        bot_id: 1,
+        raw_text: "",
+        event: json!({
+            "post_type": "message",
+            "message_type": "group",
+            "raw_message": text,
+            "user_id": user,
+            "group_id": "g_help",
+            "message_id": "m_help",
+            "sender": {"role": "member"}
+        }),
+        bot_sender: None,
+        action_sink: Some(replies.clone()),
+        action_transport: None,
+        domain_event: None,
+        unified_event: None,
+        resolved_user_id: None,
+        resolved_identity_id: None,
+        web_chat_account_id: None,
+        blocked: false,
+        is_message: true,
+        is_notice: false,
+        service_only: false,
+        quote_reply: true,
+        command_quote_reply: false,
+        markdown_reply: false,
+        reply_attempts: AtomicUsize::new(0),
+        reply_ok: AtomicUsize::new(0),
+    };
+
+    // 1. 普通成员查看一级菜单：可见 ww帮助 与自动识别的 yh帮助，不可见隐藏插件与管理员插件。
+    let snapshot = config.snapshot().await;
+    let member_card = help::build_overview_card(
+        &commands,
+        &snapshot.core_commands,
+        crate::core::permission::ActorPermission::everyone(),
+        Locale::ZhCn,
+    )
+    .await;
+    let member_text = member_card.to_plain_text();
+    assert!(member_text.contains("ww帮助"), "{member_text}");
+    assert!(member_text.contains("yh帮助"), "{member_text}");
+    assert!(
+        member_text.contains("角色面板、抽卡记录与深塔战绩"),
+        "{member_text}"
+    );
+    assert!(!member_text.contains("bg帮助"), "{member_text}");
+    assert!(!member_text.contains("ops帮助"), "{member_text}");
+
+    // 2. 管理员视图额外可见运维插件与管理员核心指令。
+    let master_card = help::build_overview_card(
+        &commands,
+        &snapshot.core_commands,
+        crate::core::permission::ActorPermission::Allowed(PermissionLevel::BotOwner),
+        Locale::ZhCn,
+    )
+    .await;
+    let master_text = master_card.to_plain_text();
+    assert!(master_text.contains("ops帮助"), "{master_text}");
+    assert!(master_text.contains("nuono 重启"), "{master_text}");
+
+    // 3. 管理员把 waves 前缀改成 mc 后，一级菜单实时跟随变为 mc帮助，且支持 `nuono帮助 mc` 反查。
+    host.register_plugin_config(ServicePolicy::new("waves").prefix(["mc"]))
+        .await;
+    let updated_text = help::build_overview_card(
+        &commands,
+        &snapshot.core_commands,
+        crate::core::permission::ActorPermission::everyone(),
+        Locale::ZhCn,
+    )
+    .await
+    .to_plain_text();
+    assert!(updated_text.contains("mc帮助"), "{updated_text}");
+    assert!(!updated_text.contains("ww帮助"), "{updated_text}");
+
+    // 4. 实际触发 `nuono帮助` 与 `nuono帮助 mc`，两者均返回有效 1040px 图片卡。
+    let mut overview_ctx = make_ctx("member", "nuono帮助");
+    commands.handle(&mut overview_ctx).await.unwrap();
+    assert!(overview_ctx.blocked);
+    let overview_img = replies.last_image();
+    assert_eq!(overview_img.width(), 1040);
+    assert!(overview_img.height() > 400);
+
+    let mut detail_ctx = make_ctx("member", "nuono帮助 mc");
+    commands.handle(&mut detail_ctx).await.unwrap();
+    assert!(detail_ctx.blocked);
+    let detail_img = replies.last_image();
+    assert_eq!(detail_img.width(), 1040);
+    assert!(detail_img.height() > 250);
+
+    let _ = db.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
 }

@@ -133,9 +133,14 @@ impl AgentRuntime {
     pub fn notify_activity(&self) {
         self.memory_activity.touch();
     }
+    /// 解析当前上下文对应的完整投递方案（输出方式、引用策略、平台 Markdown 开关）。
+    pub async fn delivery_policy(&self, ctx: &AgentContext) -> super::output::ResolvedDelivery {
+        self.config.ai_settings().await.output.resolve_delivery(ctx)
+    }
+
     /// 解析当前上下文对应的输出投递策略（完整发送、原生流式或分段发送）。
     pub async fn output_policy(&self, ctx: &AgentContext) -> super::output::OutputPolicy {
-        self.config.ai_settings().await.output.resolve(ctx)
+        self.delivery_policy(ctx).await.policy
     }
 
     /// 注入宿主提供的向量嵌入接口（用于长期记忆语义检索，底层模型凭据不向应用层暴露）。
@@ -503,6 +508,33 @@ impl AgentRuntime {
                     return Err(crate::ai::AiError::Other(
                         "Token 配额校验失败，请稍后重试".into(),
                     ));
+                }
+            }
+            if let Some(persona) = context.persona.as_ref()
+                && (persona.quota_day_tokens.is_some() || persona.quota_month_tokens.is_some())
+            {
+                match self
+                    .db
+                    .check_persona_token_quota(
+                        &persona.id,
+                        &persona.name,
+                        persona.quota_day_tokens,
+                        persona.quota_month_tokens,
+                    )
+                    .await
+                {
+                    Ok(Some(exceeded)) => {
+                        return Err(crate::ai::AiError::RateLimitExceeded(
+                            exceeded.user_message(),
+                        ));
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        warn!(error = %error, "检查角色 Token 配额失败，保守拒绝本次调用");
+                        return Err(crate::ai::AiError::Other(
+                            "角色 Token 配额校验失败，请稍后重试".into(),
+                        ));
+                    }
                 }
             }
         }
@@ -1179,6 +1211,24 @@ fn push_model_candidate(
     config
         .extra
         .insert("nuono.usage.provider".into(), model.provider_name.clone());
+    if let Some(effort) = model.reasoning_effort.as_deref() {
+        config
+            .extra
+            .insert("nuono.model.reasoning_effort".into(), effort.to_owned());
+    }
+    config.extra.insert(
+        "nuono.model.supports_vision".into(),
+        if model.supports_vision { "1" } else { "0" }.into(),
+    );
+    config.extra.insert(
+        "nuono.model.supports_tools".into(),
+        if model.supports_tools { "1" } else { "0" }.into(),
+    );
+    if let Some(limit) = model.max_concurrency {
+        config
+            .extra
+            .insert("nuono.model.max_concurrency".into(), limit.to_string());
+    }
     let provider = match factory.create(&config) {
         Ok(provider) => provider,
         Err(e) => {
@@ -1394,6 +1444,13 @@ mod tests {
             provider_name: "OpenAI 官方".to_string(),
             vendor: "openai".to_string(),
             protocol: "openai_compatible".to_string(),
+            reasoning_effort: None,
+            supports_vision: true,
+            supports_audio: false,
+            supports_video: false,
+            supports_tools: true,
+            max_concurrency: None,
+            context_window: None,
             base_url: "https://api.openai.com/v1".to_string(),
             api_key: Some("secret".to_string()),
             provider_enabled: true,

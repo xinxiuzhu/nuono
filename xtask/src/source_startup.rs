@@ -27,7 +27,9 @@ fn command(program: impl AsRef<std::ffi::OsStr>, directory: &Path, target: &Path
         .env_remove("CARGO_BUILD_INCREMENTAL")
         // 测试断言需要检查 Cargo 的纯文本构建输出（即使在开启了彩色输出的 CI 环境中）。
         .env("CARGO_TERM_COLOR", "never")
-        .env("CARGO_TERM_QUIET", "false");
+        .env("CARGO_TERM_QUIET", "false")
+        // 离线启动验收使用本地占位前端目录，禁止启动时联网拉取远端前端产物覆盖测试夹具。
+        .env("NUONO_WEB_DIST_AUTO_UPDATE", "0");
     command
 }
 

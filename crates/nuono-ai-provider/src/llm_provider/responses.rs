@@ -12,7 +12,11 @@ impl OpenAiCompatibleProvider {
         }
     }
 
-    fn responses_body(&self, request: &ChatRequest, stream: bool) -> Result<Value, AiError> {
+    pub(super) fn responses_body(
+        &self,
+        request: &ChatRequest,
+        stream: bool,
+    ) -> Result<Value, AiError> {
         validate_request_images(request)?;
         let model = request.model.as_deref().unwrap_or(&self.default_model);
         let mut input = Vec::new();
@@ -67,6 +71,9 @@ impl OpenAiCompatibleProvider {
             "max_output_tokens":request.max_tokens.unwrap_or(self.max_tokens)});
         // 并非所有 Responses 推理模型都支持采样参数（如 temperature），
         // 因此保留服务商默认值，不强行带入 Chat Completions 的默认采样参数。
+        if let Some(effort) = self.reasoning_effort.as_deref() {
+            body["reasoning"] = serde_json::json!({ "effort": effort });
+        }
         if let Some(prompt) = build_preamble(request, &self.system_prompt) {
             body["instructions"] = Value::String(prompt);
         }

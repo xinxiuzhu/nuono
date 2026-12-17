@@ -1,7 +1,18 @@
-//! 每个机器人对显式富消息的偏好；普通文本仍保持普通文本。
+//! 富消息交互策略：按「单机器人覆盖 → 平台默认 → 全局兜底」三层继承解析；普通文本仍保持普通文本。
 use nuono_error::{NuonoError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+
+const MAX_PLATFORM_OVERRIDES: usize = 64;
+const MAX_ROUTE_OVERRIDES: usize = 4096;
+
+/// 将平台别名归一为标准平台键，避免 `qq` 与 `qq_official` 产生重复或漏匹配。
+pub fn canonical_platform(platform: &str) -> &str {
+    match platform {
+        "qq" | "qq_official" => "qq_official",
+        other => other,
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -42,6 +53,8 @@ pub struct MessagePolicy {
     pub markdown_template_key: String,
     pub button_template_id: String,
     pub onebot_extensions: bool,
+    /// 插件与系统指令被动回复时是否引用原消息；`None` 表示遵循平台默认（OneBot 默认关闭，QQ 官方受协议限制始终关联，其余平台默认开启）。
+    pub quote_reply: Option<bool>,
 }
 
 impl Default for MessagePolicy {
@@ -55,11 +68,20 @@ impl Default for MessagePolicy {
             markdown_template_key: "content".into(),
             button_template_id: String::new(),
             onebot_extensions: false,
+            quote_reply: None,
         }
     }
 }
 
 impl MessagePolicy {
+    /// 计算指定平台下被动回复是否附带引用原消息。
+    pub fn effective_quote_reply(&self, platform: &str) -> bool {
+        let canonical = canonical_platform(platform);
+        if canonical == "qq_official" {
+            return true;
+        }
+        self.quote_reply.unwrap_or(canonical != "onebot")
+    }
     pub fn validate(&self) -> Result<()> {
         if !(1..=5).contains(&self.button_columns) {
             return invalid("每行按钮数必须是 1–5 的整数");
@@ -79,6 +101,60 @@ impl MessagePolicy {
             return invalid("使用按钮模板时必须填写模板 ID");
         }
         Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PlatformMessagePolicy {
+    pub platform: String,
+    #[serde(flatten)]
+    pub policy: MessagePolicy,
+}
+
+impl<'de> Deserialize<'de> for PlatformMessagePolicy {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct PlatformVisitor;
+        impl<'de> serde::de::Visitor<'de> for PlatformVisitor {
+            type Value = PlatformMessagePolicy;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a platform identifier with message policy fields")
+            }
+
+            fn visit_map<M>(self, mut map: M) -> std::result::Result<Self::Value, M::Error>
+            where
+                M: serde::de::MapAccess<'de>,
+            {
+                let mut fields = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if fields.contains_key(&key) {
+                        return Err(serde::de::Error::custom(format!("duplicate field `{key}`")));
+                    }
+                    fields.insert(key, map.next_value::<serde_json::Value>()?);
+                }
+                let platform = fields
+                    .remove("platform")
+                    .ok_or_else(|| serde::de::Error::missing_field("platform"))
+                    .and_then(|value| {
+                        String::deserialize(value).map_err(serde::de::Error::custom)
+                    })?;
+                // 手动剥离平台键后把剩余字段交给 `MessagePolicy` 反序列化，保证未知字段校验与默认值一致。
+                let policy = MessagePolicy::deserialize(serde_json::Value::Object(fields))
+                    .map_err(serde::de::Error::custom)?;
+                Ok(PlatformMessagePolicy { platform, policy })
+            }
+        }
+        deserializer.deserialize_map(PlatformVisitor)
+    }
+}
+
+impl PlatformMessagePolicy {
+    pub fn validate(&self) -> Result<()> {
+        validate_identifier(&self.platform, "平台标识", 256, false)?;
+        self.policy.validate()
     }
 }
 
@@ -155,27 +231,44 @@ impl MessageRoutePolicy {
 #[serde(default, deny_unknown_fields)]
 pub struct MessageInteractionSettings {
     pub default: MessagePolicy,
+    pub platforms: Vec<PlatformMessagePolicy>,
     pub routes: Vec<MessageRoutePolicy>,
 }
 
 impl MessageInteractionSettings {
     pub fn resolve(&self, platform: &str, instance_id: &str, bot_self_id: &str) -> MessagePolicy {
-        self.routes
+        if let Some(route) = self.routes.iter().find(|route| {
+            route.platform == platform
+                && route.instance_id == instance_id
+                && route.bot_self_id == bot_self_id
+        }) {
+            return route.policy.clone();
+        }
+        let target = canonical_platform(platform);
+        if let Some(entry) = self
+            .platforms
             .iter()
-            .find(|route| {
-                route.platform == platform
-                    && route.instance_id == instance_id
-                    && route.bot_self_id == bot_self_id
-            })
-            .map(|route| &route.policy)
-            .unwrap_or(&self.default)
-            .clone()
+            .find(|entry| canonical_platform(&entry.platform) == target)
+        {
+            return entry.policy.clone();
+        }
+        self.default.clone()
     }
 
     pub fn validate(&self) -> Result<()> {
         self.default.validate()?;
-        if self.routes.len() > 128 {
-            return invalid("机器人消息覆盖设置不能超过 128 项");
+        if self.platforms.len() > MAX_PLATFORM_OVERRIDES {
+            return invalid("平台默认策略设置不能超过 64 项");
+        }
+        let mut seen_platforms = BTreeSet::new();
+        for entry in &self.platforms {
+            entry.validate()?;
+            if !seen_platforms.insert(canonical_platform(&entry.platform)) {
+                return invalid("平台默认策略设置包含重复的平台标识");
+            }
+        }
+        if self.routes.len() > MAX_ROUTE_OVERRIDES {
+            return invalid("机器人消息覆盖设置不能超过 4096 项");
         }
         let mut seen = BTreeSet::new();
         for route in &self.routes {
@@ -261,7 +354,7 @@ mod tests {
             ..MessageInteractionSettings::default()
         };
         assert!(settings.validate().is_err());
-        settings.routes = (0..129)
+        settings.routes = (0..4097)
             .map(|index| route("onebot", "a", &index.to_string()))
             .collect();
         assert!(settings.validate().is_err());
@@ -365,5 +458,76 @@ mod tests {
             let error = serde_json::from_str::<MessageRoutePolicy>(input).unwrap_err();
             assert!(error.to_string().contains("duplicate field"), "{error}");
         }
+    }
+
+    #[test]
+    fn platform_policy_sits_between_global_default_and_exact_route_override() {
+        let settings = MessageInteractionSettings {
+            default: MessagePolicy {
+                button_columns: 2,
+                ..MessagePolicy::default()
+            },
+            platforms: vec![PlatformMessagePolicy {
+                platform: "qq_official".into(),
+                policy: MessagePolicy {
+                    buttons: ButtonMode::Native,
+                    button_columns: 3,
+                    ..MessagePolicy::default()
+                },
+            }],
+            routes: vec![MessageRoutePolicy {
+                platform: "qq_official".into(),
+                instance_id: "vip-bot".into(),
+                bot_self_id: "10086".into(),
+                policy: MessagePolicy {
+                    buttons: ButtonMode::Template,
+                    button_template_id: "tpl-001".into(),
+                    button_columns: 4,
+                    ..MessagePolicy::default()
+                },
+            }],
+        };
+        settings.validate().unwrap();
+
+        // 命中单机覆盖时优先使用单机配置。
+        let vip = settings.resolve("qq_official", "vip-bot", "10086");
+        assert_eq!(vip.buttons, ButtonMode::Template);
+        assert_eq!(vip.button_columns, 4);
+
+        // 其他官 Q 实例自动继承平台默认，别名 qq 同样生效。
+        let normal = settings.resolve("qq_official", "other-bot", "99999");
+        assert_eq!(normal.buttons, ButtonMode::Native);
+        assert_eq!(normal.button_columns, 3);
+        assert_eq!(
+            settings.resolve("qq", "legacy-bot", "88888").buttons,
+            ButtonMode::Native
+        );
+
+        // 未设平台默认的平台回落到全局默认，且 OneBot 默认关闭引用回复、QQ 官方始终关联原消息。
+        let onebot = settings.resolve("onebot", "42", "42");
+        assert_eq!(onebot.buttons, ButtonMode::Auto);
+        assert_eq!(onebot.button_columns, 2);
+        assert!(!onebot.effective_quote_reply("onebot"));
+        assert!(onebot.effective_quote_reply("qq_official"));
+        assert!(onebot.effective_quote_reply("telegram"));
+        let mut explicit_quote = onebot;
+        explicit_quote.quote_reply = Some(true);
+        assert!(explicit_quote.effective_quote_reply("onebot"));
+
+        // 重复平台或别名冲突（qq 与 qq_official）必须拒绝。
+        let dup = MessageInteractionSettings {
+            platforms: vec![
+                PlatformMessagePolicy {
+                    platform: "qq".into(),
+                    policy: MessagePolicy::default(),
+                },
+                PlatformMessagePolicy {
+                    platform: "qq_official".into(),
+                    policy: MessagePolicy::default(),
+                },
+            ],
+            ..MessageInteractionSettings::default()
+        };
+        assert!(dup.validate().is_err());
     }
 }

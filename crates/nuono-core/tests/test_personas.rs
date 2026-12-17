@@ -202,6 +202,10 @@ async fn persona_controls_persist_across_create_update_and_resolve() {
     create.output_mode = PersonaOutputMode::Segmented;
     create.quote_reply = PersonaQuoteReply::Never;
     create.expression_style = PersonaExpressionStyle::Lively;
+    create.max_output_tokens = Some(1024);
+    create.run_max_tokens = Some(32_000);
+    create.quota_day_tokens = Some(50_000);
+    create.quota_month_tokens = Some(500_000);
 
     let created = db.create_ai_persona(FIRST, create).await.unwrap();
     assert_eq!(created.trigger_keywords, vec!["小菲比", "Phoebe"]);
@@ -210,6 +214,10 @@ async fn persona_controls_persist_across_create_update_and_resolve() {
     assert_eq!(created.output_mode, PersonaOutputMode::Segmented);
     assert_eq!(created.quote_reply, PersonaQuoteReply::Never);
     assert_eq!(created.expression_style, PersonaExpressionStyle::Lively);
+    assert_eq!(created.max_output_tokens, Some(1024));
+    assert_eq!(created.run_max_tokens, Some(32_000));
+    assert_eq!(created.quota_day_tokens, Some(50_000));
+    assert_eq!(created.quota_month_tokens, Some(500_000));
 
     let b = binding(FIRST);
     let key = b.key();
@@ -229,6 +237,10 @@ async fn persona_controls_persist_across_create_update_and_resolve() {
     update.output_mode = PersonaOutputMode::Complete;
     update.quote_reply = PersonaQuoteReply::Always;
     update.expression_style = PersonaExpressionStyle::Precise;
+    update.max_output_tokens = None;
+    update.run_max_tokens = Some(64_000);
+    update.quota_day_tokens = None;
+    update.quota_month_tokens = Some(200_000);
     let updated = db.update_ai_persona(FIRST, 1, update).await.unwrap();
     assert_eq!(updated.trigger_keywords, vec!["菲比"]);
     assert!(!updated.poke_enabled);
@@ -236,6 +248,10 @@ async fn persona_controls_persist_across_create_update_and_resolve() {
     assert_eq!(updated.output_mode, PersonaOutputMode::Complete);
     assert_eq!(updated.quote_reply, PersonaQuoteReply::Always);
     assert_eq!(updated.expression_style, PersonaExpressionStyle::Precise);
+    assert_eq!(updated.max_output_tokens, None);
+    assert_eq!(updated.run_max_tokens, Some(64_000));
+    assert_eq!(updated.quota_day_tokens, None);
+    assert_eq!(updated.quota_month_tokens, Some(200_000));
     db.shutdown().await.unwrap();
 }
 

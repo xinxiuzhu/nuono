@@ -1,4 +1,4 @@
-# 状态卡内嵌字体
+# 帮助卡与状态卡共享内嵌字体
 
 `NuonoStatusSans.ttf` 从 [Google Fonts 的 Noto Sans SC](https://github.com/google/fonts/tree/main/ofl/notosanssc) 生成。随附 `OFL.txt` 为原许可证；字体保留原版权声明，并将修改版名称改为 Nuono Status Sans。
 
@@ -10,5 +10,5 @@
 维护时在临时 Python 环境安装 `fonttools`，执行：
 
 ```sh
-python xtask/scripts/subset_status_font.py NotoSansSC.ttf crates/nuono-core/assets/status/NuonoStatusSans.ttf
+python xtask/scripts/subset_status_font.py NotoSansSC.ttf crates/nuono-plugin/assets/fonts/NuonoStatusSans.ttf
 ```

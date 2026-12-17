@@ -512,6 +512,7 @@ pub struct CoreCommands {
     status_source: Option<status::StatusSource>,
     status_started: std::time::Instant,
     status_requests: Arc<tokio::sync::Semaphore>,
+    help_requests: Arc<tokio::sync::Semaphore>,
     status_command_slots: Arc<tokio::sync::Semaphore>,
     status_render_scope: nuono_plugin::PluginTaskScope,
 }
@@ -527,6 +528,7 @@ impl CoreCommands {
             db: None,
             status_started: std::time::Instant::now(),
             status_requests: Arc::new(tokio::sync::Semaphore::new(2)),
+            help_requests: Arc::new(tokio::sync::Semaphore::new(4)),
             status_command_slots: Arc::new(tokio::sync::Semaphore::new(64)),
             status_render_scope: nuono_plugin::PluginTaskScope::new("NuonoStatus"),
             action_router: None,
@@ -759,10 +761,7 @@ impl CoreCommands {
         status::record_command(self, ctx, &format!("core:{}", command.key));
         match command.id {
             CoreCommandId::Help => {
-                let text =
-                    help::render(self, &config.core_commands, ctx.locale.locale, matched.args)
-                        .await;
-                ctx.send_reply_text(text, "CoreCommands").await;
+                help::handle(self, &config.core_commands, actor, matched.args, ctx).await;
             }
             CoreCommandId::Status => {
                 status::handle(self, ctx).await;

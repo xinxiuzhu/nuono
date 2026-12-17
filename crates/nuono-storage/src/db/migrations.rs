@@ -25,6 +25,16 @@ const AI_MODULE_MIGRATIONS: &[(&str, &str, &str)] = &[
         include_str!("../../migrations/ai_m0002_persona_expression.sql"),
         include_str!("../../migrations_sqlite/ai_m0002_persona_expression.sql"),
     ),
+    (
+        "ai_m0003_persona_budgets",
+        include_str!("../../migrations/ai_m0003_persona_budgets.sql"),
+        include_str!("../../migrations_sqlite/ai_m0003_persona_budgets.sql"),
+    ),
+    (
+        "ai_m0004_model_profile",
+        include_str!("../../migrations/ai_m0004_model_profile.sql"),
+        include_str!("../../migrations_sqlite/ai_m0004_model_profile.sql"),
+    ),
 ];
 
 /// 供数据库初始化与跨数据库可移植迁移使用的框架核心双端不可变建表 SQL 定义。
