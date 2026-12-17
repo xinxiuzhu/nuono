@@ -5,10 +5,7 @@ adapter = "run -- adapter"
 
 xtask = "run --manifest-path xtask/Cargo.toml --target-dir target --locked --"
 
-[build]
-target-dir = "target"
-
-# 默认让 Cargo 根据可用 CPU 自动并行；如需限制并发，可自行设置环境变量 CARGO_BUILD_JOBS。
+# 默认让 Cargo 根据可用 CPU 自动并行；如需限制并发或自定义产物目录，可自行通过全局 ~/.cargo/config.toml 或 CARGO_BUILD_JOBS / CARGO_TARGET_DIR 配置。
 
 [target.x86_64-pc-windows-gnu]
 # rustc 默认优先使用自带 self-contained 的 MinGW 库，其中 libpthread.a 是精简版，
