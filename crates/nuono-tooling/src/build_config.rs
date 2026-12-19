@@ -3,7 +3,7 @@ use anyhow::{Context, Result};
 use nuono_domain::deployment::BuildConfig;
 use serde::Deserialize;
 
-fn load_build_config(path: &Path) -> Result<BuildConfig> {
+pub(crate) fn load_build_config(path: &Path) -> Result<BuildConfig> {
     let content = match std::fs::read_to_string(path) {
         Ok(value) => value,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

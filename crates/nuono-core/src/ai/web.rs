@@ -245,6 +245,14 @@ impl WebError {
             attempts: vec![],
         }
     }
+
+    fn with_message(code: WebErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            attempts: vec![],
+        }
+    }
 }
 impl fmt::Display for WebError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

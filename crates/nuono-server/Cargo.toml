@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# 按需链接内置 Obscura 无头浏览器引擎（供 AI 本机浏览器抓取与插件浏览器能力使用）。
+obscura = ["nuono-core/obscura", "nuono-plugin/obscura"]
+
 [dependencies]
 nuono-domain = { workspace = true }
 nuono-tooling = { workspace = true }

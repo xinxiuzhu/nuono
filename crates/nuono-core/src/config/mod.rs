@@ -1279,6 +1279,8 @@ max_connections = 5
 [build]
 # 默认开启增量编译；改为 false 可关闭后续源码构建的增量缓存。
 incremental = true
+# 默认不链接内置 Obscura 无头浏览器引擎（避免拉取与编译 V8）；如需使用 AI 本机浏览器抓取可取消注释：
+# obscura = true
 # 低内存机器可按需取消注释以降低编译峰值内存（修改后下次构建生效）：
 # jobs = 2
 # opt_level = 2
@@ -1732,10 +1734,11 @@ mod tests {
         assert_eq!(load_build_config(&path).unwrap(), BuildConfig::default());
         assert!(!path.exists());
 
-        let content = "# user configuration\n[database]\nurl = 123\n[telegram]\nenabled = true\n[build]\nincremental = false\njobs = 2\nopt_level = 2\nlto = \"off\"\ndebug = 0\n";
+        let content = "# user configuration\n[database]\nurl = 123\n[telegram]\nenabled = true\n[build]\nincremental = false\nobscura = true\njobs = 2\nopt_level = 2\nlto = \"off\"\ndebug = 0\n";
         std::fs::write(&path, content).unwrap();
         let parsed = load_build_config(&path).unwrap();
         assert!(!parsed.incremental);
+        assert!(parsed.obscura);
         assert_eq!(parsed.jobs, Some(2));
         assert_eq!(parsed.opt_level.as_deref(), Some("2"));
         assert_eq!(parsed.lto.as_deref(), Some("off"));

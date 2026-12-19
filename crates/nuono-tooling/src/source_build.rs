@@ -793,7 +793,7 @@ fn generate(root: &Path, selected: &[(String, PathBuf)]) -> Result<(String, Stri
             }
         })
         .collect::<Result<Vec<_>>>()?;
-    generate_with_sources(root, selected, &sources)
+    generate_with_sources(root, selected, &sources, &[])
 }
 
 /// 不参与外部插件 `[patch]` 重定向的宿主内部 crate。
@@ -947,11 +947,22 @@ fn generate_with_sources(
     root: &Path,
     selected: &[(String, PathBuf)],
     sources: &[SourcePlugin],
+    host_features: &[&str],
 ) -> Result<(String, String)> {
     let quote = |value: &str| serde_json::to_string(value);
+    let server_path = quote(&external_path(&root.join("crates/nuono-server")).to_string_lossy())?;
+    let server_dependency = if host_features.is_empty() {
+        format!("nuono-server={{path={server_path}}}\n")
+    } else {
+        let features = host_features
+            .iter()
+            .map(|feature| quote(feature))
+            .collect::<std::result::Result<Vec<_>, _>>()?
+            .join(",");
+        format!("nuono-server={{path={server_path},features=[{features}]}}\n")
+    };
     let mut manifest = format!(
-        "[package]\nname=\"nuono-application\"\nversion=\"0.0.1\"\nedition=\"2024\"\npublish=false\n[workspace]\nresolver=\"3\"\n[dependencies]\nnuono-server={{path={}}}\n",
-        quote(&external_path(&root.join("crates/nuono-server")).to_string_lossy())?
+        "[package]\nname=\"nuono-application\"\nversion=\"0.0.1\"\nedition=\"2024\"\npublish=false\n[workspace]\nresolver=\"3\"\n[dependencies]\n{server_dependency}",
     );
     let workspace_crates = discover_workspace_patch_crates(root, false)?;
     let mut factories = Vec::new();
@@ -1049,13 +1060,23 @@ struct PreparedApplication {
     profile_directory: String,
 }
 
-fn prepare_application(root: &Path, profile: &str) -> Result<PreparedApplication> {
+fn prepare_application(
+    root: &Path,
+    profile: &str,
+    config_path: &Path,
+) -> Result<PreparedApplication> {
+    let build_config = crate::build_config::load_build_config(config_path)?;
     let selected = extensions(root)?;
     let sources = selected
         .iter()
         .map(|(_, path)| source_identity(path))
         .collect::<Result<Vec<_>>>()?;
-    let (mut manifest, main) = generate_with_sources(root, &selected, &sources)?;
+    let host_features: &[&str] = if build_config.obscura {
+        &["obscura"]
+    } else {
+        &[]
+    };
+    let (mut manifest, main) = generate_with_sources(root, &selected, &sources, host_features)?;
     manifest.push_str("\n[[bin]]\nname=\"nuono-application-candidate\"\npath=\"src/main.rs\"\n");
     let cargo_profile = if profile == "debug" {
         "dev".to_string()
@@ -1086,7 +1107,7 @@ pub fn build_locked(
 ) -> Result<PathBuf> {
     let build_started = Instant::now();
     let preparation = crate::startup_progress::Stage::new("扫描插件和适配器源码并准备应用工程");
-    let prepared = prepare_application(root, profile)?;
+    let prepared = prepare_application(root, profile, config_path)?;
     let project = lock.target.join("nuono-app");
     if let Some(build_fingerprint) = fingerprint::compute_build_fingerprint(
         root,
@@ -1218,7 +1239,7 @@ pub fn build_candidate_prepared_locked(
 ) -> Result<artifacts::ValidatedCandidate> {
     let build_started = Instant::now();
     let preparation = crate::startup_progress::Stage::new("扫描插件和适配器源码并准备应用工程");
-    let prepared = prepare_application(root, profile)?;
+    let prepared = prepare_application(root, profile, config_path)?;
     build_prepared_application_locked(
         root,
         prepared,
@@ -1378,7 +1399,7 @@ pub fn needs_prebuild_locked(
     lock: &ApplicationBuildLock,
     config_path: &Path,
 ) -> Result<bool> {
-    let prepared = prepare_application(root, profile)?;
+    let prepared = prepare_application(root, profile, config_path)?;
     if artifacts::has_pending_publication_journal(&lock.target, &prepared.profile_directory)? {
         // 上次产物发布留有未恢复日志时，必须先交给启动器恢复，不在运行期内叠加新构建。
         return Ok(false);
@@ -1830,8 +1851,19 @@ mod tests {
         let dependencies = manifest["dependencies"].as_table().unwrap();
         assert_eq!(dependencies.len(), 1);
         assert!(dependencies.contains_key("nuono-server"));
+        assert!(dependencies["nuono-server"].get("features").is_none());
         assert!(main.contains("run_with_extensions(vec![], vec![])"));
         assert!(!main.contains("nuono_create_plugin"));
+
+        let (obscura_manifest, _) = generate_with_sources(&root, &[], &[], &["obscura"]).unwrap();
+        let obscura_manifest: toml::Value = toml::from_str(&obscura_manifest).unwrap();
+        let obscura_features = obscura_manifest["dependencies"]["nuono-server"]["features"]
+            .as_array()
+            .unwrap();
+        assert_eq!(
+            obscura_features,
+            &[toml::Value::String("obscura".to_string())]
+        );
     }
 
     #[test]

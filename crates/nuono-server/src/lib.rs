@@ -269,10 +269,12 @@ fn run_inner(
         bootstrap::service_lease::ServiceLease::acquire(&nuono_core::core::Paths::root().data)?;
 
     // Obscura 浏览器引擎要求其首个 V8 isolate 必须在主线程初始化；
-    // 当链接的源码插件启用了浏览器特性时，通过 Cargo feature 统一在此处完成主线程预热。
-    let browser_stage = startup_progress::Stage::visible("浏览器功能检查与预热");
-    nuono_plugin::browser::initialize()?;
-    browser_stage.finish();
+    // 仅当本次构建（宿主动配置或已安装源码插件）启用了 `obscura` 特性时才执行主线程预热。
+    if nuono_plugin::browser::is_available() {
+        let browser_stage = startup_progress::Stage::visible("浏览器功能检查与预热");
+        nuono_plugin::browser::initialize()?;
+        browser_stage.finish();
+    }
     if launcher::shutdown_requested() {
         return Ok(());
     }

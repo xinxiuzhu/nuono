@@ -143,6 +143,12 @@ pub(super) async fn fetch_with_browser(
     target: &Url,
     settings: &WebSettings,
 ) -> Result<WebResult, WebError> {
+    if !nuono_plugin::browser::is_available() {
+        return Err(WebError::with_message(
+            WebErrorCode::Disabled,
+            "当前构建未启用内置 Obscura 浏览器引擎，请在 nuono.toml 的 [build] 中设置 obscura = true 并重新构建",
+        ));
+    }
     let target = http::public_url(target.as_str())?;
     let browser = PluginBrowser::for_scope(scope.clone());
     let mut request = BrowserRequest::new(target.as_str());

@@ -16,6 +16,9 @@ pub fn is_reserved_plugin_name(name: &str) -> bool {
 pub struct BuildConfig {
     /// 是否开启增量编译（对应 `CARGO_INCREMENTAL`）。
     pub incremental: bool,
+    /// 是否在宿主应用构建中显式链接内置 Obscura 无头浏览器引擎（依赖 v8，默认关闭）。
+    /// 关闭时仅在已安装源码插件显式启用 `nuono-plugin/obscura` 时才会参与编译。
+    pub obscura: bool,
     /// 并行编译任务数上限（对应 `CARGO_BUILD_JOBS`，不填则交由 Cargo 自动决定）。
     pub jobs: Option<u32>,
     /// Release 优化等级（对应 `CARGO_PROFILE_RELEASE_OPT_LEVEL`，支持 `0` / `1` / `2` / `3` / `"s"` / `"z"`）。
@@ -37,6 +40,7 @@ impl Default for BuildConfig {
     fn default() -> Self {
         Self {
             incremental: DEFAULT_BUILD_INCREMENTAL,
+            obscura: false,
             jobs: None,
             opt_level: None,
             lto: None,

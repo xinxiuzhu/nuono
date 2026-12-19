@@ -34,6 +34,7 @@ struct WebConfigResponse {
 struct ProviderStatus {
     id: String,
     name: String,
+    available: bool,
     api_key_configured: bool,
     requires_api_key: bool,
     supports_api_key: bool,
@@ -52,6 +53,7 @@ fn response(settings: &WebSettings) -> Result<WebConfigResponse, nuono_core::err
             .map(|p| ProviderStatus {
                 id: p.id().into(),
                 name: p.name().into(),
+                available: p != WebProvider::Browser || nuono_plugin::browser::is_available(),
                 api_key_configured: settings.credentials.key(p).is_some(),
                 requires_api_key: p.requires_api_key(),
                 supports_api_key: p.supports_api_key(),
@@ -255,6 +257,14 @@ mod tests {
         let data = serde_json::to_value(response(&config).unwrap()).unwrap();
         assert!(!data.to_string().contains("secret-fixture-do-not-echo"));
         assert_eq!(data["providers"][0]["api_key_configured"], true);
+        assert_eq!(data["providers"][0]["available"], true);
+        let browser = data["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "browser")
+            .unwrap();
+        assert_eq!(browser["available"], nuono_plugin::browser::is_available());
         let hash = "a".repeat(64);
         let mut headers = HeaderMap::new();
         for value in [hash.clone(), format!("W/\"{hash}\""), "*".into()] {
