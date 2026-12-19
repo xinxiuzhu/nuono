@@ -1260,31 +1260,35 @@ const BOOTSTRAP_TEMPLATE: &str = r#"# Nuono bootstrap 配置
 # 其余运行设置（日志级别、AI、平台接入、邮件、指令策略等）以数据库为权威来源，
 # 请在 Dashboard 设置页维护，保存后立即生效且重启不丢失，不要写进本文件。
 
-# 监听地址与端口。改为 0.0.0.0 属于知情动作：公网部署前应先完成管理员初始化。
+# 监听地址：本机用 127.0.0.1，需外部访问可改为 0.0.0.0（公网部署前请先完成管理员初始化）
 host = "127.0.0.1"
+# 服务监听端口（1..=65535），修改后需重启生效
 port = 9923
 
 [log]
-# 日志输出通道（连接数据库前即固定，运行期仅支持在 Dashboard 热切日志级别）：
-# - "stdout"：输出到终端控制台
-# - "file"：按天写入 logs/ 目录的 JSON 日志文件（保留 7 天，供后台日志页查看）
+# 日志输出通道：stdout 输出到终端，file 按天写入 logs/ 保留 7 天供后台查看
 output = ["stdout", "file"]
 
 [database]
-# 数据库连接地址：默认使用本地 SQLite，也可切换为 PostgreSQL（如 postgres://user:pass@127.0.0.1:5432/nuono）。
+# 数据库地址：默认本地 SQLite，也可填 PostgreSQL（postgres://user:pass@127.0.0.1:5432/nuono）
 url = "sqlite://data/nuono.db?mode=rwc"
-# 数据库连接池最大连接数（1..=1024）。
+# 数据库连接池最大连接数（1..=1024），SQLite 默认 5 即可，高并发 PG 可适当调大
 max_connections = 5
 
 [build]
-# 默认开启增量编译；改为 false 可关闭后续源码构建的增量缓存。
+# 增量编译缓存，true 加速重复构建，false 省磁盘且降低内存峰值
 incremental = true
-# 默认不链接内置 Obscura 无头浏览器引擎（避免拉取与编译 V8）；如需使用 AI 本机浏览器抓取可取消注释：
-# obscura = true
-# 低内存机器可按需取消注释以降低编译峰值内存（修改后下次构建生效）：
+# 内置 Obscura 无头浏览器引擎（依赖 V8），需 AI 本机浏览器抓取时改为 true
+# obscura = false
+# 后台构建超时（分钟），默认 45，填 0 表示不限时，低配机器可调大
+# timeout_mins = 45
+# 编译并行任务数上限，留空自动按 CPU 分配，低内存机器建议设为 1 或 2
 # jobs = 2
+# 优化等级：0/1 编译最快，2/3 运行更快，s/z 产物体积更小（默认 3）
 # opt_level = 2
+# 链接期优化：off 省内存最快，thin 折中，fat 体积最小但耗时耗内存
 # lto = "off"
+# 调试信息：0/none 关闭最省内存，1 仅行号，2/full 完整符号（默认 0）
 # debug = 0
 "#;
 
@@ -1734,11 +1738,16 @@ mod tests {
         assert_eq!(load_build_config(&path).unwrap(), BuildConfig::default());
         assert!(!path.exists());
 
-        let content = "# user configuration\n[database]\nurl = 123\n[telegram]\nenabled = true\n[build]\nincremental = false\nobscura = true\njobs = 2\nopt_level = 2\nlto = \"off\"\ndebug = 0\n";
+        let content = "# user configuration\n[database]\nurl = 123\n[telegram]\nenabled = true\n[build]\nincremental = false\nobscura = true\ntimeout_mins = 90\njobs = 2\nopt_level = 2\nlto = \"off\"\ndebug = 0\n";
         std::fs::write(&path, content).unwrap();
         let parsed = load_build_config(&path).unwrap();
         assert!(!parsed.incremental);
         assert!(parsed.obscura);
+        assert_eq!(parsed.timeout_mins, Some(90));
+        assert_eq!(
+            parsed.effective_timeout(),
+            Some(std::time::Duration::from_secs(90 * 60))
+        );
         assert_eq!(parsed.jobs, Some(2));
         assert_eq!(parsed.opt_level.as_deref(), Some("2"));
         assert_eq!(parsed.lto.as_deref(), Some("off"));

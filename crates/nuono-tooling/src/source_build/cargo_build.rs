@@ -233,11 +233,16 @@ pub(super) fn run(
     manifest: &Path,
     extensions: Vec<SelectedExtension>,
     output: Option<BuildOutput>,
+    timeout: Option<std::time::Duration>,
 ) -> Result<PathBuf> {
     let manifest = manifest.canonicalize().context("无法定位生成的应用清单")?;
     // 前台 CLI 构建保持在当前终端进程组中，以便用户按 Ctrl-C 能直接终止 Cargo；
     // 后台服务触发的构建任务则使用独立进程组，并启用超时与停机取消控制。
-    let manage_lifecycle = output.is_some();
+    let lifecycle = if output.is_some() {
+        super::CommandLifecycle::Managed { timeout }
+    } else {
+        super::CommandLifecycle::Foreground
+    };
     let output = output.unwrap_or_else(|| Arc::new(|line| eprintln!("{line}")));
     let state = Arc::new(Mutex::new(ArtifactOutput::with_extensions(extensions)));
     let collect = state.clone();
@@ -247,9 +252,7 @@ pub(super) fn run(
     command.arg("--message-format=json-render-diagnostics");
     // Cargo 输出的单行 JSON 构建事件可能远超普通日志行长度，因此 stdout 单行上限设为 1 MiB；
     // 渲染后的可读文本与 stderr 则继续保持 4 KiB 的单行截断限制。
-    if let Err(error) =
-        run_logged_with_outputs(command, stdout, output, 1024 * 1024, manage_lifecycle)
-    {
+    if let Err(error) = run_logged_with_outputs(command, stdout, output, 1024 * 1024, lifecycle) {
         let failed_extensions = state
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -428,7 +431,7 @@ mod tests {
             .arg(crate::source_build::external_path(&target))
             .env("CARGO_BUILD_TARGET", host)
             .current_dir(crate::source_build::external_path(&root));
-        let executable = run(&mut command, &manifest, Vec::new(), None).unwrap();
+        let executable = run(&mut command, &manifest, Vec::new(), None, None).unwrap();
         let expected = crate::source_build::external_path(&target)
             .join(host)
             .join("debug")

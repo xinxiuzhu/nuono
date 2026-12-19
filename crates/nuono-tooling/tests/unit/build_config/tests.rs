@@ -324,6 +324,7 @@ fn build_environment_fingerprint_ignores_proxy_and_parent_package_vars_but_track
     );
     let with_jobs_cfg = BuildConfig {
         jobs: Some(2),
+        timeout_mins: Some(120),
         ..BuildConfig::default()
     };
     assert_eq!(
@@ -365,10 +366,12 @@ fn build_profile_overrides_apply_from_nuono_toml_and_yield_to_explicit_env() {
     let path = dir.path().join("nuono.toml");
     std::fs::write(
         &path,
-        "[build]\nincremental = false\njobs = 2\nopt-level = 2\nlto = false\ndebug = 0\n",
+        "[build]\nincremental = false\ntimeout-mins = 0\njobs = 2\nopt-level = 2\nlto = false\ndebug = 0\n",
     )
     .unwrap();
     let config = load_build_config(&path).unwrap();
+    assert_eq!(config.timeout_mins, Some(0));
+    assert_eq!(config.effective_timeout(), None);
     assert_eq!(config.jobs, Some(2));
     assert_eq!(config.opt_level.as_deref(), Some("2"));
     assert_eq!(config.lto.as_deref(), Some("off"));

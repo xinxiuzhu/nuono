@@ -2,9 +2,14 @@
 
 use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize};
-use std::fmt;
+use std::{fmt, time::Duration};
 
 pub const DEFAULT_BUILD_INCREMENTAL: bool = true;
+/// 后台构建任务默认超时时间（分钟）。
+pub const DEFAULT_BUILD_TIMEOUT_MINS: u32 = 45;
+/// 后台构建任务默认超时时长。
+pub const DEFAULT_BUILD_TIMEOUT: Duration =
+    Duration::from_secs(DEFAULT_BUILD_TIMEOUT_MINS as u64 * 60);
 
 pub fn is_reserved_plugin_name(name: &str) -> bool {
     name.eq_ignore_ascii_case("hub")
@@ -19,6 +24,9 @@ pub struct BuildConfig {
     /// 是否在宿主应用构建中显式链接内置 Obscura 无头浏览器引擎（依赖 v8，默认关闭）。
     /// 关闭时仅在已安装源码插件显式启用 `nuono-plugin/obscura` 时才会参与编译。
     pub obscura: bool,
+    /// 后台构建任务超时时间（分钟）；未填默认 45 分钟，填 `0` 表示不限制。
+    #[serde(default, alias = "timeout-mins")]
+    pub timeout_mins: Option<u32>,
     /// 并行编译任务数上限（对应 `CARGO_BUILD_JOBS`，不填则交由 Cargo 自动决定）。
     pub jobs: Option<u32>,
     /// Release 优化等级（对应 `CARGO_PROFILE_RELEASE_OPT_LEVEL`，支持 `0` / `1` / `2` / `3` / `"s"` / `"z"`）。
@@ -41,6 +49,7 @@ impl Default for BuildConfig {
         Self {
             incremental: DEFAULT_BUILD_INCREMENTAL,
             obscura: false,
+            timeout_mins: None,
             jobs: None,
             opt_level: None,
             lto: None,
@@ -50,6 +59,16 @@ impl Default for BuildConfig {
 }
 
 impl BuildConfig {
+    /// 计算后台构建实际生效的超时时长；`timeout_mins = 0` 时返回 `None`（不限时）。
+    #[must_use]
+    pub fn effective_timeout(&self) -> Option<Duration> {
+        match self.timeout_mins {
+            None => Some(DEFAULT_BUILD_TIMEOUT),
+            Some(0) => None,
+            Some(mins) => Some(Duration::from_secs(u64::from(mins) * 60)),
+        }
+    }
+
     /// 校验 `[build]` 段字段取值是否合法，返回面向用户的中文错误列表。
     pub fn validate(&self) -> Result<(), Vec<String>> {
         let mut errors = Vec::new();

@@ -389,10 +389,49 @@ fn stop_child(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
+pub(super) enum CommandLifecycle {
+    /// 前台交互式命令：保留在当前终端进程组，不施加超时。
+    Foreground,
+    /// 后台托管命令：使用独立进程组，响应停机信号，并按给定上限控制超时（`None` 表示不限时）。
+    Managed { timeout: Option<Duration> },
+}
+
+impl CommandLifecycle {
+    fn is_managed(&self) -> bool {
+        matches!(self, Self::Managed { .. })
+    }
+
+    fn timeout(&self) -> Option<Duration> {
+        match self {
+            Self::Foreground => None,
+            Self::Managed { timeout } => *timeout,
+        }
+    }
+}
+
 pub type BuildOutput = Arc<dyn Fn(&str) + Send + Sync>;
 /// 使用受限的单行缓冲区读取子进程 stdout 和 stderr，避免在内存中积压完整的 Cargo 输出。
 pub fn run_logged(command: &mut Command, output: BuildOutput) -> Result<()> {
-    run_logged_with_outputs(command, output.clone(), output, 4096, true)
+    run_logged_with_outputs(
+        command,
+        output.clone(),
+        output,
+        4096,
+        CommandLifecycle::Managed {
+            timeout: Some(nuono_domain::deployment::DEFAULT_BUILD_TIMEOUT),
+        },
+    )
+}
+
+fn format_timeout_label(limit: Duration) -> String {
+    let secs = limit.as_secs();
+    if secs >= 60 && secs.is_multiple_of(60) {
+        format!("{} 分钟", secs / 60)
+    } else if secs > 0 {
+        format!("{secs} 秒")
+    } else {
+        format!("{} 毫秒", limit.as_millis())
+    }
 }
 
 fn run_logged_with_outputs(
@@ -400,8 +439,10 @@ fn run_logged_with_outputs(
     stdout_output: BuildOutput,
     stderr_output: BuildOutput,
     stdout_line_limit: usize,
-    manage_lifecycle: bool,
+    lifecycle: CommandLifecycle,
 ) -> Result<()> {
+    let manage_lifecycle = lifecycle.is_managed();
+    let timeout = lifecycle.timeout();
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -483,12 +524,15 @@ fn run_logged_with_outputs(
                 "服务正在停止，已结束构建；下次启动会检查并恢复中断任务"
             ));
         }
-        if manage_lifecycle && started.elapsed() > Duration::from_secs(45 * 60) {
+        if let Some(limit) = timeout
+            && started.elapsed() > limit
+        {
             stop_child(&mut child);
             let _ = stdout.join();
             let _ = stderr.join();
             return Err(anyhow::anyhow!(
-                "操作超过 45 分钟，已停止；请检查网络和机器资源后重试"
+                "操作超过 {}，已停止；请检查网络和机器资源后重试（可在 nuono.toml [build] 中调整 timeout_mins）",
+                format_timeout_label(limit)
             ));
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -1329,11 +1373,13 @@ fn build_prepared_application_locked(
             dir: dir.clone(),
         })
         .collect();
+    let build_timeout = crate::build_config::load_build_config(config_path)?.effective_timeout();
     let binary = cargo_build::run(
         &mut command,
         &project.join("Cargo.toml"),
         selected_extensions,
         output,
+        build_timeout,
     )
     .context("应用构建失败")?;
     compilation.finish();
@@ -1494,9 +1540,16 @@ fn prebuild_launcher_if_needed(
         std::env::vars_os().map(|(key, _)| key),
     );
     command.env_remove("CARGO_MAKEFLAGS");
-    let manage_lifecycle = output.is_some();
+    let build_timeout = crate::build_config::load_build_config(config_path)?.effective_timeout();
+    let lifecycle = if output.is_some() {
+        CommandLifecycle::Managed {
+            timeout: build_timeout,
+        }
+    } else {
+        CommandLifecycle::Foreground
+    };
     let sink = output.unwrap_or_else(|| Arc::new(|line| eprintln!("{line}")));
-    run_logged_with_outputs(&mut command, sink.clone(), sink, 4096, manage_lifecycle)
+    run_logged_with_outputs(&mut command, sink.clone(), sink, 4096, lifecycle)
         .context("预编译 Nuono 启动器失败")
 }
 
@@ -1764,6 +1817,35 @@ mod tests {
         stop_child(&mut child);
         assert!(started.elapsed() < Duration::from_secs(3));
         assert!(child.try_wait().unwrap().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_command_enforces_configured_timeout_and_allows_unlimited_mode() {
+        let noop: BuildOutput = Arc::new(|_| {});
+        let mut slow = Command::new("sleep");
+        slow.arg("5");
+        let err = run_logged_with_outputs(
+            &mut slow,
+            noop.clone(),
+            noop.clone(),
+            4096,
+            CommandLifecycle::Managed {
+                timeout: Some(Duration::from_millis(80)),
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("timeout_mins"));
+
+        let mut fast = Command::new("true");
+        run_logged_with_outputs(
+            &mut fast,
+            noop.clone(),
+            noop,
+            4096,
+            CommandLifecycle::Managed { timeout: None },
+        )
+        .unwrap();
     }
     #[test]
     fn source_identity_changes_with_code_but_not_build_cache_pin_or_finder_metadata() {
