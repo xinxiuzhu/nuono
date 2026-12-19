@@ -3015,6 +3015,8 @@ mod tests {
             native_parent_id: Set(String::new()),
             native_group_id: Set("merge-grant-group".into()),
             display_name: Set("Preserved group".into()),
+            member_count: Set(None),
+            max_member_count: Set(None),
             enabled: Set(true),
             revision: Set(1),
             created_at_ms: Set(now),

@@ -17,6 +17,15 @@ pub struct GroupBotRow {
     pub synced_at_ms: i64,
 }
 
+fn optional_member_count(value: &serde_json::Value, keys: &[&str]) -> Option<u64> {
+    keys.iter().find_map(|key| {
+        value.get(*key).and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_i64().and_then(|n| u64::try_from(n).ok()))
+        })
+    })
+}
+
 impl Database {
     /// 同步一条 OneBot 群记录，返回内部群对象 ID 以及是否为新建记录。
     pub async fn upsert_synced_group(&self, g: &serde_json::Value) -> Result<(i64, bool)> {
@@ -54,21 +63,17 @@ impl Database {
             .and_then(|v| v.as_str())
             .map(sanitize_group_display_name)
             .unwrap_or_default();
+        let member_count = optional_member_count(g, &["member_count", "group_member_num"]);
+        let max_member_count = optional_member_count(g, &["max_member_count"]);
         let group = self.ensure_group(&identity, &name).await?;
-        // 平台返回非空群名时才覆盖，避免协议端偶发空名把已保存的名称冲掉。
-        if !name.is_empty() && group.display_name != name {
-            self.orm()
-                .execute_raw(Statement::from_sql_and_values(
-                    self.backend(),
-                    "UPDATE nuono_groups SET display_name=$1,updated_at_ms=$2,revision=revision+1 WHERE id=$3",
-                    [
-                        name.into(),
-                        chrono::Utc::now().timestamp_millis().into(),
-                        group.id.into(),
-                    ],
-                ))
-                .await?;
-        }
+        // 平台返回非空群名或群人数时才回写，避免协议端偶发缺省值把已有资料冲掉。
+        self.sync_group_metadata(
+            group.id,
+            (!name.is_empty()).then_some(name.as_str()),
+            member_count,
+            max_member_count,
+        )
+        .await?;
         Ok((group.id, !existed))
     }
 
@@ -91,24 +96,43 @@ impl Database {
             .await?)
     }
 
-    /// 将平台返回的非空群名称回写到群记录；返回 `true` 表示实际更新了名称。
-    pub async fn sync_group_display_name(&self, group_id: i64, name: &str) -> Result<bool> {
-        let cleaned = sanitize_group_display_name(name);
-        if cleaned.is_empty() {
-            return Ok(false);
-        }
+    /// 将平台返回的非空群名称与人数信息回写到群记录；返回 `true` 表示实际更新了字段。
+    pub async fn sync_group_metadata(
+        &self,
+        group_id: i64,
+        display_name: Option<&str>,
+        member_count: Option<u64>,
+        max_member_count: Option<u64>,
+    ) -> Result<bool> {
         let Some(existing) = self.group_by_id(group_id).await? else {
             return Err(NuonoError::NotFound("群不存在".into()));
         };
-        if existing.display_name == cleaned {
+        let next_name = display_name
+            .map(sanitize_group_display_name)
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| existing.display_name.clone());
+        let next_member_count = member_count
+            .and_then(|count| i64::try_from(count).ok())
+            .or(existing.member_count);
+        let next_max_member_count = max_member_count
+            .and_then(|count| i64::try_from(count).ok())
+            .or(existing.max_member_count);
+        if next_name == existing.display_name
+            && next_member_count == existing.member_count
+            && next_max_member_count == existing.max_member_count
+        {
             return Ok(false);
         }
         self.orm()
             .execute_raw(Statement::from_sql_and_values(
                 self.backend(),
-                "UPDATE nuono_groups SET display_name=$1,updated_at_ms=$2,revision=revision+1 WHERE id=$3",
+                "UPDATE nuono_groups \
+                 SET display_name=$1, member_count=$2, max_member_count=$3, updated_at_ms=$4, revision=revision+1 \
+                 WHERE id=$5",
                 [
-                    cleaned.into(),
+                    next_name.into(),
+                    next_member_count.into(),
+                    next_max_member_count.into(),
                     chrono::Utc::now().timestamp_millis().into(),
                     group_id.into(),
                 ],

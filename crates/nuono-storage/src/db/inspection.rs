@@ -256,6 +256,8 @@ fn readable_columns(table: &str) -> &'static [&'static str] {
             "native_parent_id",
             "native_group_id",
             "display_name",
+            "member_count",
+            "max_member_count",
             "enabled",
             "revision",
             "created_at_ms",

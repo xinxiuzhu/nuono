@@ -220,27 +220,6 @@ async fn enrich_groups(state: &AppState, groups: &mut [nuono_core::service::grou
             }
         }
 
-        // 历史按命名空间隔离的官方/飞书群尚未触发新事件前，仍按命名空间反查对应实例补齐展示。
-        if bots.is_empty()
-            && !group.namespace.is_empty()
-            && let Some(instance) = instances_by_app
-                .get(&(group.platform.clone(), group.namespace.clone()))
-                .copied()
-        {
-            let label = if instance.name.trim().is_empty() {
-                group.namespace.clone()
-            } else {
-                instance.name.trim().to_owned()
-            };
-            bots.push(GroupBotPresence {
-                bot_id: group.namespace.clone(),
-                platform: group.platform.clone(),
-                label,
-                online: instance.connected,
-                avatar_url: instance.avatar_url.clone(),
-            });
-        }
-
         bots.sort_by(|a, b| {
             b.online
                 .cmp(&a.online)
@@ -374,12 +353,16 @@ pub async fn list(
                             {
                                 group.enabled = None;
                                 group.last_activity = None;
+                                group.member_count = None;
+                                group.max_member_count = None;
                             }
                             groups.push(group);
                         } else if bot_group_ids.contains(&id) {
                             // 仅因存在本人绑定或名下机器人而发现的群保持只读，不绕过群配置授权边界。
                             group.enabled = None;
                             group.last_activity = None;
+                            group.member_count = None;
+                            group.max_member_count = None;
                             groups.push(group);
                         }
                     }
@@ -710,26 +693,69 @@ pub async fn sync_group_info(
             .await
         }
         nuono_core::service::groups::ManagedGroupPlatform::QqOfficial => {
-            let Some((route, _)) =
+            let Some((route, namespace)) =
                 resolve_qq_official_route(&state, &bot_id, Some(&target.namespace)).await
             else {
                 return ApiResponse::conflict(format!("QQ 官方机器人 {} 未在线", bot_id));
             };
             let router = state.manager.event_kernel.action_router();
-            nuono_core::service::groups::get_qq_official_group_info(
+            let result = nuono_core::service::groups::get_qq_official_group_info(
                 &router,
                 &route,
                 &target.native_group_id,
             )
-            .await
+            .await;
+            match &result {
+                Ok(_) => {
+                    let canonical = nuono_core::service::groups::canonical_qq_official_bot_id(
+                        &route,
+                        namespace.as_deref(),
+                        &target.namespace,
+                    );
+                    if let Err(error) = state
+                        .db
+                        .record_group_bot(target.id, "qq_official", canonical)
+                        .await
+                    {
+                        tracing::warn!(group_id = target.id, %error, "记录 QQ 官方在群状态失败");
+                    }
+                }
+                Err(error) if nuono_core::service::groups::is_qq_bot_not_in_group_error(error) => {
+                    if let Err(remove_err) =
+                        nuono_core::service::groups::remove_qq_official_group_bot(
+                            &state.db,
+                            target.id,
+                            &route,
+                            namespace.as_deref(),
+                            &target.namespace,
+                        )
+                        .await
+                    {
+                        tracing::warn!(
+                            group_id = target.id,
+                            error = %remove_err,
+                            "清理 QQ 官方退群机器人归属失败"
+                        );
+                    }
+                }
+                Err(_) => {}
+            }
+            result
         }
     };
     let info = match info {
         Ok(info) => info,
         Err(e) => return ApiResponse::from_err(&e),
     };
-    if let Some(name) = info.group_name.as_deref()
-        && let Err(e) = state.db.sync_group_display_name(target.id, name).await
+    if let Err(e) = state
+        .db
+        .sync_group_metadata(
+            target.id,
+            info.group_name.as_deref(),
+            info.member_count,
+            info.max_member_count,
+        )
+        .await
     {
         return ApiResponse::from_err(&e);
     }

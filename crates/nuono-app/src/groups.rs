@@ -26,6 +26,12 @@ pub struct GroupRecord {
     /// 平台是否支持群成员列表与代发群消息（当前为 OneBot 原生群）。
     pub supports_member_management: bool,
     pub group_name: Option<String>,
+    /// 群当前成员数（同步群列表或拉取群资料时写入；未知时为 `None`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub member_count: Option<u64>,
+    /// 群成员人数上限（仅协议支持时提供）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_member_count: Option<u64>,
     pub enabled: Option<bool>,
     /// 该群是否被管理员暂停 AI 自动回复（由运行配置中的 `ai.blocked_groups` 填充）。
     pub ai_blocked: bool,
@@ -58,6 +64,8 @@ impl<'a> GroupService<'a> {
             if scope != Scope::All && !crate::entitlement::is_group_active(id).await {
                 row.enabled = None;
                 row.last_activity = None;
+                row.member_count = None;
+                row.max_member_count = None;
             }
         }
         Ok(rows)

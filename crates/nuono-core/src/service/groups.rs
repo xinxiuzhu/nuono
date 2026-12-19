@@ -183,12 +183,68 @@ pub fn normalize_qq_members_page(value: &Value) -> (Vec<Value>, Option<String>) 
     (members, next_cursor)
 }
 
+/// 判断 QQ 官方接口错误是否明确表示机器人已不在群内（例如 `40011026: 鉴权失败，机器人非群成员`）。
+pub fn is_qq_bot_not_in_group_error(error: &NuonoError) -> bool {
+    let text = error.to_string();
+    text.contains("40011026") || text.contains("机器人非群成员")
+}
+
+/// 推导 QQ 官方机器人在 `nuono_group_bots` 表中的规范标识（优先使用 `app_id` 命名空间）。
+pub fn canonical_qq_official_bot_id<'a>(
+    route: &'a RuntimeBotRoute,
+    namespace: Option<&'a str>,
+    group_namespace: &'a str,
+) -> &'a str {
+    namespace
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            let trimmed = group_namespace.trim();
+            (!trimmed.is_empty()).then_some(trimmed)
+        })
+        .unwrap_or_else(|| route.bot_self_id.trim())
+}
+
+/// 当 QQ 官方接口确认机器人已不在群内时，清理该机器人在群表中的残留归属记录。
+pub async fn remove_qq_official_group_bot(
+    db: &Database,
+    group_id: i64,
+    route: &RuntimeBotRoute,
+    namespace: Option<&str>,
+    group_namespace: &str,
+) -> Result<bool> {
+    let mut removed = false;
+    let mut tried = Vec::with_capacity(4);
+    for candidate in [
+        namespace,
+        Some(group_namespace),
+        Some(route.bot_self_id.as_str()),
+        Some(route.instance_id.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let bot_id = candidate.trim();
+        if bot_id.is_empty() || tried.contains(&bot_id) {
+            continue;
+        }
+        tried.push(bot_id);
+        if db.remove_group_bot(group_id, "qq_official", bot_id).await? {
+            removed = true;
+        }
+    }
+    Ok(removed)
+}
+
 fn format_qq_api_error(error: NuonoError) -> NuonoError {
     let text = error.to_string();
     if text.contains("11253") {
         return NuonoError::PermissionDenied(
             "该 QQ 官方机器人暂无此接口白名单权限（错误码 11253），请在 QQ 开放平台申请权限或手动编辑群备注名".into(),
         );
+    }
+    if text.contains("40011026") || text.contains("机器人非群成员") {
+        return NuonoError::NotFound("该 QQ 官方机器人已不在群内（错误码 40011026）".into());
     }
     error
 }
@@ -433,7 +489,8 @@ pub async fn set_milky_group_kick(
     Ok(())
 }
 
-/// 逐群调用 QQ 官方 `GET /v2/groups/{group_openid}/info` 同步群名称；遇到 11253 白名单错误立即终止并返回清晰提示。
+/// 逐群调用 QQ 官方 `GET /v2/groups/{group_openid}/info` 同步群名称、人数与在群状态；
+/// 遇到 11253 白名单错误立即终止，遇到 40011026（机器人非群成员）时清理在群归属记录。
 pub async fn sync_qq_official_groups(
     db: &Database,
     router: &RuntimeActionRouter,
@@ -465,6 +522,26 @@ pub async fn sync_qq_official_groups(
                 if matches!(mapped, NuonoError::PermissionDenied(_)) {
                     return Err(mapped);
                 }
+                if is_qq_bot_not_in_group_error(&mapped) {
+                    let removed = remove_qq_official_group_bot(
+                        db,
+                        group.id,
+                        route,
+                        namespace,
+                        &group.namespace,
+                    )
+                    .await?;
+                    if removed {
+                        summary.updated += 1;
+                    }
+                    tracing::info!(
+                        group_id = group.id,
+                        native_group_id = %group.native_group_id,
+                        removed,
+                        "QQ 官方机器人已不在群内，已同步清理在群记录"
+                    );
+                    continue;
+                }
                 tracing::warn!(
                     group_id = group.id,
                     native_group_id = %group.native_group_id,
@@ -474,9 +551,17 @@ pub async fn sync_qq_official_groups(
                 continue;
             }
         };
+        let bot_id = canonical_qq_official_bot_id(route, namespace, &group.namespace);
+        db.record_group_bot(group.id, "qq_official", bot_id).await?;
         let info = parse_platform_group_info(&resp);
-        if let Some(name) = info.group_name.as_deref()
-            && db.sync_group_display_name(group.id, name).await?
+        if db
+            .sync_group_metadata(
+                group.id,
+                info.group_name.as_deref(),
+                info.member_count,
+                info.max_member_count,
+            )
+            .await?
         {
             summary.updated += 1;
         }
@@ -783,6 +868,17 @@ mod tests {
         let err = format_qq_api_error(NuonoError::Platform("QQ API error 11253".into()));
         assert!(matches!(err, NuonoError::PermissionDenied(_)));
         assert!(err.to_string().contains("11253"));
+    }
+
+    #[test]
+    fn detects_and_maps_qq_40011026_bot_not_in_group() {
+        let raw = NuonoError::Platform(
+            "QQ API 错误 (HTTP 403, err_code=40011026): 鉴权失败，机器人非群成员".into(),
+        );
+        assert!(is_qq_bot_not_in_group_error(&raw));
+        let mapped = format_qq_api_error(raw);
+        assert!(matches!(mapped, NuonoError::NotFound(_)));
+        assert!(is_qq_bot_not_in_group_error(&mapped));
     }
 
     #[test]

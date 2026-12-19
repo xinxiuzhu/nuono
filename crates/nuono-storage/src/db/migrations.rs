@@ -9,11 +9,18 @@ use sea_orm::{
 use crate::error::{NuonoError, Result};
 
 const MIGRATION_LOCK_ID: i64 = 0x4e55_4f4e_4f4d_4947;
-const FRAMEWORK_MIGRATIONS: &[(&str, &str, &str)] = &[(
-    "m0001_baseline",
-    include_str!("../../migrations/m0001_baseline.sql"),
-    include_str!("../../migrations_sqlite/m0001_baseline.sql"),
-)];
+const FRAMEWORK_MIGRATIONS: &[(&str, &str, &str)] = &[
+    (
+        "m0001_baseline",
+        include_str!("../../migrations/m0001_baseline.sql"),
+        include_str!("../../migrations_sqlite/m0001_baseline.sql"),
+    ),
+    (
+        "m0002_group_member_counts",
+        include_str!("../../migrations/m0002_group_member_counts.sql"),
+        include_str!("../../migrations_sqlite/m0002_group_member_counts.sql"),
+    ),
+];
 const AI_MODULE_MIGRATIONS: &[(&str, &str, &str)] = &[
     (
         "ai_m0001_baseline",
@@ -444,7 +451,7 @@ mod tests {
                 .iter()
                 .map(|row| row.try_get::<i64>("", "version").unwrap())
                 .collect::<Vec<_>>(),
-            [1_i64]
+            (1..=FRAMEWORK_MIGRATIONS.len() as i64).collect::<Vec<_>>()
         );
         db.shutdown().await.unwrap();
     }

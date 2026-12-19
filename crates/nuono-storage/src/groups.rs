@@ -689,4 +689,48 @@ mod tests {
 
         db.shutdown().await.unwrap();
     }
+
+    #[tokio::test]
+    async fn sync_persists_member_counts_and_exposes_them_in_group_list() {
+        let db = crate::test_support::test_db(2).await;
+        let (gid, created) = db
+            .upsert_synced_group(&serde_json::json!({
+                "group_id": 10086,
+                "group_name": "测试群",
+                "member_count": 42,
+                "max_member_count": 500
+            }))
+            .await
+            .unwrap();
+        assert!(created);
+
+        let rows = nuono_app::groups::GroupStore::list_groups(&db, None)
+            .await
+            .unwrap();
+        let row = rows
+            .iter()
+            .find(|item| item.group_id == gid.to_string())
+            .unwrap();
+        assert_eq!(row.member_count, Some(42));
+        assert_eq!(row.max_member_count, Some(500));
+
+        // 仅更新人数且不传新群名时，保留原群名并刷新人数。
+        assert!(
+            db.sync_group_metadata(gid, None, Some(58), None)
+                .await
+                .unwrap()
+        );
+        // 数值完全不变时返回 false，避免多余写盘。
+        assert!(
+            !db.sync_group_metadata(gid, Some("测试群"), Some(58), Some(500))
+                .await
+                .unwrap()
+        );
+        let refreshed = db.group_by_id(gid).await.unwrap().unwrap();
+        assert_eq!(refreshed.display_name, "测试群");
+        assert_eq!(refreshed.member_count, Some(58));
+        assert_eq!(refreshed.max_member_count, Some(500));
+
+        db.shutdown().await.unwrap();
+    }
 }

@@ -13,6 +13,8 @@ pub struct Model {
     pub native_parent_id: String,
     pub native_group_id: String,
     pub display_name: String,
+    pub member_count: Option<i64>,
+    pub max_member_count: Option<i64>,
     pub enabled: bool,
     #[serde(with = "nuono_domain::scalar::i64_string")]
     #[schema(value_type = String)]

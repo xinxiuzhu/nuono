@@ -96,6 +96,10 @@ impl GroupStore for Database {
                     source_label,
                     supports_member_management,
                     group_name: Some(g.display_name),
+                    member_count: g.member_count.and_then(|count| u64::try_from(count).ok()),
+                    max_member_count: g
+                        .max_member_count
+                        .and_then(|count| u64::try_from(count).ok()),
                     enabled: Some(g.enabled),
                     ai_blocked: false,
                     last_activity,

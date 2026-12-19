@@ -43,17 +43,24 @@ impl Drop for SqliteFixture {
     }
 }
 
-async fn applied_at(conn: &DatabaseConnection) -> i64 {
+async fn applied_at(conn: &DatabaseConnection) -> Vec<(i64, i64)> {
     let rows = conn
         .query_all_raw(Statement::from_string(
             DbBackend::Sqlite,
-            "SELECT version, applied_at_ms FROM nuono_schema_migrations",
+            "SELECT version, applied_at_ms FROM nuono_schema_migrations ORDER BY version",
         ))
         .await
         .unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].try_get::<i64>("", "version").unwrap(), 1);
-    rows[0].try_get("", "applied_at_ms").unwrap()
+    let expected = crate::db::framework_migration_sources().len();
+    assert_eq!(rows.len(), expected);
+    rows.into_iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let version = row.try_get::<i64>("", "version").unwrap();
+            assert_eq!(version, (index + 1) as i64);
+            (version, row.try_get::<i64>("", "applied_at_ms").unwrap())
+        })
+        .collect()
 }
 
 async fn assert_healthy(conn: &DatabaseConnection) {
