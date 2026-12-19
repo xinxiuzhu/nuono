@@ -1606,7 +1606,11 @@ mod tests {
     /// 这是换掉布尔白名单的实际收益 —— Stage 7 的 owner 专属操作需要这个区分才能表达。
     #[test]
     fn management_routes_carry_distinct_capabilities() {
-        for path in ["/api/logs/files", "/api/logs/files/content"] {
+        for path in [
+            "/api/logs/files",
+            "/api/logs/files/content",
+            "/api/logs/files/2026-10-03.log/download",
+        ] {
             assert_eq!(
                 route_capability(&Method::GET, path),
                 Capability::ViewObservability
@@ -1614,6 +1618,10 @@ mod tests {
             assert!(!is_public_api_request(&Method::GET, path));
             assert!(requires_admin_role(&Method::GET, path));
         }
+        assert_eq!(
+            route_capability(&Method::DELETE, "/api/logs/files/2026-10-03.log"),
+            Capability::ManageRuntime
+        );
         assert_eq!(
             route_capability(&Method::POST, "/api/users"),
             Capability::ManageUsers

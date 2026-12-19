@@ -187,6 +187,7 @@ pub(crate) async fn async_main(cli: Cli) -> anyhow::Result<i32> {
     if let Err(e) = telemetry::reload_filter(&startup_log_filter) {
         warn!(error = %e, "应用日志级别失败，沿用启动时的级别");
     }
+    telemetry::update_retention_policy(cfg.log.retention_days, cfg.log.max_total_mb);
     info!(target: "nuono_core::config", "配置就绪：系统设置与密钥已加载");
     settings_stage.finish();
 

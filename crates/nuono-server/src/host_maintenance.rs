@@ -256,6 +256,44 @@ pub(crate) fn start(
             },
         ),
     );
+
+    let stop = tasks.token();
+    let log_config = config.clone();
+    tasks.spawn(
+        "log-file-retention",
+        periodic(
+            stop.clone(),
+            Duration::from_secs(10),
+            Duration::from_secs(60 * 60),
+            move || {
+                let stop = stop.clone();
+                let config = log_config.clone();
+                async move {
+                    let Some(cfg) = until_cancelled(&stop, config.snapshot()).await else {
+                        return;
+                    };
+                    let retention_days = cfg.log.retention_days;
+                    let max_total_mb = cfg.log.max_total_mb;
+                    nuono_core::telemetry::update_retention_policy(retention_days, max_total_mb);
+                    if (retention_days == 0 && max_total_mb == 0) || stop.is_cancelled() {
+                        return;
+                    }
+                    match nuono_core::service::log_files::cleanup_now(retention_days, max_total_mb)
+                        .await
+                    {
+                        Ok(report) if report.removed_files > 0 => info!(
+                            removed_files = report.removed_files,
+                            freed_bytes = report.freed_bytes,
+                            remaining_files = report.remaining_files,
+                            "🧹 历史日志文件留存清理完成"
+                        ),
+                        Ok(_) => {}
+                        Err(error) => warn!(%error, "历史日志文件留存清理失败"),
+                    }
+                }
+            },
+        ),
+    );
     tasks.seal();
 }
 

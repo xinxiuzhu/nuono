@@ -107,13 +107,38 @@ static LOG_FILTER_UPDATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new
 pub(crate) struct FileLogSettings {
     pub enabled: bool,
     pub retention_days: u64,
+    pub max_total_mb: u64,
     pub directory: PathBuf,
 }
 
-static FILE_LOG_SETTINGS: OnceLock<FileLogSettings> = OnceLock::new();
+struct FileLogOrigin {
+    enabled: bool,
+    directory: PathBuf,
+}
+
+static FILE_LOG_ORIGIN: OnceLock<FileLogOrigin> = OnceLock::new();
+static FILE_LOG_RETENTION_DAYS: AtomicU64 = AtomicU64::new(7);
+static FILE_LOG_MAX_TOTAL_MB: AtomicU64 = AtomicU64::new(0);
+
+/// 更新运行期日志文件留存策略（立即生效，无需重启）。
+pub fn update_retention_policy(retention_days: u64, max_total_mb: u64) {
+    FILE_LOG_RETENTION_DAYS.store(retention_days, Ordering::Release);
+    FILE_LOG_MAX_TOTAL_MB.store(max_total_mb, Ordering::Release);
+}
 
 pub(crate) fn file_log_settings() -> Option<FileLogSettings> {
-    FILE_LOG_SETTINGS.get().cloned()
+    let origin = FILE_LOG_ORIGIN.get()?;
+    Some(FileLogSettings {
+        enabled: origin.enabled,
+        retention_days: FILE_LOG_RETENTION_DAYS.load(Ordering::Acquire),
+        max_total_mb: FILE_LOG_MAX_TOTAL_MB.load(Ordering::Acquire),
+        directory: origin.directory.clone(),
+    })
+}
+
+/// 返回当前正在写入的按天滚动日志文件名（`tracing_appender` 按 UTC 日期切分 `YYYY-MM-DD.log`）。
+pub(crate) fn active_log_file_name(enabled: bool) -> Option<String> {
+    enabled.then(|| chrono::Utc::now().format("%Y-%m-%d.log").to_string())
 }
 
 const NOISY_LOG_TARGETS: &[&str] = &[
@@ -686,8 +711,10 @@ pub struct LogConfig {
     pub include_location: bool,
     /// 是否包含目标模块名
     pub include_target: bool,
-    /// 日志保留天数（默认 7 天）
+    /// 日志保留天数（默认 7 天，0 表示不按天数清理）
     pub retention_days: u64,
+    /// 日志目录总容量上限（MiB，0 表示不限制）
+    pub max_total_mb: u64,
 }
 
 impl Default for LogConfig {
@@ -702,6 +729,7 @@ impl Default for LogConfig {
             include_location: true,
             include_target: true,
             retention_days: 7,
+            max_total_mb: 0,
         }
     }
 }
@@ -714,36 +742,6 @@ pub(crate) fn is_log_file_name(name: &str) -> bool {
     date.len() == 10
         && chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
             .is_ok_and(|parsed| parsed.format("%Y-%m-%d").to_string() == date)
-}
-
-/// 清理超过 retention_days 天的日志文件
-fn clean_old_logs(dir: &PathBuf, retention_days: u64) {
-    if retention_days == 0 {
-        return;
-    }
-    let cutoff =
-        std::time::SystemTime::now() - std::time::Duration::from_secs(retention_days * 86400);
-
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            // 与日志列表使用同一命名规则，只清理 Nuono 生成的日志。
-            if !path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(is_log_file_name)
-            {
-                continue;
-            }
-            if let Ok(meta) = entry.metadata()
-                && let Ok(modified) = meta.modified()
-                && modified < cutoff
-            {
-                let _ = std::fs::remove_file(&path);
-                tracing::debug!(path = %path.display(), "删除过期日志文件");
-            }
-        }
-    }
 }
 
 /// tracing 后台 writer 的生命周期守卫。
@@ -775,17 +773,17 @@ pub struct TelemetryGuard {
 /// ```
 pub fn init(mut cfg: LogConfig) -> TelemetryGuard {
     cfg.file_dir = std::path::absolute(&cfg.file_dir).expect("无法确定日志目录的绝对路径");
-    // 确保日志目录存在；日志文件本体未脱敏（脱敏发生在读取出口），目录按 0700
-    // 创建/收紧，挡住同机其他用户直接读文件。
+    // 确保日志目录存在；日志文件本体未脱敏（脱敏发生在读取/下载出口），目录按 0700
+    // 创建/收紧，挡住同机其他用户直接读文件。过期清理延后至数据库运行配置加载后执行，
+    // 避免启动早期用默认留存天数误删用户配置保留更久的日志。
     if cfg.file_output {
         crate::core::paths::restrict_private_dir(&cfg.file_dir);
-        clean_old_logs(&cfg.file_dir, cfg.retention_days);
     }
     // 接受部署时配置的目录软链接，但之后固定在它当时指向的实际目录。
     cfg.file_dir = cfg.file_dir.canonicalize().unwrap_or(cfg.file_dir);
-    let _ = FILE_LOG_SETTINGS.set(FileLogSettings {
+    update_retention_policy(cfg.retention_days, cfg.max_total_mb);
+    let _ = FILE_LOG_ORIGIN.set(FileLogOrigin {
         enabled: cfg.file_output,
-        retention_days: cfg.retention_days,
         directory: cfg.file_dir.clone(),
     });
 

@@ -1,17 +1,18 @@
-//! 固定日志目录的只读、脱敏文件分页；不接受用户提供的目录。
+//! 固定日志目录的脱敏分页读取、流式脱敏下载、删除与留存清理；不接受用户提供的目录。
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use crate::error::{NuonoError, Result as NuonoResult};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
-use crate::telemetry::{self, FileLogSettings, is_log_file_name};
+use crate::telemetry::{self, FileLogSettings, active_log_file_name, is_log_file_name};
 
 const MAX_SCAN_BYTES: u64 = 1024 * 1024;
 const MAX_LINE_BYTES: usize = 64 * 1024;
 const MAX_QUERY_BYTES: usize = 256;
+const DOWNLOAD_CHUNK_BYTES: usize = 32 * 1024;
 const SKIPPED_LINE: &str = "[该日志行过长或仅剩部分内容，已跳过；可继续分段查看其他日志]";
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -19,13 +20,26 @@ pub struct LogFileInfo {
     pub name: String,
     pub size_bytes: u64,
     pub modified_at: Option<String>,
+    /// 是否为当天正在写入的活跃日志文件（活跃文件禁止删除与自动清理）。
+    pub is_active: bool,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct LogFileList {
     pub enabled: bool,
     pub retention_days: u64,
+    pub max_total_mb: u64,
+    pub total_size_bytes: u64,
+    pub active_file: Option<String>,
     pub files: Vec<LogFileInfo>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogCleanupResult {
+    pub removed_files: usize,
+    pub freed_bytes: u64,
+    pub remaining_files: usize,
+    pub total_size_bytes: u64,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -56,6 +70,133 @@ pub async fn list_files() -> NuonoResult<LogFileList> {
         .await
         .map_err(|error| NuonoError::Internal(error.to_string()))?
         .map_err(service_error)
+}
+
+/// 打开指定日志文件用于流式脱敏下载（复用目录与软链接防护）。
+pub async fn open_for_download(name: String) -> NuonoResult<File> {
+    let settings = telemetry::file_log_settings()
+        .ok_or_else(|| NuonoError::Internal("日志系统尚未初始化".into()))?;
+    tokio::task::spawn_blocking(move || {
+        let directory = open_directory(&settings.directory)?;
+        open_regular(&settings.directory, &directory, &name)
+    })
+    .await
+    .map_err(|error| NuonoError::Internal(error.to_string()))?
+    .map_err(service_error)
+}
+
+/// 逐行脱敏并分块发送到流式下载通道；超长行与非法编码按与分页阅读相同的策略隐藏，避免占用无界内存。
+pub fn stream_sanitized_file(file: File, tx: tokio::sync::mpsc::Sender<std::io::Result<Vec<u8>>>) {
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut line = Vec::new();
+    let mut oversized = false;
+    let mut out = Vec::with_capacity(DOWNLOAD_CHUNK_BYTES);
+
+    let flush_line = |line: &mut Vec<u8>,
+                      oversized: &mut bool,
+                      out: &mut Vec<u8>,
+                      tx: &tokio::sync::mpsc::Sender<std::io::Result<Vec<u8>>>|
+     -> bool {
+        let sanitized = if *oversized {
+            SKIPPED_LINE.to_string()
+        } else {
+            match std::str::from_utf8(line) {
+                Ok(raw) => telemetry::sanitize_file_line(raw.trim_suffix('\r')).0,
+                Err(_) => "[该日志行编码不完整或无效，内容已隐藏]".to_string(),
+            }
+        };
+        line.clear();
+        *oversized = false;
+        out.extend_from_slice(sanitized.as_bytes());
+        out.push(b'\n');
+        if out.len() >= DOWNLOAD_CHUNK_BYTES {
+            let chunk = std::mem::take(out);
+            if tx.blocking_send(Ok(chunk)).is_err() {
+                return false;
+            }
+        }
+        true
+    };
+
+    loop {
+        let buf = match reader.fill_buf() {
+            Ok([]) => break,
+            Ok(bytes) => bytes,
+            Err(error) => {
+                let _ = tx.blocking_send(Err(error));
+                return;
+            }
+        };
+        let mut consumed = 0;
+        while consumed < buf.len() {
+            let slice = &buf[consumed..];
+            if let Some(pos) = slice.iter().position(|b| *b == b'\n') {
+                if !oversized {
+                    if line.len() + pos > MAX_LINE_BYTES {
+                        oversized = true;
+                        line.clear();
+                    } else {
+                        line.extend_from_slice(&slice[..pos]);
+                    }
+                }
+                consumed += pos + 1;
+                if !flush_line(&mut line, &mut oversized, &mut out, &tx) {
+                    return;
+                }
+            } else {
+                if !oversized {
+                    if line.len() + slice.len() > MAX_LINE_BYTES {
+                        oversized = true;
+                        line.clear();
+                    } else {
+                        line.extend_from_slice(slice);
+                    }
+                }
+                consumed = buf.len();
+            }
+        }
+        reader.consume(consumed);
+    }
+
+    if (!line.is_empty() || oversized) && !flush_line(&mut line, &mut oversized, &mut out, &tx) {
+        return;
+    }
+    if !out.is_empty() {
+        let _ = tx.blocking_send(Ok(out));
+    }
+}
+
+/// 删除单个历史日志文件（拒绝删除当天正在写入的活跃文件），返回释放的字节数。
+pub async fn delete_file(name: String) -> NuonoResult<u64> {
+    let settings = telemetry::file_log_settings()
+        .ok_or_else(|| NuonoError::Internal("日志系统尚未初始化".into()))?;
+    tokio::task::spawn_blocking(move || {
+        let active = active_log_file_name(settings.enabled);
+        delete_in(&settings.directory, &name, active.as_deref())
+    })
+    .await
+    .map_err(|error| NuonoError::Internal(error.to_string()))?
+    .map_err(service_error)
+}
+
+/// 按给定留存策略立即清理过期或超出容量上限的历史日志文件（始终保护当日活跃文件）。
+pub async fn cleanup_now(retention_days: u64, max_total_mb: u64) -> NuonoResult<LogCleanupResult> {
+    let settings = telemetry::file_log_settings()
+        .ok_or_else(|| NuonoError::Internal("日志系统尚未初始化".into()))?;
+    tokio::task::spawn_blocking(move || {
+        let active = active_log_file_name(settings.enabled);
+        let today = chrono::Utc::now().date_naive();
+        cleanup_in(
+            &settings.directory,
+            retention_days,
+            max_total_mb,
+            active.as_deref(),
+            today,
+        )
+    })
+    .await
+    .map_err(|error| NuonoError::Internal(error.to_string()))?
+    .map_err(service_error)
 }
 
 pub async fn read_content(
@@ -200,10 +341,143 @@ fn open_regular(root: &Path, directory: &File, name: &str) -> Result<File> {
     Ok(file)
 }
 
+fn remove_regular_in_dir(root: &Path, directory: &File, name: &str) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{AtFlags, unlinkat};
+        let _ = root;
+        unlinkat(directory, name, AtFlags::empty())
+            .map_err(|error| requested_file_error(std::io::Error::from(error)))?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = directory;
+        let path = root.join(name);
+        std::fs::remove_file(path).map_err(requested_file_error)?;
+        Ok(())
+    }
+}
+
+fn delete_in(root: &Path, name: &str, active_file: Option<&str>) -> Result<u64> {
+    if !is_log_file_name(name) {
+        bail!(NuonoError::Validation("日志文件名无效".into()));
+    }
+    if active_file == Some(name) {
+        bail!(NuonoError::Conflict(
+            "当前正在写入的活跃日志文件不能删除".into()
+        ));
+    }
+    let directory = open_directory(root)?;
+    let file = open_regular(root, &directory, name)?;
+    let size_bytes = file.metadata().context("无法读取日志文件信息")?.len();
+    drop(file);
+    remove_regular_in_dir(root, &directory, name)?;
+    Ok(size_bytes)
+}
+
+fn log_file_date(name: &str) -> Option<chrono::NaiveDate> {
+    let date = name.strip_suffix(".log")?;
+    chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()
+}
+
+fn cleanup_in(
+    root: &Path,
+    retention_days: u64,
+    max_total_mb: u64,
+    active_file: Option<&str>,
+    today_utc: chrono::NaiveDate,
+) -> Result<LogCleanupResult> {
+    if !root.try_exists().context("无法检查日志目录")? {
+        return Ok(LogCleanupResult {
+            removed_files: 0,
+            freed_bytes: 0,
+            remaining_files: 0,
+            total_size_bytes: 0,
+        });
+    }
+    let directory = open_directory(root)?;
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(root).context("无法列出日志文件")? {
+        let entry = entry.context("无法读取日志目录条目")?;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !is_log_file_name(&name) {
+            continue;
+        }
+        let Ok(file) = open_regular(root, &directory, &name) else {
+            continue;
+        };
+        let Ok(metadata) = file.metadata() else {
+            continue;
+        };
+        let Some(date) = log_file_date(&name) else {
+            continue;
+        };
+        entries.push((name, date, metadata.len()));
+    }
+
+    let mut removed_files = 0usize;
+    let mut freed_bytes = 0u64;
+    let mut kept = Vec::with_capacity(entries.len());
+
+    // 第一阶段：按保留天数清理非活跃旧日志（保留当日及最近 retention_days 天内的文件）。
+    let cutoff_date = (retention_days > 0)
+        .then(|| today_utc.checked_sub_days(chrono::Days::new(retention_days)))
+        .flatten();
+    for (name, date, size_bytes) in entries {
+        let is_active = active_file == Some(name.as_str());
+        if !is_active
+            && cutoff_date.is_some_and(|cutoff| date < cutoff)
+            && remove_regular_in_dir(root, &directory, &name).is_ok()
+        {
+            removed_files += 1;
+            freed_bytes = freed_bytes.saturating_add(size_bytes);
+            continue;
+        }
+        kept.push((name, date, size_bytes, is_active));
+    }
+
+    // 第二阶段：若设置了总容量上限，按日期从旧到新清理非活跃历史日志直至低于上限。
+    let mut total_size_bytes: u64 = kept.iter().map(|(_, _, size, _)| *size).sum();
+    if max_total_mb > 0 {
+        let max_bytes = max_total_mb.saturating_mul(1024 * 1024);
+        if total_size_bytes > max_bytes {
+            kept.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+            let mut remaining = Vec::with_capacity(kept.len());
+            for (name, date, size_bytes, is_active) in kept {
+                if !is_active
+                    && total_size_bytes > max_bytes
+                    && remove_regular_in_dir(root, &directory, &name).is_ok()
+                {
+                    removed_files += 1;
+                    freed_bytes = freed_bytes.saturating_add(size_bytes);
+                    total_size_bytes = total_size_bytes.saturating_sub(size_bytes);
+                    continue;
+                }
+                remaining.push((name, date, size_bytes, is_active));
+            }
+            kept = remaining;
+        }
+    }
+
+    Ok(LogCleanupResult {
+        removed_files,
+        freed_bytes,
+        remaining_files: kept.len(),
+        total_size_bytes,
+    })
+}
+
 fn list_in(settings: &FileLogSettings) -> Result<LogFileList> {
+    let active_file = active_log_file_name(settings.enabled);
     let mut output = LogFileList {
         enabled: settings.enabled,
         retention_days: settings.retention_days,
+        max_total_mb: settings.max_total_mb,
+        total_size_bytes: 0,
+        active_file: active_file.clone(),
         files: vec![],
     };
     // 尚未创建目录（包括关闭文件输出时）属于正常空状态。
@@ -228,13 +502,17 @@ fn list_in(settings: &FileLogSettings) -> Result<LogFileList> {
             continue;
         };
         let metadata = file.metadata().context("无法读取日志文件信息")?;
+        let size_bytes = metadata.len();
+        output.total_size_bytes = output.total_size_bytes.saturating_add(size_bytes);
+        let is_active = active_file.as_deref() == Some(name.as_str());
         output.files.push(LogFileInfo {
             name,
-            size_bytes: metadata.len(),
+            size_bytes,
             modified_at: metadata
                 .modified()
                 .ok()
                 .map(|time| chrono::DateTime::<chrono::Utc>::from(time).to_rfc3339()),
+            is_active,
         });
     }
     output.files.sort_by(|a, b| {
@@ -838,13 +1116,20 @@ mod tests {
         let mut settings = FileLogSettings {
             enabled: false,
             retention_days: 7,
+            max_total_mb: 0,
             directory: logs.0.clone(),
         };
         let list = list_in(&settings).unwrap();
         assert!(!list.enabled);
         assert_eq!(list.retention_days, 7);
         assert_eq!(list.files.len(), 2);
-        assert!(list.files.iter().all(|file| is_log_file_name(&file.name)));
+        assert_eq!(list.total_size_bytes, 12);
+        assert!(list.active_file.is_none());
+        assert!(
+            list.files
+                .iter()
+                .all(|file| is_log_file_name(&file.name) && !file.is_active)
+        );
         settings.directory = logs.0.join("missing");
         assert!(list_in(&settings).unwrap().files.is_empty());
     }
@@ -907,6 +1192,7 @@ mod tests {
         let list = list_in(&FileLogSettings {
             enabled: true,
             retention_days: 7,
+            max_total_mb: 0,
             directory: logs.0.clone(),
         })
         .unwrap();
@@ -977,5 +1263,59 @@ mod tests {
             assert!(!combined.contains(hidden), "{hidden}");
         }
         assert!(page.lines.last().unwrap().truncated);
+    }
+
+    #[test]
+    fn delete_and_cleanup_protect_active_file_and_enforce_days_and_size_caps() {
+        let logs = TempLogs::new();
+        std::fs::write(logs.0.join("2026-10-01.log"), vec![b'a'; 700_000]).unwrap();
+        std::fs::write(logs.0.join("2026-10-10.log"), vec![b'b'; 700_000]).unwrap();
+        std::fs::write(logs.0.join("2026-10-14.log"), vec![b'c'; 700_000]).unwrap();
+        std::fs::write(logs.0.join("2026-10-15.log"), vec![b'd'; 700_000]).unwrap();
+        // 删除活跃文件必须拒绝，删除历史文件成功并返回释放字节数。
+        assert!(matches!(
+            service_error(
+                delete_in(&logs.0, "2026-10-15.log", Some("2026-10-15.log")).unwrap_err()
+            ),
+            NuonoError::Conflict(_)
+        ));
+        assert_eq!(
+            delete_in(&logs.0, "2026-10-01.log", Some("2026-10-15.log")).unwrap(),
+            700_000
+        );
+        assert!(!logs.0.join("2026-10-01.log").exists());
+
+        // 保留 3 天：today=2026-10-15 -> cutoff=2026-10-12，应清掉 10-10；
+        // 总量上限 1 MiB：10-14 (700 KB) + 10-15 (700 KB) > 1 MiB，应再清掉非活跃的 10-14，保留活跃的 10-15。
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 10, 15).unwrap();
+        let report = cleanup_in(&logs.0, 3, 1, Some("2026-10-15.log"), today).unwrap();
+        assert_eq!(report.removed_files, 2);
+        assert_eq!(report.freed_bytes, 1_400_000);
+        assert_eq!(report.remaining_files, 1);
+        assert_eq!(report.total_size_bytes, 700_000);
+        assert!(logs.0.join("2026-10-15.log").exists());
+    }
+
+    #[test]
+    fn stream_sanitized_file_redacts_secrets_and_skips_oversized_lines() {
+        let logs = TempLogs::new();
+        logs.write(&format!(
+            "ok line\npassword=super-secret\n{}\nlast",
+            "z".repeat(MAX_LINE_BYTES + 128)
+        ));
+        let directory = open_directory(&logs.0).unwrap();
+        let file = open_regular(&logs.0, &directory, "2026-10-03.log").unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        stream_sanitized_file(file, tx);
+        let mut combined = Vec::new();
+        while let Ok(chunk) = rx.try_recv() {
+            combined.extend_from_slice(&chunk.unwrap());
+        }
+        let text = String::from_utf8(combined).unwrap();
+        assert!(text.contains("ok line\n"));
+        assert!(text.contains("[REDACTED]\n"));
+        assert!(!text.contains("super-secret"));
+        assert!(text.contains(SKIPPED_LINE));
+        assert!(text.ends_with("last\n"));
     }
 }

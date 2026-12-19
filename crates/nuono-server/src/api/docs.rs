@@ -468,6 +468,18 @@ mod tests {
                     .any(|parameter| parameter["name"] == name && parameter["required"] == false)
             );
         }
+        assert!(
+            doc["paths"]["/api/logs/files/{name}/download"]["get"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("view_observability")
+        );
+        assert!(
+            doc["paths"]["/api/logs/files/{name}"]["delete"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("manage_runtime")
+        );
     }
 
     fn resolve<'a>(schema: &'a Value, doc: &'a Value) -> &'a Value {

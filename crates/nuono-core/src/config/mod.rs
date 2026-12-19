@@ -454,6 +454,10 @@ impl PluginStoreConfig {
     }
 }
 
+pub const DEFAULT_LOG_RETENTION_DAYS: u64 = 7;
+pub const MAX_LOG_RETENTION_DAYS: u64 = 3650;
+pub const MAX_LOG_TOTAL_MB: u64 = 102_400;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LogConfig {
@@ -469,6 +473,12 @@ pub struct LogConfig {
         deserialize_with = "deserialize_message_preview_chars"
     )]
     pub message_preview_chars: usize,
+    /// 日志文件保留天数（0 表示不按天数清理，范围 0..=3650）。
+    #[serde(default = "default_log_retention_days")]
+    pub retention_days: u64,
+    /// 日志目录总容量上限（MiB，0 表示不限制，范围 0..=102400）。
+    #[serde(default)]
+    pub max_total_mb: u64,
 }
 
 impl Default for LogConfig {
@@ -480,8 +490,30 @@ impl Default for LogConfig {
             show_receive: true,
             show_send: true,
             message_preview_chars: default_message_preview_chars(),
+            retention_days: default_log_retention_days(),
+            max_total_mb: 0,
         }
     }
+}
+
+impl LogConfig {
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        if self.retention_days > MAX_LOG_RETENTION_DAYS {
+            return Err(format!(
+                "log.retention_days 必须在 0..={MAX_LOG_RETENTION_DAYS} 范围内"
+            ));
+        }
+        if self.max_total_mb > MAX_LOG_TOTAL_MB {
+            return Err(format!(
+                "log.max_total_mb 必须在 0..={MAX_LOG_TOTAL_MB} 范围内"
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn default_log_retention_days() -> u64 {
+    DEFAULT_LOG_RETENTION_DAYS
 }
 
 fn default_true() -> bool {
@@ -882,6 +914,9 @@ impl NuonoConfig {
         if let Err(error) = self.backup.validate() {
             errors.push(error);
         }
+        if let Err(error) = self.log.validate() {
+            errors.push(error);
+        }
 
         if let Err(error) = self.ai.web.validate() {
             errors.push(error.to_string());
@@ -1195,7 +1230,8 @@ impl NuonoConfig {
             file_format: crate::telemetry::LogFormat::Json,
             include_location: false,
             include_target: self.log.module,
-            retention_days: 7,
+            retention_days: self.log.retention_days,
+            max_total_mb: self.log.max_total_mb,
         }
     }
 }
@@ -1266,7 +1302,7 @@ host = "127.0.0.1"
 port = 9923
 
 [log]
-# 日志输出通道：stdout 输出到终端，file 按天写入 logs/ 保留 7 天供后台查看
+# 日志输出通道：stdout 输出到终端，file 按天写入 logs/ 供后台查看（留存策略可在后台调整）
 output = ["stdout", "file"]
 
 [database]
