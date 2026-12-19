@@ -552,3 +552,27 @@ async fn store_pinned_older_commit_never_downgrades_newer_local_extension() {
         [ExtensionCheck::LocalAhead { id, ahead: 1, .. }] if id == "ahead-plugin"
     ));
 }
+
+#[test]
+fn tee_build_output_persists_job_log_and_captures_error_tail_for_chat() {
+    let temp = tempfile::tempdir().unwrap();
+    let job_log = jobs::log_output(temp.path().to_path_buf(), "chat-job-1".into());
+    let captured = Arc::new(Mutex::new(VecDeque::<String>::with_capacity(
+        MAX_CAPTURED_BUILD_LINES,
+    )));
+    let sink = tee_build_output(job_log, Some(captured.clone()));
+
+    sink("   Compiling nuono-core v0.0.17");
+    sink("error[E0425]: cannot find value `missing` in this scope");
+    sink("error: could not compile `demo-plugin`");
+
+    let persisted = fs::read_to_string(temp.path().join("chat-job-1.log")).unwrap();
+    assert!(persisted.contains("Compiling nuono-core v0.0.17"));
+    assert!(persisted.contains("error[E0425]: cannot find value `missing` in this scope"));
+    assert!(persisted.contains("error: could not compile `demo-plugin`"));
+
+    let detail = captured_error_detail(&captured, "构建失败");
+    assert!(detail.contains("构建失败"));
+    assert!(detail.contains("error[E0425]"));
+    assert!(detail.contains("could not compile"));
+}

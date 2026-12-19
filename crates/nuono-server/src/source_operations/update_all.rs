@@ -26,7 +26,13 @@ pub(crate) struct IsolateExtension {
 
 const MAX_CAPTURED_BUILD_LINES: usize = 8;
 
-/// 聊天指令 `nuono 全部更新` 的服务端实现，复用全局源码操作互斥锁与构建锁。
+/// 聊天指令触发联合更新时的附加回报与自动重启回执上下文。
+struct ChatUpdateHooks {
+    reporter: UpdateProgressReporter,
+    restart_reply: Option<RestartReplyTarget>,
+}
+
+/// 聊天指令 `nuono 全部更新` 的服务端实现，与 WebUI 联合更新共用同一套持久化任务与编译日志管线。
 pub(crate) struct ServerUpdateAllService {
     context: OperationContext,
 }
@@ -35,36 +41,82 @@ impl ServerUpdateAllService {
     pub(crate) fn new(context: OperationContext) -> Self {
         Self { context }
     }
+}
 
-    async fn acquire_and_validate(&self) -> Result<(PathBuf, OwnedMutexGuard<()>), String> {
-        if has_pending_restore(&self.context.data) {
-            return Err("已有数据恢复安排，完成恢复前不能执行更新".into());
-        }
-        if self.context.framework_control.last_signal().is_some() {
-            return Err("服务已经在停止或重启，请等待操作完成".into());
-        }
-        let root = jobs::source_root().map_err(|error| error.to_string())?;
-        if !jobs::tool_exists("cargo") || !jobs::tool_exists("git") {
-            return Err("缺少 Cargo 或 Git，无法执行在线全部更新".into());
-        }
-        let guard = source_build::operation_lock()
-            .try_lock_owned()
-            .map_err(|_| "已有源码操作、构建或缓存维护正在运行，请稍后再试".to_string())?;
-        if has_pending_restore(&self.context.data) {
-            return Err("已有数据恢复安排，完成恢复前不能执行更新".into());
-        }
-        if self.context.framework_control.last_signal().is_some() {
-            return Err("服务已经在停止或重启，请等待操作完成".into());
-        }
-        jobs::reconcile_locked(&self.context).await?;
-        if read_jobs(&jobs::directory(&self.context))?
-            .iter()
-            .any(|job| job.active() && process_alive(job.owner_pid))
-        {
-            return Err("已有插件任务仍在运行，请等待该任务结束".into());
-        }
-        Ok((root, guard))
+async fn acquire_update_all_lock(
+    state: &OperationContext,
+) -> OpResult<(PathBuf, OwnedMutexGuard<()>)> {
+    if has_pending_restore(&state.data) {
+        return Err(OpError::conflict(
+            "已有数据恢复安排，完成恢复前不能执行更新",
+        ));
     }
+    if state.framework_control.last_signal().is_some() {
+        return Err(OpError::conflict("服务已经在停止或重启，请等待操作完成"));
+    }
+    let root = jobs::source_root()?;
+    if !jobs::tool_exists("cargo") || !jobs::tool_exists("git") {
+        return Err(OpError::conflict("缺少 Cargo 或 Git，无法执行在线联合更新"));
+    }
+    let Ok(guard) = source_build::operation_lock().try_lock_owned() else {
+        return Err(OpError::conflict(
+            "已有源码操作、构建或缓存维护正在运行，请稍后再试",
+        ));
+    };
+    if has_pending_restore(&state.data) {
+        return Err(OpError::conflict(
+            "已有数据恢复安排，完成恢复前不能执行更新",
+        ));
+    }
+    if state.framework_control.last_signal().is_some() {
+        return Err(OpError::conflict("服务已经在停止或重启，请等待操作完成"));
+    }
+    jobs::reconcile_locked(state).await?;
+    if read_jobs(&jobs::directory(state))?
+        .iter()
+        .any(|job| job.active() && process_alive(job.owner_pid))
+    {
+        return Err(OpError::conflict("已有源码任务仍在运行，请等待该任务结束"));
+    }
+    Ok((root, guard))
+}
+
+fn create_update_all_job(
+    state: &OperationContext,
+    isolate_extensions: &[IsolateExtension],
+) -> OpResult<jobs::StoreJob> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let job = jobs::StoreJob {
+        kind: SourceKind::Plugin,
+        id: uuid::Uuid::new_v4().to_string(),
+        plugin_id: "nuono".into(),
+        operation: "update_all".into(),
+        phase: "queued".into(),
+        message: if isolate_extensions.is_empty() {
+            "正在检查 Nuono 框架与全部已安装扩展的更新".into()
+        } else {
+            "正在隔离不兼容扩展并检查框架与扩展更新".into()
+        },
+        error: None,
+        created_at: now.clone(),
+        updated_at: now,
+        repo_url: None,
+        previous_commit: None,
+        previous_branch: None,
+        target_commit: None,
+        expected_source_commit: None,
+        source_switched: Some(false),
+        staged_name: None,
+        runtime_name: None,
+        previously_enabled: false,
+        expected: None,
+        artifact: None,
+        failed_extensions: Vec::new(),
+        owner_pid: std::process::id(),
+        log: String::new(),
+    };
+    persist(&jobs::directory(state), &job)?;
+    Ok(job)
 }
 
 #[async_trait::async_trait]
@@ -74,10 +126,24 @@ impl UpdateAllService for ServerUpdateAllService {
         reporter: UpdateProgressReporter,
         restart_reply: Option<RestartReplyTarget>,
     ) -> Result<String, String> {
-        let (root, guard) = self.acquire_and_validate().await?;
+        let (root, guard) = acquire_update_all_lock(&self.context)
+            .await
+            .map_err(|error| error.to_string())?;
+        let job = create_update_all_job(&self.context, &[]).map_err(|error| error.to_string())?;
         let context = self.context.clone();
         tokio::spawn(async move {
-            run_update_all(context, root, guard, reporter, restart_reply).await;
+            run_update_all_job(
+                context,
+                root,
+                guard,
+                job,
+                Vec::new(),
+                Some(ChatUpdateHooks {
+                    reporter,
+                    restart_reply,
+                }),
+            )
+            .await;
         });
         Ok("正在检查 Nuono 框架与已安装扩展的更新，请稍候…".into())
     }
@@ -275,204 +341,28 @@ async fn restore_framework(root: &Path, item: &FrameworkRollback) -> Result<(), 
     Ok(())
 }
 
-async fn run_update_all(
-    state: OperationContext,
-    root: PathBuf,
-    operation_guard: OwnedMutexGuard<()>,
-    reporter: UpdateProgressReporter,
-    restart_reply: Option<RestartReplyTarget>,
-) {
-    let lock_root = root.clone();
-    let build_lock = match tokio::task::spawn_blocking(move || {
-        source_build::application_lock(&lock_root).map_err(|error| format!("{error:#}"))
-    })
-    .await
-    {
-        Ok(Ok(lock)) => lock,
-        Ok(Err(error)) => {
-            reporter
-                .send(format!("全部更新失败：无法获取构建锁（{error}）"))
-                .await;
+/// 将构建输出同时写入持久化任务日志文件，并保留最近若干行供聊天指令失败时拼接错误摘要。
+fn tee_build_output(
+    job_log: source_build::BuildOutput,
+    captured: Option<Arc<Mutex<VecDeque<String>>>>,
+) -> source_build::BuildOutput {
+    Arc::new(move |line| {
+        job_log(line);
+        let Some(buffer_lock) = captured.as_ref() else {
             return;
-        }
-        Err(error) => {
-            reporter
-                .send(format!("全部更新失败：获取构建锁异常（{error}）"))
-                .await;
-            return;
-        }
-    };
-
-    let config = state.config.snapshot().await;
-    let network = super::source_network(&config.plugin_store);
-    let framework = check_framework_repo(&root, is_valid_repo_url, &network).await;
-    let (catalog_plugins, catalog_warning) = match store_catalog(&config.plugin_store, true).await {
-        Ok(catalog) => (catalog.plugins, catalog.warning),
-        Err(error) => (
-            Vec::new(),
-            Some(format!(
-                "刷新商店目录失败（{error}），将按扩展自身 Git 远端检查"
-            )),
-        ),
-    };
-    let extensions =
-        check_installed_extensions(&root, &catalog_plugins, is_valid_repo_url, &network).await;
-
-    let framework_update = match &framework {
-        FrameworkCheck::UpdateAvailable(update) => Some(update.clone()),
-        _ => None,
-    };
-    let extension_updates: Vec<ExtensionUpdate> = extensions
-        .iter()
-        .filter_map(|item| match item {
-            ExtensionCheck::UpdateAvailable(update) => Some(update.clone()),
-            _ => None,
-        })
-        .collect();
-
-    if framework_update.is_none() && extension_updates.is_empty() {
-        reporter
-            .send(format_up_to_date_summary(
-                &framework,
-                &extensions,
-                catalog_warning.as_deref(),
-            ))
-            .await;
-        return;
-    }
-
-    reporter
-        .send(format_update_started(
-            framework_update.as_ref(),
-            &extension_updates,
-            &extensions,
-            catalog_warning.as_deref(),
-        ))
-        .await;
-
-    let mut rollback = RollbackPlan::default();
-    if let Err(error) = apply_source_updates(
-        &root,
-        framework_update.as_ref(),
-        &extension_updates,
-        &[],
-        &mut rollback,
-    )
-    .await
-    {
-        let recovery = rollback.restore(&root).await;
-        reporter
-            .send(format_failure_message(
-                "拉取或校验源码失败",
-                &error,
-                recovery,
-            ))
-            .await;
-        return;
-    }
-
-    let captured_lines = Arc::new(Mutex::new(VecDeque::<String>::with_capacity(
-        MAX_CAPTURED_BUILD_LINES,
-    )));
-    let capture_sink = captured_lines.clone();
-    let output: source_build::BuildOutput = Arc::new(move |line| {
+        };
         let (clean, _) = nuono_core::telemetry::sanitize_file_line(line);
         let trimmed = clean.trim();
         if trimmed.is_empty() {
             return;
         }
-        if let Ok(mut buffer) = capture_sink.lock() {
+        if let Ok(mut buffer) = buffer_lock.lock() {
             if buffer.len() >= MAX_CAPTURED_BUILD_LINES {
                 buffer.pop_front();
             }
             buffer.push_back(trimmed.to_owned());
         }
-    });
-
-    let root_build = root.clone();
-    let config_path = state.config.config_path().to_path_buf();
-    let build_lock = Arc::new(build_lock);
-    let candidate_lock = build_lock.clone();
-    let build_network = network.clone();
-    let build_result = tokio::task::spawn_blocking(move || {
-        let artifact = match source_build::build_candidate_locked(
-            &root_build,
-            env!("NUONO_BUILD_PROFILE"),
-            Some(output),
-            &candidate_lock,
-            &config_path,
-            &build_network,
-        ) {
-            Ok(artifact) => artifact,
-            Err(error) => {
-                let detail = if let Some(failure) = error.downcast_ref::<source_build::BuildFailure>() {
-                    format!(
-                        "{failure}；可在管理后台「系统 → 关于」或「变更记录」中一键暂禁不兼容扩展后继续升级"
-                    )
-                } else {
-                    format!("{error:#}")
-                };
-                return Err(detail);
-            }
-        };
-        if let Err(error) =
-            source_build::publish_system_candidate(&root_build, &artifact, &candidate_lock)
-        {
-            let _ = source_build::rollback_candidate(&candidate_lock.target, &artifact);
-            return Err(format!("{error:#}"));
-        }
-        Ok::<(), String>(())
     })
-    .await
-    .map_err(|error| format!("构建任务异常退出: {error}"))
-    .and_then(|result| result);
-
-    if let Err(error) = build_result {
-        let detail = captured_error_detail(&captured_lines, &error);
-        let recovery = rollback.restore(&root).await;
-        reporter
-            .send(format_failure_message(
-                "统一编译或发布失败",
-                &detail,
-                recovery,
-            ))
-            .await;
-        return;
-    }
-
-    supersede_updated_jobs(&jobs::directory(&state), &extension_updates);
-
-    let new_framework_version = workspace_version(&root);
-    let summary = format_update_completed(
-        framework_update.as_ref(),
-        new_framework_version.as_deref(),
-        &extension_updates,
-        &extensions,
-    );
-
-    if jobs::supervised() {
-        let mut message = format!("{summary}\n正在重启 Nuono 使更新生效…");
-        if let Some(target) = restart_reply
-            && let Err(error) = crate::restart_receipt::record(&state.db, target).await
-        {
-            tracing::warn!(%error, "保存全部更新后的重启完成通知失败");
-            message.push_str("\n（提示：重启完成回执写入失败，重启后可能不会自动补发完成通知。）");
-        }
-        let _ = tokio::time::timeout(Duration::from_secs(5), reporter.send(message)).await;
-        state
-            .framework_control
-            .request_restart("core command: update_all");
-        // 与普通重启一致，在进程真正退出前持续持有维护锁，防止停机窗口插入新构建任务。
-        let _operation_guard = operation_guard;
-        let _build_lock = build_lock;
-        std::future::pending::<()>().await;
-    } else {
-        reporter
-            .send(format!(
-                "{summary}\n当前未启用进程托管，请在终端手动重启 Nuono 后生效。"
-            ))
-            .await;
-    }
 }
 
 fn captured_error_detail(lines: &Arc<Mutex<VecDeque<String>>>, fallback: &str) -> String {
@@ -502,38 +392,7 @@ pub(crate) async fn submit_update_all(
     state: OperationContext,
     isolate_extensions: Vec<IsolateExtension>,
 ) -> OpResult<jobs::StoreJob> {
-    if has_pending_restore(&state.data) {
-        return Err(OpError::conflict(
-            "已有数据恢复安排，完成恢复前不能执行更新",
-        ));
-    }
-    if state.framework_control.last_signal().is_some() {
-        return Err(OpError::conflict("服务已经在停止或重启，请等待操作完成"));
-    }
-    let root = jobs::source_root()?;
-    if !jobs::tool_exists("cargo") || !jobs::tool_exists("git") {
-        return Err(OpError::conflict("缺少 Cargo 或 Git，无法执行在线联合更新"));
-    }
-    let Ok(guard) = source_build::operation_lock().try_lock_owned() else {
-        return Err(OpError::conflict(
-            "已有构建或缓存维护正在运行，请在任务列表查看进度",
-        ));
-    };
-    if has_pending_restore(&state.data) {
-        return Err(OpError::conflict(
-            "已有数据恢复安排，完成恢复前不能执行更新",
-        ));
-    }
-    if state.framework_control.last_signal().is_some() {
-        return Err(OpError::conflict("服务已经在停止或重启，请等待操作完成"));
-    }
-    jobs::reconcile_locked(&state).await?;
-    if read_jobs(&jobs::directory(&state))?
-        .iter()
-        .any(|job| job.active() && process_alive(job.owner_pid))
-    {
-        return Err(OpError::conflict("已有源码任务仍在运行，请等待该任务结束"));
-    }
+    let (root, guard) = acquire_update_all_lock(&state).await?;
     for iso in &isolate_extensions {
         if !is_valid_plugin_id(&iso.id) {
             return Err(OpError::invalid(format!(
@@ -550,41 +409,10 @@ pub(crate) async fn submit_update_all(
         }
     }
 
-    let now = chrono::Utc::now().to_rfc3339();
-    let job = jobs::StoreJob {
-        kind: SourceKind::Plugin,
-        id: uuid::Uuid::new_v4().to_string(),
-        plugin_id: "nuono".into(),
-        operation: "update_all".into(),
-        phase: "queued".into(),
-        message: if isolate_extensions.is_empty() {
-            "正在检查 Nuono 框架与全部已安装扩展的更新".into()
-        } else {
-            "正在隔离不兼容扩展并检查框架与扩展更新".into()
-        },
-        error: None,
-        created_at: now.clone(),
-        updated_at: now,
-        repo_url: None,
-        previous_commit: None,
-        previous_branch: None,
-        target_commit: None,
-        expected_source_commit: None,
-        source_switched: Some(false),
-        staged_name: None,
-        runtime_name: None,
-        previously_enabled: false,
-        expected: None,
-        artifact: None,
-        failed_extensions: Vec::new(),
-        owner_pid: std::process::id(),
-        log: String::new(),
-    };
-    persist(&jobs::directory(&state), &job)?;
+    let job = create_update_all_job(&state, &isolate_extensions)?;
     let response = job.clone();
     tokio::spawn(async move {
-        let _guard = guard;
-        run_update_all_job(state, root, job, isolate_extensions).await;
+        run_update_all_job(state, root, guard, job, isolate_extensions, None).await;
     });
     Ok(response)
 }
@@ -592,8 +420,10 @@ pub(crate) async fn submit_update_all(
 async fn run_update_all_job(
     state: OperationContext,
     root: PathBuf,
+    operation_guard: OwnedMutexGuard<()>,
     mut job: jobs::StoreJob,
     isolate_extensions: Vec<IsolateExtension>,
+    chat: Option<ChatUpdateHooks>,
 ) {
     let directory = jobs::directory(&state);
     let log = jobs::log_output(directory.clone(), job.id.clone());
@@ -605,23 +435,37 @@ async fn run_update_all_job(
     {
         Ok(Ok(lock)) => Arc::new(lock),
         Ok(Err(error)) => {
-            job.error = Some(format!("无法获取构建锁：{error}"));
+            let reason = format!("无法获取构建锁：{error}");
+            log(&reason);
+            job.error = Some(reason);
             let _ = phase(
                 &directory,
                 &mut job,
                 "failed",
                 "无法开始联合更新，请稍后重试",
             );
+            if let Some(chat) = chat.as_ref() {
+                chat.reporter
+                    .send(format!("全部更新失败：无法获取构建锁（{error}）"))
+                    .await;
+            }
             return;
         }
         Err(error) => {
-            job.error = Some(format!("获取构建锁异常：{error}"));
+            let reason = format!("获取构建锁异常：{error}");
+            log(&reason);
+            job.error = Some(reason);
             let _ = phase(
                 &directory,
                 &mut job,
                 "failed",
                 "无法开始联合更新，请稍后重试",
             );
+            if let Some(chat) = chat.as_ref() {
+                chat.reporter
+                    .send(format!("全部更新失败：获取构建锁异常（{error}）"))
+                    .await;
+            }
             return;
         }
     };
@@ -665,6 +509,9 @@ async fn run_update_all_job(
             "applied",
             "检查完成，Nuono 框架与全部已安装扩展均已是最新版本",
         );
+        if let Some(chat) = chat.as_ref() {
+            chat.reporter.send(summary).await;
+        }
         return;
     }
 
@@ -684,6 +531,13 @@ async fn run_update_all_job(
             iso.id,
             iso.reason
         ));
+    }
+    if let Some(chat) = chat.as_ref() {
+        chat.reporter
+            .send(format!(
+                "{started}\n可在管理后台「变更记录」实时查看编译日志。"
+            ))
+            .await;
     }
 
     if let Some(update) = &framework_update {
@@ -712,13 +566,16 @@ async fn run_update_all_job(
         let recovery = rollback.restore(&root).await;
         let detail = format_failure_message("拉取或校验源码失败", &error, recovery);
         log(&detail);
-        job.error = Some(detail);
+        job.error = Some(detail.clone());
         let _ = phase(
             &directory,
             &mut job,
             "failed",
             "联合更新失败，已恢复原有源码；请查看日志",
         );
+        if let Some(chat) = chat.as_ref() {
+            chat.reporter.send(detail).await;
+        }
         return;
     }
 
@@ -729,11 +586,16 @@ async fn run_update_all_job(
         "正在统一编译框架与扩展，当前机器人继续使用原有程序",
     );
 
+    let captured_lines = chat.as_ref().map(|_| {
+        Arc::new(Mutex::new(VecDeque::<String>::with_capacity(
+            MAX_CAPTURED_BUILD_LINES,
+        )))
+    });
     let root_build = root.clone();
     let config_path = state.config.config_path().to_path_buf();
     let candidate_lock = build_lock.clone();
     let build_network = network.clone();
-    let build_log = log.clone();
+    let build_log = tee_build_output(log.clone(), captured_lines.clone());
     let build_result = tokio::task::spawn_blocking(move || {
         match source_build::build_candidate_locked(
             &root_build,
@@ -759,29 +621,53 @@ async fn run_update_all_job(
         Ok(Ok(artifact)) => artifact,
         Ok(Err((error, failed_extensions))) => {
             let recovery = rollback.restore(&root).await;
-            let detail = format_failure_message("统一编译失败", &error, recovery);
+            let detail = format_failure_message("统一编译失败", &error, recovery.clone());
             log(&detail);
+            let has_incompatible = !failed_extensions.is_empty();
             job.failed_extensions = failed_extensions;
-            job.error = Some(detail);
-            let msg = if job.failed_extensions.is_empty() {
+            job.error = Some(detail.clone());
+            let msg = if !has_incompatible {
                 "联合更新编译失败，已自动回滚源码；请查看错误日志"
             } else {
                 "检测到不兼容扩展导致编译失败，已自动回滚源码；可一键暂禁不兼容扩展后继续更新"
             };
             let _ = phase(&directory, &mut job, "failed", msg);
+            if let Some(chat) = chat.as_ref() {
+                let mut chat_error = captured_lines
+                    .as_ref()
+                    .map(|lines| captured_error_detail(lines, &error))
+                    .unwrap_or_else(|| error.clone());
+                if has_incompatible {
+                    chat_error.push_str(
+                        "\n可在管理后台「系统 → 关于」或「变更记录」中一键暂禁不兼容扩展后继续升级",
+                    );
+                } else {
+                    chat_error.push_str("\n完整编译日志可在管理后台「变更记录」查看。");
+                }
+                chat.reporter
+                    .send(format_failure_message(
+                        "统一编译失败",
+                        &chat_error,
+                        recovery,
+                    ))
+                    .await;
+            }
             return;
         }
         Err(error) => {
             let recovery = rollback.restore(&root).await;
             let detail = format_failure_message("构建任务异常退出", &error.to_string(), recovery);
             log(&detail);
-            job.error = Some(detail);
+            job.error = Some(detail.clone());
             let _ = phase(
                 &directory,
                 &mut job,
                 "failed",
                 "联合更新异常中断，已自动回滚",
             );
+            if let Some(chat) = chat.as_ref() {
+                chat.reporter.send(detail).await;
+            }
             return;
         }
     };
@@ -792,13 +678,16 @@ async fn run_update_all_job(
         let recovery = rollback.restore(&root).await;
         let detail = format_failure_message("保存构建记录失败", &error, recovery);
         log(&detail);
-        job.error = Some(detail);
+        job.error = Some(detail.clone());
         let _ = phase(
             &directory,
             &mut job,
             "failed",
             "联合更新记录保存失败，已自动回滚",
         );
+        if let Some(chat) = chat.as_ref() {
+            chat.reporter.send(detail).await;
+        }
         return;
     }
 
@@ -811,13 +700,16 @@ async fn run_update_all_job(
                 let detail =
                     format_failure_message("冻结发布产物失败", &format!("{error:#}"), recovery);
                 log(&detail);
-                job.error = Some(detail);
+                job.error = Some(detail.clone());
                 let _ = phase(
                     &directory,
                     &mut job,
                     "failed",
                     "联合更新发布准备失败，已自动回滚",
                 );
+                if let Some(chat) = chat.as_ref() {
+                    chat.reporter.send(detail).await;
+                }
                 return;
             }
         };
@@ -843,13 +735,21 @@ async fn run_update_all_job(
         )
     };
     if let Err(error) = phase(&directory, &mut job, "awaiting_restart", &restart_message) {
-        log(&format!("更新任务状态失败：{error}"));
+        let detail = format!("更新任务状态失败：{error}");
+        log(&detail);
+        if let Some(chat) = chat.as_ref() {
+            chat.reporter.send(detail).await;
+        }
         return;
     }
     if let Err(error) = source_build::complete_job_candidate(&root, &publication, &build_lock) {
-        log(&format!("提交候选产物失败：{error:#}"));
-        job.error = Some(format!("提交候选产物失败：{error:#}"));
+        let detail = format!("提交候选产物失败：{error:#}");
+        log(&detail);
+        job.error = Some(detail.clone());
         let _ = phase(&directory, &mut job, "failed", "联合更新发布提交失败");
+        if let Some(chat) = chat.as_ref() {
+            chat.reporter.send(format!("全部更新失败：{detail}")).await;
+        }
         return;
     }
 
@@ -871,6 +771,36 @@ async fn run_update_all_job(
                 );
             }
         }
+    }
+
+    let Some(chat) = chat else {
+        let _operation_guard = operation_guard;
+        return;
+    };
+
+    if jobs::supervised() {
+        let mut message = format!("{completed}\n正在重启 Nuono 使更新生效…");
+        if let Some(target) = chat.restart_reply
+            && let Err(error) = crate::restart_receipt::record(&state.db, target).await
+        {
+            tracing::warn!(%error, "保存全部更新后的重启完成通知失败");
+            message.push_str("\n（提示：重启完成回执写入失败，重启后可能不会自动补发完成通知。）");
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(5), chat.reporter.send(message)).await;
+        state
+            .framework_control
+            .request_restart("core command: update_all");
+        // 与普通重启一致，在进程真正退出前持续持有维护锁，防止停机窗口插入新构建任务。
+        let _operation_guard = operation_guard;
+        let _build_lock = build_lock;
+        std::future::pending::<()>().await;
+    } else {
+        let _operation_guard = operation_guard;
+        chat.reporter
+            .send(format!(
+                "{completed}\n当前未启用进程托管，请在终端手动重启 Nuono 后生效。"
+            ))
+            .await;
     }
 }
 
