@@ -2,7 +2,7 @@ use super::{manifest::*, *};
 use std::{collections::BTreeMap, fs, path::Path};
 
 pub(super) fn fixture(root: &Path) -> ReleaseManifest {
-    fs::create_dir_all(root.join("nuono-hub/dist")).unwrap();
+    fs::create_dir_all(root.join("web")).unwrap();
     fs::create_dir(root.join("build-info")).unwrap();
     for (name, body) in [
         (
@@ -13,7 +13,7 @@ pub(super) fn fixture(root: &Path) -> ReleaseManifest {
         ("app.js", "export default 1"),
         ("app.wasm", "wasm fixture"),
     ] {
-        fs::write(root.join("nuono-hub/dist").join(name), body).unwrap();
+        fs::write(root.join("web").join(name), body).unwrap();
     }
     let executable = format!("nuono{}", std::env::consts::EXE_SUFFIX);
     fs::write(
@@ -113,8 +113,8 @@ fn damaged_missing_or_extra_payloads_fail_closed() {
         let root = tempfile::tempdir().unwrap();
         fixture(root.path());
         match case {
-            0 => fs::write(root.path().join("nuono-hub/dist/app.js"), "tampered").unwrap(),
-            1 => fs::remove_file(root.path().join("nuono-hub/dist/app.wasm")).unwrap(),
+            0 => fs::write(root.path().join("web/app.js"), "tampered").unwrap(),
+            1 => fs::remove_file(root.path().join("web/app.wasm")).unwrap(),
             2 => fs::write(
                 root.path().join("nuono.toml"),
                 "secret must never be included",
@@ -162,7 +162,7 @@ fn dashboard_references_are_validated_even_if_checksums_match() {
     let root = tempfile::tempdir().unwrap();
     let mut manifest = fixture(root.path());
     fs::write(
-        root.path().join("nuono-hub/dist/index.html"),
+        root.path().join("web/index.html"),
         "<script src='/missing.js'></script>",
     )
     .unwrap();
@@ -185,7 +185,7 @@ fn paths_cannot_escape_the_distribution() {
     ] {
         assert!(safe_path(path).is_err(), "{path:?}");
     }
-    safe_path("nuono-hub/dist/snippets/a b.mjs").unwrap();
+    safe_path("web/snippets/a b.mjs").unwrap();
 }
 #[cfg(unix)]
 #[test]
@@ -197,7 +197,7 @@ fn symlinks_are_rejected_including_a_symlinked_manifest() {
         let name = if manifest_link {
             "release.json"
         } else {
-            "nuono-hub/dist/app.js"
+            "web/app.js"
         };
         let bytes = fs::read(root.path().join(name)).unwrap();
         let outside = tempfile::NamedTempFile::new().unwrap();

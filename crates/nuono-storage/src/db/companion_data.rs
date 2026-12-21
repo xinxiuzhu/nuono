@@ -338,12 +338,29 @@ impl Database {
                         .await?;
                 }
             }
-            // 记忆图谱缓存中直接内嵌了派生的明文片段，仅使指纹失效不够安全，必须直接物理删除整张图谱缓存。
+            // 记忆图谱与在线滚动摘要均内嵌了派生明文片段，必须随隐私删除或清空对话一并物理清除。
             agent_memory_graphs::Entity::delete_many()
                 .filter(agent_memory_graphs::Column::ScopeType.eq("user"))
                 .filter(agent_memory_graphs::Column::ScopeKey.eq(scope))
                 .exec(&tx)
                 .await?;
+            crate::entity::agent_session_summaries::Entity::delete_many()
+                .filter(
+                    crate::entity::agent_session_summaries::Column::SessionId
+                        .starts_with(scope.as_str()),
+                )
+                .exec(&tx)
+                .await?;
+            if matches!(
+                deletion.kind,
+                DeletionKind::All | DeletionKind::Forget { .. }
+            ) {
+                crate::entity::agent_persona_evolutions::Entity::delete_many()
+                    .filter(crate::entity::agent_persona_evolutions::Column::ScopeType.eq("user"))
+                    .filter(crate::entity::agent_persona_evolutions::Column::ScopeKey.eq(scope))
+                    .exec(&tx)
+                    .await?;
+            }
         }
         let epochs_json = serde_json::to_string(&epochs)?;
         if let Some(row) = account {

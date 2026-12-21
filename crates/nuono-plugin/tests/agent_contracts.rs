@@ -150,11 +150,12 @@ async fn typed_tools_share_contracts_with_sdk_and_registry_paths() {
         })
     );
 
-    // 确保公开字段与 with_store 构造函数对现有工具保持向后兼容。
+    // 确保公开字段与 with_store 构造函数契约完整。
     let legacy_context = agent::tool::AgentToolContext {
         agent: context(),
         db: None,
         memory_policy: None,
+        memory_recaller: None,
     };
     let _: contracts::AgentToolContext = legacy_context;
     let _: fn(

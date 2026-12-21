@@ -13,6 +13,7 @@ fn memory(id: i64, key: &str, text: &str) -> MemoryEntry {
         scope_key: "owner".into(),
         memory_key: key.into(),
         content: text.into(),
+        tier: MemoryTier::Cold,
         tags_json: None,
         enabled: true,
         expires_at: None,

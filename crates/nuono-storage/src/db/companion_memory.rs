@@ -155,6 +155,11 @@ async fn write_updates_on(
             memories::ActiveModel {
                 id: Set(existing.id),
                 content: Set(update.content.clone()),
+                tier: Set(if turn.control || update.importance >= 0.7 {
+                    "hot".into()
+                } else {
+                    existing.tier
+                }),
                 updated_at: Set(crate::clock::store_time(now)),
                 enabled: Set(true),
                 updated_by: Set(Some("companion.auto".into())),
@@ -168,6 +173,11 @@ async fn write_updates_on(
                 scope_key: Set(turn.scope_key.clone()),
                 memory_key: Set(key),
                 content: Set(update.content.clone()),
+                tier: Set(if turn.control || update.importance >= 0.7 {
+                    "hot".into()
+                } else {
+                    "cold".into()
+                }),
                 tags_json: Set(Some("[\"companion\",\"auto\"]".into())),
                 enabled: Set(true),
                 created_by: Set(Some("companion.auto".into())),

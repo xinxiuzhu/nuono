@@ -1226,6 +1226,12 @@ pub struct SetGroupAiQuotaBody {
     pub day_requests: Option<u64>,
     #[serde(default)]
     pub month_requests: Option<u64>,
+    #[serde(default)]
+    pub window_secs: Option<u64>,
+    #[serde(default)]
+    pub window_tokens: Option<u64>,
+    #[serde(default)]
+    pub window_requests: Option<u64>,
 }
 
 /// GET /api/groups/{group_id}/ai-quota
@@ -1255,6 +1261,11 @@ pub async fn get_ai_quota(
         .tz_offset
         .unwrap_or_else(|| chrono::Local::now().offset().local_minus_utc() / 60)
         .clamp(-720, 840);
+    let default_limits = state
+        .db
+        .get_default_group_ai_quota_limits()
+        .await
+        .unwrap_or_default();
     match state
         .db
         .get_ai_token_quota(nuono_app::entitlement::SUBJECT_GROUP, group_id, tz_offset)
@@ -1263,6 +1274,7 @@ pub async fn get_ai_quota(
         Ok(snapshot) => ApiResponse::ok(serde_json::json!({
             "group_id": group_id.to_string(),
             "limits": snapshot.limits,
+            "default_limits": default_limits,
             "usage": snapshot.usage,
         })),
         Err(e) => ApiResponse::from_err(&e),
@@ -1307,6 +1319,9 @@ pub async fn set_ai_quota(
         hour_requests: body.hour_requests,
         day_requests: body.day_requests,
         month_requests: body.month_requests,
+        window_secs: body.window_secs,
+        window_tokens: body.window_tokens,
+        window_requests: body.window_requests,
     };
     let snapshot = match state
         .db
@@ -1321,6 +1336,11 @@ pub async fn set_ai_quota(
         Ok(snapshot) => snapshot,
         Err(e) => return ApiResponse::from_err(&e),
     };
+    let default_limits = state
+        .db
+        .get_default_group_ai_quota_limits()
+        .await
+        .unwrap_or_default();
     let _ = nuono_core::audit::record_event(
         &state.db,
         "group.ai_quota_changed",
@@ -1336,6 +1356,7 @@ pub async fn set_ai_quota(
     ApiResponse::ok(serde_json::json!({
         "group_id": group_id.to_string(),
         "limits": snapshot.limits,
+        "default_limits": default_limits,
         "usage": snapshot.usage,
     }))
 }

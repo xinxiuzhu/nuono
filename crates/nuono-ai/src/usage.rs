@@ -48,6 +48,11 @@ pub enum UsageOperation {
     Chat,
     ChatStream,
     Embedding,
+    Rerank,
+    Decision,
+    ImageGeneration,
+    VideoGeneration,
+    Tts,
 }
 impl UsageOperation {
     pub fn as_str(self) -> &'static str {
@@ -55,6 +60,11 @@ impl UsageOperation {
             Self::Chat => "chat",
             Self::ChatStream => "chat_stream",
             Self::Embedding => "embedding",
+            Self::Rerank => "rerank",
+            Self::Decision => "decision",
+            Self::ImageGeneration => "image_generation",
+            Self::VideoGeneration => "video_generation",
+            Self::Tts => "tts",
         }
     }
 }

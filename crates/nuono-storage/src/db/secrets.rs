@@ -54,6 +54,7 @@ pub const SECRET_KEYS: &[&str] = &[
     "feishu.encrypt_key",
     "qq_official.app_secret",
     "ai.api_key",
+    "ai.vector_store.api_key",
     "ai.web.tavily_api_key",
     "ai.web.exa_api_key",
     "ai.web.firecrawl_api_key",

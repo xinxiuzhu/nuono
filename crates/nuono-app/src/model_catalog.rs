@@ -18,6 +18,9 @@ pub enum ModelCapability {
     Stt,
     Tts,
     Rerank,
+    Decision,
+    ImageGen,
+    VideoGen,
 }
 
 impl ModelCapability {
@@ -28,6 +31,9 @@ impl ModelCapability {
             Self::Stt => "stt",
             Self::Tts => "tts",
             Self::Rerank => "rerank",
+            Self::Decision => "decision",
+            Self::ImageGen => "image_gen",
+            Self::VideoGen => "video_gen",
         }
     }
 }
@@ -48,6 +54,9 @@ impl FromStr for ModelCapability {
             "stt" => Ok(Self::Stt),
             "tts" => Ok(Self::Tts),
             "rerank" => Ok(Self::Rerank),
+            "decision" => Ok(Self::Decision),
+            "image_gen" => Ok(Self::ImageGen),
+            "video_gen" => Ok(Self::VideoGen),
             other => Err(NuonoError::Validation(format!(
                 "不支持的模型能力类型：{other}"
             ))),
@@ -163,12 +172,18 @@ pub fn validate_model_protocol(protocol: Option<&str>) -> Result<Option<String>>
     };
     if matches!(
         raw,
-        "openai_compatible" | "responses" | "anthropic" | "gemini"
+        "openai_compatible"
+            | "responses"
+            | "anthropic"
+            | "gemini"
+            | "systemone"
+            | "fish_audio"
+            | "elevenlabs"
     ) {
         Ok(Some(raw.to_owned()))
     } else {
         Err(NuonoError::Validation(
-            "接口协议仅支持跟随渠道或选择 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Google Gemini".into(),
+            "接口协议仅支持跟随渠道或选择 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Google Gemini、SystemOne 决策协议、Fish Audio TTS 或 ElevenLabs TTS".into(),
         ))
     }
 }
@@ -313,6 +328,20 @@ impl AiModelRecord {
                 self.protocol.as_str(),
                 "openai_compatible" | "responses" | "gemini"
             ),
+            ModelCapability::Rerank => {
+                matches!(self.protocol.as_str(), "openai_compatible" | "responses")
+            }
+            ModelCapability::Decision => {
+                matches!(self.protocol.as_str(), "systemone" | "openai_compatible")
+            }
+            ModelCapability::ImageGen | ModelCapability::VideoGen => matches!(
+                self.protocol.as_str(),
+                "openai_compatible" | "responses" | "gemini"
+            ),
+            ModelCapability::Tts => matches!(
+                self.protocol.as_str(),
+                "openai_compatible" | "responses" | "fish_audio" | "elevenlabs"
+            ),
             _ => matches!(
                 self.protocol.as_str(),
                 "openai_compatible" | "responses" | "anthropic" | "gemini"
@@ -342,6 +371,7 @@ pub fn validate_references(
     for reference in [&ai.chat_model_alias, &ai.judge_model_alias]
         .into_iter()
         .chain(ai.provider_fallback_chain.iter())
+        .chain(ai.judge_fallback_chain.iter())
     {
         if let Some(id) = reference.trim().strip_prefix("id:") {
             let id: i64 = id
@@ -357,6 +387,36 @@ pub fn validate_references(
             return Err(NuonoError::ConfigValidation("嵌入模型编号无效".into()));
         }
         require_ready(models, id, ModelCapability::Embedding)?;
+    }
+    if let Some(id) = ai.rerank_model_id {
+        if id <= 0 {
+            return Err(NuonoError::ConfigValidation("重排序模型编号无效".into()));
+        }
+        require_ready(models, id, ModelCapability::Rerank)?;
+    }
+    if let Some(id) = ai.decision_model_id {
+        if id <= 0 {
+            return Err(NuonoError::ConfigValidation("决策模型编号无效".into()));
+        }
+        require_ready(models, id, ModelCapability::Decision)?;
+    }
+    if let Some(id) = ai.image_gen_model_id {
+        if id <= 0 {
+            return Err(NuonoError::ConfigValidation("图像生成模型编号无效".into()));
+        }
+        require_ready(models, id, ModelCapability::ImageGen)?;
+    }
+    if let Some(id) = ai.video_gen_model_id {
+        if id <= 0 {
+            return Err(NuonoError::ConfigValidation("视频生成模型编号无效".into()));
+        }
+        require_ready(models, id, ModelCapability::VideoGen)?;
+    }
+    if let Some(id) = ai.tts_model_id {
+        if id <= 0 {
+            return Err(NuonoError::ConfigValidation("语音合成模型编号无效".into()));
+        }
+        require_ready(models, id, ModelCapability::Tts)?;
     }
     if effective
         && ai.any_live_channel_active()
@@ -388,6 +448,9 @@ fn require_ready(models: &[AiModelRecord], id: i64, capability: ModelCapability)
         ModelCapability::Stt => "语音转文字",
         ModelCapability::Tts => "文字转语音",
         ModelCapability::Rerank => "重排序",
+        ModelCapability::Decision => "决策",
+        ModelCapability::ImageGen => "图像生成",
+        ModelCapability::VideoGen => "视频生成",
     };
     Err(NuonoError::ConfigValidation(format!(
         "模型 #{id} 不存在、未启用、所属渠道不可用、缺少密钥或不属于{label}用途；请先更换或移除相关绑定"

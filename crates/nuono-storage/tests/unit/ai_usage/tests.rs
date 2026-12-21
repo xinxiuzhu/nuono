@@ -283,6 +283,7 @@ async fn token_trend_and_multi_period_group_user_quotas_work_independently() {
             input_tokens: Some(120),
             output_tokens: Some(80),
             total_tokens: Some(200),
+            cached_input_tokens: Some(90),
             ..Default::default()
         },
     });
@@ -333,6 +334,7 @@ async fn token_trend_and_multi_period_group_user_quotas_work_independently() {
             input_tokens: Some(800),
             output_tokens: Some(200),
             total_tokens: Some(1000),
+            cached_input_tokens: Some(900),
             ..Default::default()
         },
     });
@@ -362,22 +364,36 @@ async fn token_trend_and_multi_period_group_user_quotas_work_independently() {
         },
     });
 
-    // 1. 总览 Token 趋势应包含全部全局调用（含后台整理），按东八区今日分桶。
-    let trend = db
-        .ai_token_trend_rows_at(crate::statistics::MessageTrendRange::Today, 480, now_utc)
+    // 1. 总览 Token 趋势应包含全部全局调用（含后台整理），按东八区今日分桶，并附带窗口内按模型汇总。
+    let report = db
+        .ai_token_trend_at(crate::statistics::MessageTrendRange::Today, 480, now_utc)
         .await
         .unwrap();
+    let trend = &report.items;
     assert_eq!(trend.len(), 11); // 00:00 .. 10:00
     assert_eq!(trend[8].time, "2026-11-22 08:00");
     assert_eq!(trend[8].total_tokens, 1000);
+    assert_eq!(trend[8].cached_input_eligible_tokens, 800);
+    assert_eq!(trend[8].cached_input_matched_tokens, 800);
     assert_eq!(trend[10].time, "2026-11-22 10:00");
     assert_eq!(trend[10].input_tokens, 420);
     assert_eq!(trend[10].output_tokens, 280);
     assert_eq!(trend[10].total_tokens, 700);
+    // 10:00 仅 q-min 上报了缓存输入，q-hour 未上报缓存字段不得污染分母。
+    assert_eq!(trend[10].cached_input_eligible_tokens, 120);
+    assert_eq!(trend[10].cached_input_matched_tokens, 90);
+    assert_eq!(report.models.len(), 1);
+    assert_eq!(report.models[0].model, "deepseek-chat");
+    assert_eq!(report.models[0].name, "Chat");
+    assert_eq!(report.models[0].provider, "DeepSeek");
+    assert_eq!(report.models[0].total_tokens, 1700);
+    assert_eq!(report.models[0].requests, 3);
+    assert_eq!(report.models[0].cached_input_eligible_tokens, 920);
+    assert_eq!(report.models[0].cached_input_matched_tokens, 890);
 
     // 2. 群/个人计费口径不包含后台记忆整理。
     let usage = db
-        .ai_token_quota_usage_at(SUBJECT_GROUP, 10, 480, now_utc)
+        .ai_token_quota_usage_at(SUBJECT_GROUP, 10, 480, now_utc, None)
         .await
         .unwrap();
     assert_eq!(usage.minute_tokens, 200);
@@ -649,5 +665,143 @@ async fn persona_token_quota_usage_tracks_day_and_month_windows() {
         .unwrap();
     assert_eq!(usage.day_tokens, 1200);
     assert_eq!(usage.month_tokens, 4200);
+    db.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn rolling_window_default_group_quota_and_highest_entitlement_merge() {
+    use nuono_app::entitlement::{
+        AiTokenQuotaLimits, AiTokenQuotaPeriod, EntitlementUpsert, FEATURE_AI_TOKEN_QUOTA,
+        SOURCE_BILLING, SUBJECT_GROUP,
+    };
+
+    let db = crate::test_support::test_db(2).await;
+    let now_utc = DateTime::parse_from_rfc3339("2026-10-14T06:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let observer = db.ai_usage_observer();
+    let group_a = 8801_i64;
+
+    let make = |id: &str, at: DateTime<Utc>, tokens: u64| {
+        let mut e = event(
+            id,
+            at,
+            ReportedUsage {
+                input_tokens: Some(tokens / 2),
+                output_tokens: Some(tokens - tokens / 2),
+                total_tokens: Some(tokens),
+                cached_input_tokens: None,
+                reasoning_output_tokens: None,
+            },
+            UsageOutcome::Succeeded,
+        );
+        e.context.group_id = Some(group_a);
+        e.context.quota_counted = true;
+        e
+    };
+
+    // 40 分钟前消耗 200K（落在 30 分钟滚动窗口外），10 分钟前消耗 250K（窗口内）。
+    observer.observe(make("win-old", now_utc - Duration::minutes(40), 200_000));
+    observer.observe(make("win-1", now_utc - Duration::minutes(10), 250_000));
+    db.flush_ai_usage().await.unwrap();
+
+    // 1. 设置全站默认群组额度：每 30 分钟 300K Token。
+    let default_30m = AiTokenQuotaLimits {
+        window_secs: Some(1800),
+        window_tokens: Some(300_000),
+        ..Default::default()
+    };
+    db.set_default_group_ai_quota(&default_30m).await.unwrap();
+
+    // 窗口内 250K < 300K，应放行。
+    assert!(
+        db.check_ai_token_quota_at(None, Some(group_a), 480, now_utc)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // 再消耗 60K（窗口内累计 310K >= 300K），默认群组额度应触发拦截。
+    observer.observe(make("win-2", now_utc - Duration::minutes(2), 60_000));
+    db.flush_ai_usage().await.unwrap();
+    let exceeded = db
+        .check_ai_token_quota_at(None, Some(group_a), 480, now_utc)
+        .await
+        .unwrap()
+        .expect("默认群组 30 分钟 300K 限额应拦截");
+    assert_eq!(exceeded.subject_type, SUBJECT_GROUP);
+    assert_eq!(exceeded.period, AiTokenQuotaPeriod::Window);
+    assert_eq!(exceeded.window_secs, Some(1800));
+    assert_eq!(exceeded.used, 310_000);
+    assert_eq!(exceeded.limit, 300_000);
+    assert!(exceeded.user_message().contains("本群近 30 分钟"));
+
+    // 2. 同时存在手动 300K 与外部来源写入的 500K 有效权益时，按「取最高值」合并为 500K，A 群立即放行。
+    db.set_ai_token_quota(SUBJECT_GROUP, group_a, &default_30m, 480)
+        .await
+        .unwrap();
+    let higher_500k = AiTokenQuotaLimits {
+        window_secs: Some(1800),
+        window_tokens: Some(500_000),
+        ..Default::default()
+    };
+    let db_now_ms = crate::clock::db_now().timestamp_millis();
+    db.upsert_entitlement(&EntitlementUpsert {
+        subject_type: SUBJECT_GROUP.to_owned(),
+        subject_id: group_a,
+        feature_key: FEATURE_AI_TOKEN_QUOTA.to_owned(),
+        source: SOURCE_BILLING.to_owned(),
+        source_ref: Some("grant-500k".to_owned()),
+        starts_at_ms: db_now_ms - 60_000,
+        expires_at_ms: Some(db_now_ms + 3_600_000),
+        limits_json: serde_json::to_string(&higher_500k).unwrap(),
+    })
+    .await
+    .unwrap();
+
+    let merged = db
+        .get_ai_token_quota_limits(SUBJECT_GROUP, group_a)
+        .await
+        .unwrap();
+    assert_eq!(merged.window_secs, Some(1800));
+    assert_eq!(merged.window_tokens, Some(500_000));
+    assert!(
+        db.check_ai_token_quota_at(None, Some(group_a), 480, now_utc)
+            .await
+            .unwrap()
+            .is_none(),
+        "合并较高 500K 限额后 310K 用量应放行"
+    );
+
+    // 再消耗 200K（窗口内 510K >= 500K），应在 500K 处拦截。
+    observer.observe(make("win-3", now_utc - Duration::minutes(1), 200_000));
+    db.flush_ai_usage().await.unwrap();
+    let exceeded_500k = db
+        .check_ai_token_quota_at(None, Some(group_a), 480, now_utc)
+        .await
+        .unwrap()
+        .expect("510K 应触发 500K 上限拦截");
+    assert_eq!(exceeded_500k.limit, 500_000);
+    assert_eq!(exceeded_500k.used, 510_000);
+
+    // 3. 撤销外部权益且清除手动限额后，自动回落回全站默认群组额度（300K）。
+    db.revoke_entitlement(
+        SUBJECT_GROUP,
+        group_a,
+        FEATURE_AI_TOKEN_QUOTA,
+        SOURCE_BILLING,
+    )
+    .await
+    .unwrap();
+    db.set_ai_token_quota(SUBJECT_GROUP, group_a, &AiTokenQuotaLimits::default(), 480)
+        .await
+        .unwrap();
+    let fallback = db
+        .check_ai_token_quota_at(None, Some(group_a), 480, now_utc)
+        .await
+        .unwrap()
+        .expect("撤销单群配额后应回落回默认群组 300K 额度");
+    assert_eq!(fallback.limit, 300_000);
+
     db.shutdown().await.unwrap();
 }

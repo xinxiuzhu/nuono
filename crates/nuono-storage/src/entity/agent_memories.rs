@@ -10,6 +10,8 @@ pub struct Model {
     pub scope_key: String,
     pub memory_key: String,
     pub content: String,
+    /// 记忆冷热分层：`"hot"` 为常驻上下文前缀的热记忆，`"cold"` 为按需检索的冷记忆。
+    pub tier: String,
     pub tags_json: Option<String>,
     /// 是否置顶：为 `None` 时在首次显式置顶/取消置顶或首次被召回前，默认继承标签（`tags_json`）中的 `"pinned"` 状态。
     pub pinned: Option<bool>,

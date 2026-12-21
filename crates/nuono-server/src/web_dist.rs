@@ -3,8 +3,8 @@
 //! 优先级顺序：
 //! 1. 环境变量 `NUONO_WEB_DIST`（供本地前端开发覆盖，禁用自动拉取）；
 //! 2. 独立发行包随附目录（`crate::release::static_dir()`，离线模式禁用自动拉取）；
-//! 3. 受管远端产物缓存目录 `data/web-dist/current.json` 指向的版本目录；
-//! 4. 工作区残留目录 `nuono-hub/dist`（若手工同步过）；
+//! 3. 受管产物目录 `data/web/current.json` 指向的版本目录；
+//! 4. 直接放置于 `data/web/index.html` 的静态目录；
 //! 5. 尚未就绪时返回极简内置提示页，不阻塞机器人主程序启动。
 
 use std::{
@@ -128,7 +128,7 @@ impl WebDistManager {
             })
             .unwrap_or(true);
 
-        let data_root = data_dir.join("web-dist");
+        let data_root = data_dir.join("web");
         let env_override = std::env::var_os("NUONO_WEB_DIST")
             .map(PathBuf::from)
             .filter(|path| path.join("index.html").is_file());
@@ -774,7 +774,7 @@ mod tests {
     #[test]
     fn install_archive_extracts_verifies_and_prunes_old_releases() {
         let temp = tempfile::tempdir().unwrap();
-        let data_root = temp.path().join("web-dist");
+        let data_root = temp.path().join("web");
 
         let archive_v1 = make_targz(&[
             ("index.html", b"<html>v1</html>"),

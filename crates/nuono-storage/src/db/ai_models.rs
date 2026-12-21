@@ -385,10 +385,16 @@ pub(super) async fn apply_provider_change(
     }
     if !matches!(
         row.protocol.as_ref().as_str(),
-        "openai_compatible" | "responses" | "anthropic" | "gemini"
+        "openai_compatible"
+            | "responses"
+            | "anthropic"
+            | "gemini"
+            | "systemone"
+            | "fish_audio"
+            | "elevenlabs"
     ) {
         return Err(NuonoError::Validation(
-            "请选择 OpenAI Chat Completions、Anthropic Messages、Google Gemini 原生或 OpenAI Responses 协议".into(),
+            "请选择 OpenAI Chat Completions、Anthropic Messages、Google Gemini 原生、OpenAI Responses、SystemOne 决策协议、Fish Audio TTS 或 ElevenLabs TTS".into(),
         ));
     }
     row.updated_at = Set(crate::clock::store_time(Some(crate::clock::db_now())));

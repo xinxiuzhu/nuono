@@ -27,7 +27,9 @@ impl ServiceLease {
                 "离线数据库迁移尚未完成；请使用原操作日志运行 resume-import、recover 或 purge-recover，核对数据库和资产后再启动，不能直接删除恢复标记"
             );
         }
-        let path = data.join(".nuono-service.lock");
+        let runtime_dir = data.join("runtime");
+        std::fs::create_dir_all(&runtime_dir)?;
+        let path = runtime_dir.join("service.lock");
         let file = OpenOptions::new()
             .create(true)
             .truncate(false)

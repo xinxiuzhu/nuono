@@ -9,6 +9,7 @@ async fn scoped_mutations_recheck_ownership_and_preserve_partial_updates() {
             scope_key: "caller".into(),
             memory_key: "key".into(),
             content: "original".into(),
+            tier: nuono_app::agent::store::MemoryTier::Cold,
             tags_json: Some("[\"keep\"]".into()),
             enabled: true,
             expires_at: Some((crate::clock::db_now() + chrono::Duration::days(1)).into()),

@@ -42,6 +42,18 @@ const AI_MODULE_MIGRATIONS: &[(&str, &str, &str)] = &[
         include_str!("../../migrations/ai_m0004_model_profile.sql"),
         include_str!("../../migrations_sqlite/ai_m0004_model_profile.sql"),
     ),
+    (
+        "ai_m0005_context_compaction_and_memory_tiers",
+        include_str!("../../migrations/ai_m0005_context_compaction_and_memory_tiers.sql"),
+        include_str!("../../migrations_sqlite/ai_m0005_context_compaction_and_memory_tiers.sql"),
+    ),
+    (
+        "ai_m0006_sleep_consolidation_and_persona_evolution",
+        include_str!("../../migrations/ai_m0006_sleep_consolidation_and_persona_evolution.sql"),
+        include_str!(
+            "../../migrations_sqlite/ai_m0006_sleep_consolidation_and_persona_evolution.sql"
+        ),
+    ),
 ];
 
 /// 供数据库初始化与跨数据库可移植迁移使用的框架核心双端不可变建表 SQL 定义。
@@ -470,6 +482,7 @@ mod tests {
                 scope_key: "migration-fixture".into(),
                 memory_key: "preference".into(),
                 content: "I prefer EarlGrey tea.".into(),
+                tier: nuono_app::agent::store::MemoryTier::Hot,
                 tags_json: Some("[\"pinned\"]".into()),
                 enabled: true,
                 expires_at: None,

@@ -138,6 +138,7 @@ async fn administrative_memory_endpoints_cannot_read_or_modify_private_card_memo
         scope_key,
         memory_key: "preference".into(),
         content: content.into(),
+        tier: nuono_app::agent::store::MemoryTier::Hot,
         tags_json: Some("[]".into()),
         enabled: true,
         expires_at: None,
@@ -208,6 +209,7 @@ async fn administrative_memory_endpoints_cannot_read_or_modify_private_card_memo
                 scope_key: private_key,
                 memory_key: "new".into(),
                 content: "admin injected memory".into(),
+                tier: None,
                 tags: None,
                 enabled: None,
                 expires_at: None,
@@ -230,5 +232,72 @@ async fn administrative_memory_endpoints_cannot_read_or_modify_private_card_memo
             .content,
         "private preference"
     );
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn session_summaries_endpoint_excludes_private_account_chat_sessions() {
+    use crate::api::contract_tests::Fixture;
+    use axum::body::to_bytes;
+    use axum::http::StatusCode;
+    let fixture = Fixture::new(false).await;
+    let owner = fixture
+        .state
+        .db
+        .create_user(nuono_core::db::NewUser {
+            username: "private-summary-owner".into(),
+            email: None,
+            password: "private-summary-password".into(),
+            role: "user".into(),
+            status: "active".into(),
+            email_verified: false,
+        })
+        .await
+        .unwrap();
+    let private_session = format!(
+        "{}:context:1",
+        nuono_app::agent::companion_scope_key(owner.id, "00000000-0000-4000-8000-000000000010")
+    );
+    let public_session = "onebot:99:group:5001".to_string();
+    fixture
+        .state
+        .db
+        .save_session_summary(nuono_app::agent::store::SessionSummaryRecord {
+            session_id: private_session.clone(),
+            summary: "私人角色卡敏感摘要".into(),
+            compacted_through_message_id: 10,
+            compacted_message_count: 4,
+            updated_at: chrono::Utc::now(),
+        })
+        .await
+        .unwrap();
+    fixture
+        .state
+        .db
+        .save_session_summary(nuono_app::agent::store::SessionSummaryRecord {
+            session_id: public_session.clone(),
+            summary: "群聊公开技术讨论摘要".into(),
+            compacted_through_message_id: 22,
+            compacted_message_count: 8,
+            updated_at: chrono::Utc::now(),
+        })
+        .await
+        .unwrap();
+    let admin = nuono_core::auth::CallerIdentity::new(1, "admin", nuono_core::auth::Role::Admin);
+    let response = list_session_summaries(
+        State(fixture.state.clone()),
+        Some(axum::extract::Extension(admin)),
+        Query(SessionSummaryQuery { limit: Some(50) }),
+    )
+    .await
+    .into_response();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let rows = json["data"].as_array().expect("summaries data array");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["session_id"], public_session);
+    assert_eq!(rows[0]["compacted_message_count"], 8);
+    assert!(!String::from_utf8_lossy(&body).contains("私人角色卡敏感摘要"));
     fixture.close().await;
 }

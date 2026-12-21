@@ -306,7 +306,7 @@ mod tests {
             Self(root)
         }
         fn directory(&self) -> PathBuf {
-            self.0.join("data/.plugin-jobs")
+            self.0.join("data/runtime/plugin-jobs")
         }
         fn job(&self, operation: &str, phase: &str) -> StoreJob {
             let id = uuid::Uuid::new_v4().to_string();

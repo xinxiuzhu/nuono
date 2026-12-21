@@ -77,6 +77,7 @@ impl Assistant {
         Ok(())
     }
 
+    /// 在普通对话轮次成功落盘后自动提取并保存角色卡级长期记忆（受 `agent_memory_auto_extract_enabled` 控制）。
     pub(super) async fn capture_successful_experience(
         &self,
         account_id: i64,
@@ -107,7 +108,7 @@ impl Assistant {
         }
         .await;
         if result.is_err() {
-            // 对话回复与计费结算已成功时不受后台记忆整理失败影响；保留的原始对话仍可在后续轮次中汇总，且不向日常日志输出对话正文或模型服务商原始报错。
+            // 对话回复与额度结算已成功时不受后台记忆整理失败影响；保留的原始对话仍可在后续轮次中汇总。
             tracing::warn!(account_id, "个人记忆整理暂未完成，已保留原始对话");
         }
     }

@@ -315,7 +315,7 @@ pub fn load_build_config(path: &Path) -> Result<BuildConfig> {
 
 /// 自动备份策略。
 ///
-/// 自动备份写入 `data/backup/`，按服务器本地时间在设定的周期与时刻执行；
+/// 自动备份写入 `data/db/backups/`，按服务器本地时间在设定的周期与时刻执行；
 /// 数据库自动备份策略。
 ///
 /// 按服务器本地时间的 `schedule_time`（默认 `03:00`）每 `interval_days` 天执行一次自动备份，
@@ -921,6 +921,9 @@ impl NuonoConfig {
         if let Err(error) = self.ai.web.validate() {
             errors.push(error.to_string());
         }
+        if let Err(error) = self.ai.vector_store.validate() {
+            errors.push(error.to_string());
+        }
         if let Err(error) = self.ai.output.validate() {
             errors.push(error.to_string());
         }
@@ -1307,7 +1310,7 @@ output = ["stdout", "file"]
 
 [database]
 # 数据库地址：默认本地 SQLite，也可填 PostgreSQL（postgres://user:pass@127.0.0.1:5432/nuono）
-url = "sqlite://data/nuono.db?mode=rwc"
+url = "sqlite://data/db/nuono.db?mode=rwc"
 # 数据库连接池最大连接数（1..=1024），SQLite 默认 5 即可，高并发 PG 可适当调大
 max_connections = 5
 
@@ -1672,6 +1675,7 @@ impl NuonoConfig {
         self.feishu.encrypt_key = None;
         self.qq_official.app_secret = None;
         self.ai.api_key = None;
+        self.ai.vector_store.api_key = None;
         self.ai.web.credentials = Default::default();
         self.metrics.token = None;
         self.mail.smtp_password = None;
@@ -1854,7 +1858,7 @@ mod tests {
             .await
             .unwrap();
         assert!(config.build.incremental);
-        assert_eq!(config.database.url, "sqlite://data/nuono.db?mode=rwc");
+        assert_eq!(config.database.url, "sqlite://data/db/nuono.db?mode=rwc");
         assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), " \n");
         tokio::fs::remove_dir_all(dir).await.unwrap();
     }
@@ -1862,11 +1866,11 @@ mod tests {
     #[test]
     fn database_backends_validate_with_sqlite_default_and_optional_postgres() {
         let mut config = NuonoConfig::default();
-        assert_eq!(config.database.url, "sqlite://data/nuono.db?mode=rwc");
+        assert_eq!(config.database.url, "sqlite://data/db/nuono.db?mode=rwc");
         for url in [
             "postgres://nuono:nuono@127.0.0.1:5432/nuono",
             "postgresql://nuono:nuono@127.0.0.1:5432/nuono",
-            "sqlite://data/nuono.db?mode=rwc",
+            "sqlite://data/db/nuono.db?mode=rwc",
             "sqlite::memory:",
             ":memory:",
         ] {
@@ -1909,7 +1913,7 @@ mod tests {
             .unwrap();
         assert_eq!(config.host, "127.0.0.1");
         assert_eq!(config.port, 9923);
-        assert_eq!(config.database.url, "sqlite://data/nuono.db?mode=rwc");
+        assert_eq!(config.database.url, "sqlite://data/db/nuono.db?mode=rwc");
         assert!(config.build.incremental);
         assert_eq!(config.upstream.reconnect_interval_secs, 5);
         let content = tokio::fs::read_to_string(&path).await.unwrap();

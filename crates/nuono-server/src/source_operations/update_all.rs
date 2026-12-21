@@ -114,6 +114,7 @@ fn create_update_all_job(
         failed_extensions: Vec::new(),
         owner_pid: std::process::id(),
         log: String::new(),
+        last_log_line: None,
     };
     persist(&jobs::directory(state), &job)?;
     Ok(job)
@@ -535,7 +536,7 @@ async fn run_update_all_job(
     if let Some(chat) = chat.as_ref() {
         chat.reporter
             .send(format!(
-                "{started}\n可在管理后台「变更记录」实时查看编译日志。"
+                "{started}\n可在管理后台「框架变更事件」实时查看编译进度与日志。"
             ))
             .await;
     }
@@ -638,11 +639,10 @@ async fn run_update_all_job(
                     .map(|lines| captured_error_detail(lines, &error))
                     .unwrap_or_else(|| error.clone());
                 if has_incompatible {
-                    chat_error.push_str(
-                        "\n可在管理后台「系统 → 关于」或「变更记录」中一键暂禁不兼容扩展后继续升级",
-                    );
+                    chat_error
+                        .push_str("\n可在管理后台「框架变更事件」中一键暂禁不兼容扩展后继续升级");
                 } else {
-                    chat_error.push_str("\n完整编译日志可在管理后台「变更记录」查看。");
+                    chat_error.push_str("\n完整编译日志可在管理后台「框架变更事件」查看。");
                 }
                 chat.reporter
                     .send(format_failure_message(

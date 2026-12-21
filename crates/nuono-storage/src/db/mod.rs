@@ -16,6 +16,7 @@ mod companion_data;
 mod companion_memory;
 mod companion_retention;
 mod connection;
+mod persona_evolutions;
 pub use assistant::{
     AssistantAccount, AssistantReservation, AssistantTurnAdmission, AssistantTurnRequest,
 };

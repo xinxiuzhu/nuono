@@ -53,6 +53,8 @@ pub struct AgentMemoryRecord {
     pub scope_key: String,
     pub memory_key: String,
     pub content: String,
+    #[serde(default)]
+    pub tier: MemoryTier,
     pub tags_json: Option<String>,
     pub enabled: bool,
     #[serde(with = "nuono_domain::scalar::optional_utc_millis")]
@@ -67,6 +69,8 @@ pub struct AgentMemoryUpdateRecord {
     pub scope_key: Option<String>,
     pub memory_key: Option<String>,
     pub content: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<MemoryTier>,
     pub tags_json: Option<String>,
     pub enabled: Option<bool>,
     #[serde(with = "nuono_domain::scalar::nullable_utc_millis")]
@@ -181,7 +185,46 @@ pub struct ConversationEntry {
     pub timestamp: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-pub use nuono_memory::MemoryEntry;
+pub use nuono_memory::{MemoryEntry, MemoryTier};
+
+/// 单个对话会话的持久化滚动摘要（用于在线上下文压缩，不删除原始消息记录）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SessionSummaryRecord {
+    pub session_id: String,
+    pub summary: String,
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    pub compacted_through_message_id: i64,
+    pub compacted_message_count: i64,
+    #[serde(with = "nuono_domain::scalar::utc_millis")]
+    pub updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// 人格演化层的单次历史版本快照，供后台审阅与一键回滚。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PersonaEvolutionRevision {
+    pub version: i64,
+    pub notes: String,
+    pub reason: String,
+    #[serde(with = "nuono_domain::scalar::utc_millis")]
+    pub updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// 按角色与作用域隔离的人格自我演化记录（独立于不可变初始提示词之外）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PersonaEvolutionRecord {
+    pub persona_id: String,
+    pub scope_type: String,
+    pub scope_key: String,
+    pub notes: String,
+    pub version: i64,
+    pub locked: bool,
+    #[serde(default)]
+    pub history: Vec<PersonaEvolutionRevision>,
+    #[serde(default)]
+    pub source_fingerprint: String,
+    #[serde(with = "nuono_domain::scalar::utc_millis")]
+    pub updated_at: chrono::DateTime<chrono::Utc>,
+}
 
 /// 记忆条目的向量嵌入缓存记录（可随时按模型重建，始终以原始记忆表为准）。
 #[derive(Debug, Clone)]
@@ -248,6 +291,14 @@ pub trait AgentStore: Send + Sync + std::fmt::Debug {
     async fn resolve_ai_persona(
         &self,
         _key: &crate::persona::PersonaBindingKey,
+    ) -> Result<Option<crate::persona::PersonaRecord>> {
+        Ok(None)
+    }
+    /// 按 `(platform, group_id)` 解析群作用域绑定的启用角色卡（供睡眠整理查找角色设定）。
+    async fn resolve_persona_for_group_scope(
+        &self,
+        _platform: &str,
+        _group_id: &str,
     ) -> Result<Option<crate::persona::PersonaRecord>> {
         Ok(None)
     }
@@ -319,6 +370,27 @@ pub trait AgentStore: Send + Sync + std::fmt::Debug {
         session_id: &str,
         limit: u64,
     ) -> Result<Vec<ConversationEntry>>;
+    /// 读取指定会话在游标 `after_message_id` 之后的未压缩对话消息（按消息编号升序返回）。
+    async fn ai_conversations_after(
+        &self,
+        session_id: &str,
+        after_message_id: i64,
+        limit: u64,
+    ) -> Result<Vec<ConversationEntry>> {
+        let rows = self.recent_ai_conversations(session_id, limit).await?;
+        Ok(rows
+            .into_iter()
+            .filter(|row| row.id > after_message_id)
+            .collect())
+    }
+    /// 读取指定会话已持久化的滚动摘要。
+    async fn session_summary(&self, _session_id: &str) -> Result<Option<SessionSummaryRecord>> {
+        Ok(None)
+    }
+    /// 推进并保存会话滚动摘要；仅当新游标大于已有游标时落库并返回 `true`。
+    async fn save_session_summary(&self, _record: SessionSummaryRecord) -> Result<bool> {
+        Ok(false)
+    }
     async fn save_ai_conversation(&self, session_id: &str, role: &str, content: &str)
     -> Result<()>;
     async fn save_agent_tool_receipt(&self, receipt: AgentToolReceiptRecord) -> Result<()>;
@@ -353,6 +425,41 @@ pub trait AgentStore: Send + Sync + std::fmt::Debug {
         scopes: &[(String, String)],
         limit: u64,
     ) -> Result<Vec<MemoryEntry>>;
+    /// 读取指定作用域内启用的热记忆（按稳定顺序返回，供直接注入对话前缀）。
+    async fn list_hot_memories(
+        &self,
+        scopes: &[(String, String)],
+        limit: u64,
+    ) -> Result<Vec<MemoryEntry>> {
+        let rows = self.list_agent_memories_for_scopes(scopes, limit).await?;
+        Ok(rows
+            .into_iter()
+            .filter(|memory| memory.tier == MemoryTier::Hot)
+            .collect())
+    }
+    /// 在单事务内按授权作用域批量调整记忆的冷热层级，返回 `(晋升热记忆数, 下沉冷记忆数)`。
+    async fn set_memory_tiers(
+        &self,
+        _scopes: &[(String, String)],
+        _promote_ids: &[i64],
+        _demote_ids: &[i64],
+        _actor: Option<&str>,
+    ) -> Result<(usize, usize)> {
+        Ok((0, 0))
+    }
+    /// 读取指定角色在指定作用域（用户/群）下的人格演化记录。
+    async fn agent_persona_evolution(
+        &self,
+        _persona_id: &str,
+        _scope_type: &str,
+        _scope_key: &str,
+    ) -> Result<Option<PersonaEvolutionRecord>> {
+        Ok(None)
+    }
+    /// 原子保存或更新人格演化记录；若记录已被锁定则返回 `Ok(false)`。
+    async fn save_persona_evolution(&self, _record: PersonaEvolutionRecord) -> Result<bool> {
+        Ok(false)
+    }
     async fn upsert_agent_memory(&self, record: AgentMemoryRecord) -> Result<(MemoryEntry, bool)>;
     async fn update_agent_memory(
         &self,

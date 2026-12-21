@@ -323,6 +323,15 @@ impl RuntimeEventContext<'_> {
         }]);
         self.send_text(action.to_string(), stage).await
     }
+    pub(crate) async fn send_reply_audio(&self, bytes: &[u8], stage: &str) -> bool {
+        use base64::Engine;
+        let mut action = self.build_text_reply_action_with_quote(String::new(), false);
+        action["params"]["message"] = serde_json::json!([{
+            "type": "record",
+            "data": {"file": format!("base64://{}", base64::engine::general_purpose::STANDARD.encode(bytes))}
+        }]);
+        self.send_text(action.to_string(), stage).await
+    }
     async fn send_text_inner(&self, text: String, stage: &str) -> bool {
         if let (Some(action_transport), Some(domain_event)) =
             (&self.action_transport, &self.domain_event)

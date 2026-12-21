@@ -164,6 +164,7 @@ pub(crate) fn route_capability(method: &axum::http::Method, path: &str) -> Capab
             (&Method::POST, ["sessions"]) => true,
             (&Method::GET | &Method::DELETE, ["sessions", id]) => !id.is_empty(),
             (&Method::POST, ["sessions", id, "messages"]) => !id.is_empty(),
+            (&Method::POST, ["sessions", id, "media"]) => !id.is_empty(),
             (&Method::GET, ["sessions", id, "media", media]) => !id.is_empty() && !media.is_empty(),
             (&Method::GET, ["sessions", id, "events"]) => !id.is_empty(),
             (&Method::POST, ["sessions", id, "stop"]) => !id.is_empty(),
@@ -214,6 +215,12 @@ pub(crate) fn route_capability(method: &axum::http::Method, path: &str) -> Capab
                 Some(Capability::ManageOwnAccount)
             }
             ["data", "clear-conversation" | "clear-all"] if *method == Method::POST => {
+                Some(Capability::ManageOwnAccount)
+            }
+            ["generated-media", filename]
+                if nuono_core::ai::image_gen::is_safe_generated_media_filename(filename)
+                    && matches!(*method, Method::GET | Method::HEAD) =>
+            {
                 Some(Capability::ManageOwnAccount)
             }
             _ => None,

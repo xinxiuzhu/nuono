@@ -10,6 +10,8 @@ pub const SUBJECT_GROUP: &str = "group";
 pub const SUBJECT_USER: &str = "user";
 /// 全站默认用户额度对应的固定主体主键（通过独立 `FEATURE_AI_DEFAULT_USER_QUOTA` 键与单账号配额隔离）。
 pub const DEFAULT_USER_QUOTA_SUBJECT_ID: i64 = 1;
+/// 全站默认群组额度对应的固定主体主键（通过独立 `FEATURE_AI_DEFAULT_GROUP_QUOTA` 键与单群配额隔离）。
+pub const DEFAULT_GROUP_QUOTA_SUBJECT_ID: i64 = 1;
 
 /// 标准功能权益键：群机器人准入权限。
 pub const FEATURE_GROUP_BOT_ACCESS: &str = "group:bot_access";
@@ -21,21 +23,39 @@ pub const FEATURE_USER_PRIVATE_BOT: &str = "user:private_bot";
 pub const FEATURE_AI_TOKEN_QUOTA: &str = "ai:token_quota";
 /// 标准功能权益键：全站默认用户 AI 周期配额（未单独配置个人配额的账号自动继承）。
 pub const FEATURE_AI_DEFAULT_USER_QUOTA: &str = "ai:default_user_quota";
+/// 标准功能权益键：全站默认群组 AI 周期配额（未单独配置单群配额的群组自动继承）。
+pub const FEATURE_AI_DEFAULT_GROUP_QUOTA: &str = "ai:default_group_quota";
 
 /// AI Token 配额周期。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AiTokenQuotaPeriod {
     Minute,
+    Window,
     Hour,
     Day,
     Month,
+}
+
+/// 将滚动窗口秒数格式化为自然中文描述（如 1800 秒显示为「近 30 分钟」）。
+#[must_use]
+pub fn format_window_duration(secs: u64) -> String {
+    if secs > 0 && secs.is_multiple_of(86_400) {
+        format!("近 {} 天", secs / 86_400)
+    } else if secs > 0 && secs.is_multiple_of(3_600) {
+        format!("近 {} 小时", secs / 3_600)
+    } else if secs > 0 && secs.is_multiple_of(60) {
+        format!("近 {} 分钟", secs / 60)
+    } else {
+        format!("近 {secs} 秒")
+    }
 }
 
 impl AiTokenQuotaPeriod {
     pub fn label(self) -> &'static str {
         match self {
             Self::Minute => "本分钟",
+            Self::Window => "滚动窗口",
             Self::Hour => "本小时",
             Self::Day => "今日",
             Self::Month => "本月",
@@ -44,7 +64,7 @@ impl AiTokenQuotaPeriod {
 
     pub fn retry_hint(self) -> &'static str {
         match self {
-            Self::Minute => "请稍后再试",
+            Self::Minute | Self::Window => "请稍后再试",
             Self::Hour => "请下小时再试",
             Self::Day => "请明日再试",
             Self::Month => "请下月再试",
@@ -61,7 +81,7 @@ pub enum AiQuotaKind {
     Requests,
 }
 
-/// 群组或个人可配置的 AI 周期上限（支持按 Token 或按次数控制，任意项留空表示该周期不限制）。
+/// 群组或个人可配置的 AI 周期上限（支持自然周期与自定义滚动窗口，任意项留空表示该周期不限制）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AiTokenQuotaLimits {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -80,6 +100,15 @@ pub struct AiTokenQuotaLimits {
     pub day_requests: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub month_requests: Option<u64>,
+    /// 自定义滚动窗口时长（秒，60–2592000，例如 1800 表示每 30 分钟）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_secs: Option<u64>,
+    /// 自定义滚动窗口内的 Token 上限。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_tokens: Option<u64>,
+    /// 自定义滚动窗口内的对话次数上限。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_requests: Option<u64>,
 }
 
 /// 群组或个人在各周期内已消耗的计费 Token 数与请求次数。
@@ -97,6 +126,10 @@ pub struct AiTokenQuotaUsage {
     pub day_requests: u64,
     #[serde(default)]
     pub month_requests: u64,
+    #[serde(default)]
+    pub window_tokens: u64,
+    #[serde(default)]
+    pub window_requests: u64,
 }
 
 /// 群组或个人 AI 配额快照（含当前配置上限与各周期实测消耗）。
@@ -114,6 +147,8 @@ pub struct AiTokenQuotaExceeded {
     #[serde(default)]
     pub kind: AiQuotaKind,
     pub period: AiTokenQuotaPeriod,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_secs: Option<u64>,
     pub used: u64,
     pub limit: u64,
 }
@@ -126,17 +161,19 @@ impl AiTokenQuotaExceeded {
         } else {
             "您的"
         };
+        let period_label = match (self.period, self.window_secs) {
+            (AiTokenQuotaPeriod::Window, Some(secs)) => format_window_duration(secs),
+            _ => self.period.label().to_owned(),
+        };
         match self.kind {
             AiQuotaKind::Tokens => format!(
-                "{scope}{} AI Token 额度已用完（已用 {} / 上限 {}），{}",
-                self.period.label(),
+                "{scope}{period_label} AI Token 额度已用完（已用 {} / 上限 {}），{}",
                 self.used,
                 self.limit,
                 self.period.retry_hint()
             ),
             AiQuotaKind::Requests => format!(
-                "{scope}{} AI 对话次数已用完（已用 {} / 上限 {} 次），{}",
-                self.period.label(),
+                "{scope}{period_label} AI 对话次数已用完（已用 {} / 上限 {} 次），{}",
                 self.used,
                 self.limit,
                 self.period.retry_hint()
@@ -156,14 +193,98 @@ impl AiTokenQuotaLimits {
             && self.hour_requests.is_none()
             && self.day_requests.is_none()
             && self.month_requests.is_none()
+            && self.window_tokens.is_none()
+            && self.window_requests.is_none()
+    }
+
+    /// 合并同一主体下多条有效配额权益：按「取最高值」规则结算，
+    /// 确保更高额度的有效授权自动覆盖较低的基础限额。
+    #[must_use]
+    pub fn merge_highest(items: &[Self]) -> Self {
+        let max_opt = |a: Option<u64>, b: Option<u64>| match (a, b) {
+            (Some(x), Some(y)) => Some(x.max(y)),
+            (Some(x), None) | (None, Some(x)) => Some(x),
+            (None, None) => None,
+        };
+        let mut merged = Self::default();
+        // 滚动窗口单独按单位时间吞吐率选出最宽松的窗口，同窗口时长则直接取较高上限。
+        let mut best_window: Option<(u64, Option<u64>, Option<u64>)> = None;
+        for item in items {
+            merged.minute_tokens = max_opt(merged.minute_tokens, item.minute_tokens);
+            merged.hour_tokens = max_opt(merged.hour_tokens, item.hour_tokens);
+            merged.day_tokens = max_opt(merged.day_tokens, item.day_tokens);
+            merged.month_tokens = max_opt(merged.month_tokens, item.month_tokens);
+            merged.minute_requests = max_opt(merged.minute_requests, item.minute_requests);
+            merged.hour_requests = max_opt(merged.hour_requests, item.hour_requests);
+            merged.day_requests = max_opt(merged.day_requests, item.day_requests);
+            merged.month_requests = max_opt(merged.month_requests, item.month_requests);
+
+            if let Some(secs) = item.window_secs.filter(|s| *s > 0)
+                && (item.window_tokens.is_some() || item.window_requests.is_some())
+            {
+                best_window = match best_window {
+                    None => Some((secs, item.window_tokens, item.window_requests)),
+                    Some((cur_secs, cur_tok, cur_req)) if cur_secs == secs => Some((
+                        cur_secs,
+                        max_opt(cur_tok, item.window_tokens),
+                        max_opt(cur_req, item.window_requests),
+                    )),
+                    Some((cur_secs, cur_tok, cur_req)) => {
+                        let cur_rate = cur_tok
+                            .or(cur_req)
+                            .map_or(0.0, |v| v as f64 / cur_secs as f64);
+                        let new_rate = item
+                            .window_tokens
+                            .or(item.window_requests)
+                            .map_or(0.0, |v| v as f64 / secs as f64);
+                        if new_rate > cur_rate
+                            || ((new_rate - cur_rate).abs() < f64::EPSILON
+                                && item.window_tokens.unwrap_or(0) > cur_tok.unwrap_or(0))
+                        {
+                            Some((secs, item.window_tokens, item.window_requests))
+                        } else {
+                            Some((cur_secs, cur_tok, cur_req))
+                        }
+                    }
+                };
+            }
+        }
+        if let Some((secs, tok, req)) = best_window {
+            merged.window_secs = Some(secs);
+            merged.window_tokens = tok;
+            merged.window_requests = req;
+        }
+        merged
     }
 
     /// 校验所有已填配额均为正整数且不超过数据库计数上限。
     pub fn validate(&self) -> nuono_error::Result<()> {
         const MAX_TOKEN_LIMIT: u64 = 1_000_000_000_000;
         const MAX_REQUEST_LIMIT: u64 = 10_000_000;
+        const MIN_WINDOW_SECS: u64 = 60;
+        const MAX_WINDOW_SECS: u64 = 30 * 86_400;
+        let has_window_limit = self.window_tokens.is_some() || self.window_requests.is_some();
+        if has_window_limit {
+            let secs = self.window_secs.ok_or_else(|| {
+                nuono_error::NuonoError::Validation(
+                    "配置滚动窗口配额时必须填写窗口时长（秒）".into(),
+                )
+            })?;
+            if !(MIN_WINDOW_SECS..=MAX_WINDOW_SECS).contains(&secs) {
+                return Err(nuono_error::NuonoError::Validation(format!(
+                    "滚动窗口时长须为 {MIN_WINDOW_SECS} 至 {MAX_WINDOW_SECS} 秒（1 分钟至 30 天）"
+                )));
+            }
+        } else if let Some(secs) = self.window_secs
+            && !(MIN_WINDOW_SECS..=MAX_WINDOW_SECS).contains(&secs)
+        {
+            return Err(nuono_error::NuonoError::Validation(format!(
+                "滚动窗口时长须为 {MIN_WINDOW_SECS} 至 {MAX_WINDOW_SECS} 秒（1 分钟至 30 天）"
+            )));
+        }
         for (name, value) in [
             ("每分钟 Token 上限", self.minute_tokens),
+            ("滚动窗口 Token 上限", self.window_tokens),
             ("每小时 Token 上限", self.hour_tokens),
             ("每日 Token 上限", self.day_tokens),
             ("每月 Token 上限", self.month_tokens),
@@ -178,6 +299,7 @@ impl AiTokenQuotaLimits {
         }
         for (name, value) in [
             ("每分钟次数上限", self.minute_requests),
+            ("滚动窗口次数上限", self.window_requests),
             ("每小时次数上限", self.hour_requests),
             ("每日次数上限", self.day_requests),
             ("每月次数上限", self.month_requests),
@@ -193,7 +315,7 @@ impl AiTokenQuotaLimits {
         Ok(())
     }
 
-    /// 按「分钟 → 小时 → 日 → 月」顺序检查首个已达上限的周期（同时覆盖 Token 与次数配额）。
+    /// 按「分钟 → 滚动窗口 → 小时 → 日 → 月」顺序检查首个已达上限的周期（同时覆盖 Token 与次数配额）。
     pub fn first_exceeded(
         &self,
         subject_type: &str,
@@ -204,53 +326,75 @@ impl AiTokenQuotaLimits {
             (
                 AiQuotaKind::Tokens,
                 AiTokenQuotaPeriod::Minute,
+                None,
                 self.minute_tokens,
                 usage.minute_tokens,
             ),
             (
                 AiQuotaKind::Requests,
                 AiTokenQuotaPeriod::Minute,
+                None,
                 self.minute_requests,
                 usage.minute_requests,
             ),
             (
                 AiQuotaKind::Tokens,
+                AiTokenQuotaPeriod::Window,
+                self.window_secs,
+                self.window_tokens,
+                usage.window_tokens,
+            ),
+            (
+                AiQuotaKind::Requests,
+                AiTokenQuotaPeriod::Window,
+                self.window_secs,
+                self.window_requests,
+                usage.window_requests,
+            ),
+            (
+                AiQuotaKind::Tokens,
                 AiTokenQuotaPeriod::Hour,
+                None,
                 self.hour_tokens,
                 usage.hour_tokens,
             ),
             (
                 AiQuotaKind::Requests,
                 AiTokenQuotaPeriod::Hour,
+                None,
                 self.hour_requests,
                 usage.hour_requests,
             ),
             (
                 AiQuotaKind::Tokens,
                 AiTokenQuotaPeriod::Day,
+                None,
                 self.day_tokens,
                 usage.day_tokens,
             ),
             (
                 AiQuotaKind::Requests,
                 AiTokenQuotaPeriod::Day,
+                None,
                 self.day_requests,
                 usage.day_requests,
             ),
             (
                 AiQuotaKind::Tokens,
                 AiTokenQuotaPeriod::Month,
+                None,
                 self.month_tokens,
                 usage.month_tokens,
             ),
             (
                 AiQuotaKind::Requests,
                 AiTokenQuotaPeriod::Month,
+                None,
                 self.month_requests,
                 usage.month_requests,
             ),
         ];
-        for (kind, period, limit, used) in checks {
+        for (kind, period, window_secs, limit, used) in checks {
             if let Some(limit) = limit
                 && used >= limit
             {
@@ -259,6 +403,7 @@ impl AiTokenQuotaLimits {
                     subject_id,
                     kind,
                     period,
+                    window_secs,
                     used,
                     limit,
                 });

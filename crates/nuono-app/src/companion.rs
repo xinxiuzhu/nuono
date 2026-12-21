@@ -95,9 +95,9 @@ fn default_language() -> String {
 impl Default for CompanionInput {
     fn default() -> Self {
         Self {
-            name: "个人助手".into(),
-            description: String::new(),
-            system_prompt: "以温和、真诚、自然的方式交流，认真倾听，尊重用户的自主选择。不要编造共同经历或声称记得没有依据的事情。".into(),
+            name: crate::persona::DEFAULT_ASSISTANT_PERSONA_NAME.into(),
+            description: crate::persona::DEFAULT_ASSISTANT_PERSONA_DESC.into(),
+            system_prompt: crate::persona::DEFAULT_ASSISTANT_PERSONA_PROMPT.into(),
             user_address: String::new(),
             reference_text: String::new(),
             language: default_language(),

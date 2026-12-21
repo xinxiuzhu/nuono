@@ -21,6 +21,7 @@ fn secret_field_mut<'a>(
         "feishu.encrypt_key" => SecretField::Opt(&mut cfg.feishu.encrypt_key),
         "qq_official.app_secret" => SecretField::Opt(&mut cfg.qq_official.app_secret),
         "ai.api_key" => SecretField::Opt(&mut cfg.ai.api_key),
+        "ai.vector_store.api_key" => SecretField::Opt(&mut cfg.ai.vector_store.api_key),
         "ai.web.tavily_api_key" => SecretField::Opt(&mut cfg.ai.web.credentials.tavily_api_key),
         "ai.web.exa_api_key" => SecretField::Opt(&mut cfg.ai.web.credentials.exa_api_key),
         "ai.web.firecrawl_api_key" => {

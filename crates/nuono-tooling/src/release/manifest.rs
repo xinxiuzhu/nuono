@@ -184,7 +184,7 @@ pub fn verify(root: &Path) -> Result<ReleaseManifest> {
         ensure!(
             name == &manifest.executable
                 || name == "LICENSE"
-                || name.starts_with("nuono-hub/dist/")
+                || name.starts_with("web/")
                 || matches!(
                     name.as_str(),
                     "build-info/Cargo.lock"
@@ -230,7 +230,7 @@ pub fn verify(root: &Path) -> Result<ReleaseManifest> {
         serde_json::from_slice(&fs::read(root.join("build-info/sources.json"))?)?;
     ensure!(sources == manifest.sources, "源码清单不匹配");
     validate_sources(&manifest)?;
-    dashboard(&root.join("nuono-hub/dist"))?;
+    dashboard(&root.join("web"))?;
     Ok(manifest)
 }
 

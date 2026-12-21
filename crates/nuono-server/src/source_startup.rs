@@ -158,7 +158,7 @@ mod tests {
         std::fs::write(root.join("plugins/demo/Cargo.toml"), "interrupted download").unwrap();
         let id = uuid::Uuid::new_v4().to_string();
         let staged_name = format!(".nuono-install-{id}");
-        let ledger = root.join("data/.plugin-jobs");
+        let ledger = root.join("data/runtime/plugin-jobs");
         std::fs::create_dir_all(&ledger).unwrap();
         let job_path = ledger.join(format!("{id}.json"));
         source_build_job(&job_path, &id, &staged_name);

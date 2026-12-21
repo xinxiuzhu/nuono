@@ -67,9 +67,9 @@ pub(super) struct PluginFiles {
 
 pub(super) fn validate_name(name: &str) -> Result<()> {
     if crate::core::Paths::is_reserved_plugin_name(name) {
-        return Err(NuonoError::ConfigValidation(
-            "hub 是管理界面的保留目录名称，插件需要使用其他名称".into(),
-        ));
+        return Err(NuonoError::ConfigValidation(format!(
+            "{name} 是宿主保留目录名称，插件需要使用其他名称"
+        )));
     }
     let path = Path::new(name);
     if name.is_empty()

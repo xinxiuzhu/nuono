@@ -87,6 +87,236 @@ pub(super) async fn maintain_memories(
     }
 }
 
+#[utoipa::path(post, path = "/memories/sleep", operation_id = "ai_memory_sleep_consolidate", tag = "ai", responses((status = 200, body = ApiResponse<serde_json::Value>)))]
+pub(super) async fn sleep_consolidate_memories(
+    State(state): State<AppState>,
+    caller: Option<axum::extract::Extension<nuono_app::auth::CallerIdentity>>,
+) -> crate::api::ApiReply<serde_json::Value> {
+    if let Err(e) = run_operator(&state, caller).await {
+        return ApiResponse::forbidden(e);
+    }
+    match state
+        .manager
+        .event_kernel
+        .agent_runtime
+        .sleep_consolidate(nuono_app::agent::sleep::SleepTrigger::Manual)
+        .await
+    {
+        Ok(result) => ApiResponse::ok(
+            serde_json::to_value(result).expect("sleep consolidation result serializes"),
+        ),
+        Err(e) => ApiResponse::from_err(&e),
+    }
+}
+
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct SessionSummaryQuery {
+    pub limit: Option<u64>,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SessionSummaryResponse {
+    pub session_id: String,
+    pub summary: String,
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    #[schema(value_type = String)]
+    pub compacted_through_message_id: i64,
+    pub compacted_message_count: i64,
+    pub updated_at: String,
+}
+
+#[utoipa::path(
+    get,
+    path = "/summaries",
+    operation_id = "ai_list_session_summaries",
+    tag = "ai",
+    params(SessionSummaryQuery),
+    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<SessionSummaryResponse>>))
+)]
+pub(super) async fn list_session_summaries(
+    State(state): State<AppState>,
+    caller: Option<axum::extract::Extension<nuono_app::auth::CallerIdentity>>,
+    Query(query): Query<SessionSummaryQuery>,
+) -> crate::api::ApiReply<Vec<SessionSummaryResponse>> {
+    if let Err(e) = run_operator(&state, caller).await {
+        return ApiResponse::forbidden(e);
+    }
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    match state
+        .db
+        .list_session_summaries(Some(nuono_app::agent::ACCOUNT_CHAT_PREFIX), limit)
+        .await
+    {
+        Ok(rows) => ApiResponse::ok(
+            rows.into_iter()
+                .filter(|row| !private_scope(&row.session_id))
+                .map(|row| SessionSummaryResponse {
+                    session_id: row.session_id,
+                    summary: row.summary,
+                    compacted_through_message_id: row.compacted_through_message_id,
+                    compacted_message_count: row.compacted_message_count,
+                    updated_at: row.updated_at.to_rfc3339(),
+                })
+                .collect(),
+        ),
+        Err(e) => ApiResponse::from_err(&e),
+    }
+}
+
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct PersonaEvolutionQuery {
+    pub persona_id: Option<String>,
+    pub scope_type: Option<String>,
+    pub scope_key: Option<String>,
+    pub limit: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct PersonaEvolutionLockPayload {
+    pub persona_id: String,
+    pub scope_type: String,
+    pub scope_key: String,
+    pub locked: bool,
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct PersonaEvolutionRollbackPayload {
+    pub persona_id: String,
+    pub scope_type: String,
+    pub scope_key: String,
+    pub target_version: Option<i64>,
+    pub reason: Option<String>,
+}
+
+#[utoipa::path(get, path = "/personas/evolutions", operation_id = "ai_list_persona_evolutions", tag = "ai", params(PersonaEvolutionQuery), responses((status = 200, body = ApiResponse<serde_json::Value>)))]
+pub(super) async fn list_persona_evolutions(
+    State(state): State<AppState>,
+    caller: Option<axum::extract::Extension<nuono_app::auth::CallerIdentity>>,
+    Query(query): Query<PersonaEvolutionQuery>,
+) -> crate::api::ApiReply<serde_json::Value> {
+    if let Err(e) = run_operator(&state, caller).await {
+        return ApiResponse::forbidden(e);
+    }
+    if query
+        .scope_key
+        .as_deref()
+        .is_some_and(|key| private_scope(key.trim()))
+    {
+        return ApiResponse::not_found("演化记录不存在");
+    }
+    let scope_type = match query.scope_type.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => match raw.trim().to_ascii_lowercase().as_str() {
+            "user" => Some("user"),
+            "group" => Some("group"),
+            _ => return ApiResponse::bad_request("scope_type 只允许 user 或 group"),
+        },
+        _ => None,
+    };
+    let persona_id = query
+        .persona_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let scope_key = query
+        .scope_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    match state
+        .db
+        .list_persona_evolutions(persona_id, scope_type, scope_key, limit)
+        .await
+    {
+        Ok(rows) => {
+            let visible: Vec<_> = rows
+                .into_iter()
+                .filter(|row| !private_scope(&row.scope_key))
+                .collect();
+            ApiResponse::ok(
+                serde_json::to_value(visible).expect("persona evolution list serializes"),
+            )
+        }
+        Err(e) => ApiResponse::from_err(&e),
+    }
+}
+
+#[utoipa::path(patch, path = "/personas/evolutions/lock", operation_id = "ai_lock_persona_evolution", tag = "ai", request_body = PersonaEvolutionLockPayload, responses((status = 200, body = ApiResponse<serde_json::Value>)))]
+pub(super) async fn lock_persona_evolution(
+    State(state): State<AppState>,
+    caller: Option<axum::extract::Extension<nuono_app::auth::CallerIdentity>>,
+    Json(body): Json<PersonaEvolutionLockPayload>,
+) -> crate::api::ApiReply<serde_json::Value> {
+    if let Err(e) = run_operator(&state, caller).await {
+        return ApiResponse::forbidden(e);
+    }
+    let persona_id = body.persona_id.trim();
+    let scope_type = body.scope_type.trim().to_ascii_lowercase();
+    let scope_key = body.scope_key.trim();
+    if private_scope(scope_key) {
+        return ApiResponse::not_found("演化记录不存在");
+    }
+    if persona_id.is_empty()
+        || scope_key.is_empty()
+        || !matches!(scope_type.as_str(), "user" | "group")
+    {
+        return ApiResponse::bad_request("persona_id、scope_type（user/group）和 scope_key 无效");
+    }
+    match state
+        .db
+        .set_persona_evolution_locked(persona_id, &scope_type, scope_key, body.locked)
+        .await
+    {
+        Ok(Some(record)) => {
+            ApiResponse::ok(serde_json::to_value(record).expect("persona evolution serializes"))
+        }
+        Ok(None) => ApiResponse::not_found("演化记录不存在"),
+        Err(e) => ApiResponse::from_err(&e),
+    }
+}
+
+#[utoipa::path(post, path = "/personas/evolutions/rollback", operation_id = "ai_rollback_persona_evolution", tag = "ai", request_body = PersonaEvolutionRollbackPayload, responses((status = 200, body = ApiResponse<serde_json::Value>)))]
+pub(super) async fn rollback_persona_evolution(
+    State(state): State<AppState>,
+    caller: Option<axum::extract::Extension<nuono_app::auth::CallerIdentity>>,
+    Json(body): Json<PersonaEvolutionRollbackPayload>,
+) -> crate::api::ApiReply<serde_json::Value> {
+    if let Err(e) = run_operator(&state, caller).await {
+        return ApiResponse::forbidden(e);
+    }
+    let persona_id = body.persona_id.trim();
+    let scope_type = body.scope_type.trim().to_ascii_lowercase();
+    let scope_key = body.scope_key.trim();
+    if private_scope(scope_key) {
+        return ApiResponse::not_found("演化记录不存在");
+    }
+    if persona_id.is_empty()
+        || scope_key.is_empty()
+        || !matches!(scope_type.as_str(), "user" | "group")
+    {
+        return ApiResponse::bad_request("persona_id、scope_type（user/group）和 scope_key 无效");
+    }
+    match state
+        .db
+        .rollback_persona_evolution(
+            persona_id,
+            &scope_type,
+            scope_key,
+            body.target_version,
+            body.reason.as_deref().unwrap_or(""),
+        )
+        .await
+    {
+        Ok(Some(record)) => {
+            ApiResponse::ok(serde_json::to_value(record).expect("persona evolution serializes"))
+        }
+        Ok(None) => ApiResponse::not_found("演化记录不存在"),
+        Err(e) => ApiResponse::from_err(&e),
+    }
+}
+
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct PinMemoryPayload {
     pub pinned: bool,
@@ -135,6 +365,7 @@ pub struct MemoryResponse {
     pub scope_key: String,
     pub memory_key: String,
     pub content: String,
+    pub tier: String,
     pub tags: Vec<String>,
     pub pinned: bool,
     pub strength: f64,
@@ -156,6 +387,7 @@ pub struct CreateMemoryPayload {
     pub scope_key: String,
     pub memory_key: String,
     pub content: String,
+    pub tier: Option<String>,
     pub tags: Option<Vec<String>>,
     pub enabled: Option<bool>,
     pub expires_at: Option<String>,
@@ -169,6 +401,7 @@ pub struct UpdateMemoryPayload {
     pub scope_key: Option<String>,
     pub memory_key: Option<String>,
     pub content: Option<String>,
+    pub tier: Option<String>,
     pub tags: Option<Vec<String>>,
     pub enabled: Option<bool>,
     pub expires_at: Option<String>,
@@ -295,6 +528,16 @@ pub(super) async fn create_memory(
         return ApiResponse::bad_request("scope_key、memory_key 和 content 不能为空".to_string());
     }
 
+    let tier = match body.tier.as_deref() {
+        Some(value) if !value.trim().is_empty() => {
+            match value.parse::<nuono_app::agent::store::MemoryTier>() {
+                Ok(tier) => tier,
+                Err(error) => return ApiResponse::bad_request(error),
+            }
+        }
+        _ => nuono_app::agent::store::MemoryTier::Hot,
+    };
+
     match state
         .db
         .upsert_agent_memory(AgentMemoryRecord {
@@ -302,6 +545,7 @@ pub(super) async fn create_memory(
             scope_key,
             memory_key,
             content,
+            tier,
             tags_json: memory_tags_json(body.tags),
             enabled: body.enabled.unwrap_or(true),
             expires_at: normalize_optional_string(body.expires_at)
@@ -376,6 +620,16 @@ pub(super) async fn update_memory(
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
 
+    let tier = match body.tier.as_deref() {
+        Some(value) if !value.trim().is_empty() => {
+            match value.parse::<nuono_app::agent::store::MemoryTier>() {
+                Ok(tier) => Some(tier),
+                Err(error) => return ApiResponse::bad_request(error),
+            }
+        }
+        _ => None,
+    };
+
     match state
         .db
         .update_agent_memory(
@@ -385,6 +639,7 @@ pub(super) async fn update_memory(
                 scope_key,
                 memory_key,
                 content,
+                tier,
                 tags_json: body.tags.map(normalized_tags_json),
                 enabled: body.enabled,
                 expires_at: body
@@ -427,6 +682,12 @@ pub(super) async fn delete_memory(
     };
     match state.db.delete_agent_memory(id).await {
         Ok(true) => {
+            state
+                .manager
+                .event_kernel
+                .agent_runtime
+                .delete_external_vector_memories(&[id])
+                .await;
             record_memory_audit(&state, "agent.memory_deleted", &before, "deleted").await;
             ApiResponse::ok(())
         }
@@ -534,6 +795,7 @@ fn memory_response(row: nuono_core::entity::agent_memories::Model) -> MemoryResp
         scope_key: row.scope_key,
         memory_key: row.memory_key,
         content: row.content,
+        tier: row.tier,
         tags: parse_memory_tags(&row.tags_json),
         enabled: row.enabled,
         expires_at: row.expires_at.map(nuono_core::clock::format_wire_ts),

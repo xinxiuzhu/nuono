@@ -169,13 +169,44 @@ impl Database {
             tx.commit().await?;
             return to_companion_card(card);
         }
+        let default_input = self
+            .load_public_default_persona_input(&tx)
+            .await?
+            .unwrap_or_default();
         let id = uuid::Uuid::new_v4().to_string();
-        let card = input_model(user_id, &id, CompanionInput::default())
-            .insert(&tx)
-            .await?;
+        let card = input_model(user_id, &id, default_input).insert(&tx).await?;
         self.select_companion_on(&tx, user_id, &id).await?;
         tx.commit().await?;
         to_companion_card(card)
+    }
+
+    /// 读取管理员在「角色库」中启用的默认全局/私聊角色作为新账号初始角色卡的模板（优先 `global_private`，其次 `global_all`）。
+    async fn load_public_default_persona_input(
+        &self,
+        tx: &sea_orm::DatabaseTransaction,
+    ) -> Result<Option<CompanionInput>> {
+        let rows = cards::Entity::find()
+            .filter(cards::Column::OwnerUserId.is_null())
+            .filter(cards::Column::Enabled.eq(true))
+            .filter(cards::Column::Scope.is_in(["global_private", "global_all"]))
+            .all(tx)
+            .await?;
+        let picked = rows
+            .iter()
+            .find(|row| row.scope == "global_private")
+            .or_else(|| rows.iter().find(|row| row.scope == "global_all"));
+        Ok(picked.map(|row| CompanionInput {
+            name: row.name.clone(),
+            description: row.description.clone(),
+            system_prompt: row.system_prompt.clone(),
+            user_address: String::new(),
+            reference_text: row.reference_text.clone(),
+            language: if row.language.trim().is_empty() {
+                "zh".into()
+            } else {
+                row.language.clone()
+            },
+        }))
     }
 
     pub async fn create_companion_card(

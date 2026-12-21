@@ -10,6 +10,7 @@ fn memory(id: i64, content: &str) -> MemoryEntry {
         scope_key: SCOPE.into(),
         memory_key: format!("fact.{id}"),
         content: content.into(),
+        tier: crate::agent::store::MemoryTier::Cold,
         tags_json: None,
         enabled: true,
         expires_at: None,

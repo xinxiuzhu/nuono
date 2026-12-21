@@ -26,6 +26,7 @@ fn memory(card: &str) -> MemoryEntry {
         scope_key: scope(card).scope_key,
         memory_key: "favorite".into(),
         content: "喜欢茉莉花茶".into(),
+        tier: MemoryTier::Cold,
         tags_json: None,
         enabled: true,
         expires_at: None,

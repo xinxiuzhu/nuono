@@ -17,12 +17,14 @@ impl From<crate::conversation_store::ConversationMessageRow> for ConversationEnt
 }
 impl From<crate::entity::agent_memories::Model> for MemoryEntry {
     fn from(row: crate::entity::agent_memories::Model) -> Self {
+        let tier = row.tier.parse::<MemoryTier>().unwrap_or(MemoryTier::Cold);
         Self {
             id: row.id,
             scope_type: row.scope_type,
             scope_key: row.scope_key,
             memory_key: row.memory_key,
             content: row.content,
+            tier,
             tags_json: row.tags_json,
             enabled: row.enabled,
             expires_at: crate::clock::load_time(row.expires_at),
@@ -67,6 +69,13 @@ impl AgentStore for Database {
         key: &nuono_app::persona::PersonaBindingKey,
     ) -> Result<Option<nuono_app::persona::PersonaRecord>> {
         Database::resolve_ai_persona(self, key).await
+    }
+    async fn resolve_persona_for_group_scope(
+        &self,
+        platform: &str,
+        group_id: &str,
+    ) -> Result<Option<nuono_app::persona::PersonaRecord>> {
+        Database::resolve_persona_for_group_scope(self, platform, group_id).await
     }
     async fn resolve_default_ai_persona(
         &self,
@@ -153,6 +162,22 @@ impl AgentStore for Database {
             .await
             .map(|rows| rows.into_iter().map(Into::into).collect())
     }
+    async fn ai_conversations_after(
+        &self,
+        session_id: &str,
+        after_message_id: i64,
+        limit: u64,
+    ) -> Result<Vec<ConversationEntry>> {
+        Database::ai_conversations_after(self, session_id, after_message_id, limit)
+            .await
+            .map(|rows| rows.into_iter().map(Into::into).collect())
+    }
+    async fn session_summary(&self, session_id: &str) -> Result<Option<SessionSummaryRecord>> {
+        Database::session_summary(self, session_id).await
+    }
+    async fn save_session_summary(&self, record: SessionSummaryRecord) -> Result<bool> {
+        Database::save_session_summary(self, record).await
+    }
     async fn save_ai_conversation(
         &self,
         session_id: &str,
@@ -220,6 +245,35 @@ impl AgentStore for Database {
         Database::list_agent_memories_for_scopes(self, scopes, limit)
             .await
             .map(|rows| rows.into_iter().map(Into::into).collect())
+    }
+    async fn list_hot_memories(
+        &self,
+        scopes: &[(String, String)],
+        limit: u64,
+    ) -> Result<Vec<MemoryEntry>> {
+        Database::list_hot_memories(self, scopes, limit)
+            .await
+            .map(|rows| rows.into_iter().map(Into::into).collect())
+    }
+    async fn set_memory_tiers(
+        &self,
+        scopes: &[(String, String)],
+        promote_ids: &[i64],
+        demote_ids: &[i64],
+        actor: Option<&str>,
+    ) -> Result<(usize, usize)> {
+        Database::set_memory_tiers(self, scopes, promote_ids, demote_ids, actor).await
+    }
+    async fn agent_persona_evolution(
+        &self,
+        persona_id: &str,
+        scope_type: &str,
+        scope_key: &str,
+    ) -> Result<Option<PersonaEvolutionRecord>> {
+        Database::agent_persona_evolution(self, persona_id, scope_type, scope_key).await
+    }
+    async fn save_persona_evolution(&self, record: PersonaEvolutionRecord) -> Result<bool> {
+        Database::save_persona_evolution(self, record).await
     }
     async fn upsert_agent_memory(&self, record: AgentMemoryRecord) -> Result<(MemoryEntry, bool)> {
         Database::upsert_agent_memory(self, record)

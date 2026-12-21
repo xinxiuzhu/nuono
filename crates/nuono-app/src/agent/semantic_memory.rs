@@ -1,18 +1,27 @@
-//! 基于数据库向量缓存的长期记忆语义召回。
-//! 对话过程中仅实时计算查询文本的向量；记忆条目的向量缓存由空闲维护任务按批（每次最多 32 条）异步预热。
+//! 长期记忆语义召回与向量索引预热。
+//!
+//! 默认使用内置数据库向量缓存（零外部依赖）；当配置外部 Qdrant 向量库时，
+//! 召回阶段优先查询 Qdrant 突破单作用域 4096 条候选池上限并回查主库核验权威状态，
+//! 异常或超时自动回退内置向量与 BM25 关键词检索。
+
 use super::{
     memory::{MemoryPolicy, MemoryScope},
     runtime::AgentRuntime,
     store::{MemoryEmbeddingRecord, MemoryEntry},
 };
+use crate::vector_store::{VectorMemoryPoint, VectorStoreSettings};
 use nuono_ai::embedding::{EmbeddingModel, validate_vectors};
 use nuono_error::{NuonoError, Result};
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 use tokio::sync::Mutex;
 
 const CALL_BUDGET: Duration = Duration::from_secs(5);
 const CANDIDATES: u64 = 4096;
+const QDRANT_SYNC_BATCH: usize = 64;
 
 #[derive(Default)]
 pub(super) struct SemanticMemoryState {
@@ -20,10 +29,23 @@ pub(super) struct SemanticMemoryState {
     cursor: Mutex<Option<MemoryScope>>,
     // 记录当前向量模型及其输出维度；一旦观测到维度变化则使旧维度的缓存失效。
     dimensions: Mutex<Option<(EmbeddingModel, usize)>>,
+    // 记录已同步至当前外部向量库目标（endpoint|collection|model_revision）的记忆 ID，
+    // 便于从内置库切换至 Qdrant 时把已有本地向量免重算同步过去。
+    external_synced: Mutex<HashMap<String, HashSet<i64>>>,
 }
 
 fn content_fingerprint(content: &str) -> String {
     hex::encode(Sha256::digest(content.as_bytes()))
+}
+
+fn external_sync_key(cfg: &VectorStoreSettings, model: &EmbeddingModel) -> String {
+    format!(
+        "{}|{}|{}|{}",
+        cfg.endpoint.trim().trim_end_matches('/'),
+        cfg.effective_collection(),
+        model.id,
+        model.revision
+    )
 }
 
 fn cache_for_candidates(
@@ -47,8 +69,57 @@ fn cache_for_candidates(
         .collect()
 }
 
+impl std::fmt::Debug for AgentRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentRuntime").finish_non_exhaustive()
+    }
+}
+
+#[async_trait::async_trait]
+impl super::contracts::MemoryRecaller for AgentRuntime {
+    async fn recall(
+        &self,
+        scopes: &[(String, String)],
+        query: &str,
+        policy: &MemoryPolicy,
+        limit: usize,
+    ) -> Result<Vec<MemoryEntry>> {
+        self.recall_memories(scopes, query, policy, limit).await
+    }
+}
+
 impl AgentRuntime {
-    pub(super) async fn recall_memories(
+    /// 尽力清理外部向量库中已删除或失效的记忆点位；失败仅记录告警，不阻塞主库删除流程。
+    pub async fn delete_external_vector_memories(&self, memory_ids: &[i64]) {
+        if memory_ids.is_empty() {
+            return;
+        }
+        let cfg = self.config.ai_settings().await;
+        if !cfg.vector_store.is_external_qdrant() {
+            return;
+        }
+        let Some(vector_store) = &self.memory_vector_store else {
+            return;
+        };
+        if tokio::time::timeout(
+            CALL_BUDGET,
+            vector_store.delete_points(&cfg.vector_store, memory_ids),
+        )
+        .await
+        .is_err()
+        {
+            tracing::warn!("清理外部向量库记忆点位超时");
+        } else {
+            let mut synced = self.semantic_memory.external_synced.lock().await;
+            for ids in synced.values_mut() {
+                for id in memory_ids {
+                    ids.remove(id);
+                }
+            }
+        }
+    }
+
+    pub async fn recall_memories(
         &self,
         scopes: &[(String, String)],
         query: &str,
@@ -73,11 +144,26 @@ impl AgentRuntime {
                     .iter()
                     .any(|(kind, key)| *kind == row.scope_type && *key == row.scope_key)
         });
-        let initial_embedding_model_id = self.config.ai_settings().await.embedding_model_id;
+        let initial_cfg = self.config.ai_settings().await;
+        let initial_embedding_model_id = initial_cfg.embedding_model_id;
+        let rerank_enabled_hint =
+            initial_cfg.rerank_model_id.is_some() && self.memory_reranker.is_some();
+        let search_limit = if rerank_enabled_hint {
+            limit.saturating_mul(4).clamp(16, 64)
+        } else {
+            limit.saturating_mul(2).clamp(12, 48)
+        };
         let semantic = if let Some(model_id) = initial_embedding_model_id {
             match tokio::time::timeout(
                 CALL_BUDGET,
-                self.cached_semantic_scores(&rows, query, model_id),
+                self.compute_semantic_scores(
+                    scopes,
+                    &mut rows,
+                    query,
+                    model_id,
+                    &initial_cfg,
+                    search_limit,
+                ),
             )
             .await
             {
@@ -98,16 +184,54 @@ impl AgentRuntime {
         // 若异步请求期间全局配置的向量模型已切换，则丢弃基于旧模型计算的相似度分数。
         let semantic =
             semantic.filter(|_| current.embedding_model_id == initial_embedding_model_id);
-        let ranked = super::memory::rank_recall_candidates(
+        let rerank_model_id = current.rerank_model_id;
+        let can_rerank = rerank_model_id.is_some() && self.memory_reranker.is_some();
+        let coarse_limit = if can_rerank {
+            limit.saturating_mul(3).clamp(limit, 24)
+        } else {
+            limit
+        };
+        let mut ranked = super::memory::rank_recall_candidates(
             self.db.as_ref(),
             scopes,
             query,
             &current.agent_memory_policy,
-            limit,
+            coarse_limit,
             rows,
             semantic.as_ref(),
         )
         .await?;
+        if let Some(model_id) = rerank_model_id
+            && let Some(reranker) = &self.memory_reranker
+            && ranked.len() > 1
+        {
+            let docs: Vec<String> = ranked
+                .iter()
+                .map(|row| format!("{}: {}", row.memory_key, row.content))
+                .collect();
+            match tokio::time::timeout(CALL_BUDGET, reranker.rerank(model_id, query, &docs, limit))
+                .await
+            {
+                Ok(Ok(batch)) => {
+                    let after = self.config.ai_settings().await;
+                    if after.rerank_model_id == Some(model_id) {
+                        let reordered: Vec<_> = batch
+                            .hits
+                            .into_iter()
+                            .filter_map(|hit| ranked.get(hit.index).cloned())
+                            .take(limit)
+                            .collect();
+                        if !reordered.is_empty() {
+                            ranked = reordered;
+                        }
+                    }
+                }
+                _ => {
+                    tracing::warn!("记忆重排序不可用，本次保留粗排召回顺序");
+                }
+            }
+        }
+        ranked.truncate(limit);
         // 计算向量与查询图谱期间，部分记忆可能已被并发修改、禁用、过期或变更了作用域；
         // 在注入提示词前，对最终入选的少量记忆逐条回查数据库核实最新状态。
         let mut current_rows = Vec::new();
@@ -143,29 +267,42 @@ impl AgentRuntime {
         Ok(current_rows)
     }
 
-    async fn cached_semantic_scores(
+    async fn compute_semantic_scores(
         &self,
-        rows: &[MemoryEntry],
+        scopes: &[(String, String)],
+        rows: &mut Vec<MemoryEntry>,
         query: &str,
         model_id: i64,
+        cfg: &crate::settings::AIConfig,
+        search_limit: usize,
     ) -> Result<HashMap<i64, f64>> {
         let embeddings = self
             .memory_embeddings
             .as_ref()
             .ok_or_else(|| NuonoError::Validation("记忆 Embedding 服务未装配".into()))?;
-        if rows.is_empty() || query.trim().is_empty() {
+        if query.trim().is_empty() {
+            return Ok(HashMap::new());
+        }
+        let use_external =
+            cfg.vector_store.is_external_qdrant() && self.memory_vector_store.is_some();
+        if rows.is_empty() && !use_external {
             return Ok(HashMap::new());
         }
         let selected = embeddings.describe(model_id).await?;
         let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
-        let cached = cache_for_candidates(
-            rows,
-            &selected,
-            self.db.memory_embeddings(&ids, &selected).await?,
-        );
-        if cached.is_empty() {
+        let cached = if ids.is_empty() {
+            HashMap::new()
+        } else {
+            cache_for_candidates(
+                rows,
+                &selected,
+                self.db.memory_embeddings(&ids, &selected).await?,
+            )
+        };
+        if !use_external && cached.is_empty() {
             return Ok(HashMap::new());
         }
+
         let batch = embeddings.embed(model_id, vec![query.to_string()]).await?;
         validate_vectors(&batch.vectors, 1)?;
         if batch.model != selected || embeddings.describe(model_id).await? != selected {
@@ -174,23 +311,74 @@ impl AgentRuntime {
         let query_vector = &batch.vectors[0];
         *self.semantic_memory.dimensions.lock().await =
             Some((selected.clone(), query_vector.len()));
-        let mut ids = Vec::new();
-        let mut vectors = Vec::new();
-        for (id, vector) in cached {
-            if vector.len() == query_vector.len() {
-                ids.push(id);
-                vectors.push(vector);
+
+        let mut scores = HashMap::new();
+        let mut external_succeeded = false;
+
+        if use_external && let Some(vector_store) = &self.memory_vector_store {
+            match vector_store
+                .search_points(
+                    &cfg.vector_store,
+                    scopes,
+                    &selected,
+                    query_vector,
+                    search_limit,
+                    cfg.agent_memory_policy.semantic_threshold,
+                )
+                .await
+            {
+                Ok(hits) => {
+                    external_succeeded = true;
+                    let mut existing_ids: HashSet<i64> = rows.iter().map(|r| r.id).collect();
+                    let now = chrono::Utc::now();
+                    for hit in hits {
+                        if !existing_ids.contains(&hit.memory_id) {
+                            // 外部向量库命中的记忆可能落在本地 4096 候选窗之外，需从主库权威回查后再纳入排序。
+                            if let Some(entry) = self.db.get_agent_memory(hit.memory_id).await?
+                                && entry.enabled
+                                && entry.expires_at.is_none_or(|at| at > now)
+                                && scopes.iter().any(|(kind, key)| {
+                                    *kind == entry.scope_type && *key == entry.scope_key
+                                })
+                            {
+                                existing_ids.insert(entry.id);
+                                rows.push(entry);
+                                scores.insert(hit.memory_id, hit.score);
+                            }
+                        } else {
+                            scores.insert(hit.memory_id, hit.score);
+                        }
+                    }
+                }
+                Err(_) => {
+                    tracing::warn!("外部向量库检索不可用，本次自动回退内置向量缓存");
+                }
             }
         }
-        if vectors.is_empty() {
-            return Ok(HashMap::new());
+
+        // 若未启用外部向量库、外部库查询失败、或刚切换尚未完成全量同步时，使用同一 query_vector 计算本地缓存得分补齐。
+        if (!external_succeeded || scores.is_empty()) && !cached.is_empty() {
+            let mut local_ids = Vec::new();
+            let mut vectors = Vec::new();
+            for (id, vector) in cached {
+                if vector.len() == query_vector.len() && !scores.contains_key(&id) {
+                    local_ids.push(id);
+                    vectors.push(vector);
+                }
+            }
+            if !vectors.is_empty() {
+                let local_scores = nuono_rag::cosine_scores(&vectors, query_vector)
+                    .map_err(|_| NuonoError::Validation("记忆向量缓存无效".into()))?;
+                for (id, score) in local_ids.into_iter().zip(local_scores) {
+                    scores.insert(id, score);
+                }
+            }
         }
-        let scores = nuono_rag::cosine_scores(&vectors, query_vector)
-            .map_err(|_| NuonoError::Validation("记忆向量缓存无效".into()))?;
-        Ok(ids.into_iter().zip(scores).collect())
+
+        Ok(scores)
     }
 
-    /// 在系统空闲时预热一批记忆的向量缓存（单次最多处理 32 条），返回本次新写入缓存的条目数；原始记忆内容绝不会被修改。
+    /// 在系统空闲时预热一批记忆的向量缓存（单次最多处理 32 条），并在启用 Qdrant 时同步推送至外部向量库。
     pub async fn maintain_semantic_memories(&self, require_idle: bool) -> Result<usize> {
         let Some(_job) = self.semantic_memory.job.try_lock().ok() else {
             return Ok(0);
@@ -257,6 +445,62 @@ impl AgentRuntime {
         {
             cached.retain(|_, vector| vector.len() == *dimensions);
         }
+
+        // 若启用了外部 Qdrant 向量库，先将本地已有缓存中尚未同步的向量免重算批量推送至 Qdrant。
+        let mut synced_existing = 0usize;
+        if cfg.vector_store.is_external_qdrant()
+            && let Some(vector_store) = &self.memory_vector_store
+            && !cached.is_empty()
+        {
+            let key = external_sync_key(&cfg.vector_store, &selected);
+            let already = self
+                .semantic_memory
+                .external_synced
+                .lock()
+                .await
+                .get(&key)
+                .cloned()
+                .unwrap_or_default();
+            let backfill: Vec<VectorMemoryPoint> = rows
+                .iter()
+                .filter_map(|row| {
+                    if already.contains(&row.id) {
+                        return None;
+                    }
+                    let vector = cached.get(&row.id)?;
+                    Some(VectorMemoryPoint {
+                        memory_id: row.id,
+                        scope_type: row.scope_type.clone(),
+                        scope_key: row.scope_key.clone(),
+                        model: selected.clone(),
+                        content_fingerprint: content_fingerprint(&row.content),
+                        vector: vector.clone(),
+                    })
+                })
+                .take(QDRANT_SYNC_BATCH)
+                .collect();
+            if !backfill.is_empty() {
+                match tokio::time::timeout(
+                    Duration::from_secs(20),
+                    vector_store.upsert_points(&cfg.vector_store, &backfill),
+                )
+                .await
+                {
+                    Ok(Ok(count)) => {
+                        synced_existing = count;
+                        let mut guard = self.semantic_memory.external_synced.lock().await;
+                        let entry = guard.entry(key).or_default();
+                        for p in &backfill {
+                            entry.insert(p.memory_id);
+                        }
+                    }
+                    _ => {
+                        tracing::warn!("同步历史向量缓存到外部向量库失败，稍后重试");
+                    }
+                }
+            }
+        }
+
         let mut input = Vec::new();
         let mut source = Vec::new();
         let mut bytes = 0;
@@ -276,7 +520,7 @@ impl AgentRuntime {
             source.push(row);
         }
         if input.is_empty() {
-            return Ok(0);
+            return Ok(synced_existing);
         }
         let current = self.config.ai_settings().await;
         if self.memory_activity.generation() != generation
@@ -284,17 +528,17 @@ impl AgentRuntime {
             || !current.agent_memory_enabled
             || current.embedding_model_id != Some(model_id)
         {
-            return Ok(0);
+            return Ok(synced_existing);
         }
         let batch = tokio::select! {
-            _ = &mut changed => return Ok(0),
+            _ = &mut changed => return Ok(synced_existing),
             result = tokio::time::timeout(Duration::from_secs(35), embeddings.embed(model_id, input)) => {
                 result.map_err(|_| NuonoError::Validation("记忆 Embedding 请求超时".into()))??
             }
         };
         validate_vectors(&batch.vectors, source.len())?;
         let confirmed = tokio::select! {
-            _ = &mut changed => return Ok(0),
+            _ = &mut changed => return Ok(synced_existing),
             result = tokio::time::timeout(CALL_BUDGET, embeddings.describe(model_id)) => {
                 result.map_err(|_| NuonoError::Validation("记忆 Embedding 请求超时".into()))??
             }
@@ -307,20 +551,57 @@ impl AgentRuntime {
             || !latest.agent_memory_enabled
             || latest.embedding_model_id != Some(model_id)
         {
-            return Ok(0);
+            return Ok(synced_existing);
         }
         *self.semantic_memory.dimensions.lock().await =
             Some((selected.clone(), batch.vectors[0].len()));
-        let records: Vec<_> = source
-            .into_iter()
-            .zip(batch.vectors)
-            .map(|(row, vector)| MemoryEmbeddingRecord {
+        let mut external_points = Vec::with_capacity(source.len());
+        let mut records = Vec::with_capacity(source.len());
+        for (row, vector) in source.into_iter().zip(batch.vectors) {
+            let fingerprint = content_fingerprint(&row.content);
+            if latest.vector_store.is_external_qdrant() {
+                external_points.push(VectorMemoryPoint {
+                    memory_id: row.id,
+                    scope_type: row.scope_type,
+                    scope_key: row.scope_key,
+                    model: selected.clone(),
+                    content_fingerprint: fingerprint.clone(),
+                    vector: vector.clone(),
+                });
+            }
+            records.push(MemoryEmbeddingRecord {
                 memory_id: row.id,
                 model: selected.clone(),
-                content_fingerprint: content_fingerprint(&row.content),
+                content_fingerprint: fingerprint,
                 vector,
-            })
-            .collect();
-        self.db.save_memory_embeddings(&records).await
+            });
+        }
+        let saved = self.db.save_memory_embeddings(&records).await?;
+
+        if latest.vector_store.is_external_qdrant()
+            && let Some(vector_store) = &self.memory_vector_store
+            && !external_points.is_empty()
+        {
+            match tokio::time::timeout(
+                Duration::from_secs(20),
+                vector_store.upsert_points(&latest.vector_store, &external_points),
+            )
+            .await
+            {
+                Ok(Ok(_)) => {
+                    let key = external_sync_key(&latest.vector_store, &selected);
+                    let mut guard = self.semantic_memory.external_synced.lock().await;
+                    let entry = guard.entry(key).or_default();
+                    for p in &external_points {
+                        entry.insert(p.memory_id);
+                    }
+                }
+                _ => {
+                    tracing::warn!("外部向量库写入失败，已保留本地向量缓存并将在下次预热重试");
+                }
+            }
+        }
+
+        Ok(saved + synced_existing)
     }
 }

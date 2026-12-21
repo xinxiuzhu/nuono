@@ -1,9 +1,13 @@
 //! 与具体服务商解耦的模型调用、向量化（Embedding）及受限视觉内容定义。
 //!
 //! 具体的 HTTP 传输协议、数据库配置读取和宿主生命周期由上层调用方负责实现。
+pub mod decision;
 pub mod embedding;
+pub mod image_gen;
 pub mod media;
+pub mod rerank;
 pub mod tools;
+pub mod tts;
 pub mod usage;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};

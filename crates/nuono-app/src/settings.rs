@@ -11,7 +11,7 @@ pub struct DatabaseConfig {
 impl Default for DatabaseConfig {
     fn default() -> Self {
         Self {
-            url: "sqlite://data/nuono.db?mode=rwc".into(),
+            url: "sqlite://data/db/nuono.db?mode=rwc".into(),
             max_connections: 5,
         }
     }
@@ -85,6 +85,9 @@ pub struct AIConfig {
     pub output: crate::agent::output::OutputSettings,
     #[serde(default)]
     pub web: crate::web_settings::WebSettings,
+    /// 长期记忆向量存储引擎配置（默认内置数据库，可选外部 Qdrant HTTP API）。
+    #[serde(default)]
+    pub vector_store: crate::vector_store::VectorStoreSettings,
     /// 全站 AI 总开关；关闭时网页对话、机器人自动回复与后台 AI 任务一并停用。
     pub enabled: bool,
     /// 机器人自动回复子开关（群聊 @机器人 / 私聊触发）；仅在 AI 总开关开启时生效。
@@ -110,6 +113,15 @@ pub struct AIConfig {
     pub run_timeout_secs: u64,
     #[serde(default)]
     pub provider_fallback_chain: Vec<String>,
+    /// 判断/整理场景专属备用链（留空时沿用 `provider_fallback_chain`）。
+    #[serde(default)]
+    pub judge_fallback_chain: Vec<String>,
+    /// 显式备用链全部失败时，是否自动尝试其余已启用的对话模型兜底（默认关闭）。
+    #[serde(default)]
+    pub provider_auto_fallback: bool,
+    /// 单个路由遇到限流、网络抖动或超时时，切换下一个备用模型前的快速重试次数（0..=3，默认 0）。
+    #[serde(default)]
+    pub provider_retry_count: u32,
     #[serde(default = "default_provider_timeout_secs")]
     pub provider_timeout_secs: u64,
     #[serde(default = "default_provider_health_fuse_enabled")]
@@ -130,6 +142,26 @@ pub struct AIConfig {
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
     #[serde(default)]
     pub embedding_model_id: Option<i64>,
+    /// 当前启用的重排序模型 ID（用于冷记忆按需召回二阶段精排；为空时跳过精排）。
+    #[serde(with = "nuono_domain::scalar::optional_i64_string")]
+    #[serde(default)]
+    pub rerank_model_id: Option<i64>,
+    /// 当前启用的结构化决策模型 ID（用于工具安全门控等毫秒级概率决策；为空时跳过）。
+    #[serde(with = "nuono_domain::scalar::optional_i64_string")]
+    #[serde(default)]
+    pub decision_model_id: Option<i64>,
+    /// 当前启用的默认文生图模型 ID（配置后向 Agent 暴露内置 `media.generate_image` 画图工具）。
+    #[serde(with = "nuono_domain::scalar::optional_i64_string")]
+    #[serde(default)]
+    pub image_gen_model_id: Option<i64>,
+    /// 当前启用的默认文生视频模型 ID（预留供后续异步视频生成任务与插件统一选用）。
+    #[serde(with = "nuono_domain::scalar::optional_i64_string")]
+    #[serde(default)]
+    pub video_gen_model_id: Option<i64>,
+    /// 当前启用的默认语音合成（TTS）模型 ID（配置后向 Agent 暴露内置 `media.speak` 按需发语音工具）。
+    #[serde(with = "nuono_domain::scalar::optional_i64_string")]
+    #[serde(default)]
+    pub tts_model_id: Option<i64>,
     /// 是否开启持久化长期记忆（与常规对话上下文历史相互独立）。
     #[serde(default = "default_agent_memory_auto_extract_enabled")]
     pub agent_memory_enabled: bool,
@@ -209,6 +241,7 @@ impl Default for AIConfig {
             assistant: Default::default(),
             output: Default::default(),
             web: Default::default(),
+            vector_store: Default::default(),
             enabled: false,
             reply_enabled: false,
             provider: String::new(),
@@ -222,6 +255,9 @@ impl Default for AIConfig {
             run_max_tokens: default_run_max_tokens(),
             run_timeout_secs: default_run_timeout_secs(),
             provider_fallback_chain: Vec::new(),
+            judge_fallback_chain: Vec::new(),
+            provider_auto_fallback: false,
+            provider_retry_count: 0,
             provider_timeout_secs: default_provider_timeout_secs(),
             provider_health_fuse_enabled: default_provider_health_fuse_enabled(),
             provider_health_window_events: default_provider_health_window_events(),
@@ -230,6 +266,11 @@ impl Default for AIConfig {
             chat_model_alias: String::new(),
             judge_model_alias: String::new(),
             embedding_model_id: None,
+            rerank_model_id: None,
+            decision_model_id: None,
+            image_gen_model_id: None,
+            video_gen_model_id: None,
+            tts_model_id: None,
             agent_memory_enabled: true,
             agent_memory_policy: Default::default(),
             agent_memory_auto_extract_enabled: default_agent_memory_auto_extract_enabled(),

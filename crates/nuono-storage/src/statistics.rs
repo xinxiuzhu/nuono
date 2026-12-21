@@ -42,4 +42,45 @@ pub struct TokenTrend {
     #[serde(with = "nuono_domain::scalar::i64_string")]
     #[schema(value_type = String)]
     pub requests: i64,
+    /// 同口径缓存命中率分母：同时上报了输入与缓存输入的请求输入 Token 总和。
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    #[schema(value_type = String)]
+    pub cached_input_eligible_tokens: i64,
+    /// 同口径缓存命中率分子：按单次请求截断至不超过输入 Token 的缓存命中总和。
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    #[schema(value_type = String)]
+    pub cached_input_matched_tokens: i64,
+}
+
+/// 总览 Token 趋势统计窗口内按模型汇总的消耗明细。
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TokenTrendModel {
+    pub model: String,
+    pub name: String,
+    pub provider: String,
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    #[schema(value_type = String)]
+    pub input_tokens: i64,
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    #[schema(value_type = String)]
+    pub output_tokens: i64,
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    #[schema(value_type = String)]
+    pub total_tokens: i64,
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    #[schema(value_type = String)]
+    pub requests: i64,
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    #[schema(value_type = String)]
+    pub cached_input_eligible_tokens: i64,
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    #[schema(value_type = String)]
+    pub cached_input_matched_tokens: i64,
+}
+
+/// 总览 Token 趋势查询结果：时间桶序列 + 窗口内各模型消耗汇总。
+#[derive(Debug, Clone, Default)]
+pub struct TokenTrendReport {
+    pub items: Vec<TokenTrend>,
+    pub models: Vec<TokenTrendModel>,
 }

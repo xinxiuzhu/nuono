@@ -152,6 +152,7 @@ fn memory(key: &str, content: &str) -> AgentMemoryRecord {
         scope_key: "global".into(),
         memory_key: key.into(),
         content: content.into(),
+        tier: nuono_app::agent::store::MemoryTier::Hot,
         tags_json: None,
         enabled: true,
         expires_at: None,

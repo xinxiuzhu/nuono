@@ -739,7 +739,7 @@ fn sanitize_backup_error(raw: &str) -> String {
         "未找到可用的 PostgreSQL 备份工具（pg_dump / pg_restore），请确认已安装匹配版本的客户端。"
             .to_string()
     } else if lower.contains("permission denied") || raw.contains("权限") {
-        "备份目录或数据库文件权限不足，请检查运行用户对 data/backup 的读写权限。".to_string()
+        "备份目录或数据库文件权限不足，请检查运行用户对 data/db/backups 的读写权限。".to_string()
     } else if lower.contains("no space left") || raw.contains("空间") {
         "磁盘剩余空间不足，请清理磁盘空间后重试。".to_string()
     } else if lower.contains("timed out") || raw.contains("超时") {

@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 mod memory;
-mod retention;
 
 #[cfg(test)]
 #[path = "../../tests/unit/service/assistant.rs"]
@@ -372,8 +371,15 @@ impl Assistant {
                 config.log.message_preview_chars,
             );
         }
-        self.submit(account_id, req_key, Some(text.to_owned()), None, None)
-            .await
+        self.submit(
+            account_id,
+            req_key,
+            Some(text.to_owned()),
+            None,
+            Vec::new(),
+            None,
+        )
+        .await
     }
 
     pub async fn retry_web(
@@ -394,7 +400,7 @@ impl Assistant {
                 config.log.message_preview_chars,
             );
         }
-        self.submit(account_id, req_key, None, Some(turn_id), None)
+        self.submit(account_id, req_key, None, Some(turn_id), Vec::new(), None)
             .await
     }
 
@@ -415,6 +421,7 @@ impl Assistant {
         request_id: String,
         text: Option<String>,
         retry_of: Option<String>,
+        images: Vec<String>,
         delivery: Option<AssistantDelivery>,
     ) -> Result<AssistantAdmission> {
         if text
@@ -519,7 +526,9 @@ impl Assistant {
                             Ok::<_, NuonoError>(Some(()))
                         } else {
                             let personal = service.db.personal_profile(account_id).await?;
-                            let context = AgentContext::for_companion_turn(account_id, &receipt).with_personal_profile(&personal);
+                            let context = AgentContext::for_companion_turn(account_id, &receipt)
+                                .with_personal_profile(&personal)
+                                .with_images(images);
                             let (progress_tx, mut progress_rx) = tokio::sync::watch::channel(
                                 nuono_app::agent::output::OutputProgress::default(),
                             );
@@ -666,19 +675,31 @@ impl Assistant {
                         }
                     }
                 }
-                if let Some(saved) = settled.as_ref().filter(|turn| turn.status == TurnStatus::Succeeded && !turn.control)
-                    && !*stop.borrow() && !service.deleting.contains(&account_id) {
+                if let Some(saved) = settled
+                    .as_ref()
+                    .filter(|turn| turn.status == TurnStatus::Succeeded && !turn.control)
+                    && !*stop.borrow()
+                    && !service.deleting.contains(&account_id)
+                {
                     service.maintenance.insert(account_id);
-                    let _maintenance = Turn { busy: service.maintenance.clone(), account_id };
+                    let _maintenance = Turn {
+                        busy: service.maintenance.clone(),
+                        account_id,
+                    };
                     let capture = service.capture_successful_experience(account_id, saved);
                     tokio::pin!(capture);
-                    let mut interruption = tokio::time::interval(std::time::Duration::from_millis(25));
+                    let mut interruption =
+                        tokio::time::interval(std::time::Duration::from_millis(25));
                     loop {
                         tokio::select! {
                             biased;
                             _ = stop.changed() => break,
                             _ = interruption.tick() => {
-                                if service.deleting.contains(&account_id) || service.foreground_waiting.contains(&account_id) { break; }
+                                if service.deleting.contains(&account_id)
+                                    || service.foreground_waiting.contains(&account_id)
+                                {
+                                    break;
+                                }
                             }
                             () = &mut capture => break,
                         }
@@ -925,6 +946,12 @@ impl Assistant {
                 _ => None,
             })
             .collect();
+        let images = extract_event_images(ctx);
+        let effective_text = if text.trim().is_empty() && !images.is_empty() {
+            "请查看我发送的图片。"
+        } else {
+            text.as_str()
+        };
         let reply = self
             .platform_message(
                 ctx,
@@ -933,7 +960,8 @@ impl Assistant {
                 message.sender.clone(),
                 route,
                 message.message_id.as_str(),
-                &text,
+                effective_text,
+                images,
             )
             .await;
         if let Some(reply) = reply {
@@ -955,6 +983,7 @@ impl Assistant {
         route: DeliveryRoute,
         message_id: &str,
         text: &str,
+        images: Vec<String>,
     ) -> Option<&'static str> {
         let identity = match serde_json::to_vec(bot) {
             Ok(bytes) => bytes,
@@ -1024,6 +1053,7 @@ impl Assistant {
                 key,
                 retry_of.is_none().then(|| text.to_owned()),
                 retry_of,
+                images,
                 Some(AssistantDelivery::Platform(delivery)),
             )
             .await
@@ -1067,9 +1097,10 @@ impl Assistant {
                     .unwrap_or_default()
                     .to_owned()
             });
+        let images = extract_event_images(ctx);
         let trimmed = raw_text.trim();
         let text = if let Some(rest) = strip_ai_prefix(trimmed) {
-            if rest.is_empty() {
+            if rest.is_empty() && images.is_empty() {
                 ctx.send_reply_text("请在 /ai 后输入想聊的内容。".into(), "Assistant")
                     .await;
                 return;
@@ -1078,9 +1109,14 @@ impl Assistant {
         } else {
             trimmed
         };
-        if text.is_empty() {
-            return;
-        }
+        let effective_text = if text.is_empty() {
+            if images.is_empty() {
+                return;
+            }
+            "请查看我发送的图片。"
+        } else {
+            text
+        };
         let config = self.config.snapshot().await;
         let settings = effective_assistant_settings(&config.ai);
         if !settings.enabled {
@@ -1104,7 +1140,7 @@ impl Assistant {
                 .await;
             return;
         }
-        let retry_of = if text == "重试" {
+        let retry_of = if effective_text == "重试" && images.is_empty() {
             let latest = self
                 .db
                 .assistant_turns(account_id)
@@ -1163,8 +1199,9 @@ impl Assistant {
             .submit(
                 account_id,
                 key,
-                retry_of.is_none().then(|| text.to_owned()),
+                retry_of.is_none().then(|| effective_text.to_owned()),
                 retry_of,
+                images,
                 Some(delivery),
             )
             .await
@@ -1195,7 +1232,8 @@ impl Assistant {
                     .await;
             }
             Err(error) => {
-                let preview = crate::core::message_log::sanitize_diagnostic_preview(text, 200);
+                let preview =
+                    crate::core::message_log::sanitize_diagnostic_preview(effective_text, 200);
                 tracing::warn!(
                     account_id,
                     error_kind = error.kind(),
@@ -1208,6 +1246,59 @@ impl Assistant {
             }
         }
     }
+}
+
+/// 从网页对话或私聊事件中提取图片（支持公网 HTTP(S) 链接与宿主验证后的 `data:image/...;base64,...` 内联图，最多 4 张）。
+fn extract_event_images(ctx: &RuntimeEventContext<'_>) -> Vec<String> {
+    const MAX_EVENT_IMAGES: usize = 4;
+    let is_supported = |raw: &str| {
+        let trimmed = raw.trim();
+        trimmed.starts_with("data:image/")
+            || trimmed.starts_with("https://")
+            || trimmed.starts_with("http://")
+    };
+    let mut images = Vec::new();
+    if let Some(message) = ctx.domain_event.as_ref().and_then(|event| event.message()) {
+        for segment in &message.segments {
+            if let MessageSegment::Image { source, .. } = segment {
+                let raw = source.as_str().trim();
+                if is_supported(raw) && !images.iter().any(|existing| existing == raw) {
+                    images.push(raw.to_owned());
+                    if images.len() == MAX_EVENT_IMAGES {
+                        return images;
+                    }
+                }
+            }
+        }
+        return images;
+    }
+    if let Some(segments) = ctx
+        .event
+        .get("message")
+        .and_then(serde_json::Value::as_array)
+    {
+        for segment in segments {
+            if segment.get("type").and_then(serde_json::Value::as_str) != Some("image") {
+                continue;
+            }
+            let raw = segment
+                .get("data")
+                .and_then(|data| {
+                    data.get("url")
+                        .and_then(serde_json::Value::as_str)
+                        .or_else(|| data.get("file").and_then(serde_json::Value::as_str))
+                })
+                .map(str::trim)
+                .unwrap_or_default();
+            if is_supported(raw) && !images.iter().any(|existing| existing == raw) {
+                images.push(raw.to_owned());
+                if images.len() == MAX_EVENT_IMAGES {
+                    break;
+                }
+            }
+        }
+    }
+    images
 }
 
 /// 若消息以 `/ai` 开头（不区分大小写且后跟空白或结束），返回去掉前缀后的正文。

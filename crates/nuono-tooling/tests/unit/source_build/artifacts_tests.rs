@@ -363,7 +363,7 @@ fn artifact_collection_retains_receipt_backups_pending_jobs_and_modified_files()
     let current = fixture.candidate("current", vec![]);
     publish_candidate(&fixture.target(), &current, Some("current-job")).unwrap();
     let awaiting = fixture.candidate("awaiting", vec![]);
-    let job = fixture.0.join("data/.plugin-jobs/pending.json");
+    let job = fixture.0.join("data/runtime/plugin-jobs/pending.json");
     durable_json(
         &job,
         &serde_json::json!({"phase":"awaiting_restart", "artifact":awaiting}),

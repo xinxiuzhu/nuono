@@ -292,28 +292,45 @@ impl ServerRestartService {
         let source_root = self.source_root.clone();
         let config_path = self.config_path.clone();
         let action_router = self.action_router.clone();
+        let jobs_dir = crate::source_operations::jobs::directory_from_data(&self.data);
         #[cfg(test)]
         let prebuild_hook = self.prebuild_hook.clone();
         Ok(PreparedRestart::new_with_prebuild(
             true,
             move || async move {
+                let mut job = create_restart_prebuild_job(&jobs_dir)?;
+                let job_log =
+                    crate::source_operations::jobs::log_output(jobs_dir.clone(), job.id.clone());
+                job_log("检测到源码变更，开始后台预编译新版本（期间服务保持在线）…");
                 tokio::spawn(async move {
                     tracing::info!(
                         %reason,
+                        job_id = %job.id,
                         "检测到源码变更，正在后台预编译新版本（期间服务保持在线）"
                     );
                     let build_result = run_restart_prebuild(
                         source_root,
                         guards.build.clone(),
                         config_path,
+                        job_log.clone(),
                         #[cfg(test)]
                         prebuild_hook,
                     )
                     .await;
-                    if let Err(detail) = build_result {
+                    if let Err((detail, failed_extensions)) = build_result {
                         tracing::error!(
+                            job_id = %job.id,
                             error = %detail,
                             "重启前源码预编译失败，已取消重启并保持当前服务在线"
+                        );
+                        job_log(&format!("重启前源码预编译失败：{detail}"));
+                        job.failed_extensions = failed_extensions;
+                        job.error = Some(detail.clone());
+                        let _ = nuono_tooling::recovery::phase(
+                            &jobs_dir,
+                            &mut job,
+                            "failed",
+                            "重启前源码预编译失败，已取消重启并保持当前服务在线",
                         );
                         if let (Some(router), Some(reply)) = (action_router, reply) {
                             notify_prebuild_failure(&router, reply, &detail).await;
@@ -322,10 +339,26 @@ impl ServerRestartService {
                         return;
                     }
                     if control.last_signal().is_some() {
-                        tracing::info!("后台预编译完成时服务已在停止或重启，跳过重复触发");
+                        tracing::info!(
+                            job_id = %job.id,
+                            "后台预编译完成时服务已在停止或重启，跳过重复触发"
+                        );
+                        let _ = nuono_tooling::recovery::phase(
+                            &jobs_dir,
+                            &mut job,
+                            "superseded",
+                            "编译完成时服务已在停止或重启",
+                        );
                         return;
                     }
-                    tracing::info!(%reason, "重启前源码预编译完成，即将重启服务");
+                    job_log("重启前源码预编译完成，正在重启 Nuono 使新版本生效。");
+                    let _ = nuono_tooling::recovery::phase(
+                        &jobs_dir,
+                        &mut job,
+                        "awaiting_restart",
+                        "源码预编译完成，正在重启 Nuono 使新版本生效",
+                    );
+                    tracing::info!(%reason, job_id = %job.id, "重启前源码预编译完成，即将重启服务");
                     if let (Some(db), Some(reply)) = (db, reply)
                         && let Err(error) = crate::restart_receipt::record(&db, reply).await
                     {
@@ -347,25 +380,65 @@ fn cargo_available() -> bool {
         || crate::source_operations::jobs::tool_exists("cargo")
 }
 
+fn create_restart_prebuild_job(
+    directory: &Path,
+) -> Result<nuono_tooling::recovery::StoreJob, String> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let job = nuono_tooling::recovery::StoreJob {
+        kind: source_build::SourceKind::Plugin,
+        id: uuid::Uuid::new_v4().to_string(),
+        plugin_id: "nuono".into(),
+        operation: "restart_prebuild".into(),
+        phase: "building".into(),
+        message: "检测到源码变更，正在后台预编译新版本（期间服务保持在线），编译通过后将自动重启"
+            .into(),
+        error: None,
+        created_at: now.clone(),
+        updated_at: now,
+        repo_url: None,
+        previous_commit: None,
+        previous_branch: None,
+        target_commit: None,
+        expected_source_commit: None,
+        source_switched: Some(false),
+        staged_name: None,
+        runtime_name: None,
+        previously_enabled: false,
+        expected: None,
+        artifact: None,
+        failed_extensions: Vec::new(),
+        owner_pid: std::process::id(),
+        log: String::new(),
+        last_log_line: None,
+    };
+    nuono_tooling::recovery::persist(directory, &job)?;
+    Ok(job)
+}
+
 async fn run_restart_prebuild(
     source_root: Option<PathBuf>,
     build_lock: Option<Arc<source_build::ApplicationBuildLock>>,
     config_path: PathBuf,
+    job_log: source_build::BuildOutput,
     #[cfg(test)] prebuild_hook: Option<PrebuildHook>,
-) -> Result<(), String> {
+) -> Result<(), (String, Vec<source_build::FailedExtension>)> {
     #[cfg(test)]
     if let Some(hook) = prebuild_hook {
         return tokio::task::spawn_blocking(move || hook())
             .await
-            .map_err(|error| format!("预编译任务异常退出：{error}"))?;
+            .map_err(|error| (format!("预编译任务异常退出：{error}"), Vec::new()))?
+            .map_err(|error| (error, Vec::new()));
     }
-    let root = source_root.ok_or_else(|| "未找到源码工作区，无法执行预编译".to_string())?;
-    let lock = build_lock.ok_or_else(|| "缺少应用构建锁，无法执行预编译".to_string())?;
+    let root =
+        source_root.ok_or_else(|| ("未找到源码工作区，无法执行预编译".to_string(), Vec::new()))?;
+    let lock =
+        build_lock.ok_or_else(|| ("缺少应用构建锁，无法执行预编译".to_string(), Vec::new()))?;
     let captured_lines = Arc::new(std::sync::Mutex::new(VecDeque::with_capacity(
         MAX_CAPTURED_BUILD_LINES,
     )));
     let capture_sink = captured_lines.clone();
     let output: source_build::BuildOutput = Arc::new(move |line| {
+        job_log(line);
         let (clean, _) = nuono_core::telemetry::sanitize_file_line(line);
         let trimmed = clean.trim();
         if trimmed.is_empty() {
@@ -386,12 +459,18 @@ async fn run_restart_prebuild(
             &lock,
             &config_path,
         )
-        .map_err(|error| format!("{error:#}"))
+        .map_err(|error| {
+            let failed = error
+                .downcast_ref::<source_build::BuildFailure>()
+                .map(|failure| failure.failed_extensions.clone())
+                .unwrap_or_default();
+            (format!("{error:#}"), failed)
+        })
     })
     .await
-    .map_err(|error| format!("预编译任务异常退出：{error}"))
+    .map_err(|error| (format!("预编译任务异常退出：{error}"), Vec::new()))
     .and_then(|result| result);
-    result.map_err(|error| format_prebuild_error(&captured_lines, &error))
+    result.map_err(|(error, failed)| (format_prebuild_error(&captured_lines, &error), failed))
 }
 
 fn format_prebuild_error(lines: &std::sync::Mutex<VecDeque<String>>, error: &str) -> String {
@@ -799,10 +878,15 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        // 预编译进行期间：服务保持在线（尚未发出重启信号），同时互斥锁防止并发重启。
+        // 预编译进行期间：服务保持在线（尚未发出重启信号），同时持久化 restart_prebuild 任务且互斥锁防止并发重启。
         assert!(running.control.last_signal().is_none());
         assert!(running.operation_lock.try_lock().is_err());
         assert!(running.reserve("concurrent", true, None).await.is_err());
+        let jobs_dir = crate::source_operations::jobs::directory_from_data(&running.data);
+        let active_jobs = nuono_tooling::recovery::read_jobs(&jobs_dir).unwrap();
+        assert_eq!(active_jobs.len(), 1);
+        assert_eq!(active_jobs[0].operation, "restart_prebuild");
+        assert_eq!(active_jobs[0].phase, "building");
 
         release_tx.send(Ok(())).unwrap();
         let signal = tokio::time::timeout(Duration::from_secs(3), signals.recv())
@@ -812,6 +896,11 @@ mod tests {
         assert!(signal.is_restart());
         assert_eq!(signal.reason(), "prebuild success");
         assert!(running.operation_lock.try_lock().is_err());
+        let done_jobs = nuono_tooling::recovery::read_jobs(&jobs_dir).unwrap();
+        assert_eq!(done_jobs[0].phase, "awaiting_restart");
+        let log =
+            std::fs::read_to_string(jobs_dir.join(format!("{}.log", done_jobs[0].id))).unwrap();
+        assert!(log.contains("预编译完成"));
     }
 
     #[tokio::test]
@@ -841,6 +930,17 @@ mod tests {
         assert!(
             running.control.last_signal().is_none(),
             "预编译失败不得触发服务重启"
+        );
+        let jobs_dir = crate::source_operations::jobs::directory_from_data(&running.data);
+        let failed_jobs = nuono_tooling::recovery::read_jobs(&jobs_dir).unwrap();
+        assert_eq!(failed_jobs.len(), 1);
+        assert_eq!(failed_jobs[0].operation, "restart_prebuild");
+        assert_eq!(failed_jobs[0].phase, "failed");
+        assert!(
+            failed_jobs[0]
+                .error
+                .as_deref()
+                .is_some_and(|text| text.contains("syntax error"))
         );
         // 解锁后应允许重新发起重启预约。
         let retry = running.reserve("retry", true, None).await;

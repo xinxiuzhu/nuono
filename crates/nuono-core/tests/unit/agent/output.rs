@@ -60,6 +60,8 @@ fn task(
                 "模型调用中断".into()
             },
             sticker: None,
+            generated_images: Vec::new(),
+            generated_audio: Vec::new(),
         })
     })
 }

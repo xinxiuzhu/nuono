@@ -18,8 +18,8 @@ use chat::present_conversation_content;
 use config::{UpdateAiConfigPayload, build_ai_config_patch, mask_api_key};
 #[cfg(test)]
 use memories::{
-    CreateMemoryPayload, MemoryGraphQuery, MemoryQuery, create_memory, delete_memory, get_memory,
-    get_memory_graph, list_memories,
+    CreateMemoryPayload, MemoryGraphQuery, MemoryQuery, SessionSummaryQuery, create_memory,
+    delete_memory, get_memory, get_memory_graph, list_memories, list_session_summaries,
 };
 #[cfg(test)]
 use nuono_core::db::AgentMemoryRecord;
@@ -56,9 +56,14 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(config::get_ai_config))
         .routes(routes!(config::update_ai_config))
+        .routes(routes!(config::test_vector_store))
         .routes(routes!(
             config::get_default_user_quota,
             config::set_default_user_quota
+        ))
+        .routes(routes!(
+            config::get_default_group_quota,
+            config::set_default_group_quota
         ))
         .routes(routes!(chat::chat))
         .routes(routes!(chat::chat_stream))
@@ -76,8 +81,13 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(runs::collect_agent_children))
         .routes(routes!(runs::resume_agent_approval))
         .routes(routes!(memories::list_memories))
+        .routes(routes!(memories::list_session_summaries))
         .routes(routes!(memories::get_memory_graph))
         .routes(routes!(memories::maintain_memories))
+        .routes(routes!(memories::sleep_consolidate_memories))
+        .routes(routes!(memories::list_persona_evolutions))
+        .routes(routes!(memories::lock_persona_evolution))
+        .routes(routes!(memories::rollback_persona_evolution))
         .routes(routes!(memories::pin_memory))
         .routes(routes!(memories::create_memory))
         .routes(routes!(memories::purge_expired_memories))
@@ -141,6 +151,51 @@ mod tests {
 
         // 密钥绝不进入普通设置树。
         assert!(!patch.settings.to_string().contains("sk-live"));
+    }
+
+    #[test]
+    fn vector_store_patch_routes_secrets_and_clear_flag_safely() {
+        let patch = build_ai_config_patch(payload(serde_json::json!({
+            "vector_store": {
+                "provider": "qdrant",
+                "endpoint": "https://demo.cloud.qdrant.io:6333/",
+                "collection": "nuono_memories",
+                "api_key": "qdrant-live-key"
+            }
+        })))
+        .expect("Qdrant 补丁应合法");
+        assert_eq!(
+            patch.secrets,
+            vec![(
+                "ai.vector_store.api_key".to_string(),
+                Some("qdrant-live-key".to_string())
+            )]
+        );
+        assert_eq!(
+            patch.settings["ai"]["vector_store"]["endpoint"],
+            "https://demo.cloud.qdrant.io:6333"
+        );
+        assert!(
+            patch.settings["ai"]["vector_store"]
+                .get("api_key")
+                .is_none()
+        );
+
+        // 打码回传不覆盖密钥；显式 clear_api_key 清空密钥。
+        let masked = build_ai_config_patch(payload(serde_json::json!({
+            "vector_store": { "api_key": "qdra****-key" }
+        })))
+        .expect("打码回传应合法");
+        assert!(masked.secrets.is_empty());
+
+        let cleared = build_ai_config_patch(payload(serde_json::json!({
+            "vector_store": { "clear_api_key": true }
+        })))
+        .expect("清空密钥补丁应合法");
+        assert_eq!(
+            cleared.secrets,
+            vec![("ai.vector_store.api_key".to_string(), None)]
+        );
     }
 
     #[test]

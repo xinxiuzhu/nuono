@@ -276,6 +276,7 @@ impl Database {
             scope_key: Set(record.scope_key),
             memory_key: Set(record.memory_key),
             content: Set(record.content),
+            tier: Set(record.tier.as_str().to_owned()),
             tags_json: Set(record.tags_json),
             enabled: Set(record.enabled),
             expires_at: Set(crate::clock::store_time(record.expires_at)),
@@ -344,6 +345,7 @@ impl Database {
                     &scopes,
                     AgentMemoryUpdateRecord {
                         content: Some(record.content),
+                        tier: Some(record.tier),
                         tags_json: record.tags_json,
                         enabled: Some(record.enabled),
                         expires_at: Some(record.expires_at),
@@ -447,6 +449,40 @@ impl Database {
         Ok(rows)
     }
 
+    /// 读取指定作用域中启用且未过期的热记忆，按置顶优先与编号升序返回以保持前缀稳定。
+    #[tracing::instrument(skip(self, scopes), err(Debug))]
+    pub async fn list_hot_memories(
+        &self,
+        scopes: &[(String, String)],
+        limit: u64,
+    ) -> Result<Vec<crate::entity::agent_memories::Model>> {
+        if scopes.is_empty() || limit == 0 || !self.is_ai_module_installed().await? {
+            return Ok(Vec::new());
+        }
+        let now = crate::clock::db_now();
+        let priority = sea_orm::sea_query::Expr::cust(
+            r#"CASE WHEN pinned = TRUE OR (pinned IS NULL AND (tags_json LIKE '%"explicit"%' OR tags_json LIKE '%"pinned"%')) THEN 1 ELSE 0 END"#,
+        );
+        let rows = crate::entity::agent_memories::Entity::find()
+            .filter(crate::entity::agent_memories::Column::Enabled.eq(true))
+            .filter(crate::entity::agent_memories::Column::Tier.eq("hot"))
+            .filter(
+                Condition::any()
+                    .add(crate::entity::agent_memories::Column::ExpiresAt.is_null())
+                    .add(
+                        crate::entity::agent_memories::Column::ExpiresAt
+                            .gt((now).timestamp_millis()),
+                    ),
+            )
+            .filter(memory_scope_condition(scopes))
+            .order_by_desc(priority)
+            .order_by_asc(crate::entity::agent_memories::Column::Id)
+            .limit(limit)
+            .all(self.orm())
+            .await?;
+        Ok(rows)
+    }
+
     #[tracing::instrument(skip(self, record), err(Debug))]
     pub async fn update_agent_memory(
         &self,
@@ -490,6 +526,10 @@ impl Database {
             .memory_key
             .unwrap_or_else(|| existing.memory_key.clone());
         let content = record.content.unwrap_or_else(|| existing.content.clone());
+        let tier = record
+            .tier
+            .map(|tier| tier.as_str().to_owned())
+            .unwrap_or_else(|| existing.tier.clone());
         let tags_json = record
             .tags_json
             .map(Some)
@@ -505,6 +545,7 @@ impl Database {
         active.scope_key = Set(scope_key);
         active.memory_key = Set(memory_key);
         active.content = Set(content);
+        active.tier = Set(tier);
         active.tags_json = Set(tags_json);
         active.enabled = Set(enabled);
         active.expires_at = Set(crate::clock::store_time(expires_at));
@@ -568,6 +609,9 @@ impl Database {
         }
         if let Some(value) = record.content {
             patch.content = Set(value);
+        }
+        if let Some(value) = record.tier {
+            patch.tier = Set(value.as_str().to_owned());
         }
         if let Some(value) = record.tags_json {
             patch.tags_json = Set(Some(value));
@@ -650,6 +694,66 @@ impl Database {
             .await?;
         tx.commit().await?;
         Ok(result.rows_affected)
+    }
+
+    /// 在单事务内按授权作用域批量调整记忆的冷热层级，返回 `(晋升热记忆数, 下沉冷记忆数)`。
+    #[tracing::instrument(skip(self, scopes, promote_ids, demote_ids), err(Debug))]
+    pub async fn set_memory_tiers(
+        &self,
+        scopes: &[(String, String)],
+        promote_ids: &[i64],
+        demote_ids: &[i64],
+        actor: Option<&str>,
+    ) -> Result<(usize, usize)> {
+        use crate::entity::agent_memories::{ActiveModel, Column, Entity};
+        if scopes.is_empty()
+            || (promote_ids.is_empty() && demote_ids.is_empty())
+            || !self.is_ai_module_installed().await?
+        {
+            return Ok((0, 0));
+        }
+        let tx = self.begin_write().await?;
+        lock_memory_scope_accounts(&tx, scopes.iter().map(|(_, key)| key.as_str())).await?;
+        let now = crate::clock::store_time(crate::clock::db_now());
+        let actor_owned = actor.map(str::to_owned);
+        let scope_filter = memory_scope_condition(scopes);
+
+        let mut promoted = 0usize;
+        if !promote_ids.is_empty() {
+            let result = Entity::update_many()
+                .set(ActiveModel {
+                    tier: Set("hot".to_owned()),
+                    updated_by: Set(actor_owned.clone()),
+                    updated_at: Set(now),
+                    ..Default::default()
+                })
+                .filter(Column::Id.is_in(promote_ids.iter().copied()))
+                .filter(Column::Tier.eq("cold"))
+                .filter(scope_filter.clone())
+                .exec(&tx)
+                .await?;
+            promoted = result.rows_affected as usize;
+        }
+
+        let mut demoted = 0usize;
+        if !demote_ids.is_empty() {
+            let result = Entity::update_many()
+                .set(ActiveModel {
+                    tier: Set("cold".to_owned()),
+                    updated_by: Set(actor_owned),
+                    updated_at: Set(now),
+                    ..Default::default()
+                })
+                .filter(Column::Id.is_in(demote_ids.iter().copied()))
+                .filter(Column::Tier.eq("hot"))
+                .filter(scope_filter)
+                .exec(&tx)
+                .await?;
+            demoted = result.rows_affected as usize;
+        }
+
+        tx.commit().await?;
+        Ok((promoted, demoted))
     }
 }
 

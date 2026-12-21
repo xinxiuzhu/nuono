@@ -6,6 +6,7 @@ mod sink;
 #[path = "../tests/unit/sandbox/tests.rs"]
 mod tests;
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use futures::FutureExt;
 use nuono_core::api::waiter::WaitManager;
 use nuono_core::core::platform::{
@@ -30,6 +31,10 @@ const MAX_PROCESSING: usize = 4;
 const MAX_TEXT_BYTES: usize = 16 * 1024;
 const MAX_MEDIA_BYTES: usize = 32 * 1024 * 1024;
 const MAX_MEDIA_ITEMS: usize = 64;
+/// 网页对话单张上传图片体积上限（与模型内联上限保持一致，4 MiB 原图编码后约 5.33 MiB）。
+pub(crate) const MAX_UPLOAD_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+/// 单条网页对话消息最多附带的图片数量（与多模态及图生图上限一致）。
+const MAX_MESSAGE_IMAGES: usize = 4;
 const SESSION_TTL: Duration = Duration::from_secs(30 * 60);
 const PROCESS_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -52,9 +57,28 @@ fn default_role() -> String {
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SendMessage {
+    #[serde(default)]
     pub text: String,
     #[serde(default)]
     pub at_bot: bool,
+    #[serde(default)]
+    pub media_ids: Vec<String>,
+}
+
+#[derive(Clone, Serialize, ToSchema)]
+pub(crate) struct UploadedChatMedia {
+    pub media_id: String,
+    pub url: String,
+    pub content_type: String,
+    pub file_name: String,
+    pub bytes: usize,
+}
+
+struct AttachedImage {
+    media_id: String,
+    url: String,
+    file_name: String,
+    data_uri: String,
 }
 
 #[derive(Clone, Serialize, ToSchema)]
@@ -313,7 +337,21 @@ impl Session {
         })
     }
 
-    fn unified_event(&self, raw: Value, message: &SendMessage) -> UnifiedEvent {
+    fn media_url(&self, media_id: &str) -> String {
+        let prefix = if self.mode == SessionMode::Test {
+            "sandbox"
+        } else {
+            "chat"
+        };
+        format!("/api/{prefix}/sessions/{}/media/{media_id}", self.id)
+    }
+
+    fn unified_event(
+        &self,
+        raw: Value,
+        message: &SendMessage,
+        images: &[AttachedImage],
+    ) -> UnifiedEvent {
         let mut segments = Vec::new();
         if message.at_bot && self.group_id.is_some() {
             segments.push(UnifiedSegment::At {
@@ -321,9 +359,16 @@ impl Session {
             });
             segments.push(UnifiedSegment::Text { text: " ".into() });
         }
-        segments.push(UnifiedSegment::Text {
-            text: message.text.clone(),
-        });
+        for image in images {
+            segments.push(UnifiedSegment::Image {
+                url: image.data_uri.clone(),
+            });
+        }
+        if !message.text.is_empty() {
+            segments.push(UnifiedSegment::Text {
+                text: message.text.clone(),
+            });
+        }
         UnifiedEvent::Message(UnifiedMessage {
             message_id: raw["message_id"].to_string(),
             self_id: self.bot_id,
@@ -347,13 +392,26 @@ impl Session {
             segments,
         })
     }
-    fn event(&self, receipt: &MessageReceipt, message: &SendMessage) -> Value {
+    fn event(
+        &self,
+        receipt: &MessageReceipt,
+        message: &SendMessage,
+        images: &[AttachedImage],
+    ) -> Value {
         let mut segments = Vec::new();
         if message.at_bot && self.group_id.is_some() {
             segments.push(json!({"type":"at","data":{"qq":self.bot_id.to_string()}}));
             segments.push(json!({"type":"text","data":{"text":" "}}));
         }
-        segments.push(json!({"type":"text","data":{"text":message.text}}));
+        for image in images {
+            segments.push(json!({
+                "type": "image",
+                "data": {"file": image.data_uri, "url": image.data_uri}
+            }));
+        }
+        if !message.text.is_empty() {
+            segments.push(json!({"type":"text","data":{"text":message.text}}));
+        }
         let mut event = json!({
             "time":chrono::Utc::now().timestamp(), "post_type":"message", "self_id":self.bot_id,
             "message_type":self.options.message_type, "sub_type": if self.group_id.is_some() { "normal" } else { "friend" },
@@ -591,14 +649,78 @@ impl SandboxManager {
             .ok_or_else(|| validation("测试媒体已被清理"))
     }
 
+    /// 校验并暂存用户上传的网页对话图片（仅允许 PNG/JPEG/WebP 且按二进制魔数核验）。
+    pub(crate) fn upload_image(
+        &self,
+        owner: i64,
+        id: &str,
+        bytes: Vec<u8>,
+        raw_name: Option<&str>,
+    ) -> Result<UploadedChatMedia> {
+        if bytes.is_empty() {
+            return Err(validation("上传的图片内容不能为空"));
+        }
+        if bytes.len() > MAX_UPLOAD_IMAGE_BYTES {
+            return Err(validation("单张图片不能超过 4 MiB"));
+        }
+        let (content_type, ext) = nuono_core::ai::image_gen::detect_image_format(&bytes)
+            .ok_or_else(|| validation("仅支持 PNG、JPEG 或 WebP 格式的图片"))?;
+        let file_name = sanitize_upload_file_name(raw_name, ext);
+        let size = bytes.len();
+        let session = self.get(owner, id)?;
+        let mut state = session.state();
+        session.ensure_open()?;
+        state.touched_at = Instant::now();
+        if state.media.len() >= MAX_MEDIA_ITEMS
+            || size > MAX_MEDIA_BYTES.saturating_sub(state.media_bytes)
+        {
+            return Err(validation("当前会话图片缓存已满，请清空或重置会话后再上传"));
+        }
+        let media_id = uuid::Uuid::new_v4().to_string();
+        state.media_bytes += size;
+        state.media.insert(
+            media_id.clone(),
+            CapturedMedia {
+                bytes: bytes.into(),
+                content_type: content_type.to_owned(),
+                file_name: file_name.clone(),
+                inline: true,
+            },
+        );
+        drop(state);
+        Ok(UploadedChatMedia {
+            url: session.media_url(&media_id),
+            media_id,
+            content_type: content_type.to_owned(),
+            file_name,
+            bytes: size,
+        })
+    }
+
     pub(crate) fn send(
         &self,
         owner: i64,
         id: &str,
         message: SendMessage,
     ) -> Result<MessageReceipt> {
-        if message.text.trim().is_empty() || message.text.len() > MAX_TEXT_BYTES {
-            return Err(validation("消息不能为空，且最多 16 KiB"));
+        if message.text.len() > MAX_TEXT_BYTES {
+            return Err(validation("消息最多 16 KiB"));
+        }
+        if message.media_ids.len() > MAX_MESSAGE_IMAGES {
+            return Err(validation("单条消息最多附带 4 张图片"));
+        }
+        if message.text.trim().is_empty() && message.media_ids.is_empty() {
+            return Err(validation("消息不能为空，请输入文字或附带图片"));
+        }
+        let mut unique_media_ids = Vec::with_capacity(message.media_ids.len());
+        for media_id in &message.media_ids {
+            let trimmed = media_id.trim();
+            if trimmed.is_empty() {
+                return Err(validation("附带的图片编号无效"));
+            }
+            if !unique_media_ids.iter().any(|existing| existing == trimmed) {
+                unique_media_ids.push(trimmed.to_owned());
+            }
         }
         let session = self.get(owner, id)?;
         let slot = session
@@ -611,17 +733,54 @@ impl SandboxManager {
         let mut state = session.state();
         session.ensure_open()?;
         state.touched_at = Instant::now();
+        let mut attached_images = Vec::with_capacity(unique_media_ids.len());
+        for media_id in &unique_media_ids {
+            let captured = state
+                .media
+                .get(media_id)
+                .ok_or_else(|| validation("附带的图片已过期或不存在，请重新上传"))?;
+            if !captured.content_type.starts_with("image/") {
+                return Err(validation("当前仅支持附带图片文件"));
+            }
+            attached_images.push(AttachedImage {
+                media_id: media_id.clone(),
+                url: session.media_url(media_id),
+                file_name: captured.file_name.clone(),
+                data_uri: format!(
+                    "data:{};base64,{}",
+                    captured.content_type,
+                    STANDARD.encode(&captured.bytes)
+                ),
+            });
+        }
         drop(state);
         let mut segments = vec![];
         if message.at_bot && session.group_id.is_some() {
             segments.push(json!({"type":"at","data":{"qq":session.bot_id.to_string()}}));
         }
-        segments.push(json!({"type":"text","data":{"text":message.text}}));
-        let receipt = session.push("incoming", segments, None, None, vec![])?;
+        for image in &attached_images {
+            segments.push(json!({
+                "type": "image",
+                "data": {"url": image.url, "name": image.file_name}
+            }));
+        }
+        if !message.text.trim().is_empty() {
+            segments.push(json!({"type":"text","data":{"text":message.text}}));
+        }
+        let attached_media_ids: Vec<String> = attached_images
+            .iter()
+            .map(|image| image.media_id.clone())
+            .collect();
+        let receipt = session.push("incoming", segments, None, None, attached_media_ids)?;
+        let preview_source = if message.text.trim().is_empty() {
+            "[图片]"
+        } else {
+            &message.text
+        };
         let input_preview =
-            nuono_core::core::message_log::sanitize_diagnostic_preview(&message.text, 200);
-        let event = session.event(&receipt, &message);
-        let unified = session.unified_event(event, &message);
+            nuono_core::core::message_log::sanitize_diagnostic_preview(preview_source, 200);
+        let event = session.event(&receipt, &message, &attached_images);
+        let unified = session.unified_event(event, &message, &attached_images);
         let kernel = self.kernel.clone();
         let sink = Arc::new(
             sink::SandboxSink::new(Arc::downgrade(&session))
@@ -754,6 +913,24 @@ impl Drop for SandboxManager {
         for session in self.sessions().values() {
             session.close(&self.kernel.action_router(), &self.waits);
         }
+    }
+}
+
+fn sanitize_upload_file_name(raw_name: Option<&str>, ext: &str) -> String {
+    let fallback = format!("image.{ext}");
+    let Some(name) = raw_name else {
+        return fallback;
+    };
+    let base = name.rsplit(['/', '\\']).next().unwrap_or_default().trim();
+    let cleaned: String = base
+        .chars()
+        .filter(|ch| !ch.is_control() && *ch != '/' && *ch != '\\')
+        .take(96)
+        .collect();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        fallback
+    } else {
+        cleaned
     }
 }
 

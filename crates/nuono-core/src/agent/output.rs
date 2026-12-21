@@ -32,6 +32,9 @@ trait ReplyOutput: Sync {
     async fn image(&self, _bytes: &[u8]) -> bool {
         true
     }
+    async fn audio(&self, _bytes: &[u8]) -> bool {
+        true
+    }
     async fn control(&self, params: Value) -> Result<Value>;
     fn native_request(&self) -> Option<Value>;
 }
@@ -43,6 +46,9 @@ impl ReplyOutput for RuntimeEventContext<'_> {
     }
     async fn image(&self, bytes: &[u8]) -> bool {
         self.send_reply_image(bytes, "AgentRuntime").await
+    }
+    async fn audio(&self, bytes: &[u8]) -> bool {
+        self.send_reply_audio(bytes, "AgentRuntime").await
     }
     async fn control(&self, params: Value) -> Result<Value> {
         if let (Some(transport), Some(event)) = (&self.action_transport, &self.domain_event) {
@@ -272,7 +278,7 @@ async fn deliver_to<T: ReplyOutput>(
     };
     let (result, ()) = tokio::join!(compute, consume);
     let snapshot = progress.borrow().clone();
-    let (final_content, sticker_ref) = match result {
+    let (final_content, sticker_ref, generated_images, generated_audio) = match result {
         Ok(reply) => {
             let sticker_ref = reply.sticker.and_then(|sticker| {
                 reply
@@ -281,11 +287,21 @@ async fn deliver_to<T: ReplyOutput>(
                     .as_ref()
                     .map(|persona| (persona.id.clone(), sticker))
             });
-            (reply.content, sticker_ref)
+            (
+                reply.content,
+                sticker_ref,
+                reply.generated_images,
+                reply.generated_audio,
+            )
         }
         Err(error) => {
             tracing::warn!(%error, "Background Agent run failed");
-            (format!("Agent 任务失败：{error}"), None)
+            (
+                format!("Agent 任务失败：{error}"),
+                None,
+                Vec::new(),
+                Vec::new(),
+            )
         }
     };
     if delivery.failed {
@@ -307,6 +323,8 @@ async fn deliver_to<T: ReplyOutput>(
                         .map(|_| ())
                 } else {
                     output.text(final_content).await;
+                    send_generated_images(output, &generated_images).await;
+                    send_generated_audio(output, &generated_audio).await;
                     send_persona_sticker(output, sticker_ref).await;
                     return;
                 }
@@ -336,12 +354,73 @@ async fn deliver_to<T: ReplyOutput>(
             let _ = delivery.command("cancel", None).await;
         }
         if delivery.sent != final_content
-            && (!final_content.trim().is_empty() || sticker_ref.is_none())
+            && (!final_content.trim().is_empty()
+                || (sticker_ref.is_none()
+                    && generated_images.is_empty()
+                    && generated_audio.is_empty()))
         {
             output.text(final_content).await;
         }
     }
+    send_generated_images(output, &generated_images).await;
+    send_generated_audio(output, &generated_audio).await;
     send_persona_sticker(output, sticker_ref).await;
+}
+
+/// 读取并投递本次对话中由内置文生图工具生成的图片（受文件名规范与 10 MiB 上限保护）。
+async fn send_generated_images<T: ReplyOutput>(output: &T, filenames: &[String]) {
+    let dir = crate::core::paths::Paths::root().generated_media();
+    for filename in filenames {
+        if !nuono_ai::image_gen::is_safe_generated_media_filename(filename) {
+            continue;
+        }
+        let path = dir.join(filename);
+        let Ok(metadata) = tokio::fs::symlink_metadata(&path).await else {
+            tracing::warn!(filename, "生成图片文件不存在，跳过发送");
+            continue;
+        };
+        if !metadata.is_file()
+            || metadata.len() > nuono_ai::image_gen::MAX_GENERATED_IMAGE_BYTES as u64
+        {
+            continue;
+        }
+        match tokio::fs::read(&path).await {
+            Ok(bytes) if !bytes.is_empty() => {
+                output.image(&bytes).await;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(%error, filename, "读取生成图片失败");
+            }
+        }
+    }
+}
+
+/// 读取并投递本次对话中由内置语音合成工具生成的语音文件（受文件名规范与 10 MiB 上限保护）。
+async fn send_generated_audio<T: ReplyOutput>(output: &T, filenames: &[String]) {
+    let dir = crate::core::paths::Paths::root().generated_media();
+    for filename in filenames {
+        if !nuono_ai::image_gen::is_safe_generated_media_filename(filename) {
+            continue;
+        }
+        let path = dir.join(filename);
+        let Ok(metadata) = tokio::fs::symlink_metadata(&path).await else {
+            tracing::warn!(filename, "生成语音文件不存在，跳过发送");
+            continue;
+        };
+        if !metadata.is_file() || metadata.len() > nuono_ai::tts::MAX_GENERATED_AUDIO_BYTES as u64 {
+            continue;
+        }
+        match tokio::fs::read(&path).await {
+            Ok(bytes) if !bytes.is_empty() => {
+                output.audio(&bytes).await;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(%error, filename, "读取生成语音失败");
+            }
+        }
+    }
 }
 
 /// 读取并投递角色专属表情包图片（受路径规范与 5 MiB 上限保护，读取失败只记日志不中断主回复）。

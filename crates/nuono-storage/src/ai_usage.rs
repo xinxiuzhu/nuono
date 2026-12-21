@@ -8,8 +8,9 @@ use chrono::{DateTime, Datelike, Duration, FixedOffset, Timelike, Utc};
 use nuono_ai::usage::{UsageEvent, UsageObserver};
 use nuono_app::entitlement::{
     AiTokenQuotaExceeded, AiTokenQuotaLimits, AiTokenQuotaSnapshot, AiTokenQuotaUsage,
-    DEFAULT_USER_QUOTA_SUBJECT_ID, EntitlementUpsert, FEATURE_AI_DEFAULT_USER_QUOTA,
-    FEATURE_AI_TOKEN_QUOTA, SOURCE_MANUAL, STATUS_ACTIVE, SUBJECT_GROUP, SUBJECT_USER,
+    DEFAULT_GROUP_QUOTA_SUBJECT_ID, DEFAULT_USER_QUOTA_SUBJECT_ID, EntitlementUpsert,
+    FEATURE_AI_DEFAULT_GROUP_QUOTA, FEATURE_AI_DEFAULT_USER_QUOTA, FEATURE_AI_TOKEN_QUOTA,
+    SOURCE_MANUAL, STATUS_ACTIVE, SUBJECT_GROUP, SUBJECT_USER,
 };
 use sea_orm::{
     AccessMode, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait,
@@ -558,58 +559,91 @@ impl Database {
         })
     }
 
-    /// 按自然时区边界聚合总览 Token 趋势（与消息趋势共用同一时间桶口径）。
-    pub async fn ai_token_trend_rows(
+    /// 按自然时区边界聚合总览 Token 趋势与窗口内各模型消耗（与消息趋势共用同一时间桶口径）。
+    pub async fn ai_token_trend(
         &self,
         range: crate::statistics::MessageTrendRange,
         tz_offset_minutes: i32,
-    ) -> Result<Vec<crate::statistics::TokenTrend>> {
-        self.ai_token_trend_rows_at(range, tz_offset_minutes, *crate::clock::db_now())
+    ) -> Result<crate::statistics::TokenTrendReport> {
+        self.ai_token_trend_at(range, tz_offset_minutes, *crate::clock::db_now())
             .await
     }
 
-    pub(crate) async fn ai_token_trend_rows_at(
+    pub(crate) async fn ai_token_trend_at(
         &self,
         range: crate::statistics::MessageTrendRange,
         tz_offset_minutes: i32,
         now_utc: DateTime<Utc>,
-    ) -> Result<Vec<crate::statistics::TokenTrend>> {
+    ) -> Result<crate::statistics::TokenTrendReport> {
         let (start_ms, end_ms, step_ms, labels) =
             crate::db::trend_time_buckets(range, tz_offset_minutes, now_utc)?;
         self.flush_ai_usage().await?;
         if !self.is_ai_module_installed().await? {
-            return Ok(labels
-                .into_iter()
-                .map(|time| crate::statistics::TokenTrend {
-                    time,
-                    input_tokens: 0,
-                    output_tokens: 0,
-                    total_tokens: 0,
-                    requests: 0,
-                })
-                .collect());
+            return Ok(crate::statistics::TokenTrendReport {
+                items: labels
+                    .into_iter()
+                    .map(|time| crate::statistics::TokenTrend {
+                        time,
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        total_tokens: 0,
+                        requests: 0,
+                        cached_input_eligible_tokens: 0,
+                        cached_input_matched_tokens: 0,
+                    })
+                    .collect(),
+                models: Vec::new(),
+            });
         }
-        let sql = match self.backend() {
-            DbBackend::Postgres => {
+        let (sql, model_sql) = match self.backend() {
+            DbBackend::Postgres => (
                 "SELECT ((started_at_ms - $1) / $3)::BIGINT AS bucket, \
                         CAST(COALESCE(SUM(COALESCE(input_tokens, 0)), 0) AS TEXT) AS input_tokens, \
                         CAST(COALESCE(SUM(COALESCE(output_tokens, 0)), 0) AS TEXT) AS output_tokens, \
                         CAST(COALESCE(SUM(COALESCE(total_tokens, COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0))), 0) AS TEXT) AS total_tokens, \
-                        CAST(COUNT(*) AS TEXT) AS requests \
+                        CAST(COUNT(*) AS TEXT) AS requests, \
+                        CAST(COALESCE(SUM(CASE WHEN input_tokens IS NOT NULL AND cached_input_tokens IS NOT NULL THEN input_tokens ELSE 0 END), 0) AS TEXT) AS cached_input_eligible_tokens, \
+                        CAST(COALESCE(SUM(CASE WHEN input_tokens IS NOT NULL AND cached_input_tokens IS NOT NULL THEN (CASE WHEN cached_input_tokens > input_tokens THEN input_tokens ELSE cached_input_tokens END) ELSE 0 END), 0) AS TEXT) AS cached_input_matched_tokens \
                  FROM nuono_ai_usage_events \
                  WHERE started_at_ms >= $1 AND started_at_ms < $2 \
-                 GROUP BY bucket ORDER BY bucket ASC"
-            }
-            DbBackend::Sqlite => {
+                 GROUP BY bucket ORDER BY bucket ASC",
+                "SELECT model, provider, COALESCE(MAX(NULLIF(name, '')), '') AS name, \
+                        CAST(COALESCE(SUM(COALESCE(input_tokens, 0)), 0) AS TEXT) AS input_tokens, \
+                        CAST(COALESCE(SUM(COALESCE(output_tokens, 0)), 0) AS TEXT) AS output_tokens, \
+                        CAST(COALESCE(SUM(COALESCE(total_tokens, COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0))), 0) AS TEXT) AS total_tokens, \
+                        CAST(COUNT(*) AS TEXT) AS requests, \
+                        CAST(COALESCE(SUM(CASE WHEN input_tokens IS NOT NULL AND cached_input_tokens IS NOT NULL THEN input_tokens ELSE 0 END), 0) AS TEXT) AS cached_input_eligible_tokens, \
+                        CAST(COALESCE(SUM(CASE WHEN input_tokens IS NOT NULL AND cached_input_tokens IS NOT NULL THEN (CASE WHEN cached_input_tokens > input_tokens THEN input_tokens ELSE cached_input_tokens END) ELSE 0 END), 0) AS TEXT) AS cached_input_matched_tokens \
+                 FROM nuono_ai_usage_events \
+                 WHERE started_at_ms >= $1 AND started_at_ms < $2 \
+                 GROUP BY model, provider \
+                 ORDER BY COALESCE(SUM(COALESCE(total_tokens, COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0))), 0) DESC, COUNT(*) DESC, model ASC \
+                 LIMIT 50",
+            ),
+            DbBackend::Sqlite => (
                 "SELECT CAST(((started_at_ms - ?1) / ?3) AS INTEGER) AS bucket, \
                         CAST(COALESCE(SUM(COALESCE(input_tokens, 0)), 0) AS TEXT) AS input_tokens, \
                         CAST(COALESCE(SUM(COALESCE(output_tokens, 0)), 0) AS TEXT) AS output_tokens, \
                         CAST(COALESCE(SUM(COALESCE(total_tokens, COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0))), 0) AS TEXT) AS total_tokens, \
-                        CAST(COUNT(*) AS TEXT) AS requests \
+                        CAST(COUNT(*) AS TEXT) AS requests, \
+                        CAST(COALESCE(SUM(CASE WHEN input_tokens IS NOT NULL AND cached_input_tokens IS NOT NULL THEN input_tokens ELSE 0 END), 0) AS TEXT) AS cached_input_eligible_tokens, \
+                        CAST(COALESCE(SUM(CASE WHEN input_tokens IS NOT NULL AND cached_input_tokens IS NOT NULL THEN (CASE WHEN cached_input_tokens > input_tokens THEN input_tokens ELSE cached_input_tokens END) ELSE 0 END), 0) AS TEXT) AS cached_input_matched_tokens \
                  FROM nuono_ai_usage_events \
                  WHERE started_at_ms >= ?1 AND started_at_ms < ?2 \
-                 GROUP BY bucket ORDER BY bucket ASC"
-            }
+                 GROUP BY bucket ORDER BY bucket ASC",
+                "SELECT model, provider, COALESCE(MAX(NULLIF(name, '')), '') AS name, \
+                        CAST(COALESCE(SUM(COALESCE(input_tokens, 0)), 0) AS TEXT) AS input_tokens, \
+                        CAST(COALESCE(SUM(COALESCE(output_tokens, 0)), 0) AS TEXT) AS output_tokens, \
+                        CAST(COALESCE(SUM(COALESCE(total_tokens, COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0))), 0) AS TEXT) AS total_tokens, \
+                        CAST(COUNT(*) AS TEXT) AS requests, \
+                        CAST(COALESCE(SUM(CASE WHEN input_tokens IS NOT NULL AND cached_input_tokens IS NOT NULL THEN input_tokens ELSE 0 END), 0) AS TEXT) AS cached_input_eligible_tokens, \
+                        CAST(COALESCE(SUM(CASE WHEN input_tokens IS NOT NULL AND cached_input_tokens IS NOT NULL THEN (CASE WHEN cached_input_tokens > input_tokens THEN input_tokens ELSE cached_input_tokens END) ELSE 0 END), 0) AS TEXT) AS cached_input_matched_tokens \
+                 FROM nuono_ai_usage_events \
+                 WHERE started_at_ms >= ?1 AND started_at_ms < ?2 \
+                 GROUP BY model, provider \
+                 ORDER BY COALESCE(SUM(COALESCE(total_tokens, COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0))), 0) DESC, COUNT(*) DESC, model ASC \
+                 LIMIT 50",
+            ),
             other => {
                 return Err(NuonoError::NotImplemented(format!(
                     "Token 趋势不支持后端 {other:?}"
@@ -624,37 +658,92 @@ impl Database {
                 [start_ms.into(), end_ms.into(), step_ms.into()],
             ))
             .await?;
-        let mut buckets = vec![(0_i64, 0_i64, 0_i64, 0_i64); labels.len()];
+        let mut buckets = vec![(0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64); labels.len()];
         for row in rows {
             let bucket: i64 = row.try_get("", "bucket")?;
             let input_tokens = i64::try_from(parsed(&row, "input_tokens")?).unwrap_or(i64::MAX);
             let output_tokens = i64::try_from(parsed(&row, "output_tokens")?).unwrap_or(i64::MAX);
             let total_tokens = i64::try_from(parsed(&row, "total_tokens")?).unwrap_or(i64::MAX);
             let requests = i64::try_from(parsed(&row, "requests")?).unwrap_or(i64::MAX);
+            let cached_input_eligible_tokens =
+                i64::try_from(parsed(&row, "cached_input_eligible_tokens")?).unwrap_or(i64::MAX);
+            let cached_input_matched_tokens =
+                i64::try_from(parsed(&row, "cached_input_matched_tokens")?).unwrap_or(i64::MAX);
             if let Ok(index) = usize::try_from(bucket)
                 && let Some(slot) = buckets.get_mut(index)
             {
-                *slot = (input_tokens, output_tokens, total_tokens, requests);
+                *slot = (
+                    input_tokens,
+                    output_tokens,
+                    total_tokens,
+                    requests,
+                    cached_input_eligible_tokens,
+                    cached_input_matched_tokens,
+                );
             }
         }
-        Ok(labels
+        let items = labels
             .into_iter()
             .zip(buckets)
             .map(
-                |(time, (input_tokens, output_tokens, total_tokens, requests))| {
+                |(
+                    time,
+                    (
+                        input_tokens,
+                        output_tokens,
+                        total_tokens,
+                        requests,
+                        cached_input_eligible_tokens,
+                        cached_input_matched_tokens,
+                    ),
+                )| {
                     crate::statistics::TokenTrend {
                         time,
                         input_tokens,
                         output_tokens,
                         total_tokens,
                         requests,
+                        cached_input_eligible_tokens,
+                        cached_input_matched_tokens,
                     }
                 },
             )
-            .collect())
+            .collect();
+
+        let model_rows = self
+            .orm()
+            .query_all_raw(Statement::from_sql_and_values(
+                self.backend(),
+                model_sql,
+                [start_ms.into(), end_ms.into()],
+            ))
+            .await?;
+        let mut models = Vec::with_capacity(model_rows.len());
+        for row in model_rows {
+            models.push(crate::statistics::TokenTrendModel {
+                model: row.try_get("", "model")?,
+                name: row.try_get("", "name")?,
+                provider: row.try_get("", "provider")?,
+                input_tokens: i64::try_from(parsed(&row, "input_tokens")?).unwrap_or(i64::MAX),
+                output_tokens: i64::try_from(parsed(&row, "output_tokens")?).unwrap_or(i64::MAX),
+                total_tokens: i64::try_from(parsed(&row, "total_tokens")?).unwrap_or(i64::MAX),
+                requests: i64::try_from(parsed(&row, "requests")?).unwrap_or(i64::MAX),
+                cached_input_eligible_tokens: i64::try_from(parsed(
+                    &row,
+                    "cached_input_eligible_tokens",
+                )?)
+                .unwrap_or(i64::MAX),
+                cached_input_matched_tokens: i64::try_from(parsed(
+                    &row,
+                    "cached_input_matched_tokens",
+                )?)
+                .unwrap_or(i64::MAX),
+            });
+        }
+        Ok(crate::statistics::TokenTrendReport { items, models })
     }
 
-    /// 按指定功能键读取生效的 AI 周期配额上限（优先取站长手动配置，否则取其他生效来源）。
+    /// 按指定功能键读取生效的 AI 周期配额上限（多条有效权益按「取最高值」合并，确保较高限额生效）。
     async fn get_ai_quota_limits_by_feature(
         &self,
         subject_type: &str,
@@ -672,22 +761,22 @@ impl Database {
             .filter(entitlements::Column::Status.eq(STATUS_ACTIVE))
             .all(self.orm())
             .await?;
-        let active: Vec<_> = rows
-            .into_iter()
-            .filter(|row| {
-                row.starts_at_ms <= now_ms
-                    && row.expires_at_ms.is_none_or(|expires| expires > now_ms)
-            })
-            .collect();
-        let chosen = active
-            .iter()
-            .find(|row| row.source == SOURCE_MANUAL)
-            .or_else(|| active.first());
-        let Some(row) = chosen else {
+        let mut active_limits = Vec::new();
+        for row in rows {
+            if row.starts_at_ms <= now_ms
+                && row.expires_at_ms.is_none_or(|expires| expires > now_ms)
+            {
+                let parsed = serde_json::from_str::<AiTokenQuotaLimits>(&row.limits_json)
+                    .map_err(|_| NuonoError::DatabaseQuery("Token 配额配置格式异常".into()))?;
+                if !parsed.is_empty() {
+                    active_limits.push(parsed);
+                }
+            }
+        }
+        if active_limits.is_empty() {
             return Ok(AiTokenQuotaLimits::default());
-        };
-        serde_json::from_str::<AiTokenQuotaLimits>(&row.limits_json)
-            .map_err(|_| NuonoError::DatabaseQuery("Token 配额配置格式异常".into()))
+        }
+        Ok(AiTokenQuotaLimits::merge_highest(&active_limits))
     }
 
     /// 读取群组或个人当前生效的 AI 周期配额上限。
@@ -700,13 +789,14 @@ impl Database {
             .await
     }
 
-    /// 查询群组或个人在当前「分钟 / 小时 / 日 / 月」内已计入配额的 Token 消耗。
+    /// 查询群组或个人在当前「分钟 / 自定义滚动窗口 / 小时 / 日 / 月」内已计入配额的 Token 与次数消耗。
     pub async fn ai_token_quota_usage_at(
         &self,
         subject_type: &str,
         subject_id: i64,
         tz_offset_minutes: i32,
         now_utc: DateTime<Utc>,
+        window_secs: Option<u64>,
     ) -> Result<AiTokenQuotaUsage> {
         if subject_id <= 0 {
             return Ok(AiTokenQuotaUsage::default());
@@ -717,6 +807,12 @@ impl Database {
         }
         let (minute_start, hour_start, day_start, month_start) =
             quota_window_starts(tz_offset_minutes, now_utc)?;
+        let now_ms = now_utc.timestamp_millis();
+        let window_start = window_secs
+            .filter(|secs| *secs > 0)
+            .map(|secs| now_ms.saturating_sub((secs as i64).saturating_mul(1000)))
+            .unwrap_or(i64::MAX);
+        let min_start = month_start.min(window_start);
         let subject_col = match subject_type {
             SUBJECT_GROUP => "group_id",
             SUBJECT_USER => "account_id",
@@ -734,26 +830,30 @@ impl Database {
                     CAST(COALESCE(SUM(CASE WHEN started_at_ms >= $2 THEN {token_expr} ELSE 0 END), 0) AS TEXT) AS minute_tokens, \
                     CAST(COALESCE(SUM(CASE WHEN started_at_ms >= $3 THEN {token_expr} ELSE 0 END), 0) AS TEXT) AS hour_tokens, \
                     CAST(COALESCE(SUM(CASE WHEN started_at_ms >= $4 THEN {token_expr} ELSE 0 END), 0) AS TEXT) AS day_tokens, \
-                    CAST(COALESCE(SUM({token_expr}), 0) AS TEXT) AS month_tokens, \
+                    CAST(COALESCE(SUM(CASE WHEN started_at_ms >= $5 THEN {token_expr} ELSE 0 END), 0) AS TEXT) AS month_tokens, \
+                    CAST(COALESCE(SUM(CASE WHEN started_at_ms >= $6 THEN {token_expr} ELSE 0 END), 0) AS TEXT) AS window_tokens, \
                     CAST(COALESCE(SUM(CASE WHEN started_at_ms >= $2 THEN 1 ELSE 0 END), 0) AS TEXT) AS minute_requests, \
                     CAST(COALESCE(SUM(CASE WHEN started_at_ms >= $3 THEN 1 ELSE 0 END), 0) AS TEXT) AS hour_requests, \
                     CAST(COALESCE(SUM(CASE WHEN started_at_ms >= $4 THEN 1 ELSE 0 END), 0) AS TEXT) AS day_requests, \
-                    CAST(COUNT(*) AS TEXT) AS month_requests \
+                    CAST(COALESCE(SUM(CASE WHEN started_at_ms >= $5 THEN 1 ELSE 0 END), 0) AS TEXT) AS month_requests, \
+                    CAST(COALESCE(SUM(CASE WHEN started_at_ms >= $6 THEN 1 ELSE 0 END), 0) AS TEXT) AS window_requests \
                  FROM nuono_ai_usage_events \
-                 WHERE {subject_col} = $1 AND quota_counted = TRUE AND started_at_ms >= $5"
+                 WHERE {subject_col} = $1 AND quota_counted = TRUE AND started_at_ms >= $7"
             ),
             DbBackend::Sqlite => format!(
                 "SELECT \
                     CAST(COALESCE(SUM(CASE WHEN started_at_ms >= ?2 THEN {token_expr} ELSE 0 END), 0) AS TEXT) AS minute_tokens, \
                     CAST(COALESCE(SUM(CASE WHEN started_at_ms >= ?3 THEN {token_expr} ELSE 0 END), 0) AS TEXT) AS hour_tokens, \
                     CAST(COALESCE(SUM(CASE WHEN started_at_ms >= ?4 THEN {token_expr} ELSE 0 END), 0) AS TEXT) AS day_tokens, \
-                    CAST(COALESCE(SUM({token_expr}), 0) AS TEXT) AS month_tokens, \
+                    CAST(COALESCE(SUM(CASE WHEN started_at_ms >= ?5 THEN {token_expr} ELSE 0 END), 0) AS TEXT) AS month_tokens, \
+                    CAST(COALESCE(SUM(CASE WHEN started_at_ms >= ?6 THEN {token_expr} ELSE 0 END), 0) AS TEXT) AS window_tokens, \
                     CAST(COALESCE(SUM(CASE WHEN started_at_ms >= ?2 THEN 1 ELSE 0 END), 0) AS TEXT) AS minute_requests, \
                     CAST(COALESCE(SUM(CASE WHEN started_at_ms >= ?3 THEN 1 ELSE 0 END), 0) AS TEXT) AS hour_requests, \
                     CAST(COALESCE(SUM(CASE WHEN started_at_ms >= ?4 THEN 1 ELSE 0 END), 0) AS TEXT) AS day_requests, \
-                    CAST(COUNT(*) AS TEXT) AS month_requests \
+                    CAST(COALESCE(SUM(CASE WHEN started_at_ms >= ?5 THEN 1 ELSE 0 END), 0) AS TEXT) AS month_requests, \
+                    CAST(COALESCE(SUM(CASE WHEN started_at_ms >= ?6 THEN 1 ELSE 0 END), 0) AS TEXT) AS window_requests \
                  FROM nuono_ai_usage_events \
-                 WHERE {subject_col} = ?1 AND quota_counted = 1 AND started_at_ms >= ?5"
+                 WHERE {subject_col} = ?1 AND quota_counted = 1 AND started_at_ms >= ?7"
             ),
             other => {
                 return Err(NuonoError::NotImplemented(format!(
@@ -772,6 +872,8 @@ impl Database {
                     hour_start.into(),
                     day_start.into(),
                     month_start.into(),
+                    window_start.into(),
+                    min_start.into(),
                 ],
             ))
             .await?
@@ -785,6 +887,8 @@ impl Database {
             hour_requests: parsed(&row, "hour_requests")?,
             day_requests: parsed(&row, "day_requests")?,
             month_requests: parsed(&row, "month_requests")?,
+            window_tokens: parsed(&row, "window_tokens")?,
+            window_requests: parsed(&row, "window_requests")?,
         })
     }
 
@@ -798,12 +902,24 @@ impl Database {
         let limits = self
             .get_ai_token_quota_limits(subject_type, subject_id)
             .await?;
+        let effective_window_secs = if limits.window_secs.is_some() {
+            limits.window_secs
+        } else if limits.is_empty() {
+            match subject_type {
+                SUBJECT_GROUP => self.get_default_group_ai_quota_limits().await?.window_secs,
+                SUBJECT_USER => self.get_default_user_ai_quota_limits().await?.window_secs,
+                _ => None,
+            }
+        } else {
+            None
+        };
         let usage = self
             .ai_token_quota_usage_at(
                 subject_type,
                 subject_id,
                 tz_offset_minutes,
                 *crate::clock::db_now(),
+                effective_window_secs,
             )
             .await?;
         Ok(AiTokenQuotaSnapshot { limits, usage })
@@ -891,7 +1007,51 @@ impl Database {
         self.get_default_user_ai_quota_limits().await
     }
 
-    /// 独立校验群组与个人 AI 周期配额（覆盖 Token 与对话次数）；个人未单独设限时自动继承全站默认用户额度。
+    /// 读取全站默认群组 AI 周期配额上限（未单独配置单群配额的群组自动继承）。
+    pub async fn get_default_group_ai_quota_limits(&self) -> Result<AiTokenQuotaLimits> {
+        self.get_ai_quota_limits_by_feature(
+            SUBJECT_GROUP,
+            DEFAULT_GROUP_QUOTA_SUBJECT_ID,
+            FEATURE_AI_DEFAULT_GROUP_QUOTA,
+        )
+        .await
+    }
+
+    /// 保存或清空全站默认群组 AI 周期配额（全部留空时撤销默认限制）。
+    pub async fn set_default_group_ai_quota(
+        &self,
+        limits: &AiTokenQuotaLimits,
+    ) -> Result<AiTokenQuotaLimits> {
+        limits.validate()?;
+        if limits.is_empty() {
+            let _ = self
+                .revoke_entitlement(
+                    SUBJECT_GROUP,
+                    DEFAULT_GROUP_QUOTA_SUBJECT_ID,
+                    FEATURE_AI_DEFAULT_GROUP_QUOTA,
+                    SOURCE_MANUAL,
+                )
+                .await?;
+        } else {
+            let limits_json = serde_json::to_string(limits)
+                .map_err(|_| NuonoError::Validation("默认群组配额序列化失败".into()))?;
+            let now_ms = crate::clock::db_now().timestamp_millis();
+            self.upsert_entitlement(&EntitlementUpsert {
+                subject_type: SUBJECT_GROUP.to_owned(),
+                subject_id: DEFAULT_GROUP_QUOTA_SUBJECT_ID,
+                feature_key: FEATURE_AI_DEFAULT_GROUP_QUOTA.to_owned(),
+                source: SOURCE_MANUAL.to_owned(),
+                source_ref: None,
+                starts_at_ms: now_ms,
+                expires_at_ms: None,
+                limits_json,
+            })
+            .await?;
+        }
+        self.get_default_group_ai_quota_limits().await
+    }
+
+    /// 独立校验群组与个人 AI 周期配额（覆盖 Token、对话次数与自定义滚动窗口）；未单独设限时自动继承全站默认额度。
     pub async fn check_ai_token_quota(
         &self,
         account_id: Option<i64>,
@@ -909,12 +1069,21 @@ impl Database {
         tz_offset_minutes: i32,
         now_utc: DateTime<Utc>,
     ) -> Result<Option<AiTokenQuotaExceeded>> {
-        // 先校验群额度，再校验个人额度（个人未设限时自动回退全站默认用户额度），任一超限即拦截。
+        // 先校验群额度（未设限时回退全站默认群组额度），再校验个人额度（未设限时回退全站默认用户额度），任一超限即拦截。
         if let Some(id) = group_id.filter(|id| *id > 0) {
-            let limits = self.get_ai_token_quota_limits(SUBJECT_GROUP, id).await?;
+            let mut limits = self.get_ai_token_quota_limits(SUBJECT_GROUP, id).await?;
+            if limits.is_empty() {
+                limits = self.get_default_group_ai_quota_limits().await?;
+            }
             if !limits.is_empty() {
                 let usage = self
-                    .ai_token_quota_usage_at(SUBJECT_GROUP, id, tz_offset_minutes, now_utc)
+                    .ai_token_quota_usage_at(
+                        SUBJECT_GROUP,
+                        id,
+                        tz_offset_minutes,
+                        now_utc,
+                        limits.window_secs,
+                    )
                     .await?;
                 if let Some(exceeded) = limits.first_exceeded(SUBJECT_GROUP, id, &usage) {
                     return Ok(Some(exceeded));
@@ -928,7 +1097,13 @@ impl Database {
             }
             if !limits.is_empty() {
                 let usage = self
-                    .ai_token_quota_usage_at(SUBJECT_USER, id, tz_offset_minutes, now_utc)
+                    .ai_token_quota_usage_at(
+                        SUBJECT_USER,
+                        id,
+                        tz_offset_minutes,
+                        now_utc,
+                        limits.window_secs,
+                    )
                     .await?;
                 if let Some(exceeded) = limits.first_exceeded(SUBJECT_USER, id, &usage) {
                     return Ok(Some(exceeded));

@@ -61,9 +61,6 @@ pub(crate) async fn async_main(cli: Cli) -> anyhow::Result<i32> {
         .await
         .map_err(anyhow::Error::msg)?;
     transfer_stage.finish();
-    let assets_stage = startup_progress::Stage::new("管理界面资产检查与迁移");
-    let migrated = paths.migrate_legacy_hub_assets()?;
-    assets_stage.finish();
     let cfg_arc = Arc::new(cfg_manager);
 
     // 4. 初始化日志系统。此时只能拿到 bootstrap 级别（TOML/环境变量）；数据库里的
@@ -77,10 +74,6 @@ pub(crate) async fn async_main(cli: Cli) -> anyhow::Result<i32> {
     let telemetry_guard = telemetry::init(telemetry_config);
     startup_progress::telemetry_ready();
     telemetry_stage.finish();
-    if migrated > 0 {
-        info!(directories = migrated, "📁 管理界面资产已迁移到 data/hub");
-    }
-    debug!(path = "data/configs", "框架配置文件已就绪");
 
     info!(target: "nuono::startup", "Nuono v{} 启动中…", env!("CARGO_PKG_VERSION"));
 

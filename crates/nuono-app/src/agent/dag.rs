@@ -190,6 +190,8 @@ impl AgentRuntime {
                             context: state.context,
                             content: state.reply.unwrap_or_default(),
                             sticker: None,
+                            generated_images: Vec::new(),
+                            generated_audio: Vec::new(),
                         });
                     }
                     tracing::warn!(%error, run_id = %row.id, "子任务执行中断，等待统一收尾");

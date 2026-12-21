@@ -190,7 +190,7 @@ async fn directory(state: &AppState, id: &str) -> Result<PathBuf, HttpError> {
 }
 
 async fn directory_checked(state: &AppState, id: &str) -> Result<PathBuf, HttpError> {
-    let root = state.paths.hub().join("companion-assets");
+    let root = state.paths.companion_assets();
     let path = root.join(id);
     for component in [&root, &path] {
         match tokio::fs::symlink_metadata(component).await {

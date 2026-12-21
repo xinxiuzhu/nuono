@@ -29,6 +29,7 @@ async fn memory(db: &Database, scope: &str, key: &str, content: &str) -> i64 {
         scope_key: scope.into(),
         memory_key: key.into(),
         content: content.into(),
+        tier: nuono_app::agent::store::MemoryTier::Cold,
         tags_json: None,
         enabled: true,
         expires_at: None,

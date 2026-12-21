@@ -613,6 +613,31 @@ impl Database {
             .map(Into::into))
     }
 
+    /// 供后台睡眠整理按 `(platform, group_id)` 查找群绑定的启用角色卡。
+    pub async fn resolve_persona_for_group_scope(
+        &self,
+        platform: &str,
+        group_id: &str,
+    ) -> Result<Option<PersonaRecord>> {
+        if !self.is_ai_module_installed().await? {
+            return Ok(None);
+        }
+        let mut binding = Query::select();
+        binding
+            .column(ai_persona_bindings::Column::PersonaId)
+            .from(ai_persona_bindings::Entity)
+            .and_where(ai_persona_bindings::Column::Platform.eq(platform))
+            .and_where(ai_persona_bindings::Column::GroupId.eq(group_id));
+        Ok(ai_personas::Entity::find()
+            .filter(ai_personas::Column::OwnerUserId.is_null())
+            .filter(ai_personas::Column::Enabled.eq(true))
+            .filter(ai_personas::Column::Id.in_subquery(binding.to_owned()))
+            .order_by_desc(ai_personas::Column::UpdatedAt)
+            .one(self.orm())
+            .await?
+            .map(Into::into))
+    }
+
     /// 按会话类型（群聊/频道 或 私聊）解析全局兜底角色卡；专用范围优先于 `global`。
     pub async fn resolve_default_ai_persona(
         &self,

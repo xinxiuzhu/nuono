@@ -16,6 +16,8 @@ pub const USER_CONTEXT_ROLE: &str = "user_context";
 const HISTORY_VERSION: u8 = 1;
 const MAX_IMAGES: usize = 4;
 const MAX_IMAGE_URL_BYTES: usize = 8192;
+/// 单张内联 `data:image/...;base64,...` 图片上限（与宿主 4 MiB 原图编码预算匹配）。
+const MAX_INLINE_IMAGE_DATA_URI_BYTES: usize = 6 * 1024 * 1024;
 
 pub(super) struct MessageInput {
     pub(super) content: String,
@@ -143,6 +145,27 @@ fn usable_image_url(url: &str) -> bool {
             .is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https") && parsed.has_host())
 }
 
+/// 校验宿主构造的内联图片 Data URI（仅允许 PNG/JPEG/WebP/GIF，且限制体积，不落入数据库历史表）。
+fn usable_inline_image_data_uri(source: &str) -> bool {
+    if source.is_empty()
+        || source.len() > MAX_INLINE_IMAGE_DATA_URI_BYTES
+        || source.chars().any(char::is_whitespace)
+        || source.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let Some((header, payload)) = source.split_once(',') else {
+        return false;
+    };
+    if payload.is_empty() {
+        return false;
+    }
+    header.eq_ignore_ascii_case("data:image/png;base64")
+        || header.eq_ignore_ascii_case("data:image/jpeg;base64")
+        || header.eq_ignore_ascii_case("data:image/webp;base64")
+        || header.eq_ignore_ascii_case("data:image/gif;base64")
+}
+
 /// 序列化后存放在会话历史 `content` 列中的用户消息记录。
 ///
 /// 保留完整的发言人平台身份与命名空间；外层通过数据库的 `role = "user_context"` 区分信封，`version` 字段用于后续格式演进。
@@ -213,7 +236,9 @@ impl HistoryMessage {
 
 impl AgentContext {
     pub fn user_message(&self, clean_text: &str) -> ChatMessage {
-        HistoryMessage::from_context(self, clean_text).chat_message()
+        let mut record = HistoryMessage::from_context(self, clean_text);
+        record.images = bounded_runtime_images(&self.images);
+        record.chat_message()
     }
 
     /// 在群聊等多人共享会话中附带回复目标元数据，防止多个并发任务乱序完成时丢失回复归属。
@@ -238,6 +263,22 @@ impl AgentContext {
 fn bounded_images(images: &[String]) -> Vec<String> {
     let mut bounded = Vec::new();
     for image in images.iter().filter(|image| usable_image_url(image)) {
+        if !bounded.contains(image) {
+            bounded.push(image.clone());
+            if bounded.len() == MAX_IMAGES {
+                break;
+            }
+        }
+    }
+    bounded
+}
+
+fn bounded_runtime_images(images: &[String]) -> Vec<String> {
+    let mut bounded = Vec::new();
+    for image in images
+        .iter()
+        .filter(|image| usable_image_url(image) || usable_inline_image_data_uri(image))
+    {
         if !bounded.contains(image) {
             bounded.push(image.clone());
             if bounded.len() == MAX_IMAGES {
@@ -745,5 +786,22 @@ mod tests {
         assert!(msg.content.contains("member-B"));
         assert!(!msg.content.contains("不在当前会话的近期记录中"));
         assert_eq!(msg.images, vec!["https://example.com/err.png"]);
+    }
+
+    #[test]
+    fn inline_data_uri_images_reach_current_turn_without_bloating_history() {
+        let inline = "data:image/png;base64,iVBORw0KGgo=".to_owned();
+        let remote = "https://example.com/pic.png".to_owned();
+        let unsafe_svg = "data:image/svg+xml;base64,PHN2Zz4=".to_owned();
+        let ctx = context(vec![MessageSegment::text("帮我改一下这张图")], false).with_images(vec![
+            inline.clone(),
+            remote.clone(),
+            unsafe_svg,
+        ]);
+        let current = ctx.user_message("帮我改一下这张图");
+        assert_eq!(current.images, vec![inline, remote.clone()]);
+        let raw_history = ctx.history_content("帮我改一下这张图");
+        let restored = HistoryMessage::decode(USER_CONTEXT_ROLE, &raw_history).unwrap();
+        assert_eq!(restored.images, vec![remote]);
     }
 }

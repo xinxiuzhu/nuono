@@ -35,45 +35,19 @@ pub(crate) fn start(
                     if !business.business_is_running() {
                         return;
                     }
-                    // 记忆整理支持在收到停机信号时随时中断退出。
+                    // 记忆整理与定时睡眠巩固均支持在收到停机信号时随时中断退出。
                     if let Some(Err(error)) =
                         until_cancelled(&stop, runtime.maintain_memories(true)).await
                     {
                         warn!(%error, "闲时记忆整理失败，稍后重试");
                     }
-                }
-            },
-        ),
-    );
-
-    let stop = tasks.token();
-    let assistant = manager.event_kernel.assistant.clone();
-    let companion_business = manager.clone();
-    let retention_cursor = Arc::new(Mutex::new(None::<String>));
-    tasks.spawn(
-        "companion-retention",
-        periodic(
-            stop.clone(),
-            Duration::from_secs(60),
-            Duration::from_secs(60),
-            move || {
-                let assistant = assistant.clone();
-                let stop = stop.clone();
-                let cursor = retention_cursor.clone();
-                let business = companion_business.clone();
-                async move {
-                    if !business.business_is_running() {
-                        return;
-                    }
-                    let mut cursor = cursor.lock().await;
-                    if let Some(Err(error)) =
-                        until_cancelled(&stop, assistant.maintain_companion_history(&mut cursor))
-                            .await
+                    if let Some(Err(error)) = until_cancelled(
+                        &stop,
+                        runtime.sleep_consolidate(nuono_app::agent::sleep::SleepTrigger::Scheduled),
+                    )
+                    .await
                     {
-                        warn!(
-                            error_kind = error.kind(),
-                            "个人历史压缩暂未完成，保留原始内容"
-                        );
+                        warn!(%error, "定时睡眠整理失败，稍后重试");
                     }
                 }
             },

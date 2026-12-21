@@ -790,6 +790,36 @@ async fn fetch_remote_model_list(
     api_key: &str,
     protocol: &str,
 ) -> ApiReply<Vec<ProviderModelItem>> {
+    // Fish Audio 的语音引擎标识（model 请求头）并非社区声线目录，直接返回官方可用引擎清单。
+    if protocol == "fish_audio" {
+        return ApiResponse::ok(vec![
+            ProviderModelItem {
+                id: "s3-pro".into(),
+                name: "s3-pro（推荐最新旗舰）".into(),
+            },
+            ProviderModelItem {
+                id: "s3-pro-free".into(),
+                name: "s3-pro-free（免费体验档）".into(),
+            },
+            ProviderModelItem {
+                id: "s2.1-pro".into(),
+                name: "s2.1-pro".into(),
+            },
+            ProviderModelItem {
+                id: "s2.1-pro-free".into(),
+                name: "s2.1-pro-free（免费体验档）".into(),
+            },
+            ProviderModelItem {
+                id: "s2-pro".into(),
+                name: "s2-pro".into(),
+            },
+            ProviderModelItem {
+                id: "drama-3".into(),
+                name: "drama-3".into(),
+            },
+        ]);
+    }
+
     // 重定向逐跳复检，防止通过 302 把密钥带到内网或本机管理面。
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
@@ -825,6 +855,16 @@ async fn fetch_remote_model_list(
             let base = base_url.strip_suffix("/openai").unwrap_or(base_url);
             let url = format!("{base}/models");
             client.get(&url).header("x-goog-api-key", api_key)
+        }
+        "elevenlabs" => {
+            let url = if let Ok(parsed) = reqwest::Url::parse(base_url)
+                && matches!(parsed.path(), "" | "/")
+            {
+                format!("{base_url}/v1/models")
+            } else {
+                format!("{base_url}/models")
+            };
+            client.get(&url).header("xi-api-key", api_key)
         }
         _ => {
             let url = format!("{base_url}/models");
@@ -895,6 +935,35 @@ fn parse_remote_model_list(
                     .filter(|label| !label.trim().is_empty())
                     .unwrap_or_else(|| id.clone());
                 ProviderModelItem { id, name }
+            })
+            .collect());
+    }
+
+    if protocol == "elevenlabs" {
+        #[derive(Debug, serde::Deserialize)]
+        struct ElevenLabsModelObject {
+            model_id: String,
+            name: Option<String>,
+            #[serde(default = "default_true")]
+            can_do_text_to_speech: bool,
+        }
+        fn default_true() -> bool {
+            true
+        }
+        let parsed: Vec<ElevenLabsModelObject> =
+            serde_json::from_str(body_text).map_err(|e| e.to_string())?;
+        return Ok(parsed
+            .into_iter()
+            .filter(|m| m.can_do_text_to_speech && !m.model_id.trim().is_empty())
+            .map(|m| {
+                let name = m
+                    .name
+                    .filter(|label| !label.trim().is_empty())
+                    .unwrap_or_else(|| m.model_id.clone());
+                ProviderModelItem {
+                    id: m.model_id,
+                    name,
+                }
             })
             .collect());
     }

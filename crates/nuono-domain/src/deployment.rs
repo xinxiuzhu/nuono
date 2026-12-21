@@ -12,7 +12,10 @@ pub const DEFAULT_BUILD_TIMEOUT: Duration =
     Duration::from_secs(DEFAULT_BUILD_TIMEOUT_MINS as u64 * 60);
 
 pub fn is_reserved_plugin_name(name: &str) -> bool {
-    name.eq_ignore_ascii_case("hub")
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "db" | "web" | "assets" | "cache" | "runtime" | "plugins" | "hub"
+    )
 }
 
 /// 源码构建参数；仅从 `nuono.toml` 的 `[build]` 段读取，修改后在下一次构建时生效。

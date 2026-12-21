@@ -101,21 +101,29 @@ impl AgentRuntime {
         }
         Ok(result)
     }
+    /// 执行一次定时或手动“睡眠整理”（冷记忆向量预热 + 冷热记忆巩固 + 可选会话级人格演化）。
+    pub async fn sleep_consolidate(
+        &self,
+        trigger: nuono_app::agent::sleep::SleepTrigger,
+    ) -> crate::error::Result<nuono_app::agent::sleep::SleepConsolidationResult> {
+        let require_idle = trigger == nuono_app::agent::sleep::SleepTrigger::Scheduled;
+        let indexed = match self.inner.maintain_semantic_memories(require_idle).await {
+            Ok(count) => count,
+            Err(_) => {
+                tracing::warn!("睡眠整理阶段冷记忆语义索引预热失败，继续执行记忆巩固");
+                0
+            }
+        };
+        let mut result = self.inner.sleep_consolidate(trigger).await?;
+        result.indexed_memories = indexed;
+        Ok(result)
+    }
     pub(crate) async fn prepare_companion_memory(
         &self,
         ctx: &AgentContext,
         phase: nuono_app::agent::companion_memory::MemoryPhase,
     ) -> crate::error::Result<nuono_app::agent::companion_memory::MemoryPlan> {
         self.inner.prepare_companion_memory(ctx, phase).await
-    }
-    pub(crate) async fn compress_companion_history(
-        &self,
-        ctx: &AgentContext,
-        experiences: &[nuono_app::agent::companion_memory::CompanionExperience],
-    ) -> crate::error::Result<nuono_app::agent::companion_memory::CompanionSummary> {
-        self.inner
-            .compress_companion_history(ctx, experiences)
-            .await
     }
     pub async fn submit_text(
         &self,
@@ -181,6 +189,11 @@ impl AgentRuntime {
         self.inner.tool_registry()
     }
 
+    /// 尽力清理外部向量库中已删除或失效的记忆点位（不影响主库操作成功率）。
+    pub async fn delete_external_vector_memories(&self, memory_ids: &[i64]) {
+        self.inner.delete_external_vector_memories(memory_ids).await;
+    }
+
     pub async fn handle_text(
         &self,
         ctx: AgentContext,
@@ -216,6 +229,9 @@ impl AgentRuntime {
         registry: Arc<ToolRegistry>,
     ) -> Self {
         let embeddings = crate::ai::memory_embeddings::for_memory(db.clone());
+        let reranker = crate::ai::memory_rerank::for_memory(db.clone());
+        let vector_store = crate::ai::vector_store::for_memory();
+        let decision = crate::ai::decision_gate::for_agent(db.clone());
         Self {
             replies: Arc::new(replies::ReplyTasks::default()),
             inner: nuono_app::agent::runtime::AgentRuntime::with_ports(
@@ -224,7 +240,10 @@ impl AgentRuntime {
                 Arc::new(BuiltinModelProviderFactory { db }),
                 registry,
             )
-            .with_memory_embeddings(embeddings),
+            .with_memory_embeddings(embeddings)
+            .with_memory_reranker(reranker)
+            .with_memory_vector_store(vector_store)
+            .with_decision_port(decision),
         }
     }
 }

@@ -15,7 +15,7 @@ async fn private_cards_and_versioned_assets_require_the_account_owner() {
         .parse::<i64>()
         .unwrap();
     let filename = format!("{}.png", uuid::Uuid::new_v4());
-    let root = fixture.state.paths.hub().join("companion-assets").join(id);
+    let root = fixture.state.paths.companion_assets().join(id);
     tokio::fs::create_dir_all(&root).await.unwrap();
     tokio::fs::write(root.join(&filename), b"private-fixture-image")
         .await

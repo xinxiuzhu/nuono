@@ -142,10 +142,10 @@ fn scan(paths: &nuono_core::core::Paths) -> DiskSnapshot {
             volumes.push(volume);
         }
     }
-    let mut assets = vec![paths.hub()];
-    if let Ok(entries) = fs::read_dir(&paths.data) {
+    let mut assets = vec![paths.assets(), paths.cache()];
+    if let Ok(entries) = fs::read_dir(paths.plugin_data_root()) {
         for entry in entries.take(10_000).flatten() {
-            if entry.file_name() != "hub" && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 assets.push(entry.path().join("assets"));
             }
         }
@@ -157,11 +157,7 @@ fn scan(paths: &nuono_core::core::Paths) -> DiskSnapshot {
         categories: vec![
             category("build", "构建产物", vec![target]),
             category("logs", "日志文件", vec![paths.logs.clone()]),
-            category(
-                "backups",
-                "数据库与实例备份",
-                vec![paths.data.join("backup")],
-            ),
+            category("backups", "数据库与实例备份", vec![paths.db_backups()]),
             category("assets", "插件素材与管理界面资产", assets),
         ],
         clean_available: check.is_ok(),

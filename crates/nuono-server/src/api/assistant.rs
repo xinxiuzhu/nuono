@@ -1,6 +1,9 @@
 use axum::{
     extract::State,
-    http::{StatusCode, header::CACHE_CONTROL},
+    http::{
+        StatusCode,
+        header::{CACHE_CONTROL, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS},
+    },
     response::IntoResponse,
 };
 use chrono::{DateTime, Utc};
@@ -16,7 +19,7 @@ use crate::{
     AppState,
     api::{
         ApiReply, ApiResponse,
-        input::{ApiCaller, ApiJson, ApiQuery},
+        input::{ApiCaller, ApiJson, ApiPath, ApiQuery},
     },
 };
 
@@ -30,6 +33,59 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(link, unlink))
         .routes(routes!(settings, update_settings))
         .routes(routes!(get_grant, set_grant))
+        .routes(routes!(get_generated_media))
+}
+
+/// 读取 AI 文生图工具生成的图片文件；账号私有生成图片仅归属账号或管理员可访问。
+#[utoipa::path(
+    get,
+    path = "/assistant/generated-media/{filename}",
+    operation_id = "assistant_get_generated_media",
+    tag = "ai",
+    params(("filename" = String, Path, description = "生成媒体文件名")),
+    responses(
+        (status = 200, description = "返回图片二进制内容"),
+        (status = 403, description = "无权访问他人私有生成图片"),
+        (status = 404, description = "图片不存在或已过期清理")
+    )
+)]
+async fn get_generated_media(
+    State(state): State<AppState>,
+    ApiCaller(caller): ApiCaller,
+    ApiPath(filename): ApiPath<String>,
+) -> axum::response::Response {
+    if !nuono_core::ai::image_gen::is_safe_generated_media_filename(&filename) {
+        return ApiResponse::<()>::not_found("生成图片不存在").into_response();
+    }
+    if let Some(owner) = nuono_core::ai::image_gen::parse_owner_account_id(&filename)
+        && owner != caller.user_id
+        && !caller.has(Capability::ManageRuntime)
+    {
+        return ApiResponse::<()>::forbidden("无权访问该生成图片").into_response();
+    }
+    let Some(content_type) = nuono_core::ai::image_gen::content_type_for_filename(&filename) else {
+        return ApiResponse::<()>::not_found("生成图片不存在").into_response();
+    };
+    let path = state.paths.generated_media().join(&filename);
+    let Ok(meta) = tokio::fs::symlink_metadata(&path).await else {
+        return ApiResponse::<()>::not_found("生成图片不存在或已过期").into_response();
+    };
+    if !meta.is_file() || meta.len() > nuono_core::ai::image_gen::MAX_GENERATED_IMAGE_BYTES as u64 {
+        return ApiResponse::<()>::not_found("生成图片不存在").into_response();
+    }
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [
+                (CONTENT_TYPE, content_type),
+                (CACHE_CONTROL, "private, max-age=604800"),
+                (X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => ApiResponse::<()>::not_found("读取生成图片失败").into_response(),
+    }
 }
 
 /// 个人助手状态与近期对话（带角色卡、每日额度与账号授权控制）。

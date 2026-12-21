@@ -1761,6 +1761,7 @@ async fn merge_plan(
         for (table, column) in [
             ("nuono_agent_memories", "scope_key"),
             ("nuono_agent_memory_graphs", "scope_key"),
+            ("nuono_agent_persona_evolutions", "scope_key"),
             ("nuono_companion_memory_sources", "scope_key"),
         ] {
             let (filter, values) = scope_filter(column, source.id, target.id);
@@ -1779,6 +1780,7 @@ async fn merge_plan(
         // 任何尚未结束或待审批的可恢复 Agent 任务必须在合并前完成或取消。
         for table in [
             "nuono_agent_runs",
+            "nuono_agent_session_summaries",
             "nuono_agent_tool_approvals",
             "nuono_agent_tool_receipts",
         ] {
@@ -2168,12 +2170,25 @@ async fn merge_assistant_and_notifications(
                 }
             }
         }
-        // 记忆图谱是可重建的派生缓存，合并时直接清除；底层的记忆条目、来源可见性与遗忘纪元（epoch）完整迁移。
+        // 记忆图谱与会话滚动摘要均属于可重建的派生缓存，合并时直接清除；底层对话与记忆条目完整迁移。
         let (filter, values) = scope_filter("scope_key", source, target);
         tx.execute_raw(Statement::from_sql_and_values(
             backend,
             format!("DELETE FROM nuono_agent_memory_graphs WHERE {filter}"),
+            values.clone(),
+        ))
+        .await?;
+        tx.execute_raw(Statement::from_sql_and_values(
+            backend,
+            format!("DELETE FROM nuono_agent_persona_evolutions WHERE {filter}"),
             values,
+        ))
+        .await?;
+        let (summary_filter, summary_values) = scope_filter("session_id", source, target);
+        tx.execute_raw(Statement::from_sql_and_values(
+            backend,
+            format!("DELETE FROM nuono_agent_session_summaries WHERE {summary_filter}"),
+            summary_values,
         ))
         .await?;
         for (table, column) in [
@@ -3178,6 +3193,7 @@ mod tests {
             scope_key: source_scope.clone(),
             memory_key: "private-memory".into(),
             content: "private memory marker".into(),
+            tier: nuono_app::agent::store::MemoryTier::Hot,
             tags_json: None,
             enabled: true,
             expires_at: None,

@@ -122,6 +122,7 @@ impl Harness {
                 scope_key: scope.into(),
                 memory_key: key.into(),
                 content: content.into(),
+                tier: nuono_app::agent::store::MemoryTier::Cold,
                 tags_json: None,
                 enabled: true,
                 expires_at: None,

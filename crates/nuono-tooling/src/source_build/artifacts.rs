@@ -997,7 +997,7 @@ pub fn maintain_artifacts_cancellable(
         .into_iter()
         .map(|publication| publication.artifact.id)
         .collect::<std::collections::HashSet<_>>();
-    let jobs = root.join("data/.plugin-jobs");
+    let jobs = root.join("data/runtime/plugin-jobs");
     if jobs.is_dir() {
         for entry in fs::read_dir(jobs)? {
             if cancelled() {

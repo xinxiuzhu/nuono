@@ -214,6 +214,31 @@ fn detect_image_mime(bytes: &[u8], content_type: Option<&str>) -> Option<&'stati
     }
 }
 
+/// 从内联 `data:` URI 或已验证的公网 HTTP(S) 图片链接安全读取图片字节，供图生图参考图复用。
+pub(crate) async fn fetch_image_bytes(source: &str) -> Result<(String, Vec<u8>), String> {
+    let data_uri = if source.starts_with("data:") {
+        source.to_string()
+    } else if is_http_url(source) {
+        fetch_and_inline_image(source.to_string()).await?
+    } else {
+        return Err("不支持的参考图来源格式".into());
+    };
+    let rest = data_uri
+        .strip_prefix("data:")
+        .ok_or_else(|| "参考图数据格式无效".to_string())?;
+    let (meta, b64) = rest
+        .split_once(";base64,")
+        .ok_or_else(|| "参考图缺少 Base64 数据".to_string())?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64.trim())
+        .map_err(|_| "参考图 Base64 解码失败".to_string())?;
+    let mime = nuono_ai::image_gen::detect_image_format(&bytes)
+        .map(|(m, _)| m.to_string())
+        .or_else(|| (!meta.trim().is_empty()).then(|| meta.trim().to_string()))
+        .ok_or_else(|| "参考图不是受支持的 PNG/JPEG/WebP 图片".to_string())?;
+    Ok((mime, bytes))
+}
+
 async fn fetch_and_inline_image(raw_url: String) -> Result<String, String> {
     if let Some(cached) = cache_get(&raw_url) {
         return cached.map_err(|()| "图片近期下载失败（缓存跳过）".into());

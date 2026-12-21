@@ -122,7 +122,9 @@ async fn virtual_group_roles_and_mentions_reach_the_onebot_projection() {
         &SendMessage {
             text: "help".into(),
             at_bot: true,
+            media_ids: vec![],
         },
+        &[],
     );
     assert_eq!(event["raw_message"], "help");
     assert_eq!(event["message"][0]["type"], "at");
@@ -131,7 +133,9 @@ async fn virtual_group_roles_and_mentions_reach_the_onebot_projection() {
         &SendMessage {
             text: "help".into(),
             at_bot: true,
+            media_ids: vec![],
         },
+        &[],
     );
     let projected = nuono_core::core::runtime_projection::unified_event_to_runtime_json_with_route(
         "onebot",
@@ -149,11 +153,52 @@ async fn virtual_group_roles_and_mentions_reach_the_onebot_projection() {
             &receipt,
             &SendMessage {
                 text: "help".into(),
-                at_bot: false
-            }
+                at_bot: false,
+                media_ids: vec![],
+            },
+            &[],
         )["sender"]["role"],
         "member"
     );
+}
+
+#[test]
+fn attached_images_reach_onebot_and_unified_message_segments() {
+    let private = session(false);
+    let receipt = MessageReceipt {
+        id: "-1".into(),
+        seq: 1,
+    };
+    let images = vec![AttachedImage {
+        media_id: "m-1".into(),
+        url: "/api/chat/sessions/s/media/m-1".into(),
+        file_name: "demo.png".into(),
+        data_uri: "data:image/png;base64,iVBORw0KGgo=".into(),
+    }];
+    let send = SendMessage {
+        text: "帮我看看这张图".into(),
+        at_bot: false,
+        media_ids: vec!["m-1".into()],
+    };
+    let event = private.event(&receipt, &send, &images);
+    assert_eq!(event["message"][0]["type"], "image");
+    assert_eq!(
+        event["message"][0]["data"]["url"],
+        "data:image/png;base64,iVBORw0KGgo="
+    );
+    assert_eq!(event["message"][1]["type"], "text");
+    let unified = private.unified_event(event, &send, &images);
+    let UnifiedEvent::Message(msg) = unified else {
+        panic!("expected message event");
+    };
+    assert!(matches!(
+        &msg.segments[0],
+        UnifiedSegment::Image { url } if url == "data:image/png;base64,iVBORw0KGgo="
+    ));
+    assert!(matches!(
+        &msg.segments[1],
+        UnifiedSegment::Text { text } if text == "帮我看看这张图"
+    ));
 }
 
 #[tokio::test]

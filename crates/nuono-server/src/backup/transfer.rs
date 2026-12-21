@@ -111,12 +111,7 @@ fn safe_root(value: &str) -> bool {
         && !value.starts_with('.')
         && !matches!(
             value,
-            "backup"
-                | "restore_pending"
-                | "nuono.lock"
-                | "plugin-jobs"
-                | "store-jobs"
-                | "runtime_tasks"
+            "db" | "web" | "cache" | "runtime" | "restore_pending" | "nuono.lock"
         )
 }
 fn plain_dir(path: &Path) -> Result<(), String> {
@@ -362,12 +357,7 @@ fn build_archive(
             .to_string();
         if matches!(
             name.as_str(),
-            BACKUP_DIR
-                | RESTORE_MARKER
-                | "nuono.lock"
-                | "plugin-jobs"
-                | "store-jobs"
-                | "runtime_tasks"
+            "db" | "web" | "cache" | "runtime" | RESTORE_MARKER | "nuono.lock"
         ) || name.starts_with('.')
         {
             continue;
@@ -1182,12 +1172,13 @@ mod tests {
             assert!(!safe_relative(p), "{p}");
         }
         for p in [
-            "backup",
+            "db",
+            "web",
+            "cache",
+            "runtime",
             ".private",
             "restore_pending",
             "../a",
-            "plugin-jobs",
-            "runtime_tasks",
         ] {
             assert!(!safe_root(p));
         }
@@ -1379,8 +1370,12 @@ mod tests {
                 .unwrap_err()
                 .contains("启动配置")
         );
-        fs::create_dir_all(data.join(".plugin-jobs")).unwrap();
-        fs::write(data.join(".plugin-jobs/pending.json"), "must not transfer").unwrap();
+        fs::create_dir_all(data.join("runtime/plugin-jobs")).unwrap();
+        fs::write(
+            data.join("runtime/plugin-jobs/pending.json"),
+            "must not transfer",
+        )
+        .unwrap();
         let exported = create(&data, &url, &t.0.join("nuono.toml"), BTreeMap::new())
             .await
             .unwrap();
@@ -1389,7 +1384,7 @@ mod tests {
                 .manifest
                 .roots
                 .iter()
-                .any(|r| r.contains("plugin-jobs"))
+                .any(|r| r == "runtime" || r.contains("plugin-jobs"))
         );
         schedule(&data, &url, &p.id, &BTreeMap::new()).unwrap();
         let changed = format!("sqlite://{}?mode=rwc", t.0.join("different.db").display());

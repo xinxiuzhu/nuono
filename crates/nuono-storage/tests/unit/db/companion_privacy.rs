@@ -194,6 +194,7 @@ async fn forgetting_removes_shared_source_derivatives_and_model_context_but_keep
             scope_key: turn.scope_key.clone(),
             memory_key: "episode:old".into(),
             content: "摘要也包含那件经历".into(),
+            tier: nuono_app::agent::store::MemoryTier::Cold,
             tags_json: None,
             enabled: true,
             expires_at: None,

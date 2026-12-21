@@ -452,6 +452,7 @@ async fn memory_disabled_during_intent_persistence_blocks_all_memory_effects() {
             scope_key: "global".into(),
             memory_key: "existing".into(),
             content: "original memory".into(),
+            tier: nuono_app::agent::store::MemoryTier::Hot,
             tags_json: None,
             enabled: true,
             expires_at: None,

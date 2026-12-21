@@ -32,8 +32,36 @@ pub(crate) struct StoreJobs {
     running: Vec<SourcePlugin>,
 }
 
+pub(crate) fn directory_from_data(data: &FsPath) -> PathBuf {
+    data.join("runtime/plugin-jobs")
+}
+
 pub(super) fn directory(state: &OperationContext) -> PathBuf {
-    state.data.join(".plugin-jobs")
+    directory_from_data(&state.data)
+}
+
+/// 读取任务日志文件的尾部，提取最新一条非空输出供总览与状态横幅实时预览。
+fn read_last_log_line(directory: &FsPath, id: &str) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let path = directory.join(format!("{id}.log"));
+    let mut file = fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len == 0 {
+        return None;
+    }
+    const TAIL_WINDOW: u64 = 4096;
+    if len > TAIL_WINDOW {
+        let _ = file.seek(SeekFrom::End(-(TAIL_WINDOW as i64)));
+    }
+    let mut bytes = Vec::new();
+    file.take(TAIL_WINDOW).read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    text.lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(ToOwned::to_owned)
 }
 
 fn requested_job(directory: &FsPath, id: &str) -> OpResult<StoreJob> {
@@ -59,7 +87,7 @@ fn sanitize_build_line(line: &str, secrets: &[String]) -> String {
     nuono_core::telemetry::sanitize_file_line(&line).0
 }
 
-pub(super) fn log_output(directory: PathBuf, id: String) -> source_build::BuildOutput {
+pub(crate) fn log_output(directory: PathBuf, id: String) -> source_build::BuildOutput {
     let secrets: Vec<String> = std::env::vars()
         .filter(|(key, value)| {
             let key = key.to_ascii_uppercase();
@@ -158,7 +186,10 @@ async fn reconcile(state: &OperationContext) -> Result<(), String> {
     reconcile_locked(state).await
 }
 fn job_is_applied(job: &StoreJob, running: &[SourcePlugin]) -> bool {
-    if matches!(job.operation.as_str(), "framework_checkout" | "update_all") {
+    if matches!(
+        job.operation.as_str(),
+        "framework_checkout" | "update_all" | "restart_prebuild"
+    ) {
         return true;
     }
     let actual = running
@@ -219,7 +250,10 @@ fn failed_job_is_obsolete(
     if job.phase != "failed" {
         return false;
     }
-    if matches!(job.operation.as_str(), "framework_checkout" | "update_all") {
+    if matches!(
+        job.operation.as_str(),
+        "framework_checkout" | "update_all" | "restart_prebuild"
+    ) {
         // 仅在服务已重启进入新进程后，才将框架提交推进视为人工升级成功，避免覆盖当前进程刚失败的任务。
         if job.owner_pid == current_pid {
             return false;
@@ -289,7 +323,10 @@ pub(super) async fn reconcile_locked(state: &OperationContext) -> Result<(), Str
     let records = read_jobs(&directory)?;
     let has_failed_framework_job = records.iter().any(|job| {
         job.phase == "failed"
-            && matches!(job.operation.as_str(), "framework_checkout" | "update_all")
+            && matches!(
+                job.operation.as_str(),
+                "framework_checkout" | "update_all" | "restart_prebuild"
+            )
     });
     let current_framework_commit = if has_failed_framework_job {
         if let Some(root) = root.as_deref() {
@@ -414,11 +451,15 @@ pub(crate) async fn list_jobs(
     } else {
         "部署完成后等待重启生效，可继续拉取其他插件后统一重启。卸载后将清理插件注册和群设置，配置文件、密钥及业务数据保留。"
     };
+    let dir = directory(state);
     Ok(StoreJobs {
         jobs: jobs
             .into_iter()
             .map(|mut job| {
                 job.artifact = None;
+                if job.active() {
+                    job.last_log_line = read_last_log_line(&dir, &job.id);
+                }
                 job
             })
             .collect(),
@@ -475,6 +516,9 @@ pub(crate) async fn retry(
                 .await
         }
         "enable" => submit_enable(state, super::source_key(job.kind, &job.plugin_id)).await,
+        "restart_prebuild" => Err(OpError::conflict(
+            "重启预编译任务不支持直接重试，请在修复源码后再次触发重启",
+        )),
         _ => {
             if isolate_failed {
                 return Err(OpError::conflict(
@@ -684,6 +728,7 @@ pub(crate) async fn submit_framework_checkout_with_isolations(
         failed_extensions: Vec::new(),
         owner_pid: std::process::id(),
         log: String::new(),
+        last_log_line: None,
     };
     persist(&directory(&state), &job)?;
     let response = job.clone();
@@ -837,6 +882,7 @@ pub(crate) async fn submit_enable(state: OperationContext, id: String) -> OpResu
         failed_extensions: Vec::new(),
         owner_pid: std::process::id(),
         log: String::new(),
+        last_log_line: None,
     };
     persist(&directory(&state), &job)?;
     let response = job.clone();
@@ -1125,6 +1171,7 @@ async fn submit_with_id_mode(
         failed_extensions: Vec::new(),
         owner_pid: std::process::id(),
         log: String::new(),
+        last_log_line: None,
     };
     persist(&directory(&state), &job)?;
     let response = job.clone();
@@ -1813,7 +1860,7 @@ async fn recover_source_locked(
 pub(crate) fn health_attention(data: &FsPath) -> Result<Vec<(String, String, String)>, String> {
     let mut seen = std::collections::HashSet::new();
     let mut result = Vec::new();
-    let jobs = read_jobs(&data.join(".plugin-jobs"))?;
+    let jobs = read_jobs(&data.join("runtime/plugin-jobs"))?;
     let publication = source_root()
         .ok()
         .and_then(|root| source_build::target_dir(&root).ok())
@@ -1831,13 +1878,14 @@ pub(crate) fn health_attention(data: &FsPath) -> Result<Vec<(String, String, Str
             let title = match job.operation.as_str() {
                 "update_all" => "Nuono 联合更新失败".to_string(),
                 "framework_checkout" => "Nuono 框架版本切换失败".to_string(),
+                "restart_prebuild" => "Nuono 重启预编译失败".to_string(),
                 "enable" => format!("{} 恢复编译失败", job.plugin_id),
                 _ => format!("{} 的插件操作失败", job.plugin_id),
             };
             result.push((
                 format!("plugin-job-failed:{}", job.id),
                 title,
-                "原有程序继续运行，请打开插件商店或变更记录查看任务日志，修复后重试；若已人工处理可直接忽略。".into(),
+                "原有程序继续运行，请打开框架变更事件查看任务日志，修复后重试；若已人工处理可直接忽略。".into(),
             ));
         } else if job.phase == "awaiting_restart"
             && !artifact_is_applied(
@@ -1849,6 +1897,7 @@ pub(crate) fn health_attention(data: &FsPath) -> Result<Vec<(String, String, Str
             let title = match job.operation.as_str() {
                 "update_all" => "Nuono 联合更新等待重启生效".to_string(),
                 "framework_checkout" => "Nuono 框架等待重启生效".to_string(),
+                "restart_prebuild" => "Nuono 重启预编译等待重启生效".to_string(),
                 _ => format!("{} 等待重启生效", job.plugin_id),
             };
             result.push((
@@ -1890,6 +1939,7 @@ mod tests {
             failed_extensions: Vec::new(),
             owner_pid: std::process::id(),
             log: String::new(),
+            last_log_line: None,
         }
     }
     #[test]
@@ -1988,7 +2038,7 @@ mod tests {
         let mut job = job("install");
         job.kind = SourceKind::Adapter;
         job.owner_pid = 0;
-        persist(&root.path().join("data/.plugin-jobs"), &job).unwrap();
+        persist(&root.path().join("data/runtime/plugin-jobs"), &job).unwrap();
         recover_before_build(root.path()).unwrap();
         assert!(!root.path().join("adapters/demo").exists());
         assert!(
@@ -2018,7 +2068,7 @@ mod tests {
     #[test]
     fn link_install_adopts_adapter_manifest_and_moves_source() {
         let root = tempfile::tempdir().unwrap();
-        let jobs = root.path().join("data/.plugin-jobs");
+        let jobs = root.path().join("data/runtime/plugin-jobs");
         let mut job = job("install");
         job.repo_url = Some("https://example.invalid/nuono-adapter-demo.git".into());
         job.staged_name = Some(".nuono-install-fixture".into());
@@ -2043,7 +2093,7 @@ mod tests {
     #[test]
     fn link_install_aligns_default_id_with_store_or_manifest() {
         let root = tempfile::tempdir().unwrap();
-        let jobs = root.path().join("data/.plugin-jobs");
+        let jobs = root.path().join("data/runtime/plugin-jobs");
 
         // 未填自定义 ID 时，默认对齐 Cargo.toml 的 package.name，与商店目录保持同一目录名。
         let mut memes = job("install");
@@ -2100,7 +2150,7 @@ mod tests {
     #[test]
     fn link_install_keeps_plugin_and_store_installs_never_switch() {
         let root = tempfile::tempdir().unwrap();
-        let jobs = root.path().join("data/.plugin-jobs");
+        let jobs = root.path().join("data/runtime/plugin-jobs");
         let mut link = job("install");
         link.repo_url = Some("https://example.invalid/demo.git".into());
         link.staged_name = Some(".nuono-install-plugin".into());
@@ -2176,7 +2226,7 @@ mod tests {
     #[test]
     fn link_install_store_policy_checks_adopted_adapter_kind() {
         let root = tempfile::tempdir().unwrap();
-        let jobs = root.path().join("data/.plugin-jobs");
+        let jobs = root.path().join("data/runtime/plugin-jobs");
         let mut job = job("install");
         job.plugin_id = "qq".into();
         job.repo_url = Some("https://evil.example/nuono-adapter-qq.git".into());
@@ -2222,7 +2272,7 @@ mod tests {
     #[test]
     fn failed_kind_switch_persist_restores_source_and_kind() {
         let root = tempfile::tempdir().unwrap();
-        let jobs = root.path().join("data/.plugin-jobs");
+        let jobs = root.path().join("data/runtime/plugin-jobs");
         fs::create_dir_all(jobs.parent().unwrap()).unwrap();
         fs::write(&jobs, "blocked").unwrap();
         let mut job = job("install");
@@ -2535,7 +2585,7 @@ mod tests {
         run(&["checkout", "--detach", &selected]);
         selected_job.owner_pid = 0;
         selected_job.phase = "building".into();
-        persist(&root.join("data/.plugin-jobs"), &selected_job).unwrap();
+        persist(&root.join("data/runtime/plugin-jobs"), &selected_job).unwrap();
         recover_before_build(&root).unwrap();
         assert_eq!(run(&["rev-parse", "HEAD"]), previous);
         fs::remove_dir_all(root).unwrap();
@@ -2547,7 +2597,7 @@ mod tests {
         fs::write(root.join("plugins/demo/Cargo.toml"), "broken new source").unwrap();
         let mut job = job("install");
         job.owner_pid = 0;
-        persist(&root.join("data/.plugin-jobs"), &job).unwrap();
+        persist(&root.join("data/runtime/plugin-jobs"), &job).unwrap();
         recover_before_build(&root).unwrap();
         assert!(!root.join("plugins/demo").exists());
         assert!(
@@ -2555,7 +2605,7 @@ mod tests {
                 .exists()
         );
         assert_eq!(
-            read_job(&root.join("data/.plugin-jobs"), &job.id)
+            read_job(&root.join("data/runtime/plugin-jobs"), &job.id)
                 .unwrap()
                 .phase,
             "failed"

@@ -592,8 +592,8 @@ fn dashboard_backup_coverage_requires_real_files_and_tracks_auto_schedule() {
     .unwrap();
     assert_eq!(overdue_first.status, "overdue");
 
-    let backup_dir = dir.path().join("backup");
-    std::fs::create_dir(&backup_dir).unwrap();
+    let backup_dir = dir.path().join("db/backups");
+    std::fs::create_dir_all(&backup_dir).unwrap();
     // 仅有手动备份不会掩盖错过首次预定时间的自动备份。
     let manual = backup_dir.join("nuono_manual_backup_20261114_080000_test.dump");
     std::fs::write(&manual, b"SQLite format 3\0fixture").unwrap();

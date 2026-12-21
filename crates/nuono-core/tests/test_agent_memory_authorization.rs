@@ -38,6 +38,7 @@ fn memory(scope_type: &str, scope_key: String) -> AgentMemoryRecord {
         scope_key,
         memory_key: "vaultmarker".into(),
         content: "vaultmarker scoped content".into(),
+        tier: nuono_app::agent::store::MemoryTier::Cold,
         tags_json: None,
         enabled: true,
         expires_at: Some(chrono::Utc::now() + chrono::Duration::days(1)),
@@ -49,16 +50,74 @@ fn memory(scope_type: &str, scope_key: String) -> AgentMemoryRecord {
 async fn tools_cannot_read_or_mutate_another_user_group_or_session() {
     let db = test_support::test_db(2).await;
     let tools = BuiltinToolRegistry::read_only();
-    let caller = context(1001, Some(3001));
-    let other = context(2002, Some(3002));
-    for (scope_type, own_key, foreign_key) in [
-        ("user", caller.user_scope_key(), other.user_scope_key()),
+    let group_caller = context(1001, Some(3001));
+    let group_other = context(2002, Some(3002));
+    let private_caller = context(1001, None);
+    let private_other = context(2002, None);
+
+    // 群聊上下文严格隔离个人私聊域：即使访问自己的 user_scope_key 也必须被拒绝。
+    let (own_private_memory, _) = db
+        .upsert_agent_memory(memory("user", group_caller.user_scope_key()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        call(
+            &tools,
+            &db,
+            &group_caller,
+            "memory.read",
+            json!({"scope_type": "user", "scope_key": group_caller.user_scope_key()}),
+        )
+        .await,
+        Err(NuonoError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        call(
+            &tools,
+            &db,
+            &group_caller,
+            "memory.write",
+            json!({
+                "scope_type": "user",
+                "scope_key": group_caller.user_scope_key(),
+                "memory_key": "vaultmarker",
+                "content": "must not leak or mutate private memory from group",
+            }),
+        )
+        .await,
+        Err(NuonoError::PermissionDenied(_))
+    ));
+    assert!(
+        call(
+            &tools,
+            &db,
+            &group_caller,
+            "memory.delete",
+            json!({"id": own_private_memory.id}),
+        )
+        .await
+        .is_err()
+    );
+
+    for (caller, scope_type, own_key, foreign_key) in [
         (
-            "group",
-            caller.group_scope_key().unwrap(),
-            other.group_scope_key().unwrap(),
+            &private_caller,
+            "user",
+            private_caller.user_scope_key(),
+            private_other.user_scope_key(),
         ),
-        ("session", caller.session_id(), other.session_id()),
+        (
+            &group_caller,
+            "group",
+            group_caller.group_scope_key().unwrap(),
+            group_other.group_scope_key().unwrap(),
+        ),
+        (
+            &group_caller,
+            "session",
+            group_caller.session_id(),
+            group_other.session_id(),
+        ),
     ] {
         let (foreign, _) = db
             .upsert_agent_memory(memory(scope_type, foreign_key.clone()))
@@ -67,7 +126,7 @@ async fn tools_cannot_read_or_mutate_another_user_group_or_session() {
         let request = json!({"scope_type":scope_type,"scope_key":foreign_key});
         assert!(
             matches!(
-                call(&tools, &db, &caller, "memory.read", request.clone()).await,
+                call(&tools, &db, caller, "memory.read", request.clone()).await,
                 Err(NuonoError::PermissionDenied(_))
             ),
             "foreign {scope_type} must not be readable"
@@ -77,7 +136,7 @@ async fn tools_cannot_read_or_mutate_another_user_group_or_session() {
         write["content"] = json!("must not overwrite");
         assert!(
             matches!(
-                call(&tools, &db, &caller, "memory.write", write).await,
+                call(&tools, &db, caller, "memory.write", write).await,
                 Err(NuonoError::PermissionDenied(_))
             ),
             "foreign {scope_type} must not be writable"
@@ -90,7 +149,7 @@ async fn tools_cannot_read_or_mutate_another_user_group_or_session() {
             ("memory.delete", json!({"id":foreign.id})),
         ] {
             assert!(
-                call(&tools, &db, &caller, name, input).await.is_err(),
+                call(&tools, &db, caller, name, input).await.is_err(),
                 "{name} foreign {scope_type}"
             );
             assert_eq!(
@@ -102,7 +161,7 @@ async fn tools_cannot_read_or_mutate_another_user_group_or_session() {
                 foreign.content
             );
         }
-        let created = call(&tools, &db, &caller, "memory.write", json!({
+        let created = call(&tools, &db, caller, "memory.write", json!({
             "scope_type":scope_type,"scope_key":own_key,"memory_key":"vaultmarker","content":"vaultmarker own content"
         })).await.unwrap();
         let id = created["memory"]["id"]
@@ -113,7 +172,7 @@ async fn tools_cannot_read_or_mutate_another_user_group_or_session() {
         let read = call(
             &tools,
             &db,
-            &caller,
+            caller,
             "memory.read",
             json!({"scope_type":scope_type,"scope_key":own_key}),
         )
@@ -123,13 +182,13 @@ async fn tools_cannot_read_or_mutate_another_user_group_or_session() {
         call(
             &tools,
             &db,
-            &caller,
+            caller,
             "memory.update",
             json!({"id":id,"content":"allowed update"}),
         )
         .await
         .unwrap();
-        let deleted = call(&tools, &db, &caller, "memory.delete", json!({"id":id}))
+        let deleted = call(&tools, &db, caller, "memory.delete", json!({"id":id}))
             .await
             .unwrap();
         assert_eq!(deleted["deleted"], true);

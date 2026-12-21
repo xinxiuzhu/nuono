@@ -302,11 +302,10 @@ fn check_combined_limits(manifest: &Manifest) -> Result<()> {
 
 fn excluded(sqlite_path: Option<&Path>, data: &Path) -> Result<BTreeSet<String>> {
     let mut result: BTreeSet<_> = [
-        "backup",
-        "plugin-jobs",
-        "store-jobs",
-        "runtime_tasks",
-        ".nuono-service.lock",
+        "db",
+        "web",
+        "cache",
+        "runtime",
         "nuono.lock",
         ".portable-external",
         ".portable-transfer-journal.json",

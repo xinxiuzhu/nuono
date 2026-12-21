@@ -201,6 +201,7 @@ impl Harness {
                 scope_key: scope.into(),
                 memory_key: key.into(),
                 content: content.into(),
+                tier: nuono_app::agent::store::MemoryTier::Cold,
                 tags_json: None,
                 enabled: true,
                 expires_at: None,
@@ -231,6 +232,20 @@ impl Harness {
                 .unwrap(),
             expected as u64
         );
+    }
+    async fn recall_text(&self, query: &str) -> String {
+        let ctx = context(query);
+        let scopes = ctx.readable_memory_scopes();
+        let policy = self.config.0.read().await.agent_memory_policy.clone();
+        let rows = self
+            .runtime
+            .recall_memories(&scopes, query, &policy, 12)
+            .await
+            .unwrap();
+        rows.into_iter()
+            .map(|row| row.content)
+            .collect::<Vec<_>>()
+            .join("\n")
     }
     async fn ask(&self, query: &str) -> ChatRequest {
         ask(self.runtime.clone(), query).await;
@@ -280,7 +295,7 @@ fn memory_prompt(request: &ChatRequest) -> String {
             message.role == MessageRole::System
                 && message
                     .content
-                    .starts_with("Persistent memory that may be relevant")
+                    .starts_with("以下是当前对话常驻的核心热记忆")
         })
         .map(|message| message.content.as_str())
         .collect::<Vec<_>>()
@@ -301,7 +316,8 @@ async fn default_lexical_memory_makes_no_embedding_requests() {
         h.runtime.maintain_semantic_memories(false).await.unwrap(),
         0
     );
-    assert!(memory_prompt(&h.ask("ZX42").await).contains(fact));
+    assert!(h.recall_text("ZX42").await.contains(fact));
+    assert!(memory_prompt(&h.ask("ZX42").await).is_empty());
     assert_eq!(h.embeddings.descriptions.load(Ordering::SeqCst), 0);
     assert_eq!(h.embeddings.calls(), 0);
     assert_eq!(
@@ -356,8 +372,8 @@ async fn warmed_semantics_recalls_an_old_fact_beyond_the_recent_candidate_window
             .iter()
             .any(|memory| memory.id == source.id)
     );
-    // 前台冷启动召回不得同步触发全量语料的向量化计算。
-    assert!(memory_prompt(&h.ask(QUERY).await).is_empty());
+    // 前台冷启动按需召回不得同步触发全量语料的向量化计算。
+    assert!(h.recall_text(QUERY).await.is_empty());
     assert_eq!(h.embeddings.calls(), 0);
     h.warm(321).await;
     let warm_calls = h.embeddings.calls();
@@ -370,9 +386,12 @@ async fn warmed_semantics_recalls_an_old_fact_beyond_the_recent_candidate_window
             .iter()
             .all(|batch| batch.len() <= 32)
     );
-    let prompt = memory_prompt(&h.ask(QUERY).await);
-    assert!(prompt.contains(SOURCE), "prompt={prompt}");
-    assert!(!prompt.contains("Unrelated inventory item"));
+    let recalled = h.recall_text(QUERY).await;
+    assert!(recalled.contains(SOURCE), "recalled={recalled}");
+    assert!(!recalled.contains("Unrelated inventory item"));
+    assert_eq!(h.embeddings.calls(), warm_calls + 1);
+    // 普通聊天回合不会对冷记忆发起多余的向量查询。
+    assert!(memory_prompt(&h.ask(QUERY).await).is_empty());
     assert_eq!(h.embeddings.calls(), warm_calls + 1);
     let profile = h.db.memory_profiles(&[source.id]).await.unwrap().remove(0);
     assert_eq!(
@@ -418,7 +437,7 @@ async fn semantics_never_injects_foreign_disabled_or_expired_cached_facts() {
     )
     .await
     .unwrap();
-    let prompt = memory_prompt(&h.ask(QUERY).await);
+    let prompt = h.recall_text(QUERY).await;
     assert!(prompt.contains(SOURCE));
     for forbidden in [
         "ForeignScopeSentinel",
@@ -437,12 +456,12 @@ async fn unsupported_or_failed_embedding_models_keep_lexical_recall() {
     h.seed("onebot:1", "equipment", fact).await;
     h.embeddings.unsupported.store(true, Ordering::SeqCst);
     assert!(h.runtime.maintain_semantic_memories(false).await.is_err());
-    assert!(memory_prompt(&h.ask("ZX42").await).contains(fact));
+    assert!(h.recall_text("ZX42").await.contains(fact));
     assert_eq!(h.embeddings.calls(), 0);
     h.embeddings.unsupported.store(false, Ordering::SeqCst);
     h.warm(1).await;
     h.embeddings.fail_embed.store(true, Ordering::SeqCst);
-    assert!(memory_prompt(&h.ask("ZX42").await).contains(fact));
+    assert!(h.recall_text("ZX42").await.contains(fact));
     assert_eq!(h.embeddings.calls(), 2);
     h.db.shutdown().await.unwrap();
 }
@@ -461,7 +480,14 @@ async fn an_edit_during_query_embedding_drops_the_old_content_before_prompt_asse
     h.warm(1).await;
     let gate = h.embeddings.pause_next();
     let runtime = h.runtime.clone();
-    let task = tokio::spawn(async move { ask(runtime, QUERY).await });
+    let scopes = context(QUERY).readable_memory_scopes();
+    let policy = h.config.0.read().await.agent_memory_policy.clone();
+    let task = tokio::spawn(async move {
+        runtime
+            .recall_memories(&scopes, QUERY, &policy, 12)
+            .await
+            .unwrap()
+    });
     entered(&gate).await;
     h.db.update_agent_memory(
         source.id,
@@ -473,8 +499,12 @@ async fn an_edit_during_query_embedding_drops_the_old_content_before_prompt_asse
     .await
     .unwrap();
     gate.release.notify_one();
-    task.await.unwrap();
-    let prompt = memory_prompt(&h.last_request());
+    let hits = task.await.unwrap();
+    let prompt: String = hits
+        .into_iter()
+        .map(|row| row.content)
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(!prompt.contains(SOURCE));
     assert!(!prompt.contains("ChangedBodySentinel"));
     let profile = h.db.memory_profiles(&[source.id]).await.unwrap().remove(0);
@@ -500,14 +530,14 @@ async fn changed_model_revision_requires_rewarming_and_does_not_reuse_old_vector
     h.warm(1).await;
     let previous = h.embeddings.selected.read().await.clone();
     h.embeddings.selected.write().await.revision = "revision-b".into();
-    assert!(memory_prompt(&h.ask(QUERY).await).is_empty());
+    assert!(h.recall_text(QUERY).await.is_empty());
     assert_eq!(
         h.embeddings.calls(),
         1,
         "old-revision vectors must not cause a query embedding call"
     );
     h.warm(1).await;
-    assert!(memory_prompt(&h.ask(QUERY).await).contains(SOURCE));
+    assert!(h.recall_text(QUERY).await.contains(SOURCE));
     assert_eq!(h.embeddings.calls(), 3);
     assert!(
         h.db.memory_embeddings(&[source.id], &previous)
@@ -553,22 +583,277 @@ async fn disabling_memory_during_query_embedding_prevents_prompt_injection() {
     h.warm(1).await;
     let gate = h.embeddings.pause_next();
     let runtime = h.runtime.clone();
+    let scopes = context(QUERY).readable_memory_scopes();
+    let policy = h.config.0.read().await.agent_memory_policy.clone();
     let task = tokio::spawn(async move {
         runtime
-            .submit_text(context(QUERY))
-            .await
-            .unwrap()
-            .unwrap()
+            .recall_memories(&scopes, QUERY, &policy, 12)
             .await
             .unwrap()
     });
     entered(&gate).await;
     h.config.0.write().await.agent_memory_enabled = false;
     gate.release.notify_one();
-    let reply = task.await.unwrap();
-    assert!(reply.content.contains("长期记忆已关闭"));
+    let recalled = task.await.unwrap();
+    assert!(
+        recalled.is_empty(),
+        "关闭长期记忆开关后按需语义召回必须丢弃结果"
+    );
     assert!(h.chat.0.lock().unwrap().is_empty());
-    let checkpoint = h.db.get_agent_run(&reply.run_id).await.unwrap().unwrap();
-    assert!(!checkpoint.state_json.contains(SOURCE));
+    h.db.shutdown().await.unwrap();
+}
+
+struct ScriptedReranker {
+    fail: std::sync::atomic::AtomicBool,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait]
+impl nuono_app::ai::rerank::RerankPort for ScriptedReranker {
+    async fn describe(
+        &self,
+        model_id: i64,
+    ) -> nuono_core::Result<nuono_app::ai::rerank::RerankModel> {
+        Ok(nuono_app::ai::rerank::RerankModel {
+            id: model_id,
+            model: "bge-reranker-v2-m3".into(),
+            revision: "rev-1".into(),
+        })
+    }
+
+    async fn rerank(
+        &self,
+        model_id: i64,
+        _query: &str,
+        documents: &[String],
+        top_n: usize,
+    ) -> nuono_core::Result<nuono_app::ai::rerank::RerankBatch> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(nuono_core::NuonoError::Http("rerank unavailable".into()));
+        }
+        // 将包含「精准目标」的文档抬到第一位，模拟重排序精排纠偏。
+        let mut hits: Vec<_> = documents
+            .iter()
+            .enumerate()
+            .map(|(index, doc)| nuono_app::ai::rerank::RerankHit {
+                index,
+                score: if doc.contains("精准目标") {
+                    0.98
+                } else {
+                    0.20
+                },
+            })
+            .collect();
+        hits.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.index.cmp(&b.index))
+        });
+        hits.truncate(top_n);
+        Ok(nuono_app::ai::rerank::RerankBatch {
+            model: self.describe(model_id).await?,
+            hits,
+        })
+    }
+}
+
+#[tokio::test]
+async fn reranker_reorders_cold_recall_candidates_and_falls_back_on_error() {
+    let h = Harness::new(None).await;
+    h.seed("onebot:1", "coffee.a", "咖啡咖啡咖啡，普通拿铁记录")
+        .await;
+    h.seed("onebot:1", "coffee.b", "咖啡偏好精准目标：手冲耶加雪菲少冰")
+        .await;
+
+    let reranker = Arc::new(ScriptedReranker {
+        fail: std::sync::atomic::AtomicBool::new(false),
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let runtime = h.runtime.clone().with_memory_reranker(reranker.clone());
+    h.config.0.write().await.rerank_model_id = Some(9);
+
+    let scopes = context("咖啡").readable_memory_scopes();
+    let policy = h.config.0.read().await.agent_memory_policy.clone();
+
+    // 1. 重排序可用时，应把更贴合的候选排到第 1 位。
+    let top1 = runtime
+        .recall_memories(&scopes, "咖啡", &policy, 1)
+        .await
+        .unwrap();
+    assert_eq!(top1.len(), 1);
+    assert_eq!(top1[0].memory_key, "coffee.b");
+    assert_eq!(reranker.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // 2. 重排序失败时，应无感退回粗排顺序而不报错。
+    reranker
+        .fail
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let fallback = runtime
+        .recall_memories(&scopes, "咖啡", &policy, 1)
+        .await
+        .unwrap();
+    assert_eq!(fallback.len(), 1);
+    assert_eq!(fallback[0].memory_key, "coffee.a");
+    h.db.shutdown().await.unwrap();
+}
+
+struct ScriptedVectorStore {
+    upserted: Mutex<Vec<nuono_app::vector_store::VectorMemoryPoint>>,
+    deleted: Mutex<Vec<i64>>,
+    fail_search: AtomicBool,
+    search_calls: AtomicUsize,
+}
+
+impl ScriptedVectorStore {
+    fn new() -> Self {
+        Self {
+            upserted: Mutex::new(Vec::new()),
+            deleted: Mutex::new(Vec::new()),
+            fail_search: AtomicBool::new(false),
+            search_calls: AtomicUsize::new(0),
+        }
+    }
+}
+
+#[async_trait]
+impl nuono_app::vector_store::MemoryVectorStorePort for ScriptedVectorStore {
+    async fn upsert_points(
+        &self,
+        _cfg: &nuono_app::vector_store::VectorStoreSettings,
+        points: &[nuono_app::vector_store::VectorMemoryPoint],
+    ) -> Result<usize> {
+        self.upserted.lock().unwrap().extend_from_slice(points);
+        Ok(points.len())
+    }
+
+    async fn search_points(
+        &self,
+        _cfg: &nuono_app::vector_store::VectorStoreSettings,
+        scopes: &[(String, String)],
+        model: &EmbeddingModel,
+        query_vector: &[f32],
+        limit: usize,
+        min_score: f64,
+    ) -> Result<Vec<nuono_app::vector_store::VectorSearchHit>> {
+        self.search_calls.fetch_add(1, Ordering::SeqCst);
+        if self.fail_search.load(Ordering::SeqCst) {
+            return Err(NuonoError::Validation("qdrant down".into()));
+        }
+        let points = self.upserted.lock().unwrap().clone();
+        let mut hits = Vec::new();
+        for p in points {
+            if p.model != *model
+                || !scopes
+                    .iter()
+                    .any(|(kind, key)| *kind == p.scope_type && *key == p.scope_key)
+            {
+                continue;
+            }
+            let dot: f64 = p
+                .vector
+                .iter()
+                .zip(query_vector.iter())
+                .map(|(a, b)| (*a as f64) * (*b as f64))
+                .sum();
+            let norm_a: f64 = p
+                .vector
+                .iter()
+                .map(|v| (*v as f64) * (*v as f64))
+                .sum::<f64>()
+                .sqrt();
+            let norm_b: f64 = query_vector
+                .iter()
+                .map(|v| (*v as f64) * (*v as f64))
+                .sum::<f64>()
+                .sqrt();
+            let score = if norm_a > 0.0 && norm_b > 0.0 {
+                dot / (norm_a * norm_b)
+            } else {
+                0.0
+            };
+            if score >= min_score {
+                hits.push(nuono_app::vector_store::VectorSearchHit {
+                    memory_id: p.memory_id,
+                    score,
+                });
+            }
+        }
+        hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+        hits.truncate(limit);
+        Ok(hits)
+    }
+
+    async fn delete_points(
+        &self,
+        _cfg: &nuono_app::vector_store::VectorStoreSettings,
+        memory_ids: &[i64],
+    ) -> Result<()> {
+        self.deleted.lock().unwrap().extend_from_slice(memory_ids);
+        Ok(())
+    }
+
+    async fn test_connection(
+        &self,
+        _cfg: &nuono_app::vector_store::VectorStoreSettings,
+    ) -> Result<nuono_app::vector_store::VectorStoreTestReport> {
+        Ok(nuono_app::vector_store::VectorStoreTestReport {
+            latency_ms: 12,
+            collection_exists: true,
+            points_count: Some(self.upserted.lock().unwrap().len() as u64),
+            vector_size: Some(2),
+            detail: "ok".into(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn external_qdrant_vector_store_syncs_searches_deletes_and_falls_back_on_error() {
+    let h = Harness::new(Some(7)).await;
+    let entry = h.seed("onebot:1", "habit", SOURCE).await;
+    let store = Arc::new(ScriptedVectorStore::new());
+    let runtime = h.runtime.clone().with_memory_vector_store(store.clone());
+
+    {
+        let mut cfg = h.config.0.write().await;
+        cfg.vector_store = nuono_app::vector_store::VectorStoreSettings {
+            provider: nuono_app::vector_store::VectorStoreProvider::Qdrant,
+            endpoint: "https://demo.cloud.qdrant.io:6333".into(),
+            collection: "nuono_memories".into(),
+            api_key: Some("qdrant-test-key".into()),
+            timeout_secs: 5,
+        };
+    }
+
+    let indexed = runtime.maintain_semantic_memories(false).await.unwrap();
+    assert_eq!(indexed, 1);
+    assert_eq!(store.upserted.lock().unwrap().len(), 1);
+    assert_eq!(store.upserted.lock().unwrap()[0].memory_id, entry.id);
+
+    let scopes = context(QUERY).readable_memory_scopes();
+    let policy = h.config.0.read().await.agent_memory_policy.clone();
+
+    // 1. 外部向量库正常时，通过外部检索命中语义记忆。
+    let recalled = runtime
+        .recall_memories(&scopes, QUERY, &policy, 3)
+        .await
+        .unwrap();
+    assert_eq!(recalled.len(), 1);
+    assert_eq!(recalled[0].id, entry.id);
+    assert_eq!(store.search_calls.load(Ordering::SeqCst), 1);
+
+    // 2. 外部向量库异常时，自动回退到本地向量缓存仍能召回同一记忆。
+    store.fail_search.store(true, Ordering::SeqCst);
+    let fallback = runtime
+        .recall_memories(&scopes, QUERY, &policy, 3)
+        .await
+        .unwrap();
+    assert_eq!(fallback.len(), 1);
+    assert_eq!(fallback[0].id, entry.id);
+
+    // 3. 删除记忆时同步通知外部向量库清理点位。
+    runtime.delete_external_vector_memories(&[entry.id]).await;
+    assert_eq!(*store.deleted.lock().unwrap(), vec![entry.id]);
+
     h.db.shutdown().await.unwrap();
 }

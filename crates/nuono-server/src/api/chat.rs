@@ -1,6 +1,6 @@
 //! 账号级网页对话接口：复用与沙盒测试模式相同的指令、插件及 AI 处理管线。
 use axum::{
-    extract::State,
+    extract::{DefaultBodyLimit, State},
     http::header::CACHE_CONTROL,
     response::{
         IntoResponse, Response,
@@ -17,12 +17,18 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::{
     ApiReply, ApiResponse,
-    input::{ApiCaller, ApiJson, ApiPath, ApiQuery},
+    input::{ApiCaller, ApiJson, ApiMultipart, ApiPath, ApiQuery},
 };
 use crate::{
     AppState,
-    sandbox::{MessageReceipt, SendMessage, SessionSnapshot, SessionStreamEvent},
+    sandbox::{
+        MAX_UPLOAD_IMAGE_BYTES, MessageReceipt, SendMessage, SessionSnapshot, SessionStreamEvent,
+        UploadedChatMedia,
+    },
 };
+
+/// 网页对话图片上传接口请求体上限（4 MiB 原图 + multipart 表单头余量）。
+const MAX_UPLOAD_REQUEST_BYTES: usize = 6 * 1024 * 1024;
 
 /// 会话身份完全由当前已认证的登录账号派生，不接受客户端自报身份。
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -132,6 +138,69 @@ async fn close(
 ) -> ApiReply<bool> {
     ApiResponse::from_result(
         owner(&caller).and_then(|owner| state.sandbox.close_conversation(owner, &id)),
+    )
+}
+
+#[utoipa::path(post, path="/sessions/{id}/media", operation_id="chat_upload_media", tag="chat",
+    params(("id"=String,Path)),
+    request_body(content = crate::api::docs::ImageUpload, content_type = "multipart/form-data"),
+    responses((status=200, body=ApiResponse<UploadedChatMedia>)))]
+async fn upload_media(
+    State(state): State<AppState>,
+    ApiCaller(caller): ApiCaller,
+    ApiPath(id): ApiPath<String>,
+    ApiMultipart(mut multipart): ApiMultipart,
+) -> ApiReply<UploadedChatMedia> {
+    let owner = match owner(&caller) {
+        Ok(owner) => owner,
+        Err(error) => return ApiResponse::from_err(&error),
+    };
+    if let Err(error) = state.sandbox.require_conversation(owner, &id) {
+        return ApiResponse::from_err(&error);
+    }
+    let mut bytes = Vec::new();
+    let mut file_name: Option<String> = None;
+    let mut found = false;
+    loop {
+        match multipart.next_field().await {
+            Ok(Some(mut field)) => {
+                if field.name() != Some("file") {
+                    continue;
+                }
+                found = true;
+                file_name = field.file_name().map(str::to_owned);
+                while let Some(chunk) = match field.chunk().await {
+                    Ok(chunk) => chunk,
+                    Err(_) => {
+                        return ApiResponse::from_err(&NuonoError::Validation(
+                            "读取上传图片失败，请重试".into(),
+                        ));
+                    }
+                } {
+                    if bytes.len().saturating_add(chunk.len()) > MAX_UPLOAD_IMAGE_BYTES {
+                        return ApiResponse::from_err(&NuonoError::Validation(
+                            "单张图片不能超过 4 MiB".into(),
+                        ));
+                    }
+                    bytes.extend_from_slice(&chunk);
+                }
+                break;
+            }
+            Ok(None) => break,
+            Err(_) => {
+                return ApiResponse::from_err(&NuonoError::Validation(
+                    "上传表单格式无效，请重新选择图片".into(),
+                ));
+            }
+        }
+    }
+    if !found {
+        return ApiResponse::from_err(&NuonoError::Validation("缺少 file 图片字段".into()));
+    }
+    ApiResponse::from_result(
+        state
+            .sandbox
+            .upload_image(owner, &id, bytes, file_name.as_deref()),
     )
 }
 
@@ -281,11 +350,15 @@ async fn stop(
 }
 
 pub(super) fn router() -> OpenApiRouter<AppState> {
+    let upload_router = OpenApiRouter::new()
+        .routes(routes!(upload_media))
+        .layer(DefaultBodyLimit::max(MAX_UPLOAD_REQUEST_BYTES));
     OpenApiRouter::new()
         .routes(routes!(open))
         .routes(routes!(read))
         .routes(routes!(send))
         .routes(routes!(close))
+        .merge(upload_router)
         .routes(routes!(media))
         .routes(routes!(events))
         .routes(routes!(stop))
@@ -313,12 +386,13 @@ mod tests {
     #[test]
     fn only_registered_chat_operations_are_account_accessible() {
         let (_, spec) = router().split_for_parts();
-        assert_eq!(spec.paths.paths.len(), 6);
+        assert_eq!(spec.paths.paths.len(), 7);
         for (method, path) in [
             (Method::POST, "/api/chat/sessions"),
             (Method::GET, "/api/chat/sessions/a"),
             (Method::DELETE, "/api/chat/sessions/a"),
             (Method::POST, "/api/chat/sessions/a/messages"),
+            (Method::POST, "/api/chat/sessions/a/media"),
             (Method::GET, "/api/chat/sessions/a/media/b"),
             (Method::GET, "/api/chat/sessions/a/events"),
             (Method::POST, "/api/chat/sessions/a/stop"),

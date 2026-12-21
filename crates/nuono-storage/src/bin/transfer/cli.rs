@@ -119,12 +119,17 @@ fn lease(data: &Path) -> Result<File> {
     if fs::symlink_metadata(data)?.file_type().is_symlink() {
         return Err("data directory must not be a symlink".into());
     }
+    let runtime = data.join("runtime");
+    fs::create_dir_all(&runtime)?;
+    if fs::symlink_metadata(&runtime)?.file_type().is_symlink() {
+        return Err("runtime directory must not be a symlink".into());
+    }
     let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(data.join(".nuono-service.lock"))?;
+        .open(runtime.join("service.lock"))?;
     file.try_lock()
         .map_err(|_| "stop the Nuono host before maintenance")?;
     Ok(file)

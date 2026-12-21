@@ -60,6 +60,7 @@ pub mod groups;
 
 pub mod account_provisioning;
 
+pub mod vector_store;
 pub mod web_settings;
 
 pub mod account_merge;

@@ -729,7 +729,7 @@ mod tests {
                     DbBackend::Sqlite,
                     "EXPLAIN QUERY PLAN SELECT id FROM nuono_agent_memories WHERE scope_type='user' AND scope_key='scope'",
                 ),
-                "idx_agent_memories_unique_key",
+                "idx_agent_memories_scope_tier",
             ),
             (
                 Statement::from_string(

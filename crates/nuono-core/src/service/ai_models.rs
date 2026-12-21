@@ -129,9 +129,244 @@ pub async fn test_model_connection(db: &Database, model_id: i64) -> Result<Model
                 detail: format!("返回 {dimensions} 维向量"),
             })
         }
-        ModelCapability::Stt | ModelCapability::Tts | ModelCapability::Rerank => Err(
-            NuonoError::NotImplemented("该模型能力暂未接入调用层，无法执行连接测试".into()),
-        ),
+        ModelCapability::Rerank => {
+            let api_key = model
+                .api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+                .ok_or_else(|| NuonoError::Conflict("所属渠道未配置 API Key".into()))?;
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(5))
+                .build()
+                .map_err(|error| NuonoError::Internal(error.to_string()))?;
+            let hits = nuono_ai_provider::rerank::rerank_for_protocol_with_usage(
+                &client,
+                &model.base_url,
+                &model.protocol,
+                &model.model_id,
+                api_key,
+                "ping",
+                &["ping".to_string(), "unrelated".to_string()],
+                2,
+                Some(crate::ai::usage_tracking::tracking(
+                    db,
+                    crate::ai::usage_tracking::model_context(&model, "model_test"),
+                )),
+            )
+            .await
+            .map_err(|error| NuonoError::Http(error.to_string()))?;
+            let top = hits
+                .first()
+                .ok_or_else(|| NuonoError::Http("重排序接口未返回有效结果".into()))?;
+            Ok(ModelTestOutcome {
+                capability: ModelCapability::Rerank,
+                latency_ms: started.elapsed().as_millis() as u64,
+                detail: format!("返回 {} 条排序结果（最高分 {:.3}）", hits.len(), top.score),
+            })
+        }
+        ModelCapability::Decision => {
+            let api_key = model
+                .api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+                .ok_or_else(|| NuonoError::Conflict("所属渠道未配置 API Key".into()))?;
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(5))
+                .build()
+                .map_err(|error| NuonoError::Internal(error.to_string()))?;
+            let mut questions = std::collections::BTreeMap::new();
+            questions.insert(
+                "connectivity_check".to_string(),
+                nuono_ai::decision::DecisionQuestion::Noul {
+                    instructions: "Is this input a simple connectivity health check?".into(),
+                },
+            );
+            let answers = nuono_ai_provider::decision::decide_for_protocol_with_usage(
+                &client,
+                &model.base_url,
+                &model.protocol,
+                &model.model_id,
+                api_key,
+                "Nuono connectivity health check ping.",
+                &questions,
+                Some(crate::ai::usage_tracking::tracking(
+                    db,
+                    crate::ai::usage_tracking::model_context(&model, "model_test"),
+                )),
+            )
+            .await
+            .map_err(|error| NuonoError::Http(error.to_string()))?;
+            let detail = match answers.get("connectivity_check") {
+                Some(nuono_ai::decision::DecisionAnswer::Noul { noul }) => {
+                    format!("SystemOne 决策协议就绪（置信概率 {:.1}%）", noul * 100.0)
+                }
+                _ => "SystemOne 决策协议已返回有效结构化结果".to_string(),
+            };
+            Ok(ModelTestOutcome {
+                capability: ModelCapability::Decision,
+                latency_ms: started.elapsed().as_millis() as u64,
+                detail,
+            })
+        }
+        ModelCapability::ImageGen => {
+            let api_key = model
+                .api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+                .ok_or_else(|| NuonoError::Conflict("所属渠道未配置 API Key".into()))?;
+            if !matches!(
+                model.protocol.as_str(),
+                "openai_compatible" | "responses" | "gemini"
+            ) {
+                return Err(NuonoError::ConfigValidation(
+                    "图像生成仅支持 OpenAI 兼容或 Google Gemini 原生协议渠道".into(),
+                ));
+            }
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .connect_timeout(Duration::from_secs(10))
+                .build()
+                .map_err(|error| NuonoError::Internal(error.to_string()))?;
+            let generated = nuono_ai_provider::image_gen::generate_for_protocol_with_usage(
+                &client,
+                &model.base_url,
+                &model.protocol,
+                &model.model_id,
+                api_key,
+                &nuono_ai::image_gen::ImageGenRequest {
+                    prompt: "A minimal solid blue square icon on white background".into(),
+                    size: None,
+                    aspect_ratio: None,
+                    quality: None,
+                    reference_images: Vec::new(),
+                },
+                Some(crate::ai::usage_tracking::tracking(
+                    db,
+                    crate::ai::usage_tracking::model_context(&model, "model_test"),
+                )),
+            )
+            .await
+            .map_err(|error| NuonoError::Http(error.to_string()))?;
+            Ok(ModelTestOutcome {
+                capability: ModelCapability::ImageGen,
+                latency_ms: started.elapsed().as_millis() as u64,
+                detail: format!(
+                    "已返回 {} 图片（{:.1} KiB）",
+                    generated.mime_type,
+                    generated.bytes.len() as f64 / 1024.0
+                ),
+            })
+        }
+        ModelCapability::VideoGen => {
+            let api_key = model
+                .api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+                .ok_or_else(|| NuonoError::Conflict("所属渠道未配置 API Key".into()))?;
+            if !matches!(
+                model.protocol.as_str(),
+                "openai_compatible" | "responses" | "gemini"
+            ) {
+                return Err(NuonoError::ConfigValidation(
+                    "视频生成目前仅支持 OpenAI 兼容或 Google Gemini 原生协议渠道".into(),
+                ));
+            }
+            // 为避免测试按钮触发高额且长耗时的视频渲染计费，仅探测服务地址与密钥鉴权是否可用。
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .connect_timeout(Duration::from_secs(10))
+                .build()
+                .map_err(|error| NuonoError::Internal(error.to_string()))?;
+            let base = model.base_url.trim().trim_end_matches('/');
+            let response = match model.protocol.as_str() {
+                "gemini" => {
+                    let root = base.strip_suffix("/openai").unwrap_or(base);
+                    client
+                        .get(format!("{root}/models"))
+                        .header("x-goog-api-key", api_key)
+                        .timeout(Duration::from_secs(15))
+                        .send()
+                        .await
+                }
+                _ => {
+                    client
+                        .get(format!("{base}/models"))
+                        .bearer_auth(api_key)
+                        .timeout(Duration::from_secs(15))
+                        .send()
+                        .await
+                }
+            }
+            .map_err(|error| NuonoError::Http(format!("连接文生视频渠道失败：{error}")))?;
+            if matches!(
+                response.status(),
+                reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+            ) {
+                return Err(NuonoError::Http(format!(
+                    "渠道鉴权失败（HTTP {}），请检查 API Key",
+                    response.status()
+                )));
+            }
+            Ok(ModelTestOutcome {
+                capability: ModelCapability::VideoGen,
+                latency_ms: started.elapsed().as_millis() as u64,
+                detail: "渠道连通与鉴权通过（为避免产生渲染费用，测试不发起实际视频生成）".into(),
+            })
+        }
+        ModelCapability::Tts => {
+            let api_key = model
+                .api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+                .ok_or_else(|| NuonoError::Conflict("所属渠道未配置 API Key".into()))?;
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .connect_timeout(Duration::from_secs(10))
+                .build()
+                .map_err(|error| NuonoError::Internal(error.to_string()))?;
+            let audio = nuono_ai_provider::tts::synthesize_for_protocol_with_usage(
+                &client,
+                &model.base_url,
+                &model.protocol,
+                &model.model_id,
+                api_key,
+                &nuono_ai::tts::TtsRequest {
+                    input: "你好".into(),
+                    voice: None,
+                    response_format: Some("mp3".into()),
+                    speed: None,
+                    instructions: None,
+                },
+                Some(crate::ai::usage_tracking::tracking(
+                    db,
+                    crate::ai::usage_tracking::model_context(&model, "model_test"),
+                )),
+            )
+            .await
+            .map_err(|error| NuonoError::Http(error.to_string()))?;
+            Ok(ModelTestOutcome {
+                capability: ModelCapability::Tts,
+                latency_ms: started.elapsed().as_millis() as u64,
+                detail: format!(
+                    "已返回 {} 语音（{:.1} KiB）",
+                    audio.mime_type,
+                    audio.bytes.len() as f64 / 1024.0
+                ),
+            })
+        }
+        ModelCapability::Stt => Err(NuonoError::NotImplemented(
+            "语音识别模型暂未接入调用层，无法执行连接测试".into(),
+        )),
     }
 }
 

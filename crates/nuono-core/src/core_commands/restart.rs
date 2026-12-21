@@ -36,10 +36,10 @@ pub(super) async fn handle(
             let ack = if prepared.will_prebuild() {
                 localized(
                     locale,
-                    "检测到源码变更，正在后台预编译新版本（期间服务保持在线），编译通过后将自动重启。",
-                    "Source changes detected. Prebuilding in the background while keeping the service online; Nuono will restart automatically once the build succeeds.",
-                    "ソースの変更を検出しました。サービスを稼働させたままバックグラウンドで事前ビルドし、完了後に自動で再起動します。",
-                    "소스 변경이 감지되었습니다. 서비스를 유지한 채 백그라운드에서 사전 빌드하며, 빌드가 완료되면 자동으로 재시작합니다.",
+                    "检测到源码变更，正在后台预编译新版本（期间服务保持在线），编译通过后将自动重启；可在管理后台「框架变更事件」查看实时进度与日志。",
+                    "Source changes detected. Prebuilding in the background while keeping the service online; Nuono will restart automatically once the build succeeds. Check Framework Change Events in the dashboard for live progress and logs.",
+                    "ソースの変更を検出しました。サービスを稼働させたままバックグラウンドで事前ビルドし、完了後に自動で再起動します。管理画面の「框架变更事件」で進捗とログを確認できます。",
+                    "소스 변경이 감지되었습니다. 서비스를 유지한 채 백그라운드에서 사전 빌드하며, 빌드가 완료되면 자동으로 재시작합니다. 관리자 대시보드에서 실시간 진행 상황과 로그를 확인할 수 있습니다.",
                 )
             } else {
                 localized(

@@ -28,7 +28,7 @@ pub struct RestoreMarker {
 }
 
 /// 自动备份目录名（相对 data 目录）。
-pub const BACKUP_DIR: &str = "backup";
+pub const BACKUP_DIR: &str = "db/backups";
 
 pub const AUTO_BACKUP_PREFIX: &str = "nuono_auto_backup_";
 pub const MANUAL_BACKUP_PREFIX: &str = "nuono_manual_backup_";

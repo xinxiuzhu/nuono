@@ -311,9 +311,9 @@ pub fn build(
             && application.build.target_triple == application.build.build_host,
         "完整发行目前只支持本机编译目标"
     );
-    copy_tree(&dashboard_source, &staging.0.join("nuono-hub/dist"))?;
+    copy_tree(&dashboard_source, &staging.0.join("web"))?;
     ensure!(
-        dashboard_before == inventory(&staging.0.join("nuono-hub/dist"))?,
+        dashboard_before == inventory(&staging.0.join("web"))?,
         "复制 Dashboard 时资产发生变化"
     );
     fs::create_dir(staging.0.join("build-info"))?;
@@ -481,11 +481,7 @@ fn resolve_dashboard_source(root: &Path) -> Result<PathBuf> {
     {
         return Ok(env_dir);
     }
-    let workspace_dist = root.join("nuono-hub/dist");
-    if workspace_dist.join("index.html").is_file() {
-        return Ok(workspace_dist);
-    }
-    let managed_root = root.join("data/web-dist");
+    let managed_root = root.join("data/web");
     if let Ok(content) = fs::read_to_string(managed_root.join("current.json"))
         && let Ok(value) = serde_json::from_str::<serde_json::Value>(&content)
         && let Some(dir) = value.get("dir").and_then(serde_json::Value::as_str)
@@ -495,7 +491,10 @@ fn resolve_dashboard_source(root: &Path) -> Result<PathBuf> {
             return Ok(candidate);
         }
     }
+    if managed_root.join("index.html").is_file() {
+        return Ok(managed_root);
+    }
     anyhow::bail!(
-        "缺少可用于离线发行的前端静态产物；请先设置 NUONO_WEB_DIST 指向已构建的 dist 目录，或先启动一次 Nuono 拉取前端产物至 data/web-dist"
+        "缺少可用于离线发行的前端静态产物；请先设置 NUONO_WEB_DIST 指向已构建的 dist 目录，或先启动一次 Nuono 拉取前端产物至 data/web"
     )
 }

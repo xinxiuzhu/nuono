@@ -49,6 +49,9 @@ pub struct StoreJob {
     pub owner_pid: u32,
     #[serde(default)]
     pub log: String,
+    /// 进行中任务的最新一条构建日志摘要（仅查询接口实时填充，不落盘）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_log_line: Option<String>,
 }
 impl StoreJob {
     pub fn active(&self) -> bool {
@@ -205,7 +208,7 @@ pub fn process_alive(pid: u32) -> bool {
 /// 在扫描源码目录前恢复意外中断的插件任务与发布事务。
 /// 内部会主动获取应用构建锁；若检测到仍有活跃的 Cargo 构建则拒绝执行，并保护用户的本地源码修改不被覆盖。
 pub fn recover_before_build(root: &FsPath) -> Result<(), String> {
-    let directory = root.join("data/.plugin-jobs");
+    let directory = root.join("data/runtime/plugin-jobs");
     let build_lock = source_build::application_lock(root).map_err(|e| e.to_string())?;
     let mut jobs = read_jobs(&directory)?;
     let authorization = jobs.clone();

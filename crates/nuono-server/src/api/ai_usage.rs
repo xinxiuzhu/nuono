@@ -50,12 +50,44 @@ struct TokenTrendItem {
     #[serde(with = "nuono_domain::scalar::i64_string")]
     #[schema(value_type = String)]
     requests: i64,
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    #[schema(value_type = String)]
+    cached_input_eligible_tokens: i64,
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    #[schema(value_type = String)]
+    cached_input_matched_tokens: i64,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct TokenTrendModelItem {
+    model: String,
+    name: String,
+    provider: String,
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    #[schema(value_type = String)]
+    input_tokens: i64,
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    #[schema(value_type = String)]
+    output_tokens: i64,
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    #[schema(value_type = String)]
+    total_tokens: i64,
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    #[schema(value_type = String)]
+    requests: i64,
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    #[schema(value_type = String)]
+    cached_input_eligible_tokens: i64,
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    #[schema(value_type = String)]
+    cached_input_matched_tokens: i64,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
 struct TokenTrendResponse {
     ai_enabled: bool,
     items: Vec<TokenTrendItem>,
+    models: Vec<TokenTrendModelItem>,
 }
 
 #[utoipa::path(get,path="/usage",operation_id="ai_usage",tag="ai",params(UsageQuery),responses((status=200,body=ApiResponse<serde_json::Value>)))]
@@ -110,13 +142,14 @@ async fn get_usage_trend(
     let ai_enabled = state.config.snapshot().await.ai.enabled;
     let response = match tokio::time::timeout(
         std::time::Duration::from_secs(15),
-        state.db.ai_token_trend_rows(range, tz_offset),
+        state.db.ai_token_trend(range, tz_offset),
     )
     .await
     {
-        Ok(Ok(rows)) => ApiResponse::ok(TokenTrendResponse {
+        Ok(Ok(report)) => ApiResponse::ok(TokenTrendResponse {
             ai_enabled,
-            items: rows
+            items: report
+                .items
                 .into_iter()
                 .map(|row| TokenTrendItem {
                     date: row.time,
@@ -124,6 +157,23 @@ async fn get_usage_trend(
                     output_tokens: row.output_tokens,
                     total_tokens: row.total_tokens,
                     requests: row.requests,
+                    cached_input_eligible_tokens: row.cached_input_eligible_tokens,
+                    cached_input_matched_tokens: row.cached_input_matched_tokens,
+                })
+                .collect(),
+            models: report
+                .models
+                .into_iter()
+                .map(|row| TokenTrendModelItem {
+                    model: row.model,
+                    name: row.name,
+                    provider: row.provider,
+                    input_tokens: row.input_tokens,
+                    output_tokens: row.output_tokens,
+                    total_tokens: row.total_tokens,
+                    requests: row.requests,
+                    cached_input_eligible_tokens: row.cached_input_eligible_tokens,
+                    cached_input_matched_tokens: row.cached_input_matched_tokens,
                 })
                 .collect(),
         }),

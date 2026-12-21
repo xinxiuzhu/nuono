@@ -54,3 +54,19 @@ fn debug_redacts_stored_provider_credentials() {
     assert!(!debug.contains("secret-endpoint-marker"));
     assert!(debug.contains(&model.model_id));
 }
+
+#[test]
+fn debug_redacts_vector_store_credentials() {
+    let settings = nuono_app::vector_store::VectorStoreSettings {
+        provider: nuono_app::vector_store::VectorStoreProvider::Qdrant,
+        endpoint: "https://user:pass@demo.cloud.qdrant.io:6333?token=secret-qdrant-query".into(),
+        collection: "nuono_memories".into(),
+        api_key: Some("secret-qdrant-key-marker".into()),
+        timeout_secs: 5,
+    };
+    let debug = format!("{settings:?}");
+    assert!(!debug.contains("secret-qdrant-key-marker"));
+    assert!(!debug.contains("secret-qdrant-query"));
+    assert!(!debug.contains("user:pass"));
+    assert!(debug.contains("nuono_memories"));
+}

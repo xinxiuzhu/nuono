@@ -197,6 +197,9 @@ pub(crate) struct StoreJobSchema {
     pub owner_pid: u32,
     #[serde(default)]
     pub log: String,
+    /// 进行中任务的最新一条构建日志摘要（仅查询接口实时填充）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_log_line: Option<String>,
 }
 const _: fn(&StoreJob) = |source| {
     let StoreJob {
@@ -223,6 +226,7 @@ const _: fn(&StoreJob) = |source| {
         failed_extensions,
         owner_pid,
         log,
+        last_log_line,
     } = source;
     let _: &SourceKind = kind;
     let _: &String = id;
@@ -247,4 +251,5 @@ const _: fn(&StoreJob) = |source| {
     let _: &Vec<FailedExtension> = failed_extensions;
     let _: &u32 = owner_pid;
     let _: &String = log;
+    let _: &Option<String> = last_log_line;
 };

@@ -28,6 +28,7 @@ impl PluginHost {
         config: Arc<ConfigManager>,
     ) -> AgentRuntime {
         crate::ai::web_tools::register(&self.tool_registry, config.clone());
+        crate::ai::media_tools::register(&self.tool_registry, db.clone(), config.clone());
         let runtime =
             AgentRuntime::with_tool_registry(db, config.clone(), self.tool_registry.clone());
         *self

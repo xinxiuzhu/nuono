@@ -490,7 +490,7 @@ impl AgentTool for MemoryReadTool {
     }
 
     fn description(&self) -> &str {
-        "Read enabled persistent memories for the current conversation or a specified scope."
+        "按需检索当前作用域内的长期记忆与冷记忆档案（热记忆已常驻系统前缀，仅在需要回想更早细节时调用）。"
     }
 
     fn risk_level(&self) -> ToolRiskLevel {
@@ -503,6 +503,16 @@ impl AgentTool for MemoryReadTool {
 
     fn parameters(&self) -> Vec<ToolParameter> {
         vec![
+            ToolParameter::new(
+                "query",
+                ToolParameterType::String,
+                "检索关键词或想回想的主题；留空时默认使用当前用户消息。",
+            ),
+            ToolParameter::new(
+                "tier",
+                ToolParameterType::String,
+                "可选分层筛选：hot、cold 或 all（默认 all）。",
+            ),
             ToolParameter::new(
                 "scope_type",
                 ToolParameterType::String,
@@ -530,6 +540,8 @@ impl AgentTool for MemoryReadTool {
             .and_then(|v| v.as_u64())
             .unwrap_or(12)
             .clamp(1, 50);
+        let tier_filter = parse_memory_tier_filter(&input)?;
+        let query = optional_string(&input, "query").unwrap_or_else(|| ctx.agent.content.clone());
         let scopes = if let Some(scope_type) = input
             .get("scope_type")
             .and_then(|v| v.as_str())
@@ -548,14 +560,16 @@ impl AgentTool for MemoryReadTool {
             authorize_memory_scope(&ctx.agent, scope_type, scope_key)?;
         }
         let policy = ctx.memory_policy.unwrap_or_default();
-        let rows = super::memory::recall(
-            db.as_ref(),
-            &scopes,
-            &ctx.agent.content,
-            &policy,
-            limit as usize,
-        )
-        .await?;
+        let mut rows = if let Some(recaller) = ctx.memory_recaller.as_ref() {
+            recaller
+                .recall(&scopes, &query, &policy, limit as usize)
+                .await?
+        } else {
+            super::memory::recall(db.as_ref(), &scopes, &query, &policy, limit as usize).await?
+        };
+        if let Some(tier) = tier_filter {
+            rows.retain(|row| row.tier == tier);
+        }
 
         Ok(serde_json::json!({
             "memories": rows.into_iter().map(memory_json).collect::<Vec<_>>(),
@@ -602,6 +616,11 @@ impl AgentTool for MemoryWriteTool {
             )
             .required(),
             ToolParameter::new("content", ToolParameterType::String, "Memory content.").required(),
+            ToolParameter::new(
+                "tier",
+                ToolParameterType::String,
+                "记忆分层：hot（常驻热记忆，默认）或 cold（按需检索冷记忆）。",
+            ),
             ToolParameter::new("tags", ToolParameterType::Array, "Optional string tags."),
             ToolParameter::new(
                 "expires_at",
@@ -615,19 +634,24 @@ impl AgentTool for MemoryWriteTool {
         let db = ctx.db.as_ref().ok_or_else(|| {
             NuonoError::ConfigValidation("memory.write requires database context".to_string())
         })?;
-        let scope_type = input
+        let (scope_type, scope_key) = if let Some(scope_type) = input
             .get("scope_type")
             .and_then(|v| v.as_str())
             .map(normalize_memory_scope)
             .transpose()?
-            .unwrap_or_else(|| "session".to_string());
-        let scope_key = match input.get("scope_key").and_then(|v| v.as_str()) {
-            Some(value) if !value.trim().is_empty() => value.trim().to_string(),
-            _ => default_memory_scope_key(&ctx.agent, &scope_type)?,
+        {
+            let scope_key = match input.get("scope_key").and_then(|v| v.as_str()) {
+                Some(value) if !value.trim().is_empty() => value.trim().to_string(),
+                _ => default_memory_scope_key(&ctx.agent, &scope_type)?,
+            };
+            (scope_type, scope_key)
+        } else {
+            ctx.agent.writable_memory_scope()
         };
         authorize_memory_scope(&ctx.agent, &scope_type, &scope_key)?;
         let memory_key = required_string(&input, "memory_key")?;
         let content = required_string(&input, "content")?;
+        let tier = parse_optional_memory_tier(&input)?.unwrap_or(super::store::MemoryTier::Hot);
         let tags = input
             .get("tags")
             .and_then(|v| v.as_array())
@@ -653,6 +677,7 @@ impl AgentTool for MemoryWriteTool {
                 scope_key,
                 memory_key,
                 content,
+                tier,
                 tags_json,
                 enabled: true,
                 expires_at,
@@ -714,6 +739,11 @@ impl AgentTool for MemoryUpdateTool {
                 "Optional replacement memory content.",
             ),
             ToolParameter::new(
+                "tier",
+                ToolParameterType::String,
+                "可选记忆分层调整：hot（热记忆）或 cold（冷记忆）。",
+            ),
+            ToolParameter::new(
                 "tags",
                 ToolParameterType::Array,
                 "Optional replacement string tags.",
@@ -738,6 +768,7 @@ impl AgentTool for MemoryUpdateTool {
         let id = memory_id(&input)?;
         let memory_key = optional_string(&input, "memory_key");
         let content = optional_string(&input, "content");
+        let tier = parse_optional_memory_tier(&input)?;
         let tags_json = input.get("tags").and_then(|value| {
             value.as_array().map(|values| {
                 let tags = values
@@ -753,6 +784,7 @@ impl AgentTool for MemoryUpdateTool {
         let expires_at = memory_expiry_patch(&input)?;
         if memory_key.is_none()
             && content.is_none()
+            && tier.is_none()
             && tags_json.is_none()
             && enabled.is_none()
             && expires_at.is_none()
@@ -780,6 +812,7 @@ impl AgentTool for MemoryUpdateTool {
                     scope_key: None,
                     memory_key,
                     content,
+                    tier,
                     tags_json,
                     enabled,
                     expires_at,
@@ -927,16 +960,29 @@ fn default_memory_scope_key(ctx: &AgentContext, scope_type: &str) -> Result<Stri
     }
 }
 
-fn memory_scopes(ctx: &AgentContext) -> Vec<(String, String)> {
-    let mut scopes = vec![
-        ("global".to_string(), "global".to_string()),
-        ("session".to_string(), ctx.session_id()),
-        ("user".to_string(), ctx.user_scope_key()),
-    ];
-    if let Some(scope_key) = ctx.group_scope_key() {
-        scopes.push(("group".to_string(), scope_key));
+fn parse_optional_memory_tier(input: &Value) -> Result<Option<super::store::MemoryTier>> {
+    match optional_string(input, "tier") {
+        Some(value) => value
+            .parse::<super::store::MemoryTier>()
+            .map(Some)
+            .map_err(NuonoError::Validation),
+        None => Ok(None),
     }
-    scopes
+}
+
+fn parse_memory_tier_filter(input: &Value) -> Result<Option<super::store::MemoryTier>> {
+    match optional_string(input, "tier") {
+        None => Ok(None),
+        Some(value) if value.eq_ignore_ascii_case("all") => Ok(None),
+        Some(value) => value
+            .parse::<super::store::MemoryTier>()
+            .map(Some)
+            .map_err(NuonoError::Validation),
+    }
+}
+
+fn memory_scopes(ctx: &AgentContext) -> Vec<(String, String)> {
+    ctx.tool_memory_scopes()
 }
 
 fn memory_json(row: MemoryEntry) -> Value {
@@ -951,6 +997,7 @@ fn memory_json(row: MemoryEntry) -> Value {
         "scope_key": row.scope_key,
         "memory_key": row.memory_key,
         "content": row.content,
+        "tier": row.tier.as_str(),
         "tags": tags,
         "enabled": row.enabled,
         "expires_at": row.expires_at.map(crate::clock::format_wire_ts),

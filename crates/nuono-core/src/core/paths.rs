@@ -23,13 +23,14 @@ impl Paths {
     /// 基于仓库根目录的默认路径
     pub fn root() -> Self {
         let root = PathBuf::from(".");
+        let data = root.join("data");
         Self {
             plugins: root.join("plugins"),
             scripts: root.join("scripts"),
-            data: root.join("data"),
+            web_dist: data.join("web"),
+            data,
             logs: root.join("logs"),
             templates: root.join("templates"),
-            web_dist: root.join("nuono-hub").join("dist"),
             root,
         }
     }
@@ -37,89 +38,100 @@ impl Paths {
     /// 基于自定义根目录的路径
     pub fn with_root(root: impl Into<PathBuf>) -> Self {
         let root = root.into();
+        let data = root.join("data");
         Self {
             plugins: root.join("plugins"),
             scripts: root.join("scripts"),
-            data: root.join("data"),
+            web_dist: data.join("web"),
+            data,
             logs: root.join("logs"),
             templates: root.join("templates"),
-            web_dist: root.join("nuono-hub").join("dist"),
             root,
         }
     }
 
-    /// 管理界面的持久资产，与插件自己的数据目录分开。
-    pub fn hub(&self) -> PathBuf {
-        self.data.join("hub")
+    /// 主数据库与备份所在目录（`data/db`）。
+    pub fn db_dir(&self) -> PathBuf {
+        self.data.join("db")
     }
 
+    /// 数据库备份目录（`data/db/backups`）。
+    pub fn db_backups(&self) -> PathBuf {
+        self.db_dir().join("backups")
+    }
+
+    /// 受管前端静态资源根目录（`data/web`）。
+    pub fn web(&self) -> PathBuf {
+        self.data.join("web")
+    }
+
+    /// 宿主持久资产根目录（`data/assets`），与插件数据和可清理缓存隔离。
+    pub fn assets(&self) -> PathBuf {
+        self.data.join("assets")
+    }
+
+    /// 控制台自定义壁纸目录（`data/assets/wallpapers`）。
     pub fn wallpapers(&self) -> PathBuf {
-        self.hub().join("wallpapers")
+        self.assets().join("wallpapers")
     }
 
+    /// 用户与机器人头像等身份素材目录（`data/assets/identities`）。
     pub fn identity_assets(&self) -> PathBuf {
-        self.hub().join("identity-assets")
+        self.assets().join("identities")
     }
 
-    /// 宿主管理的 AI 角色素材，按角色稳定 ID 隔离。
+    /// 宿主管理的 AI 角色素材目录（`data/assets/personas`），按角色稳定 ID 隔离。
     pub fn persona_assets(&self) -> PathBuf {
-        self.hub().join("persona-assets")
+        self.assets().join("personas")
+    }
+
+    /// 个人助手角色卡素材目录（`data/assets/companions`），按角色卡 ID 隔离。
+    pub fn companion_assets(&self) -> PathBuf {
+        self.assets().join("companions")
+    }
+
+    /// 长期记忆多模态素材目录（`data/assets/memory`），按受控素材 ID 存储。
+    pub fn memory_assets(&self) -> PathBuf {
+        self.assets().join("memory")
+    }
+
+    /// 可随时清理的宿主缓存根目录（`data/cache`）。
+    pub fn cache(&self) -> PathBuf {
+        self.data.join("cache")
+    }
+
+    /// AI 文生图等工具生成的临时媒体缓存目录（`data/cache/media`）。
+    pub fn generated_media(&self) -> PathBuf {
+        self.cache().join("media")
+    }
+
+    /// 运行态锁文件与后台任务工作目录（`data/runtime`）。
+    pub fn runtime(&self) -> PathBuf {
+        self.data.join("runtime")
+    }
+
+    /// 服务进程级独占锁文件路径（`data/runtime/service.lock`）。
+    pub fn service_lock(&self) -> PathBuf {
+        self.runtime().join("service.lock")
+    }
+
+    /// 源码插件构建与升级任务目录（`data/runtime/plugin-jobs`）。
+    pub fn plugin_jobs(&self) -> PathBuf {
+        self.runtime().join("plugin-jobs")
+    }
+
+    /// 所有插件独立数据根目录（`data/plugins`）。
+    pub fn plugin_data_root(&self) -> PathBuf {
+        self.data.join("plugins")
     }
 
     pub fn is_reserved_plugin_name(name: &str) -> bool {
         nuono_domain::deployment::is_reserved_plugin_name(name)
     }
 
-    /// 启动时迁移历史 Hub 资产，保留文件名和数据库中的相对引用。
-    ///
-    /// 先检查全部源/目标，再重命名；不合并、不覆盖已有目标。重启可继续未完成迁移。
-    /// 此操作应在文件服务和插件启动之前执行，不迁移插件业务目录或数据库备份。
-    pub fn migrate_legacy_hub_assets(&self) -> io::Result<usize> {
-        let hub = self.hub();
-        let hub_exists = directory_exists(&hub)?;
-        if hub_exists && entry_exists(&hub.join("config.toml"))? {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "data/hub 被已有插件配置占用，请先迁移该插件；不会覆盖插件数据",
-            ));
-        }
-        let mut pending = Vec::new();
-        for name in ["wallpapers", "identity-assets"] {
-            let source = self.data.join(name);
-            if !directory_exists(&source)? {
-                continue;
-            }
-            if entry_exists(&source.join("config.toml"))? {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    format!("{} 包含插件配置，拒绝作为 Hub 资产迁移", source.display()),
-                ));
-            }
-            let destination = hub.join(name);
-            if entry_exists(&destination)? {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    format!(
-                        "Hub 资产目录冲突：{} 与 {} 同时存在，请先核对并整理；未覆盖文件",
-                        source.display(),
-                        destination.display()
-                    ),
-                ));
-            }
-            pending.push((source, destination));
-        }
-        if !pending.is_empty() {
-            fs::create_dir_all(&hub)?;
-        }
-        for (source, destination) in &pending {
-            fs::rename(source, destination)?;
-        }
-        Ok(pending.len())
-    }
-
-    /// 获取指定插件的数据目录
+    /// 获取指定插件的数据目录（`data/plugins/<插件名>`）。
     pub fn plugin_data(&self, plugin_name: &str) -> PathBuf {
-        self.data.join(plugin_name)
+        self.plugin_data_root().join(plugin_name)
     }
 
     /// 确保数据与日志根目录仅属主可访问（unix 0700；幂等重设历史宽松安装）。
@@ -167,26 +179,6 @@ pub(crate) fn restrict_private_dir(path: &Path) {
 #[cfg(not(unix))]
 pub(crate) fn restrict_private_dir(_path: &Path) {}
 
-fn directory_exists(path: &Path) -> io::Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => Ok(true),
-        Ok(_) => Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("资产路径必须是实际目录：{}", path.display()),
-        )),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
-fn entry_exists(path: &Path) -> io::Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
 impl Default for Paths {
     fn default() -> Self {
         Self::root()
@@ -200,8 +192,7 @@ mod tests {
     struct TestRoot(PathBuf);
     impl TestRoot {
         fn new() -> Self {
-            let root =
-                std::env::temp_dir().join(format!("nuono-hub-paths-{}", uuid::Uuid::new_v4()));
+            let root = std::env::temp_dir().join(format!("nuono-paths-{}", uuid::Uuid::new_v4()));
             fs::create_dir_all(&root).unwrap();
             Self(root)
         }
@@ -246,104 +237,43 @@ mod tests {
     }
 
     #[test]
-    fn migrates_legacy_assets_preserving_bytes_and_plugin_data() {
+    fn canonical_data_layout_separates_db_web_assets_cache_runtime_and_plugins() {
         let root = TestRoot::new();
         let paths = root.paths();
-        for (name, content) in [
-            ("wallpapers/image.png", b"wallpaper".as_slice()),
-            ("identity-assets/profile/avatar.png", b"avatar".as_slice()),
-            ("sample/files/report.pdf", b"report".as_slice()),
-        ] {
-            let file = paths.data.join(name);
-            fs::create_dir_all(file.parent().unwrap()).unwrap();
-            fs::write(file, content).unwrap();
-        }
-        assert_eq!(paths.migrate_legacy_hub_assets().unwrap(), 2);
-        assert_eq!(
-            fs::read(paths.wallpapers().join("image.png")).unwrap(),
-            b"wallpaper"
-        );
-        assert_eq!(
-            fs::read(paths.identity_assets().join("profile/avatar.png")).unwrap(),
-            b"avatar"
-        );
-        assert_eq!(
-            fs::read(paths.plugin_data("sample").join("files/report.pdf")).unwrap(),
-            b"report"
-        );
-        assert!(!paths.data.join("wallpapers").exists());
-        assert_eq!(paths.migrate_legacy_hub_assets().unwrap(), 0);
-    }
-
-    #[test]
-    fn conflicts_leave_both_sources_and_destination_intact() {
-        let root = TestRoot::new();
-        let paths = root.paths();
-        fs::create_dir_all(paths.data.join("wallpapers")).unwrap();
-        fs::create_dir_all(paths.data.join("identity-assets")).unwrap();
-        fs::create_dir_all(paths.identity_assets()).unwrap();
-        fs::write(paths.data.join("identity-assets/old.png"), b"old").unwrap();
-        fs::write(paths.identity_assets().join("new.png"), b"new").unwrap();
-        assert_eq!(
-            paths.migrate_legacy_hub_assets().unwrap_err().kind(),
-            io::ErrorKind::AlreadyExists
-        );
-        assert!(paths.data.join("wallpapers").is_dir());
-        assert_eq!(
-            fs::read(paths.data.join("identity-assets/old.png")).unwrap(),
-            b"old"
-        );
-        assert_eq!(
-            fs::read(paths.identity_assets().join("new.png")).unwrap(),
-            b"new"
-        );
-    }
-
-    #[test]
-    fn plugin_named_hub_is_not_repurposed() {
-        let root = TestRoot::new();
-        let paths = root.paths();
-        fs::create_dir_all(paths.hub()).unwrap();
-        fs::write(paths.hub().join("config.toml"), b"count = 42").unwrap();
-        assert!(paths.migrate_legacy_hub_assets().is_err());
-        assert_eq!(
-            fs::read(paths.hub().join("config.toml")).unwrap(),
-            b"count = 42"
-        );
-        assert!(Paths::is_reserved_plugin_name("Hub"));
-    }
-
-    #[test]
-    fn legacy_plugin_directory_is_not_moved_as_assets() {
-        let root = TestRoot::new();
-        let paths = root.paths();
-        fs::create_dir_all(paths.data.join("wallpapers")).unwrap();
-        fs::write(paths.data.join("wallpapers/config.toml"), b"enabled = true").unwrap();
-        assert!(paths.migrate_legacy_hub_assets().is_err());
-        assert!(paths.data.join("wallpapers/config.toml").exists());
-        assert!(!paths.hub().exists());
-    }
-
-    #[test]
-    fn fresh_deployments_do_not_create_unused_asset_directories() {
-        let root = TestRoot::new();
-        let paths = root.paths();
-        assert_eq!(paths.migrate_legacy_hub_assets().unwrap(), 0);
         assert!(!paths.data.exists());
-        assert_eq!(paths.web_dist, root.0.join("nuono-hub/dist"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn refuses_symlink_roots_without_modifying_the_target() {
-        let root = TestRoot::new();
-        let paths = root.paths();
-        fs::create_dir_all(&paths.data).unwrap();
-        let target = root.0.join("external");
-        fs::create_dir_all(&target).unwrap();
-        fs::write(target.join("keep.png"), b"keep").unwrap();
-        std::os::unix::fs::symlink(&target, paths.data.join("wallpapers")).unwrap();
-        assert!(paths.migrate_legacy_hub_assets().is_err());
-        assert_eq!(fs::read(target.join("keep.png")).unwrap(), b"keep");
+        assert_eq!(paths.db_dir(), root.0.join("data/db"));
+        assert_eq!(paths.db_backups(), root.0.join("data/db/backups"));
+        assert_eq!(paths.web(), root.0.join("data/web"));
+        assert_eq!(paths.web_dist, root.0.join("data/web"));
+        assert_eq!(paths.assets(), root.0.join("data/assets"));
+        assert_eq!(paths.wallpapers(), root.0.join("data/assets/wallpapers"));
+        assert_eq!(
+            paths.identity_assets(),
+            root.0.join("data/assets/identities")
+        );
+        assert_eq!(paths.persona_assets(), root.0.join("data/assets/personas"));
+        assert_eq!(
+            paths.companion_assets(),
+            root.0.join("data/assets/companions")
+        );
+        assert_eq!(paths.memory_assets(), root.0.join("data/assets/memory"));
+        assert_eq!(paths.cache(), root.0.join("data/cache"));
+        assert_eq!(paths.generated_media(), root.0.join("data/cache/media"));
+        assert_eq!(paths.runtime(), root.0.join("data/runtime"));
+        assert_eq!(
+            paths.service_lock(),
+            root.0.join("data/runtime/service.lock")
+        );
+        assert_eq!(paths.plugin_jobs(), root.0.join("data/runtime/plugin-jobs"));
+        assert_eq!(
+            paths.plugin_data("sample"),
+            root.0.join("data/plugins/sample")
+        );
+        assert!(Paths::is_reserved_plugin_name("db"));
+        assert!(Paths::is_reserved_plugin_name("web"));
+        assert!(Paths::is_reserved_plugin_name("assets"));
+        assert!(Paths::is_reserved_plugin_name("cache"));
+        assert!(Paths::is_reserved_plugin_name("runtime"));
+        assert!(Paths::is_reserved_plugin_name("plugins"));
     }
 }

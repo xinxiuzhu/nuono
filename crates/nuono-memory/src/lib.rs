@@ -16,6 +16,46 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
 
+/// 长期记忆冷热分层：热记忆直接常驻上下文前缀，冷记忆平时不注入、由模型按需检索。
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryTier {
+    /// 热记忆：高密度核心认知与明确约定，每次对话直读入前缀，保证零检索延迟与前缀缓存稳定。
+    Hot,
+    /// 冷记忆：过往经历与细节档案，平时不主动注入上下文，仅在需要回想时按需检索。
+    #[default]
+    Cold,
+}
+
+impl MemoryTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hot => "hot",
+            Self::Cold => "cold",
+        }
+    }
+}
+
+impl std::fmt::Display for MemoryTier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for MemoryTier {
+    type Err = String;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "hot" => Ok(Self::Hot),
+            "cold" => Ok(Self::Cold),
+            other => Err(format!("无效的记忆层级: {other}（仅支持 hot 或 cold）")),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryEntry {
     #[serde(with = "nuono_domain::scalar::i64_string")]
@@ -24,6 +64,8 @@ pub struct MemoryEntry {
     pub scope_key: String,
     pub memory_key: String,
     pub content: String,
+    #[serde(default)]
+    pub tier: MemoryTier,
     pub tags_json: Option<String>,
     pub enabled: bool,
     #[serde(with = "nuono_domain::scalar::optional_utc_millis")]
@@ -48,6 +90,14 @@ pub struct MemoryPolicy {
     pub batch_size: u32,
     /// 仅靠语义相似度召回时所需的最低余弦相似度阈值。
     pub semantic_threshold: f64,
+    /// 是否开启定时“睡眠整理”（在指定时段自动执行冷热记忆巩固与可选人格演化）。
+    pub sleep_enabled: bool,
+    /// 进入定时睡眠整理的本地小时（0–23，默认凌晨 3 点）。
+    pub sleep_hour: u8,
+    /// 是否允许在睡眠整理阶段自动更新会话级「人格演化层」（绝不修改不可变初始设定）。
+    pub persona_evolution_enabled: bool,
+    /// 单个作用域在睡眠巩固后最多保留的热记忆条数。
+    pub max_hot_memories_per_scope: u32,
 }
 impl Default for MemoryPolicy {
     fn default() -> Self {
@@ -59,6 +109,10 @@ impl Default for MemoryPolicy {
             interval_secs: 3600,
             batch_size: 64,
             semantic_threshold: 0.5,
+            sleep_enabled: false,
+            sleep_hour: 3,
+            persona_evolution_enabled: false,
+            max_hot_memories_per_scope: 20,
         }
     }
 }
@@ -79,6 +133,12 @@ impl MemoryPolicy {
             || self.semantic_threshold == 0.0
         {
             return Err("语义匹配门槛须大于 0 且不超过 1".into());
+        }
+        if self.sleep_hour > 23 {
+            return Err("睡眠整理小时须为 0–23".into());
+        }
+        if !(4..=64).contains(&self.max_hot_memories_per_scope) {
+            return Err("单作用域热记忆上限须为 4–64 条".into());
         }
         Ok(())
     }
@@ -111,7 +171,7 @@ impl MemoryProfile {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MemoryScope {
     pub scope_type: String,
     pub scope_key: String,

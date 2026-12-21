@@ -68,8 +68,10 @@ pub(super) fn table_owner(name: &str) -> TableOwner {
             | "nuono_agent_memories"
             | "nuono_agent_memory_embeddings"
             | "nuono_agent_memory_graphs"
+            | "nuono_agent_persona_evolutions"
             | "nuono_agent_policy_rules"
             | "nuono_agent_runs"
+            | "nuono_agent_session_summaries"
             | "nuono_agent_tool_approvals"
             | "nuono_agent_tool_receipts"
             | "nuono_ai_models"
@@ -1309,8 +1311,10 @@ mod tests {
             "nuono_companion_memory_sources",
             "nuono_assistant_turns",
             "nuono_agent_runs",
+            "nuono_agent_session_summaries",
             "nuono_agent_memories",
             "nuono_agent_memory_graphs",
+            "nuono_agent_persona_evolutions",
             "nuono_conversations",
             "nuono_ai_runs",
             "nuono_runtime_secrets",

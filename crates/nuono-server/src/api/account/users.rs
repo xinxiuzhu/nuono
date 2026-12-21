@@ -506,6 +506,12 @@ pub(super) struct SetUserAiQuotaRequest {
     pub day_requests: Option<u64>,
     #[serde(default)]
     pub month_requests: Option<u64>,
+    #[serde(default)]
+    pub window_secs: Option<u64>,
+    #[serde(default)]
+    pub window_tokens: Option<u64>,
+    #[serde(default)]
+    pub window_requests: Option<u64>,
 }
 
 /// GET /api/users/{id}/ai-quota
@@ -600,6 +606,9 @@ pub(super) async fn set_user_ai_quota_handler(
         hour_requests: body.hour_requests,
         day_requests: body.day_requests,
         month_requests: body.month_requests,
+        window_secs: body.window_secs,
+        window_tokens: body.window_tokens,
+        window_requests: body.window_requests,
     };
     let snapshot = match state
         .db

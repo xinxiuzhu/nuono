@@ -6,7 +6,7 @@ use nuono_core::service::privacy_journal::PrivacyJournal;
 async fn managed_restore_replays_deletions_before_clearing_pending_marker() {
     let root = tempfile::tempdir().unwrap();
     let data = root.path();
-    std::fs::create_dir(data.join(BACKUP_DIR)).unwrap();
+    std::fs::create_dir_all(data.join(BACKUP_DIR)).unwrap();
     let url = format!("sqlite://{}?mode=rwc", data.join("runtime.db").display());
     let config = nuono_core::config::DatabaseConfig {
         url: url.clone(),

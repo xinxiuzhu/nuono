@@ -121,7 +121,7 @@ pub(crate) fn prepare_runtime() -> Result<()> {
         "运行程序扩展与发行清单不一致"
     );
     STATIC_DIR
-        .set(parent.join("nuono-hub/dist"))
+        .set(parent.join("web"))
         .map_err(|_| anyhow::anyhow!("发行运行路径已经初始化"))?;
     Ok(())
 }

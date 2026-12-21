@@ -1,7 +1,9 @@
 //! Agent 核心模块：定义自主等级、执行上下文、策略与工具接口，并通过模型提供方与存储层接口实现运行时编排。
 use serde::{Deserialize, Serialize};
 pub mod children;
+pub mod compaction;
 pub mod companion_memory;
+pub mod context;
 pub mod contracts;
 mod dag;
 pub mod input;
@@ -11,6 +13,7 @@ pub mod output;
 pub mod policy;
 mod resources;
 mod scheduling;
+pub mod sleep;
 pub use resources::AgentResourceLimits;
 #[cfg(test)]
 mod resource_tests;
@@ -124,9 +127,26 @@ pub fn assistant_chat_key(account_id: i64) -> String {
     account_chat_key(ASSISTANT_NAMESPACE, account_id)
 }
 
+/// AI 核心域只识别两类会话：个人一对一对话与群/频道多人对话；Web、QQ 等均属于接入平台。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationKind {
+    /// 个人会话（含网页对话、绑定账号的跨端私聊与外部平台私聊）。
+    Personal,
+    /// 群或频道多人共享会话。
+    Group,
+}
+
 /// 单个个人助手角色卡的持久化记忆作用域标识（角色卡 UUID 的归属权由存储层校验）。
 pub fn companion_scope_key(account_id: i64, card_id: &str) -> String {
     format!("{}:card:{card_id}", assistant_chat_key(account_id))
+}
+
+/// 从账号级角色卡作用域键（`account-chat:v1:<ns>:<account_id>:card:<card_id>`）中提取角色卡 ID。
+pub fn extract_companion_card_id(scope_key: &str) -> Option<&str> {
+    account_chat_owner(scope_key)?;
+    let (_, card_id) = scope_key.rsplit_once(":card:")?;
+    (!card_id.is_empty()).then_some(card_id)
 }
 
 /// 个人助手模型上下文的历史记录键（触发遗忘时通过递增 `epoch` 轮换模型上下文，而无需擦除用户可见的历史归档）。
@@ -144,6 +164,12 @@ impl AgentContext {
         {
             chat.personal_context = profile.ai_context();
         }
+        self
+    }
+
+    /// 附加当前消息携带的图片来源（支持 HTTP(S) 链接或宿主校验后的 `data:image/...;base64,...` 内联图片）。
+    pub fn with_images(mut self, images: Vec<String>) -> Self {
+        self.images = images;
         self
     }
 
@@ -486,6 +512,12 @@ impl AgentContext {
         if let Some(chat) = &self.account_chat {
             return chat.memory_scope.as_ref().unwrap_or(&chat.key).clone();
         }
+        // 已绑定站点账号的外部平台私聊统一归口到站点账号域，使同一用户跨平台共享个人记忆。
+        if !self.is_shared_conversation()
+            && let Some(account_id) = self.quota_account_id
+        {
+            return format!("account:{account_id}");
+        }
         match &self.native {
             Some(native) if native.actor.namespace().is_some() => identity_scope_key(&native.actor),
             _ => format!("{}:{}", self.platform, self.user_identity()),
@@ -544,6 +576,22 @@ impl AgentContext {
         }
         self.base_session_id()
     }
+    /// 返回当前对话在 AI 核心域中的统一会话类别（个人 或 群）。
+    pub fn conversation_kind(&self) -> ConversationKind {
+        if self.is_shared_conversation() {
+            ConversationKind::Group
+        } else {
+            ConversationKind::Personal
+        }
+    }
+
+    /// 若当前上下文为网页/跨端个人角色卡对话，返回其绑定的角色卡 ID。
+    pub fn account_card_id(&self) -> Option<&str> {
+        let chat = self.account_chat.as_ref()?;
+        let scope = chat.memory_scope.as_deref().unwrap_or(&chat.key);
+        extract_companion_card_id(scope)
+    }
+
     pub fn is_shared_conversation(&self) -> bool {
         use nuono_domain::ConversationRef;
         if let Some(native) = &self.native {
@@ -556,10 +604,55 @@ impl AgentContext {
             && (self.group_id.is_some() || self.channel_id.is_some())
     }
 
+    /// 返回当前对话允许读取的长期记忆作用域。
+    ///
+    /// 个人会话与群会话默认严格隔离：
+    /// - 账号级个人助手仅读取其专属角色卡作用域；
+    /// - 群聊与频道仅读取全局记忆、本群会话记忆与本群记忆，绝不拉取发言人的私聊个人记忆；
+    /// - 外部私聊读取全局记忆、当前会话记忆与该用户个人记忆。
+    pub fn readable_memory_scopes(&self) -> Vec<(String, String)> {
+        if self.account_chat.is_some() {
+            return vec![("user".to_owned(), self.user_scope_key())];
+        }
+        let mut scopes = vec![
+            ("global".to_owned(), "global".to_owned()),
+            ("session".to_owned(), self.session_id()),
+        ];
+        if self.is_shared_conversation() {
+            if let Some(group_key) = self.group_scope_key() {
+                scopes.push(("group".to_owned(), group_key));
+            }
+        } else {
+            scopes.push(("user".to_owned(), self.user_scope_key()));
+        }
+        scopes
+    }
+
+    /// 返回当前对话默认写入长期记忆的作用域（群聊写入群域，个人对话写入用户域）。
+    pub fn writable_memory_scope(&self) -> (String, String) {
+        if self.is_shared_conversation() {
+            if let Some(group_key) = self.group_scope_key() {
+                return ("group".to_owned(), group_key);
+            }
+            return ("session".to_owned(), self.session_id());
+        }
+        ("user".to_owned(), self.user_scope_key())
+    }
+
+    /// 返回记忆工具允许访问的全部作用域（与可读作用域保持单一真相，群聊严禁越权读写私聊域）。
+    pub fn tool_memory_scopes(&self) -> Vec<(String, String)> {
+        self.readable_memory_scopes()
+    }
+
     /// 获取按单个发言人隔离的基础会话 ID（用于活跃运行控制，且在群聊切换角色卡时保持稳定）。
     pub fn base_session_id(&self) -> String {
         if let Some(chat) = &self.account_chat {
             return chat.key.clone();
+        }
+        if !self.is_shared_conversation()
+            && let Some(account_id) = self.quota_account_id
+        {
+            return format!("account-direct:{account_id}");
         }
         if let Some(native) = &self.native {
             use sha2::Digest;

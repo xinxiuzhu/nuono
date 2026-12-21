@@ -189,6 +189,18 @@ fn deserialize_images<'de, D: Deserializer<'de>>(
     Ok(images)
 }
 
+/// 按需冷记忆检索接口（由运行时注入，支持词法与可选向量语义混合召回）。
+#[async_trait]
+pub trait MemoryRecaller: Send + Sync + std::fmt::Debug {
+    async fn recall(
+        &self,
+        scopes: &[(String, String)],
+        query: &str,
+        policy: &super::memory::MemoryPolicy,
+        limit: usize,
+    ) -> Result<Vec<super::store::MemoryEntry>>;
+}
+
 /// Agent 运行时传递给扩展工具的执行上下文。
 ///
 /// 为保持现有调用方兼容，存储层接口与记忆策略字段仍保持公开。
@@ -197,6 +209,7 @@ pub struct AgentToolContext {
     pub agent: AgentContext,
     pub db: Option<Arc<dyn AgentStore>>,
     pub memory_policy: Option<super::memory::MemoryPolicy>,
+    pub memory_recaller: Option<Arc<dyn MemoryRecaller>>,
 }
 
 impl AgentToolContext {
@@ -205,6 +218,7 @@ impl AgentToolContext {
             agent,
             db: None,
             memory_policy: None,
+            memory_recaller: None,
         }
     }
 
@@ -213,10 +227,15 @@ impl AgentToolContext {
             agent,
             db: Some(db),
             memory_policy: None,
+            memory_recaller: None,
         }
     }
     pub fn with_memory_policy(mut self, policy: super::memory::MemoryPolicy) -> Self {
         self.memory_policy = Some(policy);
+        self
+    }
+    pub fn with_memory_recaller(mut self, recaller: Arc<dyn MemoryRecaller>) -> Self {
+        self.memory_recaller = Some(recaller);
         self
     }
     pub fn with_db(agent: AgentContext, db: impl AgentStore + 'static) -> Self {
@@ -224,6 +243,7 @@ impl AgentToolContext {
             agent,
             db: Some(Arc::new(db)),
             memory_policy: None,
+            memory_recaller: None,
         }
     }
 }

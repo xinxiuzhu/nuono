@@ -8,6 +8,7 @@ async fn seed(db: &Database, key: &str, tags: Option<&str>) -> memories::Model {
         scope_key: "memory-metadata-test".into(),
         memory_key: key.into(),
         content: format!("memory {key}"),
+        tier: nuono_app::agent::store::MemoryTier::Cold,
         tags_json: tags.map(str::to_owned),
         enabled: true,
         expires_at: None,

@@ -1,5 +1,19 @@
 # 更新日志
 
+## v0.0.18（2026-12-21）
+
+### 新增能力
+
+- **统一群/个人记忆体系、上下文压缩与睡眠整理**：新增 `ai_m0005_context_compaction_and_memory_tiers` 与 `ai_m0006_sleep_consolidation_and_persona_evolution` 迁移；统一 Web 与 QQ 为「群 / 个人」作用域模型，支持滑动窗口上下文自动滚动摘要压缩、热记忆与冷记忆分层检索、定时睡眠记忆整理以及角色人格自演进与审核回滚。
+- **重排序（Rerank）与外部 Qdrant 向量库**：支持交叉重排序模型二阶段精排及超时静默降级；向量存储支持内置引擎与外部 Qdrant API（云端或自部署）切换，并补齐长期记忆浏览与管理界面。
+- **SystemOne 决策门控协议**：新增 `systemone` 接口协议与决策模型能力，在非只读/高风险工具执行前进行毫秒级结构化风险概率评估，超时或异常时自动回退静态权限规则。
+- **多模态媒体生成与语音合成（TTS）**：新增内置画图/改图工具（`media.generate_image`，支持 OpenAI 兼容与 Google Gemini / Imagen 协议）与按需发语音工具（`media.speak`，支持 OpenAI 兼容 `/v1/audio/speech`、Fish Audio `/v1/tts` 与 ElevenLabs `/v1/text-to-speech/{voice_id}`），打通 QQ 语音/图片消息与 Web 平台发图上传/粘贴及内联音频播放。
+
+### 变更与优化
+
+- **`data/` 运行目录规范化重构**：统一整理运行目录为 `data/db/`、`data/web/`、`data/assets/`、`data/cache/`、`data/runtime/` 与 `data/plugins/`，移除旧 `data/web-dist`、`data/hub` 与历史兼容分支。
+- **模型服务与默认路由体验重构**：将「服务商与模型」重构为按服务商隔离管理的同屏工作台，新增 Fish Audio / ElevenLabs 等快捷预设与模型拉取适配；全面重设计「默认模型与路由」页面，提供实时可视化容灾链、独立判断备用链、降权熔断策略与 2×2 专用能力/健康度网格，并统一 Token 用量展示为 `K / M` 紧凑单位。
+
 ## v0.0.17（2026-12-17）
 
 ### 新增能力

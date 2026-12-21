@@ -425,7 +425,9 @@ mod tests {
         let root = Path::new("/srv/nuono/data");
         assert_eq!(
             backup_path_for(root, "20260815_120000", "abc"),
-            PathBuf::from("/srv/nuono/data/backup/nuono_manual_backup_20260815_120000_abc.dump",)
+            PathBuf::from(
+                "/srv/nuono/data/db/backups/nuono_manual_backup_20260815_120000_abc.dump",
+            )
         );
         assert!(backup::validate_backup_filename(
             "nuono_manual_backup_20260815_120000_abc.dump"

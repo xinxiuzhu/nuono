@@ -174,7 +174,7 @@ fn check_dashboard(
     base: &str,
     runtime_dir: &Path,
 ) -> Result<()> {
-    let static_dir = runtime_dir.join("nuono-hub/dist");
+    let static_dir = runtime_dir.join("data/web");
     let expected_index = fs::read_to_string(static_dir.join("index.html"))?;
     let response = client.get(base).send()?;
     ensure!(
@@ -621,13 +621,9 @@ pub fn run(root: &Path, profile: &str) -> Result<()> {
     for name in ["crates", ".cargo", "xtask/fixtures/adapter-host"] {
         copy_tree(&root.join(name), &directory.join(name), &["target", "logs"])?;
     }
-    let fixture_dist = directory.join("nuono-hub/dist");
-    if root.join("nuono-hub/dist/index.html").is_file() {
-        copy_tree(
-            &root.join("nuono-hub/dist"),
-            &fixture_dist,
-            &["target", "logs"],
-        )?;
+    let fixture_dist = directory.join("data/web");
+    if root.join("data/web/index.html").is_file() {
+        copy_tree(&root.join("data/web"), &fixture_dist, &["target", "logs"])?;
     } else {
         fs::create_dir_all(&fixture_dist)?;
         fs::write(
@@ -796,8 +792,8 @@ pub fn run(root: &Path, profile: &str) -> Result<()> {
     );
     // 显式准备好独立二进制运行所需的静态前端资源与启动配置。
     copy_tree(
-        &directory.join("nuono-hub/dist"),
-        &runtime_dir.join("nuono-hub/dist"),
+        &directory.join("data/web"),
+        &runtime_dir.join("data/web"),
         &[],
     )?;
     println!("Checking direct binary and Dashboard startup without Cargo...");
@@ -824,8 +820,8 @@ pub fn run(root: &Path, profile: &str) -> Result<()> {
             .arg(&adapter_export),
     )?;
     copy_tree(
-        &directory.join("nuono-hub/dist"),
-        &adapter_runtime.join("nuono-hub/dist"),
+        &directory.join("data/web"),
+        &adapter_runtime.join("data/web"),
         &[],
     )?;
     check_binary_runtime(
@@ -845,8 +841,8 @@ pub fn run(root: &Path, profile: &str) -> Result<()> {
             .arg(&empty_export),
     )?;
     copy_tree(
-        &directory.join("nuono-hub/dist"),
-        &empty_runtime.join("nuono-hub/dist"),
+        &directory.join("data/web"),
+        &empty_runtime.join("data/web"),
         &[],
     )?;
     check_binary_runtime(&empty_runtime, &target, &empty_export, None, None)?;

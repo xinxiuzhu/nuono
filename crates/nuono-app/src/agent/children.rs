@@ -387,6 +387,8 @@ impl AgentRuntime {
                 children_spawned: 0,
                 diagnostics: None,
                 trace: Vec::new(),
+                generated_images: Vec::new(),
+                generated_audio: Vec::new(),
             };
             children.push(AgentRunRecord {
                 session_id: format!("child:{id}"),
