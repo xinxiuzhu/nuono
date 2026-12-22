@@ -1,5 +1,6 @@
 use super::*;
-use crate::agent::{AgentContext, AutonomyLevel, ToolExecutionStatus, ToolRegistry};
+use crate::agent::{AgentContext, AutonomyLevel, ToolExecutionStatus};
+use nuono_agent::tool::ToolRegistry;
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
