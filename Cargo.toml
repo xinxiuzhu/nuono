@@ -92,7 +92,7 @@ toml = { version = "1.1" }
 # 校验与 Schema
 schemars = "1.2.3"
 # 工具 schema 在离线环境下编译，解析引用时禁止读取本地文件或请求远程 URL。
-jsonschema = { version = "0.65.0", default-features = false }
+jsonschema = { version = "0.66.1", default-features = false }
 
 # 常用工具
 dashmap = { version = "6.2" }
