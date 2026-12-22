@@ -2,20 +2,18 @@
 //! 在单次互斥事务内拉取并校验源码、执行一次统一的 Cargo 构建与发布，并在托管模式下自动重启生效。
 mod repo;
 
-use super::{
-    OperationContext, StorePlugin, git, is_valid_plugin_id, is_valid_repo_url, jobs, store_catalog,
-};
+#[cfg(test)]
+use super::StorePlugin;
+use super::{OperationContext, git, is_valid_plugin_id, is_valid_repo_url, jobs, store_catalog};
 use crate::operation_error::{OperationError as OpError, Result as OpResult};
 use nuono_core::core_commands::{RestartReplyTarget, UpdateAllService, UpdateProgressReporter};
 use nuono_tooling::recovery::{persist, phase, process_alive, read_jobs};
 use nuono_tooling::source_build::{self, SourceKind};
 use repo::{
     apply_source_updates, check_framework_repo, check_installed_extensions, format_failure_message,
-    format_up_to_date_summary, format_update_completed, format_update_started,
-    supersede_updated_jobs,
+    format_up_to_date_summary, format_update_completed, format_update_started, kind_label,
+    supersede_updated_jobs, workspace_version,
 };
-#[cfg(test)]
-use repo::{kind_label, workspace_version};
 use std::{
     collections::VecDeque,
     fs,

@@ -15,10 +15,14 @@ pub(crate) use submit::{
 
 use super::{OperationContext, git};
 use crate::operation_error::{OperationError as OpError, Result as OpResult};
+#[cfg(test)]
+use nuono_tooling::recovery::persist;
 use nuono_tooling::recovery::{
-    job_path, persist, phase, process_alive, publication_authorized, read_jobs, staging,
+    job_path, phase, process_alive, publication_authorized, read_jobs, staging,
 };
-use nuono_tooling::source_build::{self, SourceKind, SourcePlugin};
+#[cfg(test)]
+use nuono_tooling::source_build::SourceKind;
+use nuono_tooling::source_build::{self, SourcePlugin};
 use serde::Serialize;
 use std::{
     fs,

@@ -119,7 +119,7 @@ impl PluginSecretStore {
     /// 构造插件作用域的 secret 存取器。
     ///
     /// 只能由宿主用**已验证**的 snapshot（经 [`crate::PluginDescriptor::secret_fields`] 提取并校验后）构造，
-    /// 构造入口供宿主适配器使用；普通插件通过 [`PluginContext::secrets`] 获得实例。
+    /// 构造入口供宿主适配器使用；普通插件通过 [`crate::PluginContext::secrets`] 获得实例。
     /// 传入未验证字段是宿主内部的编程错误，debug 构建下直接 panic 以尽早暴露。
     pub fn new(
         db: impl nuono_app::plugin_data::PluginDataStore + 'static,

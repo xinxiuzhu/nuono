@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 /// 随插件生命周期管理的后台任务作用域。
 ///
-/// 插件用 [`PluginContext::spawn`] 启动轮询、订阅等长驻任务，宿主负责在插件禁用、
+/// 插件用 [`crate::PluginContext::spawn`] 启动轮询、订阅等长驻任务，宿主负责在插件禁用、
 /// 卸载或实例重建前统一 abort 并等待退出（quiescence），取代插件各自手写
 /// "JoinHandle 列表 + drain + abort + await" 的样板。panic 会被捕获并记入宿主日志，
 /// 不会带崩进程。普通异步后台任务每个作用域最多 256 个；绘图和浏览器任务使用各自配额。
