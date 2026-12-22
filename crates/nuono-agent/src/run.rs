@@ -1,571 +1,40 @@
 //! 带配额上限的 Agent 异步推理/工具执行循环，支持持久化审批检查点与运行中追加指令（steering）。
-use super::{
-    AgentContext, AutonomyLevel,
-    children::{ChildScope, DELEGATE_TOOL, PendingDelegation, SubAgentLimits, delegation_tool},
-    execution::ToolExecutionService,
-    input::{HistoryMessage, append_reply_context, trim_history_images},
-    runtime::{AgentRuntime, ProviderRouteScenario},
-    store::AgentRunRecord,
-    tool::{
-        ToolExecution, ToolExecutionStatus, ToolPlan, ToolRegistry, append_tool_result,
-        trim_tool_images,
-    },
+
+mod driver;
+mod guard;
+mod model;
+
+pub(crate) use guard::{ActiveRuns, RunControl, RunGuard, SteeringInput};
+pub use model::{
+    AgentRunReply, AgentRunSummary, AgentRunTask, AgentRunView, ChildRunView, RunDiagnostics,
+    RunLimits, RunTraceStep,
 };
-use dashmap::{DashMap, mapref::entry::Entry};
-use nuono_app::ai::{ChatMessage, ChatRequest, ChatToolCall};
-use nuono_error::{NuonoError, Result};
-use serde::{Deserialize, Serialize};
-use serde_json::json;
+pub(crate) use model::{Checkpoint, decode, encode, is_active, validate_input};
+
 use std::{
     collections::VecDeque,
-    future::{Future, poll_fn},
-    pin::Pin,
     sync::{Arc, Mutex},
-    task::Poll,
-    time::{Duration, Instant},
+    time::Duration,
 };
+
+use dashmap::mapref::entry::Entry;
+use nuono_app::ai::ChatMessage;
+use nuono_error::{NuonoError, Result};
+use serde_json::json;
 use tokio::sync::watch;
 
+use crate::{
+    AgentContext,
+    input::{HistoryMessage, append_reply_context, trim_history_images},
+    runtime::AgentRuntime,
+    store::AgentRunRecord,
+    tool::{ToolExecution, append_tool_result},
+};
+
+use guard::SteeringQueue;
+use model::{current_time_tag, history_session, preview, run_session, run_title};
+
 const MAX_STEERING: usize = 32;
-const MAX_INPUT_BYTES: usize = 16_384;
-const MAX_CHECKPOINT_BYTES: usize = 1_048_576;
-
-/// 从待执行工具队列头部提取一批可并行且资源无冲突的连续调用前缀，保持模型原始调用顺序。
-fn plan_tool_wave(
-    registry: &ToolRegistry,
-    context: &AgentContext,
-    pending: &VecDeque<ChatToolCall>,
-    remaining_calls: u32,
-) -> Vec<(ChatToolCall, ToolPlan)> {
-    let mut wave: Vec<(ChatToolCall, ToolPlan)> = Vec::new();
-    for call in pending
-        .iter()
-        .take(registry.concurrency_limit().min(remaining_calls as usize))
-    {
-        let plan = registry.plan(&call.name, context, &call.arguments);
-        if !wave.is_empty()
-            && (!plan.permits_parallel_dispatch()
-                || wave
-                    .iter()
-                    .any(|(_, previous)| previous.scheduling.conflicts_with(&plan.scheduling)))
-        {
-            break;
-        }
-        let parallel = plan.permits_parallel_dispatch();
-        wave.push((call.clone(), plan));
-        if !parallel {
-            break;
-        }
-    }
-    wave
-}
-
-/// 在当前任务内并发轮询同一批次的工具调用（不通过 `tokio::spawn` 分离后台任务）。
-/// 若外层 Future 被丢弃，所有进行中的工具调用会在写入终态检查点前一并取消；返回结果严格保持模型调用顺序。
-async fn execute_tool_wave(
-    service: &ToolExecutionService,
-    context: &AgentContext,
-    autonomy: AutonomyLevel,
-    run_id: &str,
-    wave: Vec<(ChatToolCall, ToolPlan)>,
-) -> Vec<Result<ToolExecution>> {
-    let mut futures = wave
-        .into_iter()
-        .map(|(call, plan)| {
-            Some(Box::pin(service.execute_planned_for_run(
-                context.clone(),
-                autonomy,
-                plan,
-                call.arguments,
-                run_id,
-            ))
-                as Pin<
-                    Box<dyn Future<Output = Result<ToolExecution>> + Send + '_>,
-                >)
-        })
-        .collect::<Vec<_>>();
-    let mut results = (0..futures.len()).map(|_| None).collect::<Vec<_>>();
-    poll_fn(move |cx| {
-        for (index, future) in futures.iter_mut().enumerate() {
-            if let Some(task) = future
-                && let Poll::Ready(result) = task.as_mut().poll(cx)
-            {
-                results[index] = Some(result);
-                *future = None;
-            }
-        }
-        if futures.iter().all(Option::is_none) {
-            Poll::Ready(
-                std::mem::take(&mut results)
-                    .into_iter()
-                    .map(|result| result.expect("completed tool wave"))
-                    .collect(),
-            )
-        } else {
-            Poll::Pending
-        }
-    })
-    .await
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RunLimits {
-    pub max_rounds: u32,
-    pub max_tool_calls: u32,
-    pub max_tokens: u64,
-    pub timeout: Duration,
-}
-impl Default for RunLimits {
-    fn default() -> Self {
-        Self {
-            max_rounds: 25,
-            max_tool_calls: 64,
-            max_tokens: 128_000,
-            timeout: Duration::from_secs(180),
-        }
-    }
-}
-
-pub(super) type ActiveRuns = Arc<DashMap<String, Arc<RunControl>>>;
-pub(super) struct RunControl {
-    id: String,
-    pub(super) execution_owner: String,
-    cancel: watch::Sender<bool>,
-    completed: watch::Sender<bool>,
-    steering: Mutex<SteeringQueue>,
-}
-impl RunControl {
-    pub(super) async fn wait_settled(&self) -> Result<()> {
-        let mut completed = self.completed.subscribe();
-        if *completed.borrow() {
-            return Ok(());
-        }
-        tokio::time::timeout(Duration::from_secs(7), async {
-            while !*completed.borrow() {
-                if completed.changed().await.is_err() {
-                    break;
-                }
-            }
-        })
-        .await
-        .map_err(|_| NuonoError::Internal("子任务取消收尾超过等待预算".into()))
-    }
-}
-#[derive(Default)]
-struct SteeringQueue {
-    messages: Vec<SteeringInput>,
-    closed: bool,
-}
-
-// 旧检查点存的是裸字符串。新的类型化输入会保留图片与回复元数据。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub(super) enum SteeringInput {
-    Text(String),
-    Message(HistoryMessage),
-}
-impl SteeringInput {
-    fn chat_message(&self) -> ChatMessage {
-        match self {
-            Self::Text(text) => ChatMessage::user(text),
-            Self::Message(message) => message.chat_message(),
-        }
-    }
-    fn storage(&self) -> Result<(&'static str, String)> {
-        match self {
-            Self::Text(text) => Ok(("user", text.clone())),
-            Self::Message(message) => Ok((
-                "user_context",
-                serde_json::to_string(message).map_err(|e| NuonoError::Internal(e.to_string()))?,
-            )),
-        }
-    }
-}
-
-pub(super) struct RunGuard {
-    runs: ActiveRuns,
-    session: String,
-    control: Arc<RunControl>,
-    execution_slot: Option<tokio::sync::OwnedSemaphorePermit>,
-    lifecycle: Arc<super::lifecycle::AgentLifecycle>,
-    db: Arc<dyn super::store::AgentStore>,
-    settled: std::sync::atomic::AtomicBool,
-    parent_control: Option<Arc<RunControl>>,
-}
-impl RunGuard {
-    pub(super) fn with_parent(mut self, parent: Option<&str>) -> Self {
-        self.parent_control = parent.and_then(|id| {
-            self.runs
-                .iter()
-                .find(|entry| entry.id == id)
-                .map(|entry| entry.value().clone())
-        });
-        self
-    }
-    pub(super) fn execution_owner(&self) -> String {
-        self.control.execution_owner.clone()
-    }
-    pub(super) fn arm(&self) {
-        self.settled
-            .store(false, std::sync::atomic::Ordering::Release);
-    }
-    pub(super) fn settled(&self) {
-        self.settled
-            .store(true, std::sync::atomic::Ordering::Release);
-    }
-    pub(super) fn with_execution_slot(mut self, permit: tokio::sync::OwnedSemaphorePermit) -> Self {
-        self.execution_slot = Some(permit);
-        self
-    }
-}
-struct RunCleanupOwner {
-    runs: ActiveRuns,
-    session: String,
-    control: Arc<RunControl>,
-    _execution_slot: Option<tokio::sync::OwnedSemaphorePermit>,
-}
-impl Drop for RunCleanupOwner {
-    fn drop(&mut self) {
-        drop(self._execution_slot.take());
-        self.runs.remove_if(&self.session, |_, current| {
-            Arc::ptr_eq(current, &self.control)
-        });
-        self.control.completed.send_replace(true);
-    }
-}
-impl Drop for RunGuard {
-    fn drop(&mut self) {
-        let owner = RunCleanupOwner {
-            runs: self.runs.clone(),
-            session: self.session.clone(),
-            control: self.control.clone(),
-            _execution_slot: self.execution_slot.take(),
-        };
-        if self.settled.load(std::sync::atomic::Ordering::Acquire) {
-            drop(owner);
-            return;
-        }
-        self.control
-            .steering
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .closed = true;
-        let db = self.db.clone();
-        let lifecycle = self.lifecycle.clone();
-        let id = self.control.id.clone();
-        let execution_owner = self.control.execution_owner.clone();
-        let parent_control = self.parent_control.clone();
-        self.lifecycle.spawn(async move {
-            let owner = owner;
-            // 在保留本会话所有权的同时读取当前 revision。
-            // 覆盖「写已提交但取消时丢失确认」的情况。
-            let mut expected_revision = None;
-            for attempt in 0..3 {
-                let result = tokio::time::timeout(Duration::from_secs(2), async {
-                    let Some(mut row) = db.get_agent_run(&id).await? else {
-                        return Ok(true);
-                    };
-                    let mut user_cancelled = *owner.control.cancel.borrow()
-                        || parent_control
-                            .as_ref()
-                            .is_some_and(|parent| *parent.cancel.borrow());
-                    if !user_cancelled && let Some(parent) = &row.parent_id {
-                        user_cancelled = db
-                            .get_agent_run(parent)
-                            .await?
-                            .is_some_and(|parent| parent.status == "cancelled");
-                    }
-                    if row.status != "running" && !(user_cancelled && row.status == "cancelled") {
-                        return Ok(true);
-                    }
-                    let mut checkpoint: serde_json::Value =
-                        serde_json::from_str(&row.state_json)
-                            .map_err(|_| NuonoError::Validation("中断检查点无法解码".into()))?;
-                    if checkpoint
-                        .get("execution_owner")
-                        .and_then(serde_json::Value::as_str)
-                        != Some(execution_owner.as_str())
-                    {
-                        return Ok(true);
-                    }
-                    if user_cancelled {
-                        if row.status == "running" {
-                            let expected = *expected_revision.get_or_insert(row.revision);
-                            if row.revision != expected {
-                                return Ok(true);
-                            }
-                            row.status = "cancelled".into();
-                            checkpoint["reply"] = json!("任务已取消");
-                            row.state_json = checkpoint.to_string();
-                            if !db.update_agent_run(row, expected).await? {
-                                return Ok(true);
-                            }
-                        }
-                        cancel_saved_descendants(db.as_ref(), &id).await?;
-                        return Ok(true);
-                    }
-                    let expected = *expected_revision.get_or_insert(row.revision);
-                    if row.revision != expected {
-                        return Ok(true);
-                    }
-                    // CAS 失败表示更新的所有者/状态已胜出。绝不要追赶其 revision。
-                    db.interrupt_agent_run(
-                        &id,
-                        expected,
-                        "执行所有者已结束；未确认的模型或工具步骤不会自动重放",
-                    )
-                    .await
-                    .map(|_| true)
-                })
-                .await;
-                if matches!(result, Ok(Ok(true))) {
-                    lifecycle.clear_failure(&id);
-                    return;
-                }
-                if attempt < 2 {
-                    tokio::time::sleep(Duration::from_millis(50 * (attempt + 1))).await;
-                }
-            }
-            lifecycle.record_run_failure(
-                id,
-                execution_owner,
-                "有限重试后仍不能保存执行收尾状态".into(),
-            );
-        });
-    }
-}
-
-/// 显式取消还必须关闭没有存活 guard 的排队/暂停后代。
-/// 在同一次有界清理尝试内调用；CAS 竞争从已保存状态重试。
-async fn cancel_saved_descendants(db: &dyn super::store::AgentStore, parent: &str) -> Result<()> {
-    let mut pending = vec![parent.to_owned()];
-    let mut seen = std::collections::HashSet::new();
-    while let Some(parent) = pending.pop() {
-        if !seen.insert(parent.clone()) {
-            continue;
-        }
-        for mut child in db.list_agent_children(&parent).await? {
-            pending.push(child.id.clone());
-            if !is_active(&child.status) {
-                continue;
-            }
-            let expected = child.revision;
-            let mut state: serde_json::Value = serde_json::from_str(&child.state_json)
-                .map_err(|_| NuonoError::Validation("取消子任务检查点无法解码".into()))?;
-            state["reply"] = json!("父任务已取消");
-            child.status = "cancelled".into();
-            child.state_json = state.to_string();
-            if !db.update_agent_run(child, expected).await? {
-                return Err(NuonoError::Conflict("子任务取消状态发生竞争".into()));
-            }
-        }
-    }
-    Ok(())
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct RunDiagnostics {
-    #[serde(default)]
-    pub model: String,
-    #[serde(default)]
-    pub autonomy: String,
-    #[serde(default)]
-    pub available_tools: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RunTraceStep {
-    pub round: u32,
-    /// 步骤类型：`thinking` / `tool_call` / `reply` / `error`。
-    pub kind: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reasoning: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub elapsed_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tokens: Option<u64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct Checkpoint {
-    /// 最近一次 running 声明的随机所有者；绝不作为权限暴露给工具。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) execution_owner: Option<String>,
-    pub(super) context: AgentContext,
-    pub(super) messages: Vec<ChatMessage>,
-    pub(super) pending: VecDeque<ChatToolCall>,
-    pub(super) steering: Vec<SteeringInput>,
-    #[serde(default)]
-    pub(super) memory_enabled: Option<bool>,
-    pub(super) rounds: u32,
-    pub(super) tool_calls: u32,
-    pub(super) tokens: u64,
-    pub(super) active_ms: u64,
-    pub(super) reply: Option<String>,
-    #[serde(default)]
-    pub(super) limits: Option<RunLimits>,
-    #[serde(default)]
-    pub(super) child_limits: Option<SubAgentLimits>,
-    #[serde(default)]
-    pub(super) child_scope: Option<ChildScope>,
-    #[serde(default)]
-    pub(super) delegation: Option<PendingDelegation>,
-    #[serde(default)]
-    pub(super) children_spawned: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) diagnostics: Option<RunDiagnostics>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(super) trace: Vec<RunTraceStep>,
-    /// 本次运行中由内置文生图工具生成的图片文件名列表（随回复自动投递至 QQ 或 Web 对话）。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(super) generated_images: Vec<String>,
-    /// 本次运行中由内置语音合成工具生成的音频文件名列表（随回复自动投递至 QQ 或 Web 对话）。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(super) generated_audio: Vec<String>,
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AgentRunView {
-    pub id: String,
-    pub title: String,
-    pub task: String,
-    pub platform: String,
-    #[serde(with = "nuono_domain::scalar::i64_string")]
-    pub bot_id: i64,
-    pub parent_id: Option<String>,
-    pub node_id: Option<String>,
-    pub depends_on: Vec<String>,
-    pub session_id: String,
-    pub status: String,
-    pub rounds: u32,
-    pub tool_calls: u32,
-    pub tokens: u64,
-    #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[serde(default)]
-    pub approval_id: Option<i64>,
-    pub reply: Option<String>,
-    pub limits: RunLimits,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub diagnostics: Option<RunDiagnostics>,
-    #[serde(default)]
-    pub trace: Vec<RunTraceStep>,
-    pub children: Vec<ChildRunView>,
-}
-/// Dashboard 列表投影：检查点、会话或完整回复都不会离开此视图对外暴露。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AgentRunSummary {
-    pub id: String,
-    pub title: String,
-    pub status: String,
-    pub platform: String,
-    #[serde(with = "nuono_domain::scalar::i64_string")]
-    pub bot_id: i64,
-    pub rounds: u32,
-    pub tool_calls: u32,
-    pub tokens: u64,
-    #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[serde(default)]
-    pub approval_id: Option<i64>,
-    pub child_count: u64,
-    pub updated_at: String,
-    pub reply_preview: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ChildRunView {
-    pub id: String,
-    pub node_id: Option<String>,
-    pub depends_on: Vec<String>,
-    pub title: String,
-    pub status: String,
-    pub rounds: u32,
-    pub tool_calls: u32,
-    pub tokens: u64,
-    #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[serde(default)]
-    pub approval_id: Option<i64>,
-    pub reply: Option<String>,
-}
-#[derive(Debug, Clone)]
-pub struct AgentRunReply {
-    pub run_id: String,
-    pub context: AgentContext,
-    pub content: String,
-    pub sticker: Option<nuono_app::persona::PersonaSticker>,
-    pub generated_images: Vec<String>,
-    pub generated_audio: Vec<String>,
-}
-/// 已通过准入的 Agent 运行任务句柄，调用方可直接 `.await` 或交由宿主后台调度，避免阻塞入站事件处理。
-pub type AgentRunTask = Pin<Box<dyn Future<Output = Result<AgentRunReply>> + Send>>;
-
-pub(super) fn decode(run: &AgentRunRecord) -> Result<Checkpoint> {
-    if run.state_json.len() > MAX_CHECKPOINT_BYTES {
-        return Err(NuonoError::Validation("Agent 上下文超过 1 MiB".into()));
-    }
-    let mut state: Checkpoint = serde_json::from_str(&run.state_json)
-        .map_err(|e| NuonoError::Validation(format!("Agent checkpoint: {e}")))?;
-    trim_tool_images(&mut state.messages);
-    trim_history_images(&mut state.messages);
-    Ok(state)
-}
-pub(super) fn encode(state: &Checkpoint) -> Result<String> {
-    let json = serde_json::to_string(state).map_err(|e| NuonoError::Internal(e.to_string()))?;
-    if json.len() > MAX_CHECKPOINT_BYTES {
-        return Err(NuonoError::Validation("Agent 上下文超过 1 MiB".into()));
-    }
-    Ok(json)
-}
-fn run_session(ctx: &AgentContext) -> String {
-    use sha2::Digest;
-    let identity = serde_json::to_vec(&(ctx.bot_id, ctx.base_session_id(), &ctx.channel_id))
-        .expect("identity serializes");
-    format!("run:{}", hex::encode(sha2::Sha256::digest(identity)))
-}
-pub(super) fn validate_input(text: &str) -> Result<()> {
-    if text.trim().is_empty() || text.len() > MAX_INPUT_BYTES {
-        return Err(NuonoError::Validation(
-            "Agent 输入须为 1 至 16384 字节".into(),
-        ));
-    }
-    Ok(())
-}
-
-fn checkpoint_used_memory(state: &Checkpoint) -> bool {
-    state.memory_enabled.unwrap_or_else(|| {
-        state.messages.iter().any(|message| {
-            (message.role == nuono_app::ai::MessageRole::System
-                && message
-                    .content
-                    .starts_with("Persistent memory that may be relevant"))
-                || message
-                    .tool_calls
-                    .iter()
-                    .any(|call| call.name.starts_with("memory."))
-        })
-    })
-}
-
-fn preview(text: &str, max_chars: usize) -> String {
-    text.chars().take(max_chars).collect()
-}
-
-fn run_title(task: &str) -> String {
-    let first_line = task.lines().next().unwrap_or_default().trim();
-    if first_line.is_empty() {
-        "未命名任务".to_string()
-    } else {
-        preview(first_line, 96)
-    }
-}
 
 impl AgentRuntime {
     /// 根任务最新一页，按存储更新时间与 ID 双降序。
@@ -626,7 +95,7 @@ impl AgentRuntime {
         self
     }
 
-    pub(super) fn effective_run_limits(
+    pub(crate) fn effective_run_limits(
         &self,
         cfg: &nuono_app::settings::AIConfig,
         persona: Option<&nuono_app::persona::PersonaRecord>,
@@ -648,7 +117,7 @@ impl AgentRuntime {
         }
     }
 
-    pub(super) fn acquire_run(&self, session: &str, id: &str) -> Result<RunGuard> {
+    pub(crate) fn acquire_run(&self, session: &str, id: &str) -> Result<RunGuard> {
         self.lifecycle.ensure_open()?;
         let (cancel, _) = watch::channel(false);
         let control = Arc::new(RunControl {
@@ -787,7 +256,7 @@ impl AgentRuntime {
         self.cancel_child_runs(id).await
     }
 
-    pub(super) async fn cancel_one_run(&self, id: &str) -> Result<()> {
+    pub(crate) async fn cancel_one_run(&self, id: &str) -> Result<()> {
         for _ in 0..5 {
             let row = self.db.get_agent_run(id).await?;
             if row.is_none()
@@ -832,6 +301,7 @@ impl AgentRuntime {
             .operation(self.submit_text_inner(ctx, None))
             .await
     }
+
     /// 提交文本并在首轮纯回复（`ReplyOnly`）推理期间通过 `watch` 通道订阅流式输出进度。
     ///
     /// # Errors
@@ -839,16 +309,17 @@ impl AgentRuntime {
     pub async fn submit_text_with_output(
         &self,
         ctx: AgentContext,
-        progress: watch::Sender<super::output::OutputProgress>,
+        progress: watch::Sender<crate::output::OutputProgress>,
     ) -> Result<Option<AgentRunTask>> {
         self.lifecycle
             .operation(self.submit_text_inner(ctx, Some(progress)))
             .await
     }
+
     async fn submit_text_inner(
         &self,
         mut ctx: AgentContext,
-        progress: Option<watch::Sender<super::output::OutputProgress>>,
+        progress: Option<watch::Sender<crate::output::OutputProgress>>,
     ) -> Result<Option<AgentRunTask>> {
         self.memory_activity.touch();
         let cfg = self.config.ai_settings().await;
@@ -1076,7 +547,7 @@ impl AgentRuntime {
             .and_then(|p| p.max_output_tokens)
             .map_or(cfg.max_tokens, |limit| limit.max(1).min(cfg.max_tokens));
         let context_window = self.resolve_context_window(&cfg).await;
-        let budget = super::context::ContextBudget::new(context_window, persona_max_output);
+        let budget = crate::context::ContextBudget::new(context_window, persona_max_output);
         let history_session_id = ctx.session_id();
         let existing_summary = match self.db.session_summary(&history_session_id).await {
             Ok(summary) => summary,
@@ -1093,7 +564,7 @@ impl AgentRuntime {
             .ai_conversations_after(
                 &history_session_id,
                 after_id,
-                super::context::MAX_UNCOMPACTED_LOAD,
+                crate::context::MAX_UNCOMPACTED_LOAD,
             )
             .await
             .unwrap_or_default();
@@ -1115,8 +586,8 @@ impl AgentRuntime {
         // 既避免被群聊消息 JSON 头部淹没，又保证系统提示词与历史前缀不变，保住前缀缓存命中率。
         current.content = format!("{}\n\n{}", current.content, current_time_tag());
 
-        let prefix_tokens = super::context::estimate_messages_tokens(&messages);
-        let current_tokens = super::context::estimate_message_tokens(&current);
+        let prefix_tokens = crate::context::estimate_messages_tokens(&messages);
+        let current_tokens = crate::context::estimate_message_tokens(&current);
         let effective_summary = match self
             .compact_session_if_needed(
                 &ctx,
@@ -1148,17 +619,17 @@ impl AgentRuntime {
             .as_ref()
             .filter(|summary| !summary.summary.trim().is_empty())
         {
-            messages.push(super::context::format_rolling_summary_message(
+            messages.push(crate::context::format_rolling_summary_message(
                 &summary.summary,
             ));
         }
         let decoded_history: Vec<ChatMessage> = uncompacted
             .iter()
             .filter(|row| row.id > active_after_id)
-            .filter_map(super::compaction::decode_conversation_entry)
+            .filter_map(crate::compaction::decode_conversation_entry)
             .collect();
-        let prefix_with_summary_tokens = super::context::estimate_messages_tokens(&messages);
-        let kept_history = super::context::trim_history_to_budget(
+        let prefix_with_summary_tokens = crate::context::estimate_messages_tokens(&messages);
+        let kept_history = crate::context::trim_history_to_budget(
             prefix_with_summary_tokens,
             current_tokens,
             &decoded_history,
@@ -1249,6 +720,7 @@ impl AgentRuntime {
             .operation(self.resume_approval_inner(approval_id))
             .await
     }
+
     async fn resume_approval_inner(&self, approval_id: i64) -> Result<Option<AgentRunReply>> {
         // 入站 handler 仍在写暂停检查点时，审批可能已经完成。
         let mut found = None;
@@ -1365,7 +837,7 @@ impl AgentRuntime {
         }
     }
 
-    pub(super) async fn checkpoint(
+    pub(crate) async fn checkpoint(
         &self,
         run: &mut AgentRunRecord,
         state: &Checkpoint,
@@ -1378,7 +850,7 @@ impl AgentRuntime {
         Ok(changed)
     }
 
-    pub(super) async fn finish_run(
+    pub(crate) async fn finish_run(
         &self,
         run: &mut AgentRunRecord,
         state: &mut Checkpoint,
@@ -1397,7 +869,7 @@ impl AgentRuntime {
             }
         }
         let sticker = if status == "completed" {
-            if let Some(persona) = &state.context.persona {
+            if let Some(persona) = state.context.persona.as_ref() {
                 let (cleaned, chosen) =
                     nuono_app::persona::extract_persona_sticker(&content, &persona.stickers);
                 content = cleaned;
@@ -1464,938 +936,4 @@ impl AgentRuntime {
             generated_audio,
         })
     }
-
-    pub(super) fn drive_run<'a>(
-        &'a self,
-        run: AgentRunRecord,
-        state: Checkpoint,
-        guard: &'a RunGuard,
-    ) -> Pin<Box<dyn Future<Output = Result<AgentRunReply>> + Send + 'a>> {
-        self.drive_run_with_output(run, state, guard, None)
-    }
-
-    fn drive_run_with_output<'a>(
-        &'a self,
-        mut run: AgentRunRecord,
-        mut state: Checkpoint,
-        guard: &'a RunGuard,
-        progress: Option<&'a watch::Sender<super::output::OutputProgress>>,
-    ) -> Pin<Box<dyn Future<Output = Result<AgentRunReply>> + Send + 'a>> {
-        Box::pin(async move {
-            let started = Instant::now();
-            let previously_active = state.active_ms;
-            let mut cancel = guard.control.cancel.subscribe();
-            let limits = state.limits.clone().unwrap_or_else(|| self.limits.clone());
-            let _child_slot = if run.parent_id.is_some() && !*cancel.borrow() {
-                let remaining = limits
-                    .timeout
-                    .saturating_sub(Duration::from_millis(state.active_ms));
-                tokio::select! {
-                    biased;
-                    _ = cancel.changed() => None,
-                    acquired = tokio::time::timeout(remaining, self.child_slots.clone().acquire_owned()) => match acquired {
-                        Ok(Ok(permit)) => Some(permit),
-                        _ => {
-                            state.active_ms = previously_active.saturating_add(started.elapsed().as_millis().min(u64::MAX as u128) as u64);
-                            return self.finish_run(&mut run, &mut state, "timed_out", "子任务等待名额超时".into()).await;
-                        },
-                    },
-                }
-            } else {
-                None
-            };
-            let mut context_overflow_retried = false;
-            loop {
-                state.active_ms = previously_active
-                    .saturating_add(started.elapsed().as_millis().min(u64::MAX as u128) as u64);
-                if *cancel.borrow() {
-                    return self
-                        .finish_run(&mut run, &mut state, "cancelled", "任务已取消".into())
-                        .await;
-                }
-                let remaining = limits
-                    .timeout
-                    .saturating_sub(Duration::from_millis(state.active_ms));
-                if remaining.is_zero()
-                    || state.tokens >= limits.max_tokens
-                    || (state.tool_calls >= limits.max_tool_calls && state.delegation.is_none())
-                {
-                    return self
-                        .finish_run(
-                            &mut run,
-                            &mut state,
-                            "budget_exceeded",
-                            "任务达到执行预算，已停止后续步骤".into(),
-                        )
-                        .await;
-                }
-                let cfg = self.config.ai_settings().await;
-                if !cfg.agent_memory_enabled && checkpoint_used_memory(&state) {
-                    return self
-                        .finish_run(
-                            &mut run,
-                            &mut state,
-                            "cancelled",
-                            "长期记忆已关闭，当前任务已结束，请重新发送消息。".into(),
-                        )
-                        .await;
-                }
-                if cfg.agent_memory_enabled {
-                    state.memory_enabled = Some(true);
-                }
-                let policy = self.load_policy(&cfg);
-                if let Some(parent_id) = &run.parent_id
-                    && !self
-                        .db
-                        .get_agent_run(parent_id)
-                        .await?
-                        .is_some_and(|parent| is_active(&parent.status))
-                {
-                    return self
-                        .finish_run(&mut run, &mut state, "cancelled", "父任务已停止".into())
-                        .await;
-                }
-                if !state.context.enabled_in(&cfg)
-                    || policy.context_rejection(&state.context).is_some()
-                {
-                    return self
-                        .finish_run(
-                            &mut run,
-                            &mut state,
-                            "rejected",
-                            "当前配置已停止该任务".into(),
-                        )
-                        .await;
-                }
-                if !state.pending.is_empty() {
-                    // 派发前先保持该调用留在队列头部，以便检查点与子任务准备流程读取；若提前弹出则会破坏恢复状态。
-                    #[expect(
-                        clippy::manual_pop_if,
-                        reason = "delegation preparation and its checkpoint must see the queued call before rejection consumes it"
-                    )]
-                    if state
-                        .pending
-                        .front()
-                        .is_some_and(|call| call.name == DELEGATE_TOOL)
-                    {
-                        if state.delegation.is_none() {
-                            state.tool_calls += 1;
-                            if !self.checkpoint(&mut run, &state).await? {
-                                return Err(NuonoError::Conflict("任务状态已变化".into()));
-                            }
-                            if let Err(error) = self
-                                .prepare_delegation(&mut run, &mut state, &cfg, &policy)
-                                .await
-                            {
-                                let call = state.pending.pop_front().expect("delegation call");
-                                let result = ToolExecution {
-                                    tool_name: call.name,
-                                    risk_level: Some(super::tool::ToolRiskLevel::LowRisk),
-                                    status: ToolExecutionStatus::Rejected,
-                                    input: call.arguments,
-                                    output: json!({"error":error.to_string()}),
-                                    images: Vec::new(),
-                                    elapsed_ms: 0,
-                                };
-                                let service = ToolExecutionService::new(
-                                    self.db.clone(),
-                                    self.config.clone(),
-                                    self.tool_registry.clone(),
-                                );
-                                if let Err(error) =
-                                    service.save_tool_receipt(&state.context, &result).await
-                                {
-                                    tracing::warn!(
-                                        error_kind = error.kind(),
-                                        "Delegation rejection receipt failed"
-                                    );
-                                }
-                                append_tool_result(
-                                    &mut state.messages,
-                                    call.id.expect("normalized call id"),
-                                    &result,
-                                );
-                                if !self.checkpoint(&mut run, &state).await? {
-                                    return Err(NuonoError::Conflict("任务状态已变化".into()));
-                                }
-                                continue;
-                            }
-                        }
-                        let remaining = limits.timeout.saturating_sub(
-                            Duration::from_millis(previously_active)
-                                .saturating_add(started.elapsed()),
-                        );
-                        let ids = state
-                            .delegation
-                            .as_ref()
-                            .expect("prepared delegation")
-                            .children
-                            .clone();
-                        let mut work = Box::pin(self.drive_dag_children(&run, &ids));
-                        let result = tokio::select! {
-                            biased;
-                            _ = cancel.changed() => { continue; }
-                            result = &mut work => Some(result),
-                            _ = tokio::time::sleep(remaining) => {
-                                // 在丢弃子任务驱动 Future 前先广播取消信号，确保子任务按取消状态收尾，而非因父任务检查点较慢被标为异常中断。
-                                for control in self.runs.iter() {
-                                    if ids.contains(&control.id) {
-                                        control.cancel.send_replace(true);
-                                    }
-                                }
-                                None
-                            }
-                        };
-                        drop(work);
-                        state.active_ms = previously_active.saturating_add(
-                            started.elapsed().as_millis().min(u64::MAX as u128) as u64,
-                        );
-                        match result {
-                            Some(result) => result?,
-                            None => {
-                                return self
-                                    .finish_run(
-                                        &mut run,
-                                        &mut state,
-                                        "timed_out",
-                                        "任务等待子任务超时".into(),
-                                    )
-                                    .await;
-                            }
-                        }
-                        if let Some(reply) = self.consume_delegation(&mut run, &mut state).await? {
-                            return Ok(reply);
-                        }
-                        continue;
-                    }
-                    let wave = plan_tool_wave(
-                        &self.tool_registry,
-                        &state.context,
-                        &state.pending,
-                        limits.max_tool_calls - state.tool_calls,
-                    );
-                    let calls = wave
-                        .iter()
-                        .map(|(call, _)| call.clone())
-                        .collect::<Vec<_>>();
-                    // 分发前写入精确批次。被中断的 running 调用绝不自动重放。
-                    state.tool_calls += calls.len() as u32;
-                    if !self.checkpoint(&mut run, &state).await? {
-                        return Err(NuonoError::Conflict("任务已被其他执行器处理".into()));
-                    }
-                    let mut service = ToolExecutionService::new(
-                        self.db.clone(),
-                        self.config.clone(),
-                        self.tool_registry.clone(),
-                    )
-                    .with_memory_recaller(Arc::new(self.clone()));
-                    if let Some(decision) = &self.decision_port {
-                        service = service.with_decision_port(decision.clone());
-                    }
-                    let remaining = limits.timeout.saturating_sub(
-                        Duration::from_millis(previously_active).saturating_add(started.elapsed()),
-                    );
-                    let autonomy =
-                        effective_run_autonomy(&state.context, state.child_scope.as_ref(), &cfg);
-                    if let Some(tx) = progress {
-                        let active_tools = wave.iter().map(|(call, _)| call.name.clone()).collect();
-                        tx.send_replace(super::output::OutputProgress {
-                            content: String::new(),
-                            active_tools,
-                            complete: false,
-                        });
-                    }
-                    let result = tokio::select! {
-                        biased;
-                        _ = cancel.changed() => { continue; }
-                        result = tokio::time::timeout(remaining, execute_tool_wave(&service, &state.context, autonomy, &run.id, wave)) => result,
-                    };
-                    if let Some(tx) = progress {
-                        tx.send_replace(super::output::OutputProgress {
-                            content: String::new(),
-                            active_tools: Vec::new(),
-                            complete: false,
-                        });
-                    }
-                    state.active_ms = previously_active
-                        .saturating_add(started.elapsed().as_millis().min(u64::MAX as u128) as u64);
-                    let Ok(executions) = result else {
-                        return self
-                            .finish_run(
-                                &mut run,
-                                &mut state,
-                                "timed_out",
-                                "任务执行超时，已停止后续步骤".into(),
-                            )
-                            .await;
-                    };
-                    for (call, result) in calls.into_iter().zip(executions) {
-                        let execution = result.unwrap_or_else(|error| ToolExecution {
-                            tool_name: call.name.clone(),
-                            risk_level: None,
-                            status: ToolExecutionStatus::Rejected,
-                            input: call.arguments.clone(),
-                            output: json!({"error":error.to_string()}),
-                            images: Vec::new(),
-                            elapsed_ms: 0,
-                        });
-                        push_trace_step(
-                            &mut state.trace,
-                            RunTraceStep {
-                                round: state.rounds,
-                                kind: "tool_call".into(),
-                                model: None,
-                                tool_name: Some(execution.tool_name.clone()),
-                                status: Some(tool_status_code(execution.status).into()),
-                                input: Some(truncate_trace_text(
-                                    &execution.input.to_string(),
-                                    2048,
-                                )),
-                                output: Some(truncate_trace_text(
-                                    &execution.output.to_string(),
-                                    4096,
-                                )),
-                                reasoning: None,
-                                elapsed_ms: Some(execution.elapsed_ms),
-                                tokens: None,
-                            },
-                        );
-                        if execution.status == ToolExecutionStatus::PendingApproval {
-                            run.approval_id =
-                                nuono_domain::scalar::wire_i64(&execution.output["approval_id"]);
-                            let id = run
-                                .approval_id
-                                .ok_or_else(|| NuonoError::Validation("审批回执缺少编号".into()))?;
-                            // 把排队指令排入持久化暂停检查点。
-                            state.steering.append(
-                                &mut guard
-                                    .control
-                                    .steering
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .messages,
-                            );
-                            let reply =
-                                format!("任务 {} 等待工具 {} 的审批 #{id}", run.id, call.name);
-                            return self
-                                .finish_run(&mut run, &mut state, "waiting_approval", reply)
-                                .await;
-                        }
-                        if execution.status == ToolExecutionStatus::Succeeded
-                            && call.name == "media.generate_image"
-                            && let Some(filename) = execution
-                                .output
-                                .get("media_filename")
-                                .and_then(serde_json::Value::as_str)
-                            && nuono_ai::image_gen::is_safe_generated_media_filename(filename)
-                            && state.generated_images.len() < 4
-                            && !state
-                                .generated_images
-                                .iter()
-                                .any(|existing| existing == filename)
-                        {
-                            state.generated_images.push(filename.to_string());
-                        }
-                        if execution.status == ToolExecutionStatus::Succeeded
-                            && call.name == "media.speak"
-                            && let Some(filename) = execution
-                                .output
-                                .get("audio_filename")
-                                .and_then(serde_json::Value::as_str)
-                            && nuono_ai::image_gen::is_safe_generated_media_filename(filename)
-                            && state.generated_audio.len() < 2
-                            && !state
-                                .generated_audio
-                                .iter()
-                                .any(|existing| existing == filename)
-                        {
-                            state.generated_audio.push(filename.to_string());
-                        }
-                        state.pending.pop_front();
-                        append_tool_result(
-                            &mut state.messages,
-                            call.id.expect("normalized call id"),
-                            &execution,
-                        );
-                    }
-                    if !self.checkpoint(&mut run, &state).await? {
-                        return Err(NuonoError::Conflict("任务状态已变化".into()));
-                    }
-                    continue;
-                }
-                if state.rounds >= limits.max_rounds {
-                    return self
-                        .finish_run(
-                            &mut run,
-                            &mut state,
-                            "budget_exceeded",
-                            "任务达到推理轮数上限".into(),
-                        )
-                        .await;
-                }
-                state.steering.append(
-                    &mut guard
-                        .control
-                        .steering
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .messages,
-                );
-                let steering_history = history_session(&run, &state);
-                for input in state.steering.drain(..) {
-                    let (role, content) = input.storage()?;
-                    let mut message = input.chat_message();
-                    if let SteeringInput::Message(record) = &input {
-                        let history = self.load_history(&steering_history).await;
-                        append_reply_context(
-                            &mut message,
-                            record.reply_to_message_id.as_deref(),
-                            None,
-                            &history,
-                        );
-                    }
-                    self.db
-                        .save_ai_conversation(&steering_history, role, &content)
-                        .await?;
-                    state.messages.push(message);
-                }
-                trim_history_images(&mut state.messages);
-                trim_tool_images(&mut state.messages);
-                let ai_cfg = cfg.model_config();
-                let autonomy =
-                    effective_run_autonomy(&state.context, state.child_scope.as_ref(), &cfg);
-                let readonly_subset = assistant_readonly_subset(&state.context, &cfg);
-                let mut tools = self
-                    .tool_registry
-                    .chat_tools_with_memory(autonomy, cfg.agent_memory_enabled)
-                    .into_iter()
-                    .filter(|tool| {
-                        !readonly_subset
-                            || matches!(
-                                tool.name.as_str(),
-                                "memory.read"
-                                    | "web.search"
-                                    | "web.fetch"
-                                    | "media.generate_image"
-                                    | "media.speak"
-                            )
-                    })
-                    .filter(|tool| {
-                        tool.name != "media.generate_image" || cfg.image_gen_model_id.is_some()
-                    })
-                    .filter(|tool| tool.name != "media.speak" || cfg.tts_model_id.is_some())
-                    .filter(|tool| policy.allows_tool(&tool.name))
-                    .filter(|tool| cfg.web.allows_tool(&tool.name))
-                    .filter(|tool| {
-                        state
-                            .child_scope
-                            .as_ref()
-                            .is_none_or(|scope| scope.allowed_tools.contains(&tool.name))
-                    })
-                    .filter(|tool| {
-                        state.child_scope.as_ref().is_none_or(|scope| {
-                            self.tool_registry.get(&tool.name).is_some_and(|current| {
-                                scope.tool_risks.get(&tool.name).copied()
-                                    == Some(current.risk_level())
-                            })
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                if run.parent_id.is_none()
-                    && state.context.account_chat.is_none()
-                    && autonomy != AutonomyLevel::ReplyOnly
-                    && policy.allows_tool(DELEGATE_TOOL)
-                {
-                    tools.push(delegation_tool(&tools));
-                }
-                state.diagnostics = Some(RunDiagnostics {
-                    model: ai_cfg.model.clone(),
-                    autonomy: autonomy_code(autonomy).into(),
-                    available_tools: tools.iter().map(|tool| tool.name.clone()).collect(),
-                });
-                let round_started = Instant::now();
-                let temperature =
-                    state
-                        .context
-                        .persona
-                        .as_ref()
-                        .map_or(cfg.temperature, |persona| {
-                            persona
-                                .expression_style
-                                .resolve_temperature(cfg.temperature)
-                        });
-                let persona_max_output = state
-                    .context
-                    .persona
-                    .as_ref()
-                    .and_then(|p| p.max_output_tokens)
-                    .map_or(cfg.max_tokens, |limit| limit.max(1).min(cfg.max_tokens));
-                let is_web_assistant = state
-                    .context
-                    .account_chat
-                    .as_ref()
-                    .is_some_and(|chat| chat.assistant);
-                let output = progress.filter(|_| {
-                    run.parent_id.is_none()
-                        && (is_web_assistant
-                            || (autonomy == AutonomyLevel::ReplyOnly && state.rounds == 0))
-                });
-                let mut usage_ai_cfg = ai_cfg.clone();
-                usage_ai_cfg
-                    .extra
-                    .insert("nuono.usage.source".into(), "agent".into());
-                usage_ai_cfg
-                    .extra
-                    .insert("nuono.usage.quota_counted".into(), "1".into());
-                if let Some(account_id) = state.context.effective_quota_account_id() {
-                    usage_ai_cfg
-                        .extra
-                        .insert("nuono.usage.account_id".into(), account_id.to_string());
-                }
-                if let Some(group_id) = state.context.quota_group_id {
-                    usage_ai_cfg
-                        .extra
-                        .insert("nuono.usage.group_id".into(), group_id.to_string());
-                }
-                if let Some(persona) = state.context.persona.as_ref() {
-                    usage_ai_cfg
-                        .extra
-                        .insert("nuono.usage.persona_id".into(), persona.id.clone());
-                }
-                let candidates = self
-                    .build_provider_candidates(
-                        &cfg,
-                        &usage_ai_cfg,
-                        if state.rounds == 0 {
-                            ProviderRouteScenario::Chat
-                        } else {
-                            ProviderRouteScenario::Tool
-                        },
-                    )
-                    .await;
-                let active_window = candidates
-                    .iter()
-                    .find_map(|candidate| candidate.context_window)
-                    .unwrap_or(super::context::DEFAULT_CONTEXT_WINDOW);
-                let round_budget =
-                    super::context::ContextBudget::new(active_window, persona_max_output);
-                super::context::fold_stale_tool_outputs(&mut state.messages, &round_budget);
-                let mut messages = state.messages.clone();
-                if let Some(prompt) = self.tool_compat_prompt(autonomy, &tools) {
-                    messages.insert(0, ChatMessage::system(prompt));
-                }
-                let request = ChatRequest::new(messages)
-                    .with_model(ai_cfg.model.clone())
-                    .with_temperature(temperature)
-                    .with_max_tokens(
-                        persona_max_output.min(
-                            limits
-                                .max_tokens
-                                .saturating_sub(state.tokens)
-                                .min(u32::MAX as u64) as u32,
-                        ),
-                    )
-                    .with_tools(tools);
-                if let Some(diag) = state.diagnostics.as_mut()
-                    && diag.model.trim().is_empty()
-                    && let Some(first_model) = candidates
-                        .iter()
-                        .map(|c| c.model.trim())
-                        .find(|m| !m.is_empty())
-                {
-                    diag.model = first_model.to_owned();
-                }
-                state.rounds += 1;
-                if !self.checkpoint(&mut run, &state).await? {
-                    return Err(NuonoError::Conflict("任务状态已变化".into()));
-                }
-                let history_session = history_session(&run, &state);
-                let result = tokio::select! {
-                    biased;
-                    _ = cancel.changed() => { continue; }
-                    result = tokio::time::timeout(remaining, self.chat_with_fallback_output(&state.context, &history_session, candidates, request, cfg.provider_timeout_secs.clamp(1, 300), checkpoint_used_memory(&state), true, output)) => result,
-                };
-                state.active_ms = previously_active
-                    .saturating_add(started.elapsed().as_millis().min(u64::MAX as u128) as u64);
-                if checkpoint_used_memory(&state)
-                    && !self.config.ai_settings().await.agent_memory_enabled
-                {
-                    return self
-                        .finish_run(
-                            &mut run,
-                            &mut state,
-                            "cancelled",
-                            "长期记忆已关闭，当前任务已结束，请重新发送消息。".into(),
-                        )
-                        .await;
-                }
-                let round_elapsed_ms =
-                    round_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
-                let mut response = match result {
-                    Ok(Ok((response, _))) => {
-                        if let Some(diag) = state.diagnostics.as_mut()
-                            && !response.model.trim().is_empty()
-                        {
-                            diag.model = response.model.clone();
-                        }
-                        response
-                    }
-                    Ok(Err(error)) => {
-                        if matches!(&error, nuono_app::ai::AiError::ContextLengthExceeded(_, _))
-                            && !context_overflow_retried
-                        {
-                            context_overflow_retried = true;
-                            let before_tokens =
-                                super::context::estimate_messages_tokens(&state.messages);
-                            let mut reduced = super::context::fold_tool_outputs_aggressively(
-                                &mut state.messages,
-                                round_budget.input_limit / 2,
-                            ) > 0;
-                            if self
-                                .try_shrink_overflow_messages(
-                                    &state.context,
-                                    &history_session,
-                                    &cfg,
-                                    &round_budget,
-                                    &mut state.messages,
-                                )
-                                .await
-                            {
-                                reduced = true;
-                            }
-                            let after_tokens =
-                                super::context::estimate_messages_tokens(&state.messages);
-                            if reduced || after_tokens < before_tokens {
-                                state.rounds = state.rounds.saturating_sub(1);
-                                tracing::warn!(
-                                    before_tokens,
-                                    after_tokens,
-                                    "上游报告上下文超长，已完成应急压缩并重试一次"
-                                );
-                                continue;
-                            }
-                        }
-                        let status = if matches!(&error, nuono_app::ai::AiError::Timeout(_)) {
-                            "timed_out"
-                        } else {
-                            "failed"
-                        };
-                        let message = if state.context.account_chat.is_some() {
-                            "模型暂时不可用，请稍后再试。".into()
-                        } else {
-                            format!("模型调用失败：{error}")
-                        };
-                        push_trace_step(
-                            &mut state.trace,
-                            RunTraceStep {
-                                round: state.rounds,
-                                kind: "error".into(),
-                                model: state.diagnostics.as_ref().map(|d| d.model.clone()),
-                                tool_name: None,
-                                status: Some(status.into()),
-                                input: None,
-                                output: Some(truncate_trace_text(&message, 2048)),
-                                reasoning: None,
-                                elapsed_ms: Some(round_elapsed_ms),
-                                tokens: None,
-                            },
-                        );
-                        return self.finish_run(&mut run, &mut state, status, message).await;
-                    }
-                    Err(_) => {
-                        push_trace_step(
-                            &mut state.trace,
-                            RunTraceStep {
-                                round: state.rounds,
-                                kind: "error".into(),
-                                model: state.diagnostics.as_ref().map(|d| d.model.clone()),
-                                tool_name: None,
-                                status: Some("timed_out".into()),
-                                input: None,
-                                output: Some("任务推理超时".into()),
-                                reasoning: None,
-                                elapsed_ms: Some(round_elapsed_ms),
-                                tokens: None,
-                            },
-                        );
-                        return self
-                            .finish_run(&mut run, &mut state, "timed_out", "任务推理超时".into())
-                            .await;
-                    }
-                };
-                if !response.model.trim().is_empty()
-                    && let Some(diag) = state.diagnostics.as_mut()
-                {
-                    diag.model = response.model.clone();
-                }
-                let used = response.usage.total_tokens.max(
-                    response
-                        .usage
-                        .prompt_tokens
-                        .saturating_add(response.usage.completion_tokens),
-                );
-                state.tokens = state.tokens.saturating_add(u64::from(used));
-                let round_model = (!response.model.trim().is_empty())
-                    .then(|| response.model.clone())
-                    .or_else(|| state.diagnostics.as_ref().map(|d| d.model.clone()));
-                let round_reasoning = response
-                    .reasoning
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| truncate_trace_text(s, 8192));
-                if response.tool_calls.is_empty()
-                    && autonomy != AutonomyLevel::ReplyOnly
-                    && let Some(call) = super::runtime::parse_tool_call(&response.content)
-                {
-                    response.tool_calls.push(ChatToolCall {
-                        id: None,
-                        name: call.name,
-                        arguments: call.input,
-                    });
-                }
-                if response.tool_calls.is_empty() {
-                    if let Some(reasoning) = round_reasoning {
-                        push_trace_step(
-                            &mut state.trace,
-                            RunTraceStep {
-                                round: state.rounds,
-                                kind: "thinking".into(),
-                                model: round_model.clone(),
-                                tool_name: None,
-                                status: None,
-                                input: None,
-                                output: None,
-                                reasoning: Some(reasoning),
-                                elapsed_ms: Some(round_elapsed_ms),
-                                tokens: Some(u64::from(used)),
-                            },
-                        );
-                    }
-                    push_trace_step(
-                        &mut state.trace,
-                        RunTraceStep {
-                            round: state.rounds,
-                            kind: "reply".into(),
-                            model: round_model,
-                            tool_name: None,
-                            status: Some("completed".into()),
-                            input: None,
-                            output: Some(truncate_trace_text(&response.content, 4096)),
-                            reasoning: None,
-                            elapsed_ms: Some(round_elapsed_ms),
-                            tokens: Some(u64::from(used)),
-                        },
-                    );
-                    // 最终推理期间到达的输入再给一轮，而不是直接丢弃。
-                    let queue_empty = {
-                        let mut queue = guard
-                            .control
-                            .steering
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
-                        if queue.messages.is_empty() {
-                            queue.closed = true;
-                            true
-                        } else {
-                            false
-                        }
-                    };
-                    if !queue_empty {
-                        state.messages.push(
-                            ChatMessage::assistant(response.content)
-                                .with_continuation(response.continuation),
-                        );
-                        continue;
-                    }
-                    return self
-                        .finish_run(&mut run, &mut state, "completed", response.content)
-                        .await;
-                }
-                if autonomy == AutonomyLevel::ReplyOnly
-                    || (readonly_subset
-                        && response.tool_calls.iter().any(|call| {
-                            !matches!(
-                                call.name.as_str(),
-                                "memory.read" | "web.search" | "web.fetch" | "media.generate_image"
-                            )
-                        }))
-                {
-                    return self
-                        .finish_run(
-                            &mut run,
-                            &mut state,
-                            "rejected",
-                            "当前配置不允许工具调用".into(),
-                        )
-                        .await;
-                }
-                let mut ids = std::collections::HashSet::new();
-                for (index, call) in response.tool_calls.iter_mut().enumerate() {
-                    let id = call
-                        .id
-                        .get_or_insert_with(|| format!("{}_{}_{}", run.id, state.rounds, index));
-                    if id.is_empty() || !ids.insert(id.clone()) {
-                        return self
-                            .finish_run(
-                                &mut run,
-                                &mut state,
-                                "failed",
-                                "模型返回重复或空工具调用编号".into(),
-                            )
-                            .await;
-                    }
-                }
-                if round_reasoning.is_some() || !response.content.trim().is_empty() {
-                    push_trace_step(
-                        &mut state.trace,
-                        RunTraceStep {
-                            round: state.rounds,
-                            kind: "thinking".into(),
-                            model: round_model,
-                            tool_name: None,
-                            status: None,
-                            input: None,
-                            output: (!response.content.trim().is_empty())
-                                .then(|| truncate_trace_text(&response.content, 2048)),
-                            reasoning: round_reasoning,
-                            elapsed_ms: Some(round_elapsed_ms),
-                            tokens: Some(u64::from(used)),
-                        },
-                    );
-                }
-                state.messages.push(
-                    ChatMessage::assistant(response.content)
-                        .with_tool_calls(response.tool_calls.clone())
-                        .with_continuation(response.continuation),
-                );
-                state.pending.extend(response.tool_calls);
-            }
-        })
-    }
-}
-
-pub(super) fn is_active(status: &str) -> bool {
-    matches!(
-        status,
-        "queued" | "running" | "waiting_approval" | "waiting_children"
-    )
-}
-
-const MAX_TRACE_STEPS: usize = 64;
-
-fn push_trace_step(trace: &mut Vec<RunTraceStep>, step: RunTraceStep) {
-    if trace.len() >= MAX_TRACE_STEPS {
-        trace.remove(0);
-    }
-    trace.push(step);
-}
-
-fn truncate_trace_text(raw: &str, max_chars: usize) -> String {
-    let mut chars = raw.chars();
-    let taken: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{taken}…")
-    } else {
-        taken
-    }
-}
-
-fn current_time_tag() -> String {
-    use chrono::Datelike;
-    let now = chrono::Local::now();
-    let weekday = match now.weekday() {
-        chrono::Weekday::Mon => "星期一",
-        chrono::Weekday::Tue => "星期二",
-        chrono::Weekday::Wed => "星期三",
-        chrono::Weekday::Thu => "星期四",
-        chrono::Weekday::Fri => "星期五",
-        chrono::Weekday::Sat => "星期六",
-        chrono::Weekday::Sun => "星期日",
-    };
-    format!(
-        "[当前本地时间：{}（{}，UTC{}）]",
-        now.format("%Y-%m-%d %H:%M"),
-        weekday,
-        now.format("%:z"),
-    )
-}
-
-fn autonomy_code(level: AutonomyLevel) -> &'static str {
-    match level {
-        AutonomyLevel::ReplyOnly => "reply_only",
-        AutonomyLevel::LowRiskTools => "low_risk_tools",
-        AutonomyLevel::ApprovedTools => "approved_tools",
-        AutonomyLevel::AdminApproved => "admin_approved",
-    }
-}
-
-fn tool_status_code(status: ToolExecutionStatus) -> &'static str {
-    match status {
-        ToolExecutionStatus::Started => "started",
-        ToolExecutionStatus::Succeeded => "succeeded",
-        ToolExecutionStatus::Failed => "failed",
-        ToolExecutionStatus::Timeout => "timeout",
-        ToolExecutionStatus::Rejected => "rejected",
-        ToolExecutionStatus::PendingApproval => "pending_approval",
-    }
-}
-fn history_session(run: &AgentRunRecord, state: &Checkpoint) -> String {
-    if run.parent_id.is_some() {
-        run.session_id.clone()
-    } else {
-        state.context.session_id()
-    }
-}
-
-/// 解析本次推理与工具执行生效的自治等级：
-/// - 网页对话与个人助手上限为 `LowRiskTools`；若全局自治仍为 `ReplyOnly`，但在开启长期记忆或联网能力时，
-///   自动放开只读检索工具（`memory.read`、`web.search`、`web.fetch`）以保持与外部平台一致的按需检索体验。
-/// - 第三方插件发起的账号对话保持 `ReplyOnly` 隔离。
-fn effective_run_autonomy(
-    ctx: &AgentContext,
-    child_scope: Option<&super::children::ChildScope>,
-    cfg: &nuono_app::settings::AIConfig,
-) -> AutonomyLevel {
-    if let Some(chat) = &ctx.account_chat {
-        if chat.assistant {
-            let capped = cfg.agent_autonomy_level().min(AutonomyLevel::LowRiskTools);
-            if capped == AutonomyLevel::ReplyOnly
-                && (cfg.agent_memory_enabled
-                    || cfg.web.search.enabled
-                    || cfg.web.fetch.enabled
-                    || cfg.image_gen_model_id.is_some()
-                    || cfg.tts_model_id.is_some())
-            {
-                AutonomyLevel::LowRiskTools
-            } else {
-                capped
-            }
-        } else {
-            AutonomyLevel::ReplyOnly
-        }
-    } else {
-        let base = child_scope
-            .map(|scope| scope.autonomy.min(cfg.agent_autonomy_level()))
-            .unwrap_or_else(|| cfg.agent_autonomy_level());
-        match ctx.persona.as_ref().map(|persona| persona.capability_tier) {
-            Some(nuono_app::persona::PersonaCapabilityTier::ChatOnly) => AutonomyLevel::ReplyOnly,
-            Some(nuono_app::persona::PersonaCapabilityTier::LowRisk) => {
-                base.min(AutonomyLevel::LowRiskTools)
-            }
-            Some(nuono_app::persona::PersonaCapabilityTier::FollowGlobal) | None => base,
-        }
-    }
-}
-
-/// 当个人助手因开启长期记忆、联网能力或文生图而在 `ReplyOnly` 下获得内置工具权限时，
-/// 仅放行受控内置工具，不放开其他外部低风险工具。
-fn assistant_readonly_subset(ctx: &AgentContext, cfg: &nuono_app::settings::AIConfig) -> bool {
-    ctx.account_chat.as_ref().is_some_and(|chat| chat.assistant)
-        && cfg.agent_autonomy_level() == AutonomyLevel::ReplyOnly
-        && (cfg.agent_memory_enabled
-            || cfg.web.search.enabled
-            || cfg.web.fetch.enabled
-            || cfg.image_gen_model_id.is_some()
-            || cfg.tts_model_id.is_some())
 }
