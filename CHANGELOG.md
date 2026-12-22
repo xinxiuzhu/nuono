@@ -1,5 +1,13 @@
 # 更新日志
 
+## v0.0.19（2026-12-22）
+
+### 变更与优化
+
+- **后端抽离独立 `nuono-agent` crate 与依赖门禁加固**：将多轮推理编排、工具调度、记忆图谱与睡眠整理执行引擎从 `nuono-app` 抽离为独立 `crates/nuono-agent`，阻断 Agent 改动对 `nuono-storage`、`nuono-plugin`、`nuono-adapter` 的级联重编，并在 `xtask architecture` 中补齐双向依赖门禁；同步移除 `nuono-server` 与 `nuono-core` 残留的历史兼容转发壳。
+- **后端核心模块全面模块化**：将 `run`、`account_merge`、`jobs`、`config`、`event_kernel`、`bot`、`plugin`、`source_build`、`platform_identities`、`handler` 等 17 处大文件按职责拆分为清晰子模块与独立测试模块，全仓 18 个 crate 超过 1,500 行的生产文件全部清零。
+- **管理后台 WASM 体积瘦身与 6-Crate Workspace 重构**：外置英文词表按需加载并开启不可变强缓存、收敛 `locale_ui` 单态化；抽取 `use_query` 与强类型 API、按业务域拆分为 6 个 Cargo Workspace crate（`dashboard-kit` / `dashboard-ai` / `dashboard-plugins` / `dashboard-database` / `dashboard-ops` + 宿主壳），所有前端模块收敛至 1,300 行以内并实现全站 CSS 样式 token 门禁 100% 覆盖。
+
 ## v0.0.18（2026-12-21）
 
 ### 新增能力
