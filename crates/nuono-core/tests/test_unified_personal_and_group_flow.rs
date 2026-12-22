@@ -3,16 +3,17 @@
 //! 以及多平台绑定私聊统一身份与群聊严格隔离。
 use async_trait::async_trait;
 use chrono::Utc;
+use nuono_agent::{
+    AgentContext, companion_scope_key,
+    memory::MemoryPolicy,
+    ports::{AgentConfiguration, ModelProviderFactory},
+    runtime::AgentRuntime,
+    sleep::SleepTrigger,
+    store::{AgentMemoryRecord, MemoryTier},
+    tool::BuiltinToolRegistry,
+};
 use nuono_app::{
-    agent::{
-        AgentContext, ConversationKind, companion_scope_key,
-        memory::MemoryPolicy,
-        ports::{AgentConfiguration, ModelProviderFactory},
-        runtime::AgentRuntime,
-        sleep::SleepTrigger,
-        store::{AgentMemoryRecord, MemoryTier},
-        tool::BuiltinToolRegistry,
-    },
+    agent::ConversationKind,
     ai::{
         AiConfig, AiError, AiService, ChatRequest, ChatResponse, ChatStreamChunk, ChatToolCall,
         MessageRole, UsageInfo,

@@ -1,6 +1,6 @@
 use crate::api::input::ApiPath as Path;
 use axum::extract::State;
-use nuono_core::api::waiter::{WaitManager, WaitSnapshot};
+use nuono_plugin::api::waiter::{WaitManager, WaitSnapshot};
 use serde::Serialize;
 use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -126,7 +126,7 @@ fn cancel_session(waits: &WaitManager, session_id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nuono_core::api::waiter::WaitScope;
+    use nuono_plugin::api::waiter::WaitScope;
     use std::time::Duration;
 
     #[tokio::test]

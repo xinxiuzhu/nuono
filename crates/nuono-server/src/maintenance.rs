@@ -1,11 +1,12 @@
 //! 聊天命令和管理网页共用的运行时维护。
-use crate::{backup, source_build, startup_progress};
+use crate::backup;
 use nuono_core::{
     core::{FrameworkControl, Paths, RuntimeActionRouter},
     core_commands::{PreparedRestart, RestartReplyTarget, RestartService},
     db::Database,
     domain::{DeliveryTarget, MessageSegment, OutboundAction},
 };
+use nuono_tooling::{source_build, startup_progress};
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},

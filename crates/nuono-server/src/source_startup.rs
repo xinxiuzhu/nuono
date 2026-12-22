@@ -1,12 +1,12 @@
 //! 源码模式启动与构建编排：在扫描和编译插件前先恢复未完成的操作任务账本。
 //! 本模块单向调用 `source_operations` 与 `source_build`，下层模块不会反向回调此处。
-use crate::source_build::{
+use anyhow::{Result, ensure};
+use nuono_tooling::source_build::{
     application_lock, build_locked, cached_running_path, current_sources, extensions, hash_file,
     launch, public_binary, read_publication, remember_running_executable,
     remember_running_executable_path, running_binary_sha256, running_executable, running_manifest,
     same_sources, target_dir, verify_publication,
 };
-use anyhow::{Result, ensure};
 use std::path::{Path, PathBuf};
 
 /// 启动前源码工作区准备结果：未受管二进制（`Unmanaged`）不能直接视为空插件清单，
@@ -26,7 +26,7 @@ fn prepare_startup_at(current: &Path, config_path: &Path) -> Result<StartupPrepa
     let Some(root) = crate::find_nuono_repository_root(current) else {
         return Ok(StartupPreparation::Unmanaged);
     };
-    let preparation = crate::startup_progress::Stage::new("检查源码工作区及未完成发布");
+    let preparation = nuono_tooling::startup_progress::Stage::new("检查源码工作区及未完成发布");
     crate::source_operations::recover_before_build(&root).map_err(anyhow::Error::msg)?;
     let lock = application_lock(&root)?;
     let requires_build = !extensions(&root)?.is_empty()
@@ -182,7 +182,7 @@ mod tests {
     }
 
     fn source_build_job(path: &Path, id: &str, staged_name: &str) {
-        crate::source_build::durable_json(
+        nuono_tooling::source_build::durable_json(
             path,
             &serde_json::json!({
                 "id": id, "plugin_id": "demo", "operation": "install", "phase": "building",

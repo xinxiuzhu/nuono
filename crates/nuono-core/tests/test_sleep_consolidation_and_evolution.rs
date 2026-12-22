@@ -1,16 +1,16 @@
 //! 阶段二端到端测试：定时睡眠窗口调度、前台让位中断、冷热记忆巩固与会话级人格演化层（不可变内核 + 隔离 + 锁定 + 回滚）。
 use async_trait::async_trait;
 use chrono::{Local, TimeZone};
+use nuono_agent::{
+    AgentContext,
+    memory::MemoryPolicy,
+    ports::{AgentConfiguration, ModelProviderFactory},
+    runtime::AgentRuntime,
+    sleep::SleepTrigger,
+    store::{AgentMemoryRecord, MemoryTier},
+    tool::BuiltinToolRegistry,
+};
 use nuono_app::{
-    agent::{
-        AgentContext,
-        memory::MemoryPolicy,
-        ports::{AgentConfiguration, ModelProviderFactory},
-        runtime::AgentRuntime,
-        sleep::SleepTrigger,
-        store::{AgentMemoryRecord, MemoryTier},
-        tool::BuiltinToolRegistry,
-    },
     ai::{
         AiConfig, AiError, AiService, ChatRequest, ChatResponse, ChatStreamChunk, MessageRole,
         UsageInfo,

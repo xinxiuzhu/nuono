@@ -88,8 +88,8 @@ fn old_import_paths_accept_domain_messages_without_conversion() {
 
 #[test]
 fn onebot_conversion_produces_shared_domain_segments() {
-    let onebot = nuono_core::onebot::MessageSegment::Reply {
-        data: nuono_core::onebot::ReplyData {
+    let onebot = nuono_plugin::onebot::MessageSegment::Reply {
+        data: nuono_plugin::onebot::ReplyData {
             id: "18446744073709551615".to_owned(),
             ..Default::default()
         },
@@ -100,8 +100,8 @@ fn onebot_conversion_produces_shared_domain_segments() {
         nuono_domain::MessageSegment::reply("18446744073709551615")
     );
 
-    let enriched = nuono_core::onebot::MessageSegment::Reply {
-        data: nuono_core::onebot::ReplyData {
+    let enriched = nuono_plugin::onebot::MessageSegment::Reply {
+        data: nuono_plugin::onebot::ReplyData {
             id: "42".to_owned(),
             text: Some("原消息正文".to_owned()),
             sender_id: Some("10086".to_owned()),

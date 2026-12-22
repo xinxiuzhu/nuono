@@ -1,5 +1,5 @@
 //! 验证记忆工具在 PostgreSQL 与 SQLite 后端下均严格校验调用方作用域，并拒绝非法修改。
-use nuono_app::agent::{
+use nuono_agent::{
     AgentContext,
     store::AgentMemoryRecord,
     tool::{AgentToolContext, BuiltinToolRegistry, ToolRegistry},

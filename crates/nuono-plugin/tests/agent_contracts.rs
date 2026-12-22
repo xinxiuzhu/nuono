@@ -1,5 +1,6 @@
 //! 验证 SDK 门面类型、纯 Rust `TypedTool` 与应用层扩展接口定义之间的契约一致性。
-use nuono_app::agent::contracts;
+use nuono_agent::tool::ToolRegistry;
+use nuono_app::agent::{contracts, memory::MemoryPolicy, store::AgentStore};
 use nuono_plugin::{JsonSchema, NuonoResult, ToolContext, ToolRiskLevel, TypedTool, Value, agent};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -76,7 +77,7 @@ fn context() -> agent::AgentContext {
 
 #[tokio::test]
 async fn typed_tools_publish_full_schemas_and_reject_invalid_input_before_business_code() {
-    let registry = agent::ToolRegistry::new();
+    let registry = ToolRegistry::new();
     registry
         .register(TypedTool::new(
             "contract.search",
@@ -124,12 +125,11 @@ async fn typed_tools_share_contracts_with_sdk_and_registry_paths() {
         .with_risk(ToolRiskLevel::LowRisk);
     let extension: Arc<dyn contracts::AgentTool> = Arc::new(tool);
     let sdk_tool: Arc<dyn nuono_plugin::AgentTool> = extension;
-    let legacy_tool: Arc<dyn agent::tool::AgentTool> = sdk_tool;
-    let registry: agent::ToolRegistry = agent::tool::ToolRegistry::new();
-    registry.register_arc(legacy_tool).unwrap();
+    let registry = ToolRegistry::new();
+    registry.register_arc(sdk_tool).unwrap();
 
-    let tool_context: nuono_plugin::AgentToolContext = contracts::AgentToolContext::new(context())
-        .with_memory_policy(agent::memory::MemoryPolicy::default());
+    let tool_context: nuono_plugin::AgentToolContext =
+        contracts::AgentToolContext::new(context()).with_memory_policy(MemoryPolicy::default());
     let receipt: contracts::ToolExecution = registry
         .execute(
             "contract.echo",
@@ -151,17 +151,15 @@ async fn typed_tools_share_contracts_with_sdk_and_registry_paths() {
     );
 
     // 确保公开字段与 with_store 构造函数契约完整。
-    let legacy_context = agent::tool::AgentToolContext {
+    let sdk_context = agent::AgentToolContext {
         agent: context(),
         db: None,
         memory_policy: None,
         memory_recaller: None,
     };
-    let _: contracts::AgentToolContext = legacy_context;
-    let _: fn(
-        agent::AgentContext,
-        Arc<dyn agent::store::AgentStore>,
-    ) -> contracts::AgentToolContext = agent::AgentToolContext::with_store;
+    let _: contracts::AgentToolContext = sdk_context;
+    let _: fn(agent::AgentContext, Arc<dyn AgentStore>) -> contracts::AgentToolContext =
+        agent::AgentToolContext::with_store;
 }
 
 #[test]
@@ -174,7 +172,7 @@ fn execution_receipts_keep_their_persisted_shape_and_media_validation() {
         "output": {"ok": true},
         "elapsed_ms": 3,
     });
-    let receipt: agent::tool::ToolExecution = serde_json::from_value(legacy.clone()).unwrap();
+    let receipt: agent::ToolExecution = serde_json::from_value(legacy.clone()).unwrap();
     let current: contracts::ToolExecution = receipt;
     assert!(current.images.is_empty());
     assert_eq!(serde_json::to_value(current).unwrap(), legacy);
@@ -183,7 +181,7 @@ fn execution_receipts_keep_their_persisted_shape_and_media_validation() {
     with_media["images"] = json!(["https://example.com/card.png"]);
     let receipt: nuono_plugin::ToolExecution = serde_json::from_value(with_media.clone()).unwrap();
     let image: contracts::AgentToolImage = receipt.images[0].clone();
-    let output: agent::tool::AgentToolOutput = contracts::AgentToolOutput::new(json!({}))
+    let output: agent::AgentToolOutput = contracts::AgentToolOutput::new(json!({}))
         .with_images(vec![image])
         .unwrap();
     assert_eq!(output.images.len(), 1);

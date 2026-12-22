@@ -141,7 +141,7 @@ async fn transport_failures_are_returned_without_retry() {
 async fn unauthorized_dashboard_and_unapproved_agent_actions_never_dispatch() {
     use nuono_app::{
         action::ActionAuthority,
-        agent::{AutonomyLevel, tool::ToolRiskLevel},
+        agent::{AutonomyLevel, contracts::ToolRiskLevel},
         auth::{CallerIdentity, Role},
     };
     let transport = Transport::new(None);

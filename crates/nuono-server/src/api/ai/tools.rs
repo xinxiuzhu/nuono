@@ -18,12 +18,12 @@ pub struct RegisteredToolSummary {
     pub plugin_name: Option<String>,
 }
 
-fn tool_risk_key(risk: nuono_app::agent::tool::ToolRiskLevel) -> &'static str {
+fn tool_risk_key(risk: nuono_agent::tool::ToolRiskLevel) -> &'static str {
     match risk {
-        nuono_app::agent::tool::ToolRiskLevel::ReadOnly => "read_only",
-        nuono_app::agent::tool::ToolRiskLevel::LowRisk => "low_risk",
-        nuono_app::agent::tool::ToolRiskLevel::RequiresApproval => "requires_approval",
-        nuono_app::agent::tool::ToolRiskLevel::AdminOnly => "admin_only",
+        nuono_agent::tool::ToolRiskLevel::ReadOnly => "read_only",
+        nuono_agent::tool::ToolRiskLevel::LowRisk => "low_risk",
+        nuono_agent::tool::ToolRiskLevel::RequiresApproval => "requires_approval",
+        nuono_agent::tool::ToolRiskLevel::AdminOnly => "admin_only",
     }
 }
 
@@ -297,7 +297,7 @@ pub(super) async fn decide_tool_approval(
 pub(super) async fn resume_agent_reply(
     state: &AppState,
     id: i64,
-) -> nuono_core::error::Result<Option<nuono_app::agent::run::AgentRunReply>> {
+) -> nuono_core::error::Result<Option<nuono_agent::run::AgentRunReply>> {
     let reply = state
         .manager
         .event_kernel

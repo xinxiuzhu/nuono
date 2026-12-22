@@ -352,7 +352,7 @@ struct ObservedCommandHandler {
 impl crate::core::CommandHandler for ObservedCommandHandler {
     async fn handle(
         &self,
-        bot: &crate::api::Bot,
+        bot: &nuono_plugin::api::Bot,
         event: &crate::plugin::Event<'_>,
         data: crate::core::MatchData,
     ) -> anyhow::Result<()> {

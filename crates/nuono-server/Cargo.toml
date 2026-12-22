@@ -18,6 +18,7 @@ nuono-tooling = { workspace = true }
 nuono-adapter = { workspace = true }
 nuono-plugin = { workspace = true }
 nuono-app = { workspace = true }
+nuono-agent = { workspace = true }
 nuono-core = { workspace = true }
 # 数据库备份/恢复与隔离库测试统一使用 SeaORM。
 sea-orm = { workspace = true }

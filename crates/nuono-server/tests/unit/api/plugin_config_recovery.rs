@@ -42,7 +42,7 @@ struct DummyCmd;
 impl CommandHandler for DummyCmd {
     async fn handle(
         &self,
-        _bot: &nuono_core::api::Bot,
+        _bot: &nuono_plugin::api::Bot,
         _event: &Event<'_>,
         _matched: MatchData,
     ) -> anyhow::Result<()> {

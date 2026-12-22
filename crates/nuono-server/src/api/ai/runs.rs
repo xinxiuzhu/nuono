@@ -123,8 +123,8 @@ pub struct AgentRunSummaryResponse {
     pub reply_preview: Option<String>,
 }
 
-impl From<nuono_app::agent::run::AgentRunSummary> for AgentRunSummaryResponse {
-    fn from(mut run: nuono_app::agent::run::AgentRunSummary) -> Self {
+impl From<nuono_agent::run::AgentRunSummary> for AgentRunSummaryResponse {
+    fn from(mut run: nuono_agent::run::AgentRunSummary) -> Self {
         if run.platform == nuono_app::agent::ACCOUNT_CHAT_PLATFORM {
             run.title = "个人助手任务".into();
             run.reply_preview = None;
@@ -146,8 +146,8 @@ impl From<nuono_app::agent::run::AgentRunSummary> for AgentRunSummaryResponse {
     }
 }
 
-impl From<nuono_app::agent::run::AgentRunView> for AgentRunResponse {
-    fn from(mut run: nuono_app::agent::run::AgentRunView) -> Self {
+impl From<nuono_agent::run::AgentRunView> for AgentRunResponse {
+    fn from(mut run: nuono_agent::run::AgentRunView) -> Self {
         if run.platform == nuono_app::agent::ACCOUNT_CHAT_PLATFORM || private_scope(&run.session_id)
         {
             run.title = "个人助手任务".into();

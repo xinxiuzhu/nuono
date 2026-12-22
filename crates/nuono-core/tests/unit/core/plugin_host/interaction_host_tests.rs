@@ -24,7 +24,7 @@ struct InteractionRule(Arc<Mutex<Vec<String>>>);
 impl CommandHandler for InteractionRule {
     async fn handle(
         &self,
-        _: &crate::api::Bot,
+        _: &nuono_plugin::api::Bot,
         event: &Event<'_>,
         _: MatchData,
     ) -> anyhow::Result<()> {
@@ -44,7 +44,7 @@ struct InteractionLifecycle {
 impl InteractionLifecycle {
     fn question(&self, event: &Event<'_>, callback_id: &str) -> PluginResponse {
         let PluginResponse::Reply(reply_message) =
-            event.reply(crate::api::MessageSegment::buttons(vec![vec![
+            event.reply(nuono_plugin::api::MessageSegment::buttons(vec![vec![
                 nuono_plugin::api::button::ButtonOne::new("选择", "choice"),
             ]]))
         else {
@@ -52,7 +52,7 @@ impl InteractionLifecycle {
         };
         PluginResponse::WaitReply {
             reply_message,
-            session_id: crate::onebot::try_build_session_id(42, event.raw()).unwrap(),
+            session_id: nuono_plugin::onebot::try_build_session_id(42, event.raw()).unwrap(),
             timeout_secs: 10,
             callback_id: callback_id.into(),
             plugin_name: self.name.clone(),
@@ -69,13 +69,15 @@ impl nuono_plugin::MountedLifecycle for InteractionLifecycle {
             .unwrap()
             .push(format!("event:{}", event.command_text()));
         if event.command_text() == "rich" {
-            return Ok(event.reply(crate::api::MessageSegment::buttons(vec![vec![
-                nuono_plugin::api::button::ButtonOne::callback_json(
-                    "确认",
-                    "stored",
-                    serde_json::json!({"stored":true}),
-                ),
-            ]])));
+            return Ok(
+                event.reply(nuono_plugin::api::MessageSegment::buttons(vec![vec![
+                    nuono_plugin::api::button::ButtonOne::callback_json(
+                        "确认",
+                        "stored",
+                        serde_json::json!({"stored":true}),
+                    ),
+                ]])),
+            );
         }
         if event.command_text() == "ask" {
             return Ok(self.question(event, "first"));
@@ -95,13 +97,15 @@ impl nuono_plugin::MountedLifecycle for InteractionLifecycle {
         if callback_id == "first" {
             Ok(self.question(event, "second"))
         } else {
-            Ok(event.reply(crate::api::MessageSegment::buttons(vec![vec![
-                nuono_plugin::api::button::ButtonOne::callback_json(
-                    "完成",
-                    "stored",
-                    serde_json::json!({"stored":true}),
-                ),
-            ]])))
+            Ok(
+                event.reply(nuono_plugin::api::MessageSegment::buttons(vec![vec![
+                    nuono_plugin::api::button::ButtonOne::callback_json(
+                        "完成",
+                        "stored",
+                        serde_json::json!({"stored":true}),
+                    ),
+                ]])),
+            )
         }
     }
     async fn on_interaction(
@@ -403,7 +407,7 @@ async fn discord_channel_chat_and_command_buttons_match_rules_without_changing_n
     impl CommandHandler for ChannelRule {
         async fn handle(
             &self,
-            _: &crate::api::Bot,
+            _: &nuono_plugin::api::Bot,
             event: &Event<'_>,
             _: MatchData,
         ) -> anyhow::Result<()> {
@@ -677,7 +681,7 @@ async fn reply_buttons_cannot_answer_a_replaced_wait_and_do_not_consume_cooldown
     let message = Fixture::message("choice");
     let mut scope = WaitScope::from_event(42, &message);
     scope.plugin_name = Some(f.h.plugin.clone());
-    let session = crate::onebot::try_build_session_id(42, &message).unwrap();
+    let session = nuono_plugin::onebot::try_build_session_id(42, &message).unwrap();
     let first = f.h.host.wait_manager.register_scoped_wait(
         session.clone(),
         Duration::from_secs(30),
@@ -726,7 +730,7 @@ async fn reply_buttons_snapshot_and_consume_only_their_exact_bot_route() {
         scope.plugin_name = Some(f.h.plugin.clone());
         scope
     };
-    let session = crate::onebot::try_build_session_id(42, &message_a).unwrap();
+    let session = nuono_plugin::onebot::try_build_session_id(42, &message_a).unwrap();
     let mut first = f.h.host.wait_manager.register_scoped_wait(
         session.clone(),
         Duration::from_secs(30),
@@ -817,7 +821,7 @@ async fn unified_wait_lane_delivers_registered_choices_without_running_business_
     let message = Fixture::message("choice");
     let mut scope = WaitScope::from_event(42, &message);
     scope.plugin_name = Some(f.h.plugin.clone());
-    let session = crate::onebot::try_build_session_id(42, &message).unwrap();
+    let session = nuono_plugin::onebot::try_build_session_id(42, &message).unwrap();
     let mut receiver =
         f.h.host
             .wait_manager

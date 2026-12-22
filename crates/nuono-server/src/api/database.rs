@@ -266,7 +266,7 @@ async fn restore(
     // 客户端中途断开 HTTP 连接也不能中断已进入互斥区的操作。
     let operations = state.database_operations.clone();
     let work = operations.run(state.restore_lock.clone(), async move {
-        let _source_guard = match crate::source_build::operation_lock().try_lock_owned() {
+        let _source_guard = match nuono_tooling::source_build::operation_lock().try_lock_owned() {
             Ok(guard) => guard,
             Err(_) => {
                 return ApiResponse::conflict("插件构建或缓存维护正在进行，请完成后再安排恢复");

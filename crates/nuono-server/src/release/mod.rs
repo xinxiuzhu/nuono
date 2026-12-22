@@ -1,11 +1,9 @@
 //! 离线、不可变的应用发行包自检与清单生成（仅做静态声明与校验，不启动服务也不执行数据库迁移）。
 
-use crate::{
-    build_metadata,
-    source_build::{self, SourceKind},
-};
+use crate::build_metadata;
 use anyhow::{Context, Result, ensure};
 use nuono_core::plugin::source_loader::PluginFactory;
+use nuono_tooling::source_build::{self, SourceKind};
 
 use nuono_tooling::release::verify;
 use nuono_tooling::release::{ApplicationDescription, Migration, MigrationSet, digest};

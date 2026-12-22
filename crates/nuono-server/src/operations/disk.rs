@@ -132,8 +132,8 @@ fn category(id: &str, label: &str, paths: Vec<PathBuf>) -> DiskCategory {
 }
 
 fn scan(paths: &nuono_core::core::Paths) -> DiskSnapshot {
-    let target =
-        crate::source_build::target_dir(&paths.root).unwrap_or_else(|_| paths.root.join("target"));
+    let target = nuono_tooling::source_build::target_dir(&paths.root)
+        .unwrap_or_else(|_| paths.root.join("target"));
     let mut volumes = Vec::new();
     for path in [&paths.root, &paths.data, &paths.logs, &target] {
         if let Some(volume) = disk_space(path)
@@ -181,8 +181,8 @@ fn clean_target(root: &Path) -> Result<PathBuf, String> {
     if !root.join("crates/nuono-server/Cargo.toml").is_file() {
         return Err("当前为部署目录，没有可清理的框架构建缓存".into());
     }
-    let target =
-        crate::source_build::target_dir(&root).map_err(|_| "无法定位构建缓存".to_string())?;
+    let target = nuono_tooling::source_build::target_dir(&root)
+        .map_err(|_| "无法定位构建缓存".to_string())?;
     no_symlink_directory(&target)?;
     let canonical = target
         .canonicalize()

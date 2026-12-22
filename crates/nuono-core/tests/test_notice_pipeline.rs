@@ -7,7 +7,6 @@ use std::sync::{
 
 use async_trait::async_trait;
 use nuono_adapter_fixture::FixtureAdapter;
-use nuono_core::api::waiter::{WaitManager, WaitScope};
 use nuono_core::config::PluginConfigManager;
 use nuono_core::core::event_bus::{
     Event as BusEvent, EventBus, EventHandler as BusEventHandler, EventResult, EventType,
@@ -21,6 +20,7 @@ use nuono_core::core::{
 use nuono_core::domain::{ConversationRef, NoticeKind};
 use nuono_core::plugin::{Event as PluginEvent, LoadedPlugin};
 use nuono_core::{ConfigManager, Database};
+use nuono_plugin::api::waiter::{WaitManager, WaitScope};
 use nuono_plugin::{
     MountedLifecycle, MountedPlugin, Plugin, PluginContext, PluginDescriptor, PluginEventFilter,
     PluginResponse,

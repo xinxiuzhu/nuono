@@ -1,24 +1,12 @@
-//! Agent 核心模块：定义自主等级、执行上下文、策略与工具接口，并通过模型提供方与存储层接口实现运行时编排。
+//! Agent 契约与核心数据模型：定义自主等级、执行上下文、策略、输出选项与存储端口接口。
+//! 执行期编排与工具调度由 `nuono-agent` 承载。
 use serde::{Deserialize, Serialize};
-pub mod children;
-pub mod compaction;
 pub mod companion_memory;
-pub mod context;
 pub mod contracts;
-mod dag;
 pub mod input;
-mod lifecycle;
-pub mod memory;
 pub mod output;
 pub mod policy;
-mod resources;
-mod scheduling;
-pub mod sleep;
-pub use resources::AgentResourceLimits;
-#[cfg(test)]
-mod resource_tests;
-mod semantic_memory;
-pub mod tool;
+pub use nuono_memory as memory;
 pub use policy::AgentPolicy;
 /// Agent 自主等级，决定哪些风险等级可以暴露给模型。
 ///
@@ -94,13 +82,13 @@ const ASSISTANT_NAMESPACE: &str = "core/personal-assistant";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AccountChatContext {
     key: String,
-    system_prompt: String,
+    pub system_prompt: String,
     #[serde(skip)]
-    personal_context: Option<String>,
+    pub personal_context: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    memory_scope: Option<String>,
+    pub memory_scope: Option<String>,
     #[serde(default)]
-    assistant: bool,
+    pub assistant: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn_id: Option<String>,
 }
@@ -191,7 +179,7 @@ impl AgentContext {
         ctx
     }
 
-    pub(super) fn assistant_turn_id(&self) -> Option<&str> {
+    pub fn assistant_turn_id(&self) -> Option<&str> {
         self.account_chat
             .as_ref()
             .filter(|chat| chat.assistant)?
@@ -224,7 +212,7 @@ impl AgentContext {
         ctx
     }
 
-    pub(super) fn enabled_in(&self, cfg: &crate::settings::AIConfig) -> bool {
+    pub fn enabled_in(&self, cfg: &crate::settings::AIConfig) -> bool {
         if self
             .account_chat
             .as_ref()
@@ -679,12 +667,6 @@ fn value_to_string(value: &serde_json::Value) -> Option<String> {
 }
 
 pub mod store;
-
-pub mod ports;
-pub mod runtime;
-
-pub mod execution;
-pub mod run;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentNativeContext {

@@ -52,9 +52,9 @@ async fn cancelling_ingress_interrupts_supervisor_retry_delay() {
     let worker = tokio::spawn(async move {
         worker_ingress
             .run_until_stopped(stop_rx, async {
-                nuono_core::adapter::supervise(
+                nuono_app::adapter::supervise(
                     "synthetic-discord",
-                    nuono_core::adapter::BackoffPolicy {
+                    nuono_app::adapter::BackoffPolicy {
                         initial: std::time::Duration::from_secs(600),
                         max: std::time::Duration::from_secs(600),
                         stable_after: std::time::Duration::from_secs(60),

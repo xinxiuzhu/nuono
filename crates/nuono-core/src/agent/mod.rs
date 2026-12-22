@@ -20,7 +20,7 @@ pub use tool::{
     ToolScheduling,
 };
 #[async_trait::async_trait]
-impl nuono_app::agent::ports::AgentConfiguration for ConfigManager {
+impl nuono_agent::ports::AgentConfiguration for ConfigManager {
     async fn ai_settings(&self) -> crate::config::AIConfig {
         self.snapshot().await.ai.clone()
     }
@@ -28,7 +28,7 @@ impl nuono_app::agent::ports::AgentConfiguration for ConfigManager {
 pub struct BuiltinModelProviderFactory {
     db: Database,
 }
-impl nuono_app::agent::ports::ModelProviderFactory for BuiltinModelProviderFactory {
+impl nuono_agent::ports::ModelProviderFactory for BuiltinModelProviderFactory {
     fn create(
         &self,
         config: &crate::ai::AiConfig,
@@ -43,7 +43,7 @@ impl nuono_app::agent::ports::ModelProviderFactory for BuiltinModelProviderFacto
 /// 宿主装配门面；通过显式委托提供应用能力，避免隐式暴露内部 runtime 的全部 API。
 #[derive(Clone)]
 pub struct AgentRuntime {
-    inner: nuono_app::agent::runtime::AgentRuntime,
+    inner: nuono_agent::runtime::AgentRuntime,
     replies: Arc<replies::ReplyTasks>,
 }
 impl AgentRuntime {
@@ -79,13 +79,13 @@ impl AgentRuntime {
         self.inner.wait_for_idle().await
     }
 
-    pub fn begin_conversation(&self) -> nuono_app::agent::memory::MemoryConversationGuard {
+    pub fn begin_conversation(&self) -> nuono_agent::memory::MemoryConversationGuard {
         self.inner.begin_conversation()
     }
     pub async fn maintain_memories(
         &self,
         require_idle: bool,
-    ) -> crate::error::Result<nuono_app::agent::memory::MemoryMaintenanceResult> {
+    ) -> crate::error::Result<nuono_agent::memory::MemoryMaintenanceResult> {
         let indexed = match self.inner.maintain_semantic_memories(require_idle).await {
             Ok(count) => count,
             Err(error) if !require_idle => return Err(error),
@@ -104,9 +104,9 @@ impl AgentRuntime {
     /// 执行一次定时或手动“睡眠整理”（冷记忆向量预热 + 冷热记忆巩固 + 可选会话级人格演化）。
     pub async fn sleep_consolidate(
         &self,
-        trigger: nuono_app::agent::sleep::SleepTrigger,
-    ) -> crate::error::Result<nuono_app::agent::sleep::SleepConsolidationResult> {
-        let require_idle = trigger == nuono_app::agent::sleep::SleepTrigger::Scheduled;
+        trigger: nuono_agent::sleep::SleepTrigger,
+    ) -> crate::error::Result<nuono_agent::sleep::SleepConsolidationResult> {
+        let require_idle = trigger == nuono_agent::sleep::SleepTrigger::Scheduled;
         let indexed = match self.inner.maintain_semantic_memories(require_idle).await {
             Ok(count) => count,
             Err(_) => {
@@ -128,14 +128,14 @@ impl AgentRuntime {
     pub async fn submit_text(
         &self,
         ctx: AgentContext,
-    ) -> crate::error::Result<Option<nuono_app::agent::run::AgentRunTask>> {
+    ) -> crate::error::Result<Option<nuono_agent::run::AgentRunTask>> {
         self.inner.submit_text(ctx).await
     }
     pub async fn submit_text_with_output(
         &self,
         ctx: AgentContext,
         progress: tokio::sync::watch::Sender<nuono_app::agent::output::OutputProgress>,
-    ) -> crate::error::Result<Option<nuono_app::agent::run::AgentRunTask>> {
+    ) -> crate::error::Result<Option<nuono_agent::run::AgentRunTask>> {
         self.inner.submit_text_with_output(ctx, progress).await
     }
     pub async fn delivery_policy(
@@ -153,26 +153,26 @@ impl AgentRuntime {
     pub async fn resume_approval(
         &self,
         id: i64,
-    ) -> crate::error::Result<Option<nuono_app::agent::run::AgentRunReply>> {
+    ) -> crate::error::Result<Option<nuono_agent::run::AgentRunReply>> {
         self.inner.resume_approval(id).await
     }
     pub async fn collect_children(
         &self,
         id: &str,
-    ) -> crate::error::Result<Option<nuono_app::agent::run::AgentRunReply>> {
+    ) -> crate::error::Result<Option<nuono_agent::run::AgentRunReply>> {
         self.inner.collect_children(id).await
     }
     pub async fn list_runs(
         &self,
         status: Option<&str>,
         limit: u64,
-    ) -> crate::error::Result<Vec<nuono_app::agent::run::AgentRunSummary>> {
+    ) -> crate::error::Result<Vec<nuono_agent::run::AgentRunSummary>> {
         self.inner.list_runs(status, limit).await
     }
     pub async fn get_run(
         &self,
         id: &str,
-    ) -> crate::error::Result<Option<nuono_app::agent::run::AgentRunView>> {
+    ) -> crate::error::Result<Option<nuono_agent::run::AgentRunView>> {
         self.inner.get_run(id).await
     }
     pub async fn steer_run(&self, id: &str, text: &str) -> crate::error::Result<()> {
@@ -197,7 +197,7 @@ impl AgentRuntime {
     pub async fn handle_text(
         &self,
         ctx: AgentContext,
-    ) -> Option<nuono_app::agent::runtime::AgentResponse> {
+    ) -> Option<nuono_agent::runtime::AgentResponse> {
         self.inner.handle_text(ctx).await
     }
 
@@ -205,7 +205,7 @@ impl AgentRuntime {
         &self,
         bot_id: i64,
         event: &serde_json::Value,
-    ) -> Option<nuono_app::agent::runtime::AgentResponse> {
+    ) -> Option<nuono_agent::runtime::AgentResponse> {
         self.handle_text(AgentContext::from_runtime_event(bot_id, event)?)
             .await
     }
@@ -234,7 +234,7 @@ impl AgentRuntime {
         let decision = crate::ai::decision_gate::for_agent(db.clone());
         Self {
             replies: Arc::new(replies::ReplyTasks::default()),
-            inner: nuono_app::agent::runtime::AgentRuntime::with_ports(
+            inner: nuono_agent::runtime::AgentRuntime::with_ports(
                 Arc::new(db.clone()),
                 config,
                 Arc::new(BuiltinModelProviderFactory { db }),

@@ -3,7 +3,7 @@ use crate::{
     core::event_kernel::RuntimeEventContext,
     error::{NuonoError, Result},
 };
-use nuono_app::agent::{
+use nuono_agent::{
     AgentContext,
     output::{OutputMode, OutputPolicy, OutputProgress},
     run::AgentRunTask,

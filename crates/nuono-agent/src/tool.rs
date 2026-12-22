@@ -24,7 +24,7 @@ use dashmap::DashMap;
 use tokio::time::timeout;
 
 use super::store::{AgentMemoryRecord, AgentMemoryUpdateRecord, AgentStore, MemoryEntry};
-use crate::ai::ChatTool;
+use nuono_app::ai::ChatTool;
 use nuono_error::{NuonoError, Result};
 
 /// 当长期记忆总开关关闭时，拦截所有内置 `memory.*` 工具的调用（长期记忆与普通短期会话历史相互独立）。
@@ -918,7 +918,7 @@ fn memory_expiry_patch(input: &Value) -> Result<Option<Option<chrono::DateTime<c
         Some(Value::Null) => Ok(Some(None)),
         Some(Value::String(value)) if value.trim().is_empty() => Ok(Some(None)),
         Some(Value::String(value)) => Ok(Some(Some(
-            crate::clock::parse_db_ts(value.trim()).ok_or_else(invalid)?,
+            nuono_app::clock::parse_db_ts(value.trim()).ok_or_else(invalid)?,
         ))),
         Some(_) => Err(invalid()),
     }
@@ -1000,8 +1000,8 @@ fn memory_json(row: MemoryEntry) -> Value {
         "tier": row.tier.as_str(),
         "tags": tags,
         "enabled": row.enabled,
-        "expires_at": row.expires_at.map(crate::clock::format_wire_ts),
-        "updated_at": crate::clock::format_wire_ts(row.updated_at),
+        "expires_at": row.expires_at.map(nuono_app::clock::format_wire_ts),
+        "updated_at": nuono_app::clock::format_wire_ts(row.updated_at),
     })
 }
 
@@ -1019,11 +1019,11 @@ async fn record_memory_tool_audit(
         "memory_key": &row.memory_key,
         "content_len": row.content.len(),
         "enabled": row.enabled,
-        "expires_at": &row.expires_at.map(crate::clock::format_wire_ts),
+        "expires_at": &row.expires_at.map(nuono_app::clock::format_wire_ts),
         "created_by": &row.created_by,
         "updated_by": &row.updated_by,
-        "created_at": &crate::clock::format_wire_ts(row.created_at),
-        "updated_at": &crate::clock::format_wire_ts(row.updated_at),
+        "created_at": &nuono_app::clock::format_wire_ts(row.created_at),
+        "updated_at": &nuono_app::clock::format_wire_ts(row.updated_at),
     });
     if let Err(e) = db.record_event(event_type, None, None, data).await {
         tracing::warn!(error = %e, memory_id = row.id, event_type, "Agent memory tool audit failed");

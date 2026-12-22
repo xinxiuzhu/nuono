@@ -55,6 +55,7 @@ nuono-canvas = { workspace = true, optional = true }
 
 [dev-dependencies]
 axum = { workspace = true }
+nuono-agent = { workspace = true }
 tokio = { workspace = true, features = ["test-util", "net", "rt-multi-thread"] }
 tracing-subscriber = { workspace = true }
 

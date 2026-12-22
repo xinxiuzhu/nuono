@@ -1,15 +1,15 @@
 //! 验证 PostgreSQL 与 SQLite 下的记忆遗忘、作用域隔离、空闲整理准入以及证据图谱持久化。
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
+use nuono_agent::{
+    AgentContext,
+    memory::*,
+    ports::{AgentConfiguration, ModelProviderFactory},
+    runtime::AgentRuntime,
+    store::{AgentMemoryRecord, AgentMemoryUpdateRecord, MemoryEntry},
+    tool::BuiltinToolRegistry,
+};
 use nuono_app::{
-    agent::{
-        AgentContext,
-        memory::*,
-        ports::{AgentConfiguration, ModelProviderFactory},
-        runtime::AgentRuntime,
-        store::{AgentMemoryRecord, AgentMemoryUpdateRecord, MemoryEntry},
-        tool::BuiltinToolRegistry,
-    },
     ai::{AiConfig, AiError, AiService, ChatRequest, ChatResponse, ChatStreamChunk, UsageInfo},
     settings::AIConfig,
 };

@@ -42,7 +42,12 @@ struct IsolatedPlugin {
 struct CommandProbe(Arc<Probe>);
 #[async_trait::async_trait]
 impl CommandHandler for CommandProbe {
-    async fn handle(&self, _: &crate::api::Bot, _: &Event<'_>, _: MatchData) -> anyhow::Result<()> {
+    async fn handle(
+        &self,
+        _: &nuono_plugin::api::Bot,
+        _: &Event<'_>,
+        _: MatchData,
+    ) -> anyhow::Result<()> {
         self.0.command_calls.fetch_add(1, Ordering::SeqCst);
         if self.0.block_command.load(Ordering::SeqCst) {
             let _dropped = DropCount(self.0.clone(), false);
@@ -292,7 +297,7 @@ async fn hanging_callback_does_not_block_other_plugin_and_disable_revokes_old_sn
         old.read().await.is_none(),
         "re-enable must not revive a captured instance generation"
     );
-    let bot = crate::api::Bot::new(
+    let bot = nuono_plugin::api::Bot::new(
         1,
         h.host.event_bus.clone(),
         h.host.wait_manager.clone(),
@@ -472,7 +477,7 @@ async fn disable_cancels_and_joins_registered_command_and_tool_before_lifecycle_
         .unwrap();
     let host = h.host.clone();
     let command_task = tokio::spawn(async move {
-        let bot = crate::api::Bot::new(
+        let bot = nuono_plugin::api::Bot::new(
             1,
             host.event_bus.clone(),
             host.wait_manager.clone(),

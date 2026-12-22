@@ -65,7 +65,7 @@ pub enum ActionAuthority {
     },
     Agent {
         autonomy: crate::agent::AutonomyLevel,
-        risk: crate::agent::tool::ToolRiskLevel,
+        risk: crate::agent::contracts::ToolRiskLevel,
     },
 }
 impl ActionAuthority {
@@ -74,7 +74,7 @@ impl ActionAuthority {
             Self::Dashboard(caller) => caller.has(crate::auth::Capability::ManageRuntime),
             Self::Agent { autonomy, risk } => {
                 risk.allowed_by(*autonomy)
-                    && (*risk != crate::agent::tool::ToolRiskLevel::RequiresApproval
+                    && (*risk != crate::agent::contracts::ToolRiskLevel::RequiresApproval
                         || *autonomy == crate::agent::AutonomyLevel::AdminApproved)
             }
             Self::Runtime { stage } => !stage.trim().is_empty(),

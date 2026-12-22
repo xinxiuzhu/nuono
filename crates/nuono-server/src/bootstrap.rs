@@ -1,11 +1,11 @@
 //! 服务启动组装与优雅停机流程（不包含具体 HTTP 路由处理或聊天平台协议解析）。
 use crate::{
     AppState, Cli, api, backup, bot_instances, http_server, middleware::RateLimiter, startup,
-    startup_progress,
 };
 use axum::serve::ListenerExt;
 use metrics_exporter_prometheus::PrometheusBuilder;
 use nuono_core::{config::ConfigManager, core::ConnectionManager, db::Database, telemetry};
+use nuono_tooling::startup_progress;
 use std::{
     net::SocketAddr,
     sync::{
@@ -286,7 +286,7 @@ pub(crate) async fn async_main(cli: Cli) -> anyhow::Result<i32> {
     ));
 
     let adapters_stage = startup_progress::Stage::new("平台适配器与管理接口装配");
-    let adapter_manager = Arc::new(nuono_core::adapter::AdapterManager::new());
+    let adapter_manager = Arc::new(nuono_app::adapter::AdapterManager::new());
     let bot_instances = Arc::new(bot_instances::BotInstanceRuntimeManager::new(
         db.clone(),
         adapter_manager.clone(),
@@ -472,7 +472,7 @@ pub(crate) async fn async_main(cli: Cli) -> anyhow::Result<i32> {
                 if let Some(cancelled) = maintenance_cancellation {
                     cancelled.store(true, Ordering::Release);
                 }
-                crate::source_build::shutdown_operations();
+                nuono_tooling::source_build::shutdown_operations();
                 background_stop.cancel();
                 metrics::counter!("nuono_shutdown_total").increment(1);
             })
@@ -520,7 +520,7 @@ pub(crate) async fn async_main(cli: Cli) -> anyhow::Result<i32> {
                 .cancellation_flag()
                 .store(true, Ordering::Release);
         }
-        crate::source_build::shutdown_operations();
+        nuono_tooling::source_build::shutdown_operations();
     }
     operations_monitor.abort();
     let _ = operations_monitor.await;
@@ -563,7 +563,7 @@ pub(crate) async fn async_main(cli: Cli) -> anyhow::Result<i32> {
 
     serve_result?;
     let exit_code = match manager.framework_control.last_signal() {
-        Some(signal) if signal.is_restart() => crate::launcher::restart_exit_code(),
+        Some(signal) if signal.is_restart() => nuono_tooling::launcher::restart_exit_code(),
         _ => 0,
     };
 
@@ -608,7 +608,7 @@ async fn shutdown_signal() {
         let mut interrupt = signal(SignalKind::interrupt()).expect("注册 SIGINT 失败");
         // 必须先注册系统信号监听器，再检查启动器停机标志：
         // 这样无论信号是在启动阶段到达，还是在注册监听器与检查标志之间到达，都不会漏掉唤醒。
-        if crate::launcher::shutdown_requested() {
+        if nuono_tooling::launcher::shutdown_requested() {
             return;
         }
         tokio::select! {
@@ -619,7 +619,7 @@ async fn shutdown_signal() {
 
     #[cfg(not(unix))]
     {
-        if !crate::launcher::shutdown_requested() {
+        if !nuono_tooling::launcher::shutdown_requested() {
             let _ = tokio::signal::ctrl_c().await;
         }
     }

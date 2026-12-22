@@ -1,61 +1,13 @@
 //! 工具并发调度器：为模型自动调用与审批恢复执行提供统一的并发槽位与读写资源锁协调。
-use super::contracts::{ToolResource, ToolResourceMode, ToolScheduling};
+use super::contracts::{ToolResourceMode, ToolScheduling};
 use nuono_error::{NuonoError, Result};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     sync::{Arc, Mutex, Weak},
 };
 use tokio::sync::{
     OwnedRwLockReadGuard, OwnedRwLockWriteGuard, OwnedSemaphorePermit, RwLock, Semaphore,
 };
-
-impl ToolScheduling {
-    pub(super) fn normalize(self) -> Result<Self> {
-        let Self::Concurrent { resources } = self else {
-            return Ok(self);
-        };
-        if resources.len() > 32 {
-            return Err(NuonoError::Validation("工具最多声明 32 个资源".into()));
-        }
-        let mut merged = BTreeMap::new();
-        for resource in resources {
-            if resource.key.trim().is_empty()
-                || resource.key.len() > 512
-                || resource.key.chars().any(char::is_control)
-            {
-                return Err(NuonoError::Validation("工具资源键无效".into()));
-            }
-            merged
-                .entry(resource.key)
-                .and_modify(|mode| {
-                    if resource.mode == ToolResourceMode::Write {
-                        *mode = ToolResourceMode::Write;
-                    }
-                })
-                .or_insert(resource.mode);
-        }
-        Ok(Self::concurrent(
-            merged
-                .into_iter()
-                .map(|(key, mode)| ToolResource { key, mode }),
-        ))
-    }
-
-    pub(super) fn conflicts_with(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Concurrent { resources: a }, Self::Concurrent { resources: b }) => {
-                a.iter().any(|a| {
-                    b.iter().any(|b| {
-                        a.key == b.key
-                            && (a.mode == ToolResourceMode::Write
-                                || b.mode == ToolResourceMode::Write)
-                    })
-                })
-            }
-            _ => true,
-        }
-    }
-}
 
 pub(super) struct ToolScheduler {
     limit: usize,
@@ -153,6 +105,7 @@ pub(super) struct ToolPermit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contracts::ToolResource;
     use std::{future::Future, pin::Pin, task::Poll, time::Duration};
 
     async fn queued<F: Future>(future: Pin<&mut F>) {

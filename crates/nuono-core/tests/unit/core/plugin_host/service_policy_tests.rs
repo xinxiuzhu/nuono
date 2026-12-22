@@ -412,7 +412,7 @@ async fn entitlement_reply_deny_user_gate_and_service_plugin_bypass_in_pipeline(
     );
     let event_bus = Arc::new(crate::core::EventBus::new());
     let permissions = Arc::new(crate::core::PermissionManager::new(db.clone()));
-    let waits = Arc::new(crate::api::WaitManager::new());
+    let waits = Arc::new(nuono_plugin::api::WaitManager::new());
     let host = PluginHost::new(
         db.clone(),
         event_bus.clone(),

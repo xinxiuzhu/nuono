@@ -1,5 +1,5 @@
 use super::*;
-use nuono_app::agent::run::{
+use nuono_agent::run::{
     AgentRunSummary, AgentRunView, ChildRunView, RunDiagnostics, RunLimits, RunTraceStep,
 };
 

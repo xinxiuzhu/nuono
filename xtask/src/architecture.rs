@@ -119,6 +119,7 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
         "nuono-domain",
         "nuono-adapter",
         "nuono-app",
+        "nuono-agent",
         "nuono-storage",
         "nuono-error",
         "nuono-core",
@@ -146,6 +147,7 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
             "nuono-server",
             "nuono-storage",
             "nuono-app",
+            "nuono-agent",
             "nuono-plugin",
             "nuono-canvas",
             "nuono-host-ext",
@@ -187,6 +189,7 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
         "nuono-core",
         "nuono-server",
         "nuono-storage",
+        "nuono-agent",
         "nuono-plugin",
         "nuono-canvas",
         "nuono-host-ext",
@@ -212,6 +215,7 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
     let mut app_forbidden = BTreeSet::from([
         "nuono-core",
         "nuono-storage",
+        "nuono-agent",
         "sqlx",
         "axum",
         "reqwest",
@@ -235,8 +239,34 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
     app_forbidden.extend(&adapters);
     prohibit(workspace, "nuono-app", &app_forbidden, errors);
     prohibit_chain(workspace, "nuono-app", &app_forbidden, errors);
+    // Agent 执行引擎只依赖契约与纯算法层，严禁反向拉入宿主、存储、插件 SDK 或 HTTP 传输层。
+    prohibit(
+        workspace,
+        "nuono-agent",
+        &BTreeSet::from(["sea-orm"]),
+        errors,
+    );
+    let mut agent_forbidden = BTreeSet::from([
+        "nuono-core",
+        "nuono-server",
+        "nuono-storage",
+        "nuono-plugin",
+        "nuono-canvas",
+        "nuono-host-ext",
+        "nuono-adapter",
+        "nuono-tooling",
+        "nuono-ai-provider",
+        "sqlx",
+        "sea-query-sqlx",
+        "libloading",
+    ]);
+    agent_forbidden.extend(&http_forbidden);
+    agent_forbidden.extend(&adapters);
+    prohibit(workspace, "nuono-agent", &agent_forbidden, errors);
+    prohibit_chain(workspace, "nuono-agent", &agent_forbidden, errors);
     let mut ai_host_forbidden = BTreeSet::from([
         "nuono-app",
+        "nuono-agent",
         "nuono-core",
         "nuono-server",
         "nuono-storage",
@@ -340,6 +370,7 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
         &BTreeSet::from([
             "nuono-core",
             "nuono-server",
+            "nuono-agent",
             "nuono-plugin",
             "nuono-canvas",
             "nuono-host-ext",
@@ -354,6 +385,7 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
                 "nuono-core",
                 "nuono-storage",
                 "nuono-server",
+                "nuono-agent",
                 "nuono-plugin",
                 "nuono-host-ext",
             ]),
@@ -362,6 +394,7 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
     }
     for name in [
         "nuono-app",
+        "nuono-agent",
         "nuono-plugin",
         "nuono-canvas",
         "nuono-host-ext",
@@ -411,6 +444,7 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
         "nuono-core",
         "nuono-storage",
         "nuono-server",
+        "nuono-agent",
         "sqlx",
         "sea-query-sqlx",
         "axum",
@@ -582,7 +616,6 @@ pub fn run(root: &Path) -> Result<()> {
         ),
         (
             &[
-                "crates/nuono-server/src/source_build.rs",
                 "crates/nuono-tooling/src/source_build",
                 "crates/nuono-tooling/src/source_build.rs",
             ][..],
@@ -763,6 +796,7 @@ mod tests {
             "nuono-domain",
             "nuono-adapter",
             "nuono-app",
+            "nuono-agent",
             "nuono-storage",
             "nuono-error",
             "nuono-core",
@@ -782,13 +816,20 @@ mod tests {
         .map(|name| (name.into(), package(name, serde_json::json!([]))))
         .collect();
         for (name, dependencies) in [
-            ("nuono-core", vec!["nuono-plugin", "nuono-ai-provider"]),
+            (
+                "nuono-core",
+                vec!["nuono-agent", "nuono-plugin", "nuono-ai-provider"],
+            ),
+            (
+                "nuono-agent",
+                vec!["nuono-app", "nuono-ai", "nuono-rag", "nuono-memory"],
+            ),
             (
                 "nuono-plugin",
                 vec!["nuono-app", "nuono-ai", "nuono-rag", "reqwest"],
             ),
             ("nuono-plugin-test", vec!["nuono-plugin"]),
-            ("nuono-app", vec!["nuono-ai", "nuono-rag", "nuono-memory"]),
+            ("nuono-app", vec!["nuono-ai", "nuono-memory"]),
             ("nuono-storage", vec!["nuono-app", "nuono-memory"]),
             ("nuono-memory", vec!["nuono-ai", "nuono-rag", "nuono-error"]),
             ("nuono-ai-provider", vec!["nuono-ai", "reqwest"]),

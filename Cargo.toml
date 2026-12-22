@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/nuono-domain",
     "crates/nuono-app",
+    "crates/nuono-agent",
     "crates/nuono-adapter",
     "crates/nuono-ai",
     "crates/nuono-ai-provider",
@@ -142,6 +143,7 @@ urlencoding = "2"
 # Nuono 内部 crate
 nuono-domain = { path = "crates/nuono-domain" }
 nuono-app = { path = "crates/nuono-app" }
+nuono-agent = { path = "crates/nuono-agent" }
 nuono-ai = { path = "crates/nuono-ai" }
 nuono-ai-provider = { path = "crates/nuono-ai-provider" }
 nuono-rag = { path = "crates/nuono-rag" }

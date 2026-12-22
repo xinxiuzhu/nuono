@@ -88,7 +88,7 @@ impl Fixture {
             .await
         }
         .unwrap();
-        let adapter_manager = Arc::new(nuono_core::adapter::AdapterManager::new());
+        let adapter_manager = Arc::new(nuono_app::adapter::AdapterManager::new());
         let web_dist = crate::web_dist::WebDistManager::new(
             paths.data.clone(),
             paths.web_dist.clone(),

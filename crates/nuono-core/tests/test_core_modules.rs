@@ -1,5 +1,3 @@
-use nuono_core::api::MessageContext;
-use nuono_core::api::waiter::WaitManager;
 use nuono_core::core::bot_session::{BotSessionManager, SendActor, SendPriority};
 use nuono_core::core::config_change::{ConfigChangeEvent, ConfigChangeType};
 use nuono_core::core::event_kernel::{
@@ -12,6 +10,8 @@ use nuono_core::core::platform::{
 use nuono_core::core::runtime_stages::WaitSessionRuntimeStage;
 use nuono_core::core::task_executor::{TaskExecutor, TaskFn, TaskMetadata};
 use nuono_core::plugin::PluginResponse;
+use nuono_plugin::api::MessageContext;
+use nuono_plugin::api::waiter::WaitManager;
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
@@ -238,7 +238,7 @@ async fn test_wait_session_runtime_stage_blocks_waiting_session() {
         "message": "reply",
         "raw_message": "reply"
     });
-    let session_id = nuono_core::onebot::build_session_id(12345, &event);
+    let session_id = nuono_plugin::onebot::build_session_id(12345, &event);
     let rx = wait_manager.register_wait(session_id, Duration::from_secs(30));
     let (tx, _rx) = tokio::sync::mpsc::channel(1);
 

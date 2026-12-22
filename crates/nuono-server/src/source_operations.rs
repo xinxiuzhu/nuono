@@ -5,12 +5,12 @@ pub(crate) mod git;
 pub(crate) mod jobs;
 pub(crate) mod readme;
 pub(crate) mod update_all;
-use crate::source_build::SourceKind;
 use nuono_core::{
     config::ConfigManager,
     core::{FrameworkControl, plugin_host::PluginHost},
     db::Database,
 };
+use nuono_tooling::source_build::SourceKind;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{path::PathBuf, sync::Arc};
@@ -189,7 +189,7 @@ pub(crate) fn scan_installed_sources(root: &std::path::Path) -> Vec<InstalledSou
             else {
                 continue;
             };
-            let declared_id = crate::source_build::manifest_declared_id(&manifest);
+            let declared_id = nuono_tooling::source_build::manifest_declared_id(&manifest);
             let origin = installed_origin(&path);
             result.push(InstalledSource {
                 kind,
@@ -235,11 +235,10 @@ pub(crate) fn find_installed_conflict(
         ));
     }
     if let Some(package) = candidate.package {
-        let canonical = crate::source_build::canonical_package_name(package);
-        if let Some(existing) = installed
-            .iter()
-            .find(|item| crate::source_build::canonical_package_name(&item.package) == canonical)
-        {
+        let canonical = nuono_tooling::source_build::canonical_package_name(package);
+        if let Some(existing) = installed.iter().find(|item| {
+            nuono_tooling::source_build::canonical_package_name(&item.package) == canonical
+        }) {
             return Some(format!(
                 "同包名扩展 `{package}` 已安装（目录：{}/{}），同一软件不能重复安装；如需更换来源，请先卸载已安装版本",
                 existing.kind.directory(),
@@ -408,8 +407,8 @@ pub struct StoreSettingsBody {
 /// 将商店配置转换为源码拉取与构建子进程的独立网络配置。
 pub(crate) fn source_network(
     cfg: &nuono_core::config::PluginStoreConfig,
-) -> crate::source_build::SourceNetwork {
-    crate::source_build::SourceNetwork {
+) -> nuono_tooling::source_build::SourceNetwork {
+    nuono_tooling::source_build::SourceNetwork {
         github_mirror: cfg.effective_github_mirror().map(str::to_string),
         proxy_url: cfg.effective_proxy_url().map(str::to_string),
     }
@@ -583,7 +582,7 @@ fn merge_installed_into_catalog(
     root: &std::path::Path,
     mut plugins: Vec<StorePlugin>,
     installed: &[InstalledSource],
-    running: &[crate::source_build::SourcePlugin],
+    running: &[nuono_tooling::source_build::SourcePlugin],
     source_available: bool,
 ) -> Vec<StorePlugin> {
     use std::collections::HashSet;
@@ -643,7 +642,7 @@ fn merge_installed_into_catalog(
 fn collect_installed_extensions(
     root: &std::path::Path,
     installed: &[InstalledSource],
-    running: &[crate::source_build::SourcePlugin],
+    running: &[nuono_tooling::source_build::SourcePlugin],
     source_available: bool,
 ) -> Vec<InstalledExtension> {
     let mut items = Vec::new();
@@ -703,7 +702,7 @@ pub(crate) async fn installed_extensions() -> crate::operation_error::Result<Vec
     let source_available = jobs::source_root().is_ok();
     tokio::task::spawn_blocking(move || {
         let installed = scan_installed_sources(&root);
-        let running = crate::source_build::running_manifest();
+        let running = nuono_tooling::source_build::running_manifest();
         collect_installed_extensions(&root, &installed, &running, source_available)
     })
     .await
@@ -720,7 +719,7 @@ pub(crate) async fn store_catalog(
     let (published, stale, warning) = published_store_plugins(cfg, force).await?;
     let plugins = tokio::task::spawn_blocking(move || {
         let installed = scan_installed_sources(&root);
-        let running = crate::source_build::running_manifest();
+        let running = nuono_tooling::source_build::running_manifest();
         merge_installed_into_catalog(&root, published, &installed, &running, source_available)
     })
     .await
@@ -736,17 +735,17 @@ pub(crate) async fn store_catalog(
 fn pending_restart_state(
     target: &std::path::Path,
     installed: bool,
-    running: Option<&crate::source_build::SourcePlugin>,
+    running: Option<&nuono_tooling::source_build::SourcePlugin>,
     source_available: bool,
 ) -> bool {
     // 独立导出的预编译程序已静态包含所有插件，无需依赖本地源码目录；
     // 而在源码工作区部署模式下，若运行中插件的源码目录被删除或版本不一致，则标记为需要重启。
-    let active_on_disk = installed && !crate::source_build::is_source_disabled(target);
+    let active_on_disk = installed && !nuono_tooling::source_build::is_source_disabled(target);
     source_available
         && match running {
             Some(running) => {
                 !active_on_disk
-                    || crate::source_build::source_identity(target)
+                    || nuono_tooling::source_build::source_identity(target)
                         .map(|source| {
                             source.source_hash != running.source_hash
                                 || source.commit != running.commit
@@ -760,7 +759,7 @@ fn pending_restart_state(
 fn mark_catalog_state(
     plugin: &mut StorePlugin,
     target: &std::path::Path,
-    running: Option<&crate::source_build::SourcePlugin>,
+    running: Option<&nuono_tooling::source_build::SourcePlugin>,
     source_available: bool,
 ) {
     mark_installed(plugin, target);
@@ -775,15 +774,15 @@ fn mark_catalog_state(
 fn mark_installed_extension_state(
     item: &mut InstalledExtension,
     target: &std::path::Path,
-    running: Option<&crate::source_build::SourcePlugin>,
+    running: Option<&nuono_tooling::source_build::SourcePlugin>,
     source_available: bool,
 ) {
     item.installed = target.join("Cargo.toml").is_file();
     if item.installed {
         item.installed_commit = installed_commit(target);
         item.installed_version = read_manifest_version(target);
-        item.build_disabled = crate::source_build::is_source_disabled(target);
-        item.build_disabled_reason = crate::source_build::disabled_source_reason(target);
+        item.build_disabled = nuono_tooling::source_build::is_source_disabled(target);
+        item.build_disabled_reason = nuono_tooling::source_build::disabled_source_reason(target);
     }
     if let Some(running) = running {
         item.runtime_name = running.runtime_name.clone();
@@ -941,7 +940,7 @@ fn ahead_behind_sync(
             format!("{local}...{remote}"),
         ],
         std::time::Duration::from_secs(5),
-        &crate::source_build::SourceNetwork::default(),
+        &nuono_tooling::source_build::SourceNetwork::default(),
     )
     .ok()?;
     let mut parts = output.split_whitespace();
@@ -1285,7 +1284,7 @@ mod tests {
     fn precompiled_catalog_keeps_running_plugins_without_source() {
         let root = tempfile::tempdir().unwrap();
         let target = root.path().join("demo");
-        let running = crate::source_build::SourcePlugin {
+        let running = nuono_tooling::source_build::SourcePlugin {
             version: "1.2.3".into(),
             commit: Some("compiled-commit".into()),
             ..Default::default()
@@ -1316,7 +1315,7 @@ mod tests {
         .unwrap();
         let source = target.join("src/lib.rs");
         std::fs::write(&source, "pub const VALUE: u8 = 1;\n").unwrap();
-        let running = crate::source_build::source_identity(&target).unwrap();
+        let running = nuono_tooling::source_build::source_identity(&target).unwrap();
         let mut plugin = sample_store_plugin();
         mark_catalog_state(&mut plugin, &target, Some(&running), true);
         assert!(!plugin.pending_restart);
@@ -1543,7 +1542,7 @@ mod tests {
             declared_id: None,
             origin: Some("https://github.com/xinxiuzhu/LinkShowNN.git".into()),
         }];
-        let running = vec![crate::source_build::SourcePlugin {
+        let running = vec![nuono_tooling::source_build::SourcePlugin {
             kind: SourceKind::Plugin,
             id: "LinkShowNN".into(),
             package: "linkshownn".into(),
@@ -1601,9 +1600,9 @@ mod tests {
                 origin: None,
             },
         ];
-        let local_identity = crate::source_build::source_identity(&local_plugin).unwrap();
+        let local_identity = nuono_tooling::source_build::source_identity(&local_plugin).unwrap();
         let running = vec![
-            crate::source_build::SourcePlugin {
+            nuono_tooling::source_build::SourcePlugin {
                 kind: SourceKind::Plugin,
                 id: "LinkShowNN".into(),
                 package: "linkshownn".into(),
@@ -1612,7 +1611,7 @@ mod tests {
                 source_hash: local_identity.source_hash,
                 runtime_name: Some("LinkShowNN".into()),
             },
-            crate::source_build::SourcePlugin {
+            nuono_tooling::source_build::SourcePlugin {
                 kind: SourceKind::Plugin,
                 id: "removed_plugin".into(),
                 package: "nuono-plugin-removed".into(),

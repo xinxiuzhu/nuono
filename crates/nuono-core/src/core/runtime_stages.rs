@@ -4,7 +4,6 @@
 //! `RuntimeEventContext.blocked` 表达消费语义。
 
 use crate::agent::{AgentRuntime, ToolRegistry};
-use crate::api::waiter::WaitManager;
 use crate::core::{
     event_bus::{Event, EventBus, EventType},
     filter::{FilterHandler, FilterResponse},
@@ -15,6 +14,7 @@ use crate::core::{
 use crate::db::Database;
 use crate::error::Result;
 use crate::plugin::PluginResponse;
+use nuono_plugin::api::waiter::WaitManager;
 use std::sync::Arc;
 use tracing::{debug, trace, warn};
 

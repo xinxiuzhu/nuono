@@ -350,3 +350,73 @@ pub trait AgentTool: Send + Sync {
         self.call(ctx, input).await.map(AgentToolOutput::new)
     }
 }
+
+impl ToolScheduling {
+    pub fn normalize(self) -> Result<Self> {
+        let Self::Concurrent { resources } = self else {
+            return Ok(self);
+        };
+        if resources.len() > 32 {
+            return Err(nuono_error::NuonoError::Validation(
+                "工具最多声明 32 个资源".into(),
+            ));
+        }
+        let mut merged = std::collections::BTreeMap::new();
+        for resource in resources {
+            if resource.key.trim().is_empty()
+                || resource.key.len() > 512
+                || resource.key.chars().any(char::is_control)
+            {
+                return Err(nuono_error::NuonoError::Validation("工具资源键无效".into()));
+            }
+            merged
+                .entry(resource.key)
+                .and_modify(|mode| {
+                    if resource.mode == ToolResourceMode::Write {
+                        *mode = ToolResourceMode::Write;
+                    }
+                })
+                .or_insert(resource.mode);
+        }
+        Ok(Self::concurrent(
+            merged
+                .into_iter()
+                .map(|(key, mode)| ToolResource { key, mode }),
+        ))
+    }
+
+    pub fn conflicts_with(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Concurrent { resources: a }, Self::Concurrent { resources: b }) => {
+                a.iter().any(|a| {
+                    b.iter().any(|b| {
+                        a.key == b.key
+                            && (a.mode == ToolResourceMode::Write
+                                || b.mode == ToolResourceMode::Write)
+                    })
+                })
+            }
+            _ => true,
+        }
+    }
+}
+
+impl ToolExecution {
+    /// 生成写入工具结果消息的 JSON：无图片时保持传统格式；
+    /// 有图片时 JSON 内仅保留图片审计摘要，实际图片数据放入 `ChatMessage.images`。
+    pub fn text_result(&self) -> Value {
+        let mut value = serde_json::json!({
+            "tool_name": self.tool_name, "risk_level": self.risk_level,
+            "status": self.status, "input": self.input, "output": self.output,
+            "elapsed_ms": self.elapsed_ms,
+        });
+        if !self.images.is_empty() {
+            value["images"] = self.image_metadata();
+        }
+        value
+    }
+
+    pub fn image_metadata(&self) -> Value {
+        Value::Array(self.images.iter().map(AgentToolImage::metadata).collect())
+    }
+}

@@ -43,7 +43,7 @@ pub(crate) fn start(
                     }
                     if let Some(Err(error)) = until_cancelled(
                         &stop,
-                        runtime.sleep_consolidate(nuono_app::agent::sleep::SleepTrigger::Scheduled),
+                        runtime.sleep_consolidate(nuono_agent::sleep::SleepTrigger::Scheduled),
                     )
                     .await
                     {
@@ -55,7 +55,7 @@ pub(crate) fn start(
     );
 
     let wait_manager = manager.wait_manager.clone();
-    let interactive_sessions = nuono_core::api::session::global_session_manager();
+    let interactive_sessions = nuono_plugin::api::session::global_session_manager();
     tasks.spawn(
         "session-cleanup",
         periodic(

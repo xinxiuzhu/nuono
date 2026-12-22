@@ -27,12 +27,6 @@ pub use nuono_app::agent::contracts::{
 
 /// 应用层 Agent 策略类型重导出。
 pub use nuono_app::agent::AgentPolicy;
-/// 供宿主集成与插件测试使用的工具注册表重导出。
-pub use nuono_app::agent::tool::{BuiltinToolRegistry, ToolRegistry};
-/// 应用层 Agent 编排与存储子模块重导出。
-pub use nuono_app::agent::{
-    children, execution, input, memory, policy, ports, run, runtime, store, tool,
-};
 
 type BoxToolFuture = Pin<Box<dyn Future<Output = NuonoResult<Value>> + Send>>;
 type ErasedToolFn = Arc<dyn Fn(AgentToolContext, Value) -> BoxToolFuture + Send + Sync>;

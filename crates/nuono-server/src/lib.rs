@@ -22,25 +22,21 @@ mod host_maintenance;
 mod http_locale;
 mod http_server;
 mod interaction_ingress;
-mod launcher;
 mod maintenance;
 mod middleware;
 mod operation_error;
 pub mod operations;
 mod plugin_catalog;
-mod plugin_dev;
 mod plugin_icons;
 mod release;
 mod restart_receipt;
 mod sandbox;
 mod source_adapters;
-mod source_build;
 mod source_ingress;
 mod source_operations;
 mod source_schemas;
 mod source_startup;
 mod startup;
-mod startup_progress;
 mod web_dist;
 mod ws;
 
@@ -58,7 +54,7 @@ use crate::middleware::RateLimiter;
 use clap::Parser;
 use metrics_exporter_prometheus::PrometheusHandle;
 use nuono_core::{config::ConfigManager, core::ConnectionManager, db::Database};
-use nuono_tooling::find_nuono_repository_root;
+use nuono_tooling::{find_nuono_repository_root, launcher, source_build, startup_progress};
 use std::{
     sync::{Arc, OnceLock, atomic::AtomicBool},
     time::Instant,
@@ -88,7 +84,7 @@ pub struct AppState {
     pub(crate) listen_port: Arc<OnceLock<u16>>,
     pub rate_limiter: Arc<RateLimiter>,
     pub plugin_config: Arc<nuono_core::config::PluginConfigManager>,
-    pub adapter_manager: Arc<nuono_core::adapter::AdapterManager>,
+    pub adapter_manager: Arc<nuono_app::adapter::AdapterManager>,
     pub bot_instances: Arc<bot_instances::BotInstanceRuntimeManager>,
     pub(crate) sandbox: Arc<sandbox::SandboxManager>,
     pub readiness: Arc<AtomicBool>,

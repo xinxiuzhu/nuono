@@ -4,10 +4,8 @@
 //! `service`，以及对外部平台的 `adapter`。可执行程序负责选择具体实现并把这些部件装配
 //! 起来；库层不读取命令行参数，也不自行启动监听器。
 
-pub mod adapter;
 pub mod agent;
 pub mod ai;
-pub mod api;
 pub mod audit;
 pub mod auth;
 pub mod clock;
@@ -16,13 +14,14 @@ pub mod core;
 pub mod core_commands;
 pub mod db;
 pub mod domain;
-pub mod entity;
 pub mod error;
 pub mod localization;
 pub mod media;
 pub mod plugin;
 pub mod service;
 pub mod telemetry;
+
+pub use nuono_storage::entity;
 
 /// 测试基建（PG 独立测试库），供本 crate 与下游 crate 的集成测试复用。
 pub mod test_support;
@@ -45,5 +44,3 @@ pub use agent::{
     AutonomyLevel, BuiltinToolRegistry, ToolExecution, ToolExecutionStatus, ToolParameter,
     ToolParameterType, ToolRegistry, ToolRiskLevel,
 };
-
-pub mod onebot;

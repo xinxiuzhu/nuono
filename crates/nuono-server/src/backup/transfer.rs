@@ -36,7 +36,7 @@ pub struct Manifest {
     pub created_at: String,
     pub backend: String,
     pub plugin_fingerprint: String,
-    pub sources: Vec<crate::source_build::SourcePlugin>,
+    pub sources: Vec<nuono_tooling::source_build::SourcePlugin>,
     pub plugins: BTreeMap<String, String>,
     pub roots: Vec<String>,
     pub files: Vec<Entry>,
@@ -399,7 +399,7 @@ fn build_archive(
     if files.iter().map(|f| f.size).sum::<u64>() > MAX_EXPANDED {
         return Err("未压缩数据超过 2 GiB".into());
     }
-    let manifest=Manifest{format:FORMAT,schema_fingerprint:env!("NUONO_STORAGE_FINGERPRINT").into(),framework_fingerprint:env!("NUONO_FRAMEWORK_FINGERPRINT").into(),framework:env!("CARGO_PKG_VERSION").into(),created_at:now(),backend:backend(url).into(),plugin_fingerprint:crate::source_build::running_fingerprint(),sources:crate::source_build::running_manifest(),plugins,roots,files,notes:vec!["数据库为一致性快照；文件在复制时逐项校验，运行中的数据库与文件不构成同一时点快照。关键业务建议停止外部操作后备份。".into(),"含数据库密钥和启动配置原文。启动配置仅供参考，恢复不覆盖本机监听地址或数据库连接。".into(),"不包含程序、插件源码、构建缓存、日志、历史备份及 data 目录之外的业务文件；目标机器需准备相同版本的框架和插件。".into()]};
+    let manifest=Manifest{format:FORMAT,schema_fingerprint:env!("NUONO_STORAGE_FINGERPRINT").into(),framework_fingerprint:env!("NUONO_FRAMEWORK_FINGERPRINT").into(),framework:env!("CARGO_PKG_VERSION").into(),created_at:now(),backend:backend(url).into(),plugin_fingerprint:nuono_tooling::source_build::running_fingerprint(),sources:nuono_tooling::source_build::running_manifest(),plugins,roots,files,notes:vec!["数据库为一致性快照；文件在复制时逐项校验，运行中的数据库与文件不构成同一时点快照。关键业务建议停止外部操作后备份。".into(),"含数据库密钥和启动配置原文。启动配置仅供参考，恢复不覆盖本机监听地址或数据库连接。".into(),"不包含程序、插件源码、构建缓存、日志、历史备份及 data 目录之外的业务文件；目标机器需准备相同版本的框架和插件。".into()]};
     write_json(&work.join("manifest.json"), &manifest)?;
     let archive = File::create(work.join("archive.nuono.tar.gz")).map_err(ioerr)?;
     let encoder = GzEncoder::new(archive, Compression::fast());
@@ -662,7 +662,7 @@ pub fn preview(
     if manifest.schema_fingerprint != env!("NUONO_STORAGE_FINGERPRINT") {
         blockers.push("数据库迁移结构不同，请先运行与迁移包相同的框架提交版本。".into());
     }
-    if manifest.plugin_fingerprint != crate::source_build::running_fingerprint() {
+    if manifest.plugin_fingerprint != nuono_tooling::source_build::running_fingerprint() {
         blockers.push("插件源码构建指纹不同，请使用源机的插件提交版本重新构建后导入。".into());
     }
     if manifest.backend != backend(url) {
@@ -899,7 +899,7 @@ pub async fn apply_pending(
         if m.schema_fingerprint != env!("NUONO_STORAGE_FINGERPRINT")
             || m.framework != env!("CARGO_PKG_VERSION")
             || m.backend != backend(url)
-            || m.plugin_fingerprint != crate::source_build::running_fingerprint()
+            || m.plugin_fingerprint != nuono_tooling::source_build::running_fingerprint()
         {
             return Err("确认后本机版本或数据库后端已变化，请重新预检查".into());
         }

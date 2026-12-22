@@ -5,8 +5,8 @@ use super::{
     is_valid_plugin_id, is_valid_repo_url, same_store_repo, scan_installed_sources, select_repo,
 };
 use crate::operation_error::{OperationError as OpError, Result as OpResult};
-use crate::source_build::{self, SourceKind, SourcePlugin};
 use nuono_tooling::recovery::staging;
+use nuono_tooling::source_build::{self, SourceKind, SourcePlugin};
 use serde::Serialize;
 use std::{
     fs,
@@ -1575,7 +1575,7 @@ async fn run_job(
             return Err("扩展声明的类型与安装目标不一致".into());
         }
         match job.kind {
-            SourceKind::Plugin => crate::plugin_dev::validate_manifest(&manifest),
+            SourceKind::Plugin => nuono_tooling::plugin_dev::validate_manifest(&manifest),
             SourceKind::Adapter => source_build::validate_adapter_manifest(&manifest),
         }
         .map_err(|e| e.to_string())?;

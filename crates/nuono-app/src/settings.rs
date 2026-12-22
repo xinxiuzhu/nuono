@@ -326,7 +326,7 @@ impl AIConfig {
         self.enabled.then(|| self.model_config())
     }
 
-    pub(crate) fn model_config(&self) -> crate::ai::AiConfig {
+    pub fn model_config(&self) -> crate::ai::AiConfig {
         crate::ai::AiConfig {
             provider: self.provider.clone(),
             provider_type: "openai_compatible".into(),

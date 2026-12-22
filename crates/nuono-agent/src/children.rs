@@ -10,7 +10,7 @@ use super::{
     store::AgentRunRecord,
     tool::{ToolExecution, ToolExecutionStatus, ToolRiskLevel, append_tool_result},
 };
-use crate::{
+use nuono_app::{
     ai::{ChatMessage, ChatTool},
     settings::AIConfig,
 };

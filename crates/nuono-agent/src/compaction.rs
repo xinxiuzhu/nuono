@@ -22,7 +22,7 @@ use super::{
     runtime::{AgentRuntime, ProviderRouteScenario},
     store::{AgentMemoryRecord, ConversationEntry, MemoryTier, SessionSummaryRecord},
 };
-use crate::{
+use nuono_app::{
     ai::{ChatMessage, ChatRequest},
     settings::AIConfig,
 };
@@ -152,10 +152,10 @@ fn render_entries_for_compaction(entries: &[ConversationEntry]) -> Vec<serde_jso
         .filter_map(|entry| {
             let msg = decode_conversation_entry(entry)?;
             let role = match msg.role {
-                crate::ai::MessageRole::Assistant => "assistant",
-                crate::ai::MessageRole::System => "system",
-                crate::ai::MessageRole::Tool => "tool",
-                crate::ai::MessageRole::User => "user",
+                nuono_app::ai::MessageRole::Assistant => "assistant",
+                nuono_app::ai::MessageRole::System => "system",
+                nuono_app::ai::MessageRole::Tool => "tool",
+                nuono_app::ai::MessageRole::User => "user",
             };
             Some(serde_json::json!({
                 "id": entry.id,
@@ -356,7 +356,7 @@ impl AgentRuntime {
 
         let first_non_system = messages
             .iter()
-            .position(|message| message.role != crate::ai::MessageRole::System)
+            .position(|message| message.role != nuono_app::ai::MessageRole::System)
             .unwrap_or(messages.len());
         let tail_len = messages.len().saturating_sub(first_non_system);
         if tail_len <= 2 && compacted_summary.is_none() {

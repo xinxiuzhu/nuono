@@ -1,4 +1,3 @@
-use crate::api::waiter::WaitManager;
 use crate::core::bot_session::{BotSessionManager, SendActor};
 use crate::core::config_change::ConfigChangeManager;
 use crate::core::event_bus::EventBus;
@@ -23,6 +22,7 @@ use crate::service::scheduler::{Scheduler, handle_scheduled_delivery};
 use dashmap::DashMap;
 use futures::{sink::SinkExt, stream::StreamExt};
 use nuono_app::transport::TransportFrame;
+use nuono_plugin::api::waiter::WaitManager;
 use std::sync::{
     Arc,
     atomic::{AtomicI64, Ordering},

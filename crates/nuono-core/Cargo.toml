@@ -20,6 +20,7 @@ nuono-storage = { workspace = true }
 nuono-error = { workspace = true, features = ["database"] }
 nuono-domain = { workspace = true }
 nuono-app = { workspace = true }
+nuono-agent = { workspace = true }
 nuono-ai = { workspace = true }
 nuono-ai-provider = { workspace = true }
 # 核心基础设施

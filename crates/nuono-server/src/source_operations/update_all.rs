@@ -4,9 +4,9 @@ use super::{
     OperationContext, StorePlugin, git, is_valid_plugin_id, is_valid_repo_url, jobs, store_catalog,
 };
 use crate::operation_error::{OperationError as OpError, Result as OpResult};
-use crate::source_build::{self, SourceKind};
 use nuono_core::core_commands::{RestartReplyTarget, UpdateAllService, UpdateProgressReporter};
 use nuono_tooling::recovery::{is_valid_commit, persist, phase, process_alive, read_jobs};
+use nuono_tooling::source_build::{self, SourceKind};
 use std::{
     collections::VecDeque,
     fs,
@@ -1282,7 +1282,7 @@ fn validate_extension_manifest(kind: SourceKind, target: &Path) -> Result<(), St
         return Err("扩展声明的类型与安装目录不一致".into());
     }
     match kind {
-        SourceKind::Plugin => crate::plugin_dev::validate_manifest(&manifest),
+        SourceKind::Plugin => nuono_tooling::plugin_dev::validate_manifest(&manifest),
         SourceKind::Adapter => source_build::validate_adapter_manifest(&manifest),
     }
     .map_err(|error| error.to_string())

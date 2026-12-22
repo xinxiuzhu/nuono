@@ -2,7 +2,6 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{debug, error, trace};
 
-use crate::api::Bot;
 use crate::core::{
     CommandStatsManager, CooldownTracker, EventBus, PermissionManager,
     event_kernel::RuntimeActionSink,
@@ -14,6 +13,7 @@ use crate::core::{
 use crate::db::Database;
 use crate::error::{NuonoError, Result};
 use crate::plugin::Event;
+use nuono_plugin::api::Bot;
 use serde_json::Value;
 
 /// 事件处理管线 — 对应 gsuid_core 的 handler.py
@@ -30,7 +30,7 @@ pub struct EventHandler {
     pub stats: Arc<CommandStatsManager>,
     pub permission_manager: Arc<PermissionManager>,
     pub event_bus: Arc<EventBus>,
-    pub wait_manager: Arc<crate::api::WaitManager>,
+    pub wait_manager: Arc<nuono_plugin::api::WaitManager>,
     pub api_client: Arc<crate::core::ApiClient>,
     /// 插件宿主（动态查询插件配置）
     pub plugin_host: Option<Arc<PluginHost>>,
@@ -60,7 +60,7 @@ impl EventHandler {
         commands: CommandDispatchServices,
         permission_manager: Arc<PermissionManager>,
         event_bus: Arc<EventBus>,
-        wait_manager: Arc<crate::api::WaitManager>,
+        wait_manager: Arc<nuono_plugin::api::WaitManager>,
         api_client: Arc<crate::core::ApiClient>,
     ) -> Self {
         let CommandDispatchServices {
@@ -437,7 +437,7 @@ impl EventHandler {
             }
             // both 分支都要能 reply：current message 从原始 runtime JSON 提取（字符串
             // IDs 被 MessageContext 转成 i64，仅用于 reply 定位，不影响 Event 处理器 读取）。
-            if let Some(ctx) = crate::api::MessageContext::from_onebot_json(&event_value) {
+            if let Some(ctx) = nuono_plugin::api::MessageContext::from_onebot_json(&event_value) {
                 bot.set_current_message(ctx);
             }
 
@@ -713,7 +713,7 @@ mod tests {
 
             let event_bus = Arc::new(EventBus::new());
             let permission_manager = Arc::new(PermissionManager::new(db.clone()));
-            let wait_manager = Arc::new(crate::api::WaitManager::new());
+            let wait_manager = Arc::new(nuono_plugin::api::WaitManager::new());
             let host = crate::core::plugin_host::PluginHost::new(
                 db.clone(),
                 event_bus.clone(),
@@ -1012,7 +1012,7 @@ mod tests {
             ));
             let event_bus = Arc::new(EventBus::new());
             let permission_manager = Arc::new(PermissionManager::new(db.clone()));
-            let wait_manager = Arc::new(crate::api::WaitManager::new());
+            let wait_manager = Arc::new(nuono_plugin::api::WaitManager::new());
             let host = crate::core::plugin_host::PluginHost::new(
                 db.clone(),
                 event_bus.clone(),

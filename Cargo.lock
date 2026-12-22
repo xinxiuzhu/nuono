@@ -3529,6 +3529,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "nuono-agent"
+version = "0.0.18"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "dashmap",
+ "hex",
+ "nuono-ai",
+ "nuono-app",
+ "nuono-domain",
+ "nuono-error",
+ "nuono-memory",
+ "nuono-rag",
+ "rand 0.10.5",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "nuono-ai"
 version = "0.0.18"
 dependencies = [
@@ -3580,7 +3603,6 @@ dependencies = [
  "nuono-domain",
  "nuono-error",
  "nuono-memory",
- "nuono-rag",
  "rand 0.10.5",
  "regex",
  "sea-orm",
@@ -3629,6 +3651,7 @@ dependencies = [
  "metrics",
  "nuono-adapter",
  "nuono-adapter-fixture",
+ "nuono-agent",
  "nuono-ai",
  "nuono-ai-provider",
  "nuono-app",
@@ -3717,6 +3740,7 @@ dependencies = [
  "futures",
  "http",
  "metrics",
+ "nuono-agent",
  "nuono-ai",
  "nuono-app",
  "nuono-canvas",
@@ -3802,6 +3826,7 @@ dependencies = [
  "mimalloc",
  "nuono-adapter",
  "nuono-adapter-fixture",
+ "nuono-agent",
  "nuono-app",
  "nuono-canvas",
  "nuono-core",

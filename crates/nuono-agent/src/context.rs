@@ -3,7 +3,7 @@
 //! 本模块负责保护模型上下文窗口与前缀缓存稳定性：
 //! - 正常预算内不修改历史消息，最大化前缀缓存命中率；
 //! - 仅在逼近预算上限时，优先折叠更早轮次的超长工具输出或回退裁剪最老历史消息。
-use crate::ai::{ChatMessage, MessageRole};
+use nuono_app::ai::{ChatMessage, MessageRole};
 
 /// 模型未声明上下文窗口大小时的保守默认值（单位：Token）。
 pub const DEFAULT_CONTEXT_WINDOW: u32 = 32_768;

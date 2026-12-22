@@ -10,9 +10,9 @@ use crate::{
 };
 use dashmap::DashMap;
 use nuono_adapter::{AdapterDescriptor, AdapterHost, AdapterInstanceConfig, AdapterRuntime};
+use nuono_app::adapter::{AdapterConfig, AdapterManager};
 use nuono_core::error::{NuonoError, Result};
 use nuono_core::{
-    adapter::{AdapterConfig, AdapterManager},
     core::EventKernel,
     db::Database,
     service::bot_instances::{

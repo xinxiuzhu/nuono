@@ -11,8 +11,8 @@ use super::{
         trim_tool_images,
     },
 };
-use crate::ai::{ChatMessage, ChatRequest, ChatToolCall};
 use dashmap::{DashMap, mapref::entry::Entry};
+use nuono_app::ai::{ChatMessage, ChatRequest, ChatToolCall};
 use nuono_error::{NuonoError, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -500,7 +500,7 @@ pub struct AgentRunReply {
     pub run_id: String,
     pub context: AgentContext,
     pub content: String,
-    pub sticker: Option<crate::persona::PersonaSticker>,
+    pub sticker: Option<nuono_app::persona::PersonaSticker>,
     pub generated_images: Vec<String>,
     pub generated_audio: Vec<String>,
 }
@@ -542,7 +542,7 @@ pub(super) fn validate_input(text: &str) -> Result<()> {
 fn checkpoint_used_memory(state: &Checkpoint) -> bool {
     state.memory_enabled.unwrap_or_else(|| {
         state.messages.iter().any(|message| {
-            (message.role == crate::ai::MessageRole::System
+            (message.role == nuono_app::ai::MessageRole::System
                 && message
                     .content
                     .starts_with("Persistent memory that may be relevant"))
@@ -628,8 +628,8 @@ impl AgentRuntime {
 
     pub(super) fn effective_run_limits(
         &self,
-        cfg: &crate::settings::AIConfig,
-        persona: Option<&crate::persona::PersonaRecord>,
+        cfg: &nuono_app::settings::AIConfig,
+        persona: Option<&nuono_app::persona::PersonaRecord>,
     ) -> RunLimits {
         if self.limits_override {
             return self.limits.clone();
@@ -996,7 +996,7 @@ impl AgentRuntime {
         }
         let id = ctx.assistant_turn_id().map_or_else(
             || format!("{:032x}", rand::random::<u128>()),
-            |turn| crate::assistant::assistant_run_id(ctx.user_id, turn),
+            |turn| nuono_app::assistant::assistant_run_id(ctx.user_id, turn),
         );
         let guard = self.acquire_execution_run(&session, &id)?;
         // 仅在新建任务时固定角色卡快照；已在进行中的任务继续使用检查点中保存的角色卡快照，
@@ -1041,7 +1041,7 @@ impl AgentRuntime {
         if let Some(evolution_prompt) = self.load_persona_evolution_prompt(&ctx).await {
             if let Some(first) = messages
                 .first_mut()
-                .filter(|m| m.role == crate::ai::MessageRole::System)
+                .filter(|m| m.role == nuono_app::ai::MessageRole::System)
             {
                 if !first.content.is_empty() {
                     first.content.push_str("\n\n");
@@ -1056,7 +1056,7 @@ impl AgentRuntime {
         const TIME_ANCHOR_RULE: &str = "时间基准：涉及当前日期、今年/最近/最新事件、版本号或联网搜索时，必须以最后一条用户消息附带的「当前本地时间」为准，不得沿用训练记忆或历史回复中猜测的旧年份。";
         if let Some(first) = messages
             .first_mut()
-            .filter(|m| m.role == crate::ai::MessageRole::System)
+            .filter(|m| m.role == nuono_app::ai::MessageRole::System)
         {
             if !first.content.is_empty() {
                 first.content.push_str("\n\n");
@@ -1233,8 +1233,8 @@ impl AgentRuntime {
     async fn resolve_context_persona(
         &self,
         ctx: &AgentContext,
-    ) -> Result<Option<crate::persona::PersonaRecord>> {
-        if let Some(key) = crate::persona::PersonaBindingKey::from_context(ctx)
+    ) -> Result<Option<nuono_app::persona::PersonaRecord>> {
+        if let Some(key) = nuono_app::persona::PersonaBindingKey::from_context(ctx)
             && let Some(bound) = self.db.resolve_ai_persona(&key).await?
         {
             return Ok(Some(bound));
@@ -1399,7 +1399,7 @@ impl AgentRuntime {
         let sticker = if status == "completed" {
             if let Some(persona) = &state.context.persona {
                 let (cleaned, chosen) =
-                    crate::persona::extract_persona_sticker(&content, &persona.stickers);
+                    nuono_app::persona::extract_persona_sticker(&content, &persona.stickers);
                 content = cleaned;
                 chosen
             } else {
@@ -2041,7 +2041,7 @@ impl AgentRuntime {
                         response
                     }
                     Ok(Err(error)) => {
-                        if matches!(&error, crate::ai::AiError::ContextLengthExceeded(_, _))
+                        if matches!(&error, nuono_app::ai::AiError::ContextLengthExceeded(_, _))
                             && !context_overflow_retried
                         {
                             context_overflow_retried = true;
@@ -2075,7 +2075,7 @@ impl AgentRuntime {
                                 continue;
                             }
                         }
-                        let status = if matches!(&error, crate::ai::AiError::Timeout(_)) {
+                        let status = if matches!(&error, nuono_app::ai::AiError::Timeout(_)) {
                             "timed_out"
                         } else {
                             "failed"
@@ -2355,7 +2355,7 @@ fn history_session(run: &AgentRunRecord, state: &Checkpoint) -> String {
 fn effective_run_autonomy(
     ctx: &AgentContext,
     child_scope: Option<&super::children::ChildScope>,
-    cfg: &crate::settings::AIConfig,
+    cfg: &nuono_app::settings::AIConfig,
 ) -> AutonomyLevel {
     if let Some(chat) = &ctx.account_chat {
         if chat.assistant {
@@ -2379,18 +2379,18 @@ fn effective_run_autonomy(
             .map(|scope| scope.autonomy.min(cfg.agent_autonomy_level()))
             .unwrap_or_else(|| cfg.agent_autonomy_level());
         match ctx.persona.as_ref().map(|persona| persona.capability_tier) {
-            Some(crate::persona::PersonaCapabilityTier::ChatOnly) => AutonomyLevel::ReplyOnly,
-            Some(crate::persona::PersonaCapabilityTier::LowRisk) => {
+            Some(nuono_app::persona::PersonaCapabilityTier::ChatOnly) => AutonomyLevel::ReplyOnly,
+            Some(nuono_app::persona::PersonaCapabilityTier::LowRisk) => {
                 base.min(AutonomyLevel::LowRiskTools)
             }
-            Some(crate::persona::PersonaCapabilityTier::FollowGlobal) | None => base,
+            Some(nuono_app::persona::PersonaCapabilityTier::FollowGlobal) | None => base,
         }
     }
 }
 
 /// 当个人助手因开启长期记忆、联网能力或文生图而在 `ReplyOnly` 下获得内置工具权限时，
 /// 仅放行受控内置工具，不放开其他外部低风险工具。
-fn assistant_readonly_subset(ctx: &AgentContext, cfg: &crate::settings::AIConfig) -> bool {
+fn assistant_readonly_subset(ctx: &AgentContext, cfg: &nuono_app::settings::AIConfig) -> bool {
     ctx.account_chat.as_ref().is_some_and(|chat| chat.assistant)
         && cfg.agent_autonomy_level() == AutonomyLevel::ReplyOnly
         && (cfg.agent_memory_enabled

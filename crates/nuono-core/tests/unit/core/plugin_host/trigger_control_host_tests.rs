@@ -37,7 +37,12 @@ struct RecordingRule {
 
 #[async_trait::async_trait]
 impl CommandHandler for RecordingRule {
-    async fn handle(&self, _: &crate::api::Bot, _: &Event<'_>, _: MatchData) -> anyhow::Result<()> {
+    async fn handle(
+        &self,
+        _: &nuono_plugin::api::Bot,
+        _: &Event<'_>,
+        _: MatchData,
+    ) -> anyhow::Result<()> {
         self.calls.lock().unwrap().push(self.label.into());
         Ok(())
     }
@@ -585,8 +590,8 @@ async fn exhausted_admission_does_not_prevent_a_registered_reply_from_being_deli
     assert_eq!(f.recorded(), ["event:ping", "rule"]);
     let before = f.h.host.plugin_diagnostics(&f.h.plugin);
     let reply = AdmissionFixture::message("this is the requested reply", 7);
-    let session = crate::onebot::build_session_id(42, &reply);
-    let mut scope = crate::api::waiter::WaitScope::from_event(42, &reply);
+    let session = nuono_plugin::onebot::build_session_id(42, &reply);
+    let mut scope = nuono_plugin::api::waiter::WaitScope::from_event(42, &reply);
     scope.plugin_name = Some(f.h.plugin.clone());
     let receiver =
         f.h.host

@@ -1173,7 +1173,7 @@ async fn help_card_renders_plugin_level2_entries_prefix_changes_and_permissions(
     let permissions = Arc::new(PermissionManager::new(TestPermissions {
         fail: Arc::new(AtomicBool::new(false)),
     }));
-    let wait_manager = Arc::new(crate::api::waiter::WaitManager::new());
+    let wait_manager = Arc::new(nuono_plugin::api::waiter::WaitManager::new());
     let plugin_config_manager = Arc::new(crate::config::PluginConfigManager::with_database(
         root.join("plugin-config"),
         db.clone(),

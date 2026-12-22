@@ -8,12 +8,12 @@ mod tests;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures::FutureExt;
-use nuono_core::api::waiter::WaitManager;
 use nuono_core::core::platform::{
     MessageType, SenderInfo, UnifiedEvent, UnifiedMessage, UnifiedSegment,
 };
 use nuono_core::core::{EventKernel, RuntimeActionRouter, RuntimeBotRoute};
 use nuono_core::error::{NuonoError, Result};
+use nuono_plugin::api::waiter::WaitManager;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};

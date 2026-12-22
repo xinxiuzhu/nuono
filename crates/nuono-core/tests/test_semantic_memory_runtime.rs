@@ -2,16 +2,16 @@
 //! 测试中 "Cycling" 与 "commute" 固定共用向量 [1, 0]，无关测试数据使用 [0, 1]。
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
+use nuono_agent::{
+    AgentContext,
+    memory::MemoryPolicy,
+    ports::{AgentConfiguration, ModelProviderFactory},
+    runtime::AgentRuntime,
+    store::{AgentMemoryRecord, AgentMemoryUpdateRecord, MemoryEntry},
+    tool::BuiltinToolRegistry,
+};
 use nuono_ai::embedding::{EmbeddingBatch, EmbeddingModel, EmbeddingPort};
 use nuono_app::{
-    agent::{
-        AgentContext,
-        memory::MemoryPolicy,
-        ports::{AgentConfiguration, ModelProviderFactory},
-        runtime::AgentRuntime,
-        store::{AgentMemoryRecord, AgentMemoryUpdateRecord, MemoryEntry},
-        tool::BuiltinToolRegistry,
-    },
     ai::{
         AiConfig, AiError, AiService, ChatRequest, ChatResponse, ChatStreamChunk, MessageRole,
         UsageInfo,

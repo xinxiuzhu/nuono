@@ -16,7 +16,6 @@ use crate::agent::{
     AgentContext, AgentTool, AgentToolContext, BuiltinToolRegistry, ToolParameter, ToolRegistry,
     ToolRiskLevel, ToolScheduling,
 };
-use crate::api::waiter::WaitManager;
 use crate::config::schema::ConfigValue;
 use crate::core::event_bus::EventBus;
 use crate::core::trigger_registry::TriggerRegistry;
@@ -32,6 +31,7 @@ use crate::error::Result;
 use crate::plugin::{
     Event, LoadedPlugin, PluginActivationReason, PluginContext, PluginResponse, PluginTaskScope,
 };
+use nuono_plugin::api::waiter::WaitManager;
 use serde_json::Value;
 
 #[derive(Debug, Clone)]
@@ -133,7 +133,7 @@ impl AgentTool for PluginScopedTool {
         &self,
         ctx: AgentToolContext,
         input: serde_json::Value,
-    ) -> crate::error::Result<nuono_app::agent::tool::AgentToolOutput> {
+    ) -> crate::error::Result<nuono_agent::tool::AgentToolOutput> {
         let call = async {
             match &self.diagnostics {
                 Some(metrics) => {

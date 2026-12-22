@@ -166,7 +166,7 @@ impl PluginHost {
             ),
             data_dir,
             bot: Some(Arc::new(
-                crate::api::Bot::new(
+                nuono_plugin::api::Bot::new(
                     0,
                     self.event_bus.clone(),
                     self.wait_manager.clone(),

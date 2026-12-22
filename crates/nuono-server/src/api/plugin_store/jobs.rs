@@ -3,11 +3,11 @@ use super::{
     ApiResponse, AppState, InstallBody, Json, LinkInstallBody, OpenApiRouter, Path, State, context,
     routes,
 };
-use crate::source_build::SourceKind;
 use crate::source_operations::{
     jobs::{self, StoreJob, StoreJobs},
     update_all::{self, IsolateExtension},
 };
+use nuono_tooling::source_build::SourceKind;
 use serde::Deserialize;
 
 pub(super) fn router() -> OpenApiRouter<AppState> {

@@ -527,8 +527,8 @@ impl PluginInteractionPort for HostInteractionPort {
                     &Value::Null,
                 );
                 let bot_id = request.target.route.bot_self_id.parse().unwrap_or(0);
-                let session =
-                    crate::onebot::try_build_session_id(bot_id, &event).ok_or_else(|| {
+                let session = nuono_plugin::onebot::try_build_session_id(bot_id, &event)
+                    .ok_or_else(|| {
                         NuonoError::Validation("reply button requires an existing wait".into())
                     })?;
                 let snapshot = host

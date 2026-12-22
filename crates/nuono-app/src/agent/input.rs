@@ -242,7 +242,7 @@ impl AgentContext {
     }
 
     /// 在群聊等多人共享会话中附带回复目标元数据，防止多个并发任务乱序完成时丢失回复归属。
-    pub(super) fn assistant_history_content(&self, content: &str) -> String {
+    pub fn assistant_history_content(&self, content: &str) -> String {
         if !self.is_shared_conversation() {
             return content.into();
         }
@@ -311,7 +311,7 @@ fn speaker(ctx: &AgentContext) -> IdentityRef {
     .expect("legacy actor identity is valid")
 }
 
-pub(super) fn append_reply_context(
+pub fn append_reply_context(
     message: &mut ChatMessage,
     reply_id: Option<&str>,
     reply_snapshot: Option<&AgentReplySnapshot>,
@@ -369,7 +369,7 @@ pub(super) fn append_reply_context(
 }
 
 // 独立限制历史上下文中的图片总数（最多保留最近 16 张），超出的旧图片移除并在正文中追加提示标记。
-pub(super) fn trim_history_images(messages: &mut [ChatMessage]) {
+pub fn trim_history_images(messages: &mut [ChatMessage]) {
     let mut remaining = 16usize;
     for message in messages.iter_mut().rev() {
         if message.images.len() > remaining {

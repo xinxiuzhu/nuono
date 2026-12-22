@@ -1,13 +1,13 @@
 //! 阶段一端到端测试：个人/群记忆严格隔离、热记忆常驻与冷记忆按需检索、在线滚动压缩与压缩前记忆沉淀、超窗应急重试。
 use async_trait::async_trait;
+use nuono_agent::{
+    AgentContext,
+    ports::{AgentConfiguration, ModelProviderFactory},
+    runtime::AgentRuntime,
+    store::{AgentMemoryRecord, MemoryTier},
+    tool::{AgentToolContext, BuiltinToolRegistry},
+};
 use nuono_app::{
-    agent::{
-        AgentContext,
-        ports::{AgentConfiguration, ModelProviderFactory},
-        runtime::AgentRuntime,
-        store::{AgentMemoryRecord, MemoryTier},
-        tool::{AgentToolContext, BuiltinToolRegistry},
-    },
     ai::{
         AiConfig, AiError, AiService, ChatRequest, ChatResponse, ChatStreamChunk, ChatToolCall,
         MessageRole, UsageInfo,

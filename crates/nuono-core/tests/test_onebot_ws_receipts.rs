@@ -15,11 +15,11 @@ use futures::{Sink, Stream, StreamExt};
 use nuono_app::transport::TransportFrame;
 use nuono_core::{
     ConfigManager, Database,
-    api::Bot,
     config::PluginConfigManager,
     core::{Command, CommandHandler, ConnectionManager, MatchData, Paths},
     plugin::Event,
 };
+use nuono_plugin::api::Bot;
 use serde_json::{Value, json};
 use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
 

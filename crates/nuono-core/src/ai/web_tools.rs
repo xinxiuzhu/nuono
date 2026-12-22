@@ -4,16 +4,13 @@ use crate::{
     config::ConfigManager,
     error::{NuonoError, Result},
 };
-use nuono_app::{
-    agent::{
-        AgentContext,
-        tool::{
-            AgentTool, AgentToolContext, ToolParameter, ToolParameterType, ToolRegistry,
-            ToolScheduling,
-        },
+use nuono_agent::{
+    AgentContext,
+    tool::{
+        AgentTool, AgentToolContext, ToolParameter, ToolParameterType, ToolRegistry, ToolScheduling,
     },
-    web_settings::{self as config, selected_sources},
 };
+use nuono_app::web_settings::{self as config, selected_sources};
 use serde_json::Value;
 use std::{sync::Arc, time::Duration};
 

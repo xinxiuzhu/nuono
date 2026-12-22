@@ -31,7 +31,7 @@ impl Serialize for Catalog {
 #[serde(deny_unknown_fields)]
 pub(crate) struct CatalogPlugin {
     #[serde(default)]
-    pub kind: crate::source_build::SourceKind,
+    pub kind: nuono_tooling::source_build::SourceKind,
     pub id: String,
     pub name: String,
     pub version: String,
@@ -195,7 +195,7 @@ impl CatalogPlugin {
         }
         let sdk_crates = self.sdk_crates.clone().unwrap_or_default();
         let sdk_tier = self.sdk_tier.unwrap_or_else(|| {
-            if self.kind == crate::source_build::SourceKind::Adapter
+            if self.kind == nuono_tooling::source_build::SourceKind::Adapter
                 || sdk_crates.iter().any(|name| name == "nuono-adapter")
             {
                 nuono_tooling::sdk_profile::SdkTier::Adapter

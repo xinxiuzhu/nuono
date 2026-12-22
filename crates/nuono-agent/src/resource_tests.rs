@@ -9,7 +9,7 @@ use super::{
     store::*,
     tool::ToolRegistry,
 };
-use crate::{ai::*, settings::AIConfig};
+use nuono_app::{ai::*, settings::AIConfig};
 use nuono_error::{NuonoError, Result};
 use serde_json::{Value, json};
 use std::{

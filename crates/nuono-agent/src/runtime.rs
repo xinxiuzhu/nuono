@@ -8,8 +8,8 @@ use super::ports::{AgentConfiguration, ModelProviderFactory};
 use super::store::{
     AgentMemoryRecord, AgentStore, MemoryEntry, MemoryTier, ProviderHealthRecord, ProviderModel,
 };
-use crate::ai::{AiConfig, AiService, ChatRequest, ChatResponse};
-use crate::settings::AIConfig;
+use nuono_app::ai::{AiConfig, AiService, ChatRequest, ChatResponse};
+use nuono_app::settings::AIConfig;
 use serde_json::Value;
 use std::{
     collections::{HashSet, hash_map::DefaultHasher},
@@ -21,8 +21,8 @@ use tracing::warn;
 use super::tool::ToolRegistry;
 use super::{AgentContext, AgentPolicy, AutonomyLevel};
 
-fn provider_error_kind(error: &crate::ai::AiError) -> &'static str {
-    use crate::ai::AiError;
+fn provider_error_kind(error: &nuono_app::ai::AiError) -> &'static str {
+    use nuono_app::ai::AiError;
     match error {
         AiError::RequestFailed(_) => "request_failed",
         AiError::ResponseParseFailed(_) => "response_parse_failed",
@@ -58,7 +58,7 @@ pub struct AgentRuntime {
     pub(super) providers: Arc<dyn ModelProviderFactory>,
     pub(super) memory_embeddings: Option<Arc<dyn nuono_ai::embedding::EmbeddingPort>>,
     pub(super) memory_reranker: Option<Arc<dyn nuono_ai::rerank::RerankPort>>,
-    pub(super) memory_vector_store: Option<Arc<dyn crate::vector_store::MemoryVectorStorePort>>,
+    pub(super) memory_vector_store: Option<Arc<dyn nuono_app::vector_store::MemoryVectorStorePort>>,
     pub(super) decision_port: Option<Arc<dyn nuono_ai::decision::DecisionPort>>,
     pub(super) semantic_memory: Arc<super::semantic_memory::SemanticMemoryState>,
     pub(super) tool_registry: Arc<ToolRegistry>,
@@ -170,7 +170,7 @@ impl AgentRuntime {
     /// 注入宿主提供的外部向量存储接口（默认使用内置数据库，配置 Qdrant 时自动启用外部检索与同步）。
     pub fn with_memory_vector_store(
         mut self,
-        vector_store: Arc<dyn crate::vector_store::MemoryVectorStorePort>,
+        vector_store: Arc<dyn nuono_app::vector_store::MemoryVectorStorePort>,
     ) -> Self {
         self.memory_vector_store = Some(vector_store);
         self
@@ -228,7 +228,7 @@ impl AgentRuntime {
                     .into_iter()
                     .filter(|model| {
                         model.is_effective_enabled()
-                            && model.capability == crate::model_catalog::ModelCapability::Chat
+                            && model.capability == nuono_app::model_catalog::ModelCapability::Chat
                     })
                     .collect::<Vec<_>>();
                 let aliases = provider_aliases(runtime_ai_cfg, scenario);
@@ -368,7 +368,7 @@ impl AgentRuntime {
         memory_enabled: bool,
         check_quota: bool,
         progress: Option<&tokio::sync::watch::Sender<super::output::OutputProgress>>,
-    ) -> Result<(ChatResponse, AgentProviderCandidate), crate::ai::AiError> {
+    ) -> Result<(ChatResponse, AgentProviderCandidate), nuono_app::ai::AiError> {
         let mut last_error = None;
         let total_candidates = candidates.len();
         let timeout_duration = std::time::Duration::from_secs(timeout_secs.clamp(1, 300));
@@ -380,7 +380,7 @@ impl AgentRuntime {
             for retry_attempt in 0..=max_retries {
                 // 在前一个模型提供方超时或写审计期间，长期记忆可能已被动态关闭；一旦关闭，绝不能再将包含记忆内容的上下文转发给后备提供方。
                 if memory_enabled && !self.config.ai_settings().await.agent_memory_enabled {
-                    return Err(crate::ai::AiError::Other("长期记忆已关闭".into()));
+                    return Err(nuono_app::ai::AiError::Other("长期记忆已关闭".into()));
                 }
                 let request = request.clone().with_model(candidate.model.clone());
                 // 本地等待模型并发槽位的时间计入任务总超时，但不属于模型提供方自身的调用耗时，因此不计入提供方超时或健康度熔断统计。
@@ -444,9 +444,9 @@ impl AgentRuntime {
                             progress.is_some_and(|progress| !progress.borrow().content.is_empty());
                         let is_transient = matches!(
                             &e,
-                            crate::ai::AiError::RateLimitExceeded(_)
-                                | crate::ai::AiError::RequestFailed(_)
-                                | crate::ai::AiError::Timeout(_)
+                            nuono_app::ai::AiError::RateLimitExceeded(_)
+                                | nuono_app::ai::AiError::RequestFailed(_)
+                                | nuono_app::ai::AiError::Timeout(_)
                         );
                         if !streamed_any && is_transient && retry_attempt < max_retries {
                             let backoff_ms = 500u64.saturating_mul((retry_attempt as u64) + 1);
@@ -485,7 +485,7 @@ impl AgentRuntime {
                         )
                         .await;
                         let is_context_overflow =
-                            matches!(&e, crate::ai::AiError::ContextLengthExceeded(_, _));
+                            matches!(&e, nuono_app::ai::AiError::ContextLengthExceeded(_, _));
                         last_error = Some(e);
                         if streamed_any {
                             break 'candidate;
@@ -540,7 +540,7 @@ impl AgentRuntime {
                             Some(message.clone()),
                         )
                         .await;
-                        last_error = Some(crate::ai::AiError::Timeout(message));
+                        last_error = Some(nuono_app::ai::AiError::Timeout(message));
                         if streamed_any {
                             break 'candidate;
                         }
@@ -551,21 +551,21 @@ impl AgentRuntime {
         }
 
         Err(last_error
-            .unwrap_or_else(|| crate::ai::AiError::Other("no provider candidates".into())))
+            .unwrap_or_else(|| nuono_app::ai::AiError::Other("no provider candidates".into())))
     }
 
     /// 申请模型并发请求许可（等待时间受外层任务或记忆维护的超时与取消信号约束）。
     pub(super) async fn acquire_model_request(
         &self,
         policy: ModelRequestPolicy<'_>,
-    ) -> Result<tokio::sync::OwnedSemaphorePermit, crate::ai::AiError> {
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, nuono_app::ai::AiError> {
         let permit = self
             .resources
             .models
             .clone()
             .acquire_owned()
             .await
-            .map_err(|_| crate::ai::AiError::Other("Agent 模型请求调度已关闭".into()))?;
+            .map_err(|_| nuono_app::ai::AiError::Other("Agent 模型请求调度已关闭".into()))?;
         // 排队等待并发槽位期间配置可能已变更，因此在真正把上下文发给外部模型提供方前需再次核对开关与策略。
         let current = self.config.ai_settings().await;
         let enabled = match &policy {
@@ -573,13 +573,13 @@ impl AgentRuntime {
             ModelRequestPolicy::Maintenance { .. } => current.enabled,
         };
         if !enabled {
-            return Err(crate::ai::AiError::Other("AI 功能已停用".into()));
+            return Err(nuono_app::ai::AiError::Other("AI 功能已停用".into()));
         }
         match &policy {
             ModelRequestPolicy::Conversation {
                 uses_memory: true, ..
             } if !current.agent_memory_enabled => {
-                return Err(crate::ai::AiError::Other("长期记忆已关闭".into()));
+                return Err(nuono_app::ai::AiError::Other("长期记忆已关闭".into()));
             }
             ModelRequestPolicy::Maintenance { policy, generation }
                 if !current.agent_memory_enabled
@@ -588,7 +588,7 @@ impl AgentRuntime {
                     || !self.runs.is_empty()
                     || self.memory_activity.has_conversations() =>
             {
-                return Err(crate::ai::AiError::Other("记忆整理已中断".into()));
+                return Err(nuono_app::ai::AiError::Other("记忆整理已中断".into()));
             }
             _ => {}
         }
@@ -604,14 +604,14 @@ impl AgentRuntime {
                 .await
             {
                 Ok(Some(exceeded)) => {
-                    return Err(crate::ai::AiError::RateLimitExceeded(
+                    return Err(nuono_app::ai::AiError::RateLimitExceeded(
                         exceeded.user_message(),
                     ));
                 }
                 Ok(None) => {}
                 Err(error) => {
                     warn!(error = %error, "检查 AI Token 配额失败，保守拒绝本次调用");
-                    return Err(crate::ai::AiError::Other(
+                    return Err(nuono_app::ai::AiError::Other(
                         "Token 配额校验失败，请稍后重试".into(),
                     ));
                 }
@@ -630,14 +630,14 @@ impl AgentRuntime {
                     .await
                 {
                     Ok(Some(exceeded)) => {
-                        return Err(crate::ai::AiError::RateLimitExceeded(
+                        return Err(nuono_app::ai::AiError::RateLimitExceeded(
                             exceeded.user_message(),
                         ));
                     }
                     Ok(None) => {}
                     Err(error) => {
                         warn!(error = %error, "检查角色 Token 配额失败，保守拒绝本次调用");
-                        return Err(crate::ai::AiError::Other(
+                        return Err(nuono_app::ai::AiError::Other(
                             "角色 Token 配额校验失败，请稍后重试".into(),
                         ));
                     }
@@ -653,7 +653,7 @@ impl AgentRuntime {
         provider: &dyn AiService,
         request: ChatRequest,
         _permit: tokio::sync::OwnedSemaphorePermit,
-    ) -> Result<ChatResponse, crate::ai::AiError> {
+    ) -> Result<ChatResponse, nuono_app::ai::AiError> {
         provider.chat(request).await
     }
 
@@ -663,9 +663,9 @@ impl AgentRuntime {
         request: ChatRequest,
         _permit: tokio::sync::OwnedSemaphorePermit,
         progress: &tokio::sync::watch::Sender<super::output::OutputProgress>,
-    ) -> Result<ChatResponse, crate::ai::AiError> {
+    ) -> Result<ChatResponse, nuono_app::ai::AiError> {
         use super::output::{MAX_OUTPUT_BYTES, OutputProgress};
-        use crate::ai::{AiError, ChatToolCall, UsageInfo};
+        use nuono_app::ai::{AiError, ChatToolCall, UsageInfo};
         let allow_tools = !request.tools.is_empty();
         let prompt_tokens = request
             .messages
@@ -856,7 +856,7 @@ impl AgentRuntime {
     pub(super) fn tool_compat_prompt(
         &self,
         autonomy_level: AutonomyLevel,
-        chat_tools: &[crate::ai::ChatTool],
+        chat_tools: &[nuono_app::ai::ChatTool],
     ) -> Option<String> {
         if autonomy_level == AutonomyLevel::ReplyOnly {
             return None;
@@ -927,7 +927,7 @@ impl AgentRuntime {
             .into_iter()
             .filter(|model| {
                 model.is_effective_enabled()
-                    && model.capability == crate::model_catalog::ModelCapability::Chat
+                    && model.capability == nuono_app::model_catalog::ModelCapability::Chat
             })
             .collect();
         let aliases = provider_aliases(cfg, ProviderRouteScenario::Chat);
@@ -1271,7 +1271,7 @@ fn provider_aliases(config: &AIConfig, scenario: ProviderRouteScenario) -> Vec<S
 }
 
 fn model_matches_alias(model: &ProviderModel, alias: &str) -> bool {
-    crate::ai::model_route_matches(
+    nuono_app::ai::model_route_matches(
         model.id,
         &model.name,
         &model.model_id,
@@ -1584,7 +1584,7 @@ mod tests {
             provider_enabled: true,
             name: "Fast Lane".to_string(),
             model_id: "gpt-4o-mini".to_string(),
-            capability: crate::model_catalog::ModelCapability::Chat,
+            capability: nuono_app::model_catalog::ModelCapability::Chat,
             enabled: true,
             created_at: None,
             updated_at: None,

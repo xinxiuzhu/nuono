@@ -1,7 +1,7 @@
 //! Agent 长期记忆检索、可选遗忘衰减与空闲期记忆图谱整理。
 use super::{runtime::AgentRuntime, runtime::ProviderRouteScenario, store::AgentStore};
-use crate::ai::{AiConfig, ChatMessage, ChatRequest};
 use chrono::Utc;
+use nuono_app::ai::{AiConfig, ChatMessage, ChatRequest};
 use nuono_error::{NuonoError, Result};
 use std::{
     collections::HashMap,

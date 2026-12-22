@@ -165,7 +165,7 @@ impl OperationsMonitor {
                 "请输入“清理构建缓存”确认操作".into(),
             ));
         }
-        let operation = crate::source_build::operation_lock()
+        let operation = nuono_tooling::source_build::operation_lock()
             .try_lock_owned()
             .map_err(|_| {
                 nuono_core::NuonoError::Conflict("正在安装、更新或构建插件，请完成后再清理".into())

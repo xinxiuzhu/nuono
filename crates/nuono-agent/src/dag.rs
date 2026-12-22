@@ -4,7 +4,7 @@ use super::{
     runtime::AgentRuntime,
     store::AgentRunRecord,
 };
-use crate::ai::ChatMessage;
+use nuono_app::ai::ChatMessage;
 use nuono_error::{NuonoError, Result};
 use serde_json::json;
 use std::{

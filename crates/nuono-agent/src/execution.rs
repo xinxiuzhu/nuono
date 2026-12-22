@@ -7,7 +7,7 @@ use super::tool::{
     memory_tool_rejection,
 };
 use super::{AgentContext, AgentPolicy, AutonomyLevel};
-use crate::auth::{CallerIdentity, Capability};
+use nuono_app::auth::{CallerIdentity, Capability};
 use nuono_error::{NuonoError, Result};
 use std::sync::Arc;
 use tracing::warn;
@@ -66,7 +66,7 @@ impl ToolExecutionService {
         self.decision_port = Some(decision);
         self
     }
-    fn policy(&self, config: &crate::settings::AIConfig) -> AgentPolicy {
+    fn policy(&self, config: &nuono_app::settings::AIConfig) -> AgentPolicy {
         AgentPolicy::from_ai_config(config)
     }
     pub async fn execute(
@@ -446,7 +446,7 @@ impl ToolExecutionService {
     /// 超时或服务异常时静默回退到静态权限策略，不阻塞正常工具执行。
     async fn evaluate_decision_gate(
         &self,
-        cfg: &crate::settings::AIConfig,
+        cfg: &nuono_app::settings::AIConfig,
         ctx: &AgentContext,
         tool_name: &str,
         risk: Option<ToolRiskLevel>,

@@ -641,7 +641,7 @@ pub(super) async fn list_conversations(
 }
 
 pub(super) fn present_conversation_content(role: String, content: String) -> (String, String) {
-    use nuono_app::agent::input::{HistoryMessage, USER_CONTEXT_ROLE};
+    use nuono_agent::input::{HistoryMessage, USER_CONTEXT_ROLE};
     if role != USER_CONTEXT_ROLE {
         return (role, content);
     }

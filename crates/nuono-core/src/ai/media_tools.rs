@@ -7,19 +7,19 @@ use crate::{
     db::Database,
     error::{NuonoError, Result},
 };
+use nuono_agent::{
+    AgentContext,
+    tool::{
+        AgentTool, AgentToolContext, ToolParameter, ToolParameterType, ToolRegistry, ToolRiskLevel,
+        ToolScheduling,
+    },
+};
 use nuono_ai::{
     image_gen::{
         ImageGenPort, ImageGenRequest, MAX_GENERATED_IMAGE_BYTES, MAX_REFERENCE_IMAGES,
         ReferenceImage,
     },
     tts::{MAX_GENERATED_AUDIO_BYTES, TtsPort, TtsRequest},
-};
-use nuono_app::agent::{
-    AgentContext,
-    tool::{
-        AgentTool, AgentToolContext, ToolParameter, ToolParameterType, ToolRegistry, ToolRiskLevel,
-        ToolScheduling,
-    },
 };
 use serde_json::{Value, json};
 use std::{

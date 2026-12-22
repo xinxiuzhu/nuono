@@ -1,18 +1,18 @@
 //! 针对真实 PostgreSQL / SQLite 持久化层验证 Agent 执行循环的核心行为约定。
 use async_trait::async_trait;
-use nuono_app::{
-    agent::{
-        AgentContext,
-        children::SubAgentLimits,
-        execution::ToolExecutionService,
-        ports::{AgentConfiguration, ModelProviderFactory},
-        run::RunLimits,
-        runtime::AgentRuntime,
-        tool::{
-            AgentTool, AgentToolContext, ToolExecutionStatus, ToolRegistry, ToolResource,
-            ToolRiskLevel, ToolScheduling,
-        },
+use nuono_agent::{
+    AgentContext,
+    children::SubAgentLimits,
+    execution::ToolExecutionService,
+    ports::{AgentConfiguration, ModelProviderFactory},
+    run::RunLimits,
+    runtime::AgentRuntime,
+    tool::{
+        AgentTool, AgentToolContext, ToolExecutionStatus, ToolRegistry, ToolResource,
+        ToolRiskLevel, ToolScheduling,
     },
+};
+use nuono_app::{
     ai::{
         AiConfig, AiError, AiService, ChatRequest, ChatResponse, ChatStreamChunk, ChatToolCall,
         MessageRole, UsageInfo,

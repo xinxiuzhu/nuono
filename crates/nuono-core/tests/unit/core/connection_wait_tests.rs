@@ -16,7 +16,7 @@ struct WaitCommand {
 impl CommandHandler for WaitCommand {
     async fn handle(
         &self,
-        bot: &crate::api::Bot,
+        bot: &nuono_plugin::api::Bot,
         _: &Event<'_>,
         data: MatchData,
     ) -> anyhow::Result<()> {
@@ -64,7 +64,7 @@ impl nuono_plugin::MountedLifecycle for WaitLifecycle {
         if event.command_text() == "async" {
             return Ok(PluginResponse::WaitReply {
                 reply_message: json!({"action":"send_msg", "params":{"message":"async prompt"}}),
-                session_id: crate::onebot::build_session_id(42, event.raw()),
+                session_id: nuono_plugin::onebot::build_session_id(42, event.raw()),
                 timeout_secs: 30,
                 callback_id: "callback".into(),
                 plugin_name: self.name.clone(),

@@ -9,8 +9,8 @@ use super::{
     runtime::AgentRuntime,
     store::{MemoryEmbeddingRecord, MemoryEntry},
 };
-use crate::vector_store::{VectorMemoryPoint, VectorStoreSettings};
 use nuono_ai::embedding::{EmbeddingModel, validate_vectors};
+use nuono_app::vector_store::{VectorMemoryPoint, VectorStoreSettings};
 use nuono_error::{NuonoError, Result};
 use sha2::{Digest, Sha256};
 use std::{
@@ -273,7 +273,7 @@ impl AgentRuntime {
         rows: &mut Vec<MemoryEntry>,
         query: &str,
         model_id: i64,
-        cfg: &crate::settings::AIConfig,
+        cfg: &nuono_app::settings::AIConfig,
         search_limit: usize,
     ) -> Result<HashMap<i64, f64>> {
         let embeddings = self

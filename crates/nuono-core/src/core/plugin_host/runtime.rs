@@ -7,7 +7,7 @@ use crate::agent::AgentRuntime;
 use crate::config::ConfigManager;
 use crate::core::RuntimeActionRouter;
 use crate::db::Database;
-use nuono_app::agent::execution::ToolExecutionService;
+use nuono_agent::execution::ToolExecutionService;
 
 impl PluginHost {
     /// 模型调用与人工审批执行共用宿主维护的实时工具注册表；

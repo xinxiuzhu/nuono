@@ -1,6 +1,6 @@
 use super::*;
-use crate::agent::output::OutputProgress;
-use crate::agent::runtime::ProviderRouteScenario;
+use crate::output::OutputProgress;
+use crate::runtime::ProviderRouteScenario;
 use std::collections::VecDeque;
 
 struct StreamProvider {
@@ -182,7 +182,7 @@ async fn truncated_and_oversized_model_streams_never_claim_completion() {
     for plan in [
         vec![chunk("partial", false)],
         vec![chunk(
-            &"x".repeat(crate::agent::output::MAX_OUTPUT_BYTES + 1),
+            &"x".repeat(crate::output::MAX_OUTPUT_BYTES + 1),
             true,
         )],
     ] {
@@ -197,7 +197,7 @@ async fn truncated_and_oversized_model_streams_never_claim_completion() {
             .unwrap();
         assert!(reply.content.contains("模型调用失败"));
         assert!(!rx.borrow().complete);
-        assert!(rx.borrow().content.len() <= crate::agent::output::MAX_OUTPUT_BYTES);
+        assert!(rx.borrow().content.len() <= crate::output::MAX_OUTPUT_BYTES);
     }
 }
 
@@ -285,7 +285,7 @@ async fn web_assistant_streams_with_web_search_tool_and_reports_active_tools() {
                     delta_content: String::new(),
                     delta_reasoning: String::new(),
                     finish_reason: Some("tool_calls".into()),
-                    tool_call_deltas: vec![crate::ai::ChatStreamToolCallDelta {
+                    tool_call_deltas: vec![nuono_app::ai::ChatStreamToolCallDelta {
                         index: 0,
                         id: Some("call_web_1".into()),
                         name: Some("web.search".into()),

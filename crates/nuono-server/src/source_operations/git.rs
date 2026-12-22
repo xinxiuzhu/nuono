@@ -4,7 +4,7 @@ use super::{
     plugin_target, read_store_plugin, store_root,
 };
 use crate::operation_error::{OperationError as OpError, Result as OpResult};
-use crate::source_build::{self, SourcePlugin};
+use nuono_tooling::source_build::{self, SourcePlugin};
 use serde::{Deserialize, Serialize};
 use std::{path::Path as FsPath, time::Duration};
 
@@ -129,7 +129,7 @@ pub(crate) async fn independent_repository(target: &FsPath) -> Result<(), String
 pub(crate) use nuono_tooling::git::independent_repository_sync;
 
 pub(crate) async fn source_dirty(target: &FsPath) -> Result<bool, String> {
-    let disabled = format!("?? {}", crate::source_build::DISABLED_MARKER);
+    let disabled = format!("?? {}", nuono_tooling::source_build::DISABLED_MARKER);
     Ok(
         run_git(target, &["status", "--porcelain", "--untracked-files=all"])
             .await?

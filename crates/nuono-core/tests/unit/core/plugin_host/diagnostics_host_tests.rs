@@ -4,13 +4,18 @@ struct FailingNativeHandler;
 
 #[async_trait::async_trait]
 impl CommandHandler for FailingNativeHandler {
-    async fn handle(&self, _: &crate::api::Bot, _: &Event<'_>, _: MatchData) -> anyhow::Result<()> {
+    async fn handle(
+        &self,
+        _: &nuono_plugin::api::Bot,
+        _: &Event<'_>,
+        _: MatchData,
+    ) -> anyhow::Result<()> {
         anyhow::bail!("native handler failure")
     }
 }
 
-fn bot(host: &PluginHost) -> crate::api::Bot {
-    crate::api::Bot::new(
+fn bot(host: &PluginHost) -> nuono_plugin::api::Bot {
+    nuono_plugin::api::Bot::new(
         1,
         host.event_bus.clone(),
         host.wait_manager.clone(),
@@ -170,8 +175,8 @@ impl AgentTool for MediaTool {
         &self,
         _: AgentToolContext,
         _: Value,
-    ) -> Result<nuono_app::agent::tool::AgentToolOutput> {
-        Ok(nuono_app::agent::tool::AgentToolOutput::new(
+    ) -> Result<nuono_agent::tool::AgentToolOutput> {
+        Ok(nuono_agent::tool::AgentToolOutput::new(
             serde_json::json!({"media":true}),
         ))
     }

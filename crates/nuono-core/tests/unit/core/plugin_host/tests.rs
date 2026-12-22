@@ -318,7 +318,7 @@ struct NoopHandler;
 impl CommandHandler for NoopHandler {
     async fn handle(
         &self,
-        _bot: &crate::api::Bot,
+        _bot: &nuono_plugin::api::Bot,
         _event: &Event<'_>,
         _data: MatchData,
     ) -> anyhow::Result<()> {
@@ -332,7 +332,7 @@ struct NoopNativeHandler;
 impl CommandHandler for NoopNativeHandler {
     async fn handle(
         &self,
-        _bot: &crate::api::Bot,
+        _bot: &nuono_plugin::api::Bot,
         _event: &Event<'_>,
         _data: MatchData,
     ) -> anyhow::Result<()> {

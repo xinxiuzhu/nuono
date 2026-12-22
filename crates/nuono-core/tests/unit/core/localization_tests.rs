@@ -39,7 +39,7 @@ impl MountedLifecycle for LocaleLifecycle {
         if event.command_text() == "wait" {
             return Ok(PluginResponse::WaitReply {
                 reply_message: json!({"action":"send_private_msg", "params":{"user_id":7,"message":"waiting"}}),
-                session_id: crate::onebot::build_session_id(42, event.raw()),
+                session_id: nuono_plugin::onebot::build_session_id(42, event.raw()),
                 timeout_secs: 5,
                 callback_id: "locale".into(),
                 plugin_name: self.name.clone(),
@@ -89,7 +89,7 @@ struct LocaleCommand(Captures);
 impl CommandHandler for LocaleCommand {
     async fn handle(
         &self,
-        _: &crate::api::Bot,
+        _: &nuono_plugin::api::Bot,
         event: &PluginEvent<'_>,
         _: nuono_plugin::MatchData,
     ) -> anyhow::Result<()> {

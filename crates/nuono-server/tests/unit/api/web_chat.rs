@@ -1,9 +1,9 @@
 use super::*;
 use nuono_core::{
-    api::Bot,
     core::{Command, CommandHandler, MatchData, ServicePolicy},
     plugin::Event,
 };
+use nuono_plugin::api::Bot;
 
 struct ReplyCommand;
 #[async_trait::async_trait]

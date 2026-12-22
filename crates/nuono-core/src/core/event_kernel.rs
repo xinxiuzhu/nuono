@@ -7,7 +7,6 @@ use super::runtime_stages::{
     AgentRuntimeStage, CoreCommandsRuntimeStage, EventPublishRuntimeStage, FilterRuntimeStage,
     PluginHostRuntimeStage, TriggerDispatchRuntimeStage, WaitSessionRuntimeStage,
 };
-use crate::api::waiter::WaitManager;
 use crate::core::transport::ActionTransport;
 use crate::core::{
     event_bus::EventBus,
@@ -22,6 +21,7 @@ use crate::db::Database;
 use crate::domain::DomainEvent;
 use crate::error::Result;
 use nuono_app::transport::TransportFrame;
+use nuono_plugin::api::waiter::WaitManager;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tracing::warn;
@@ -789,7 +789,7 @@ impl EventKernel {
 
     pub async fn send_agent_run_reply(
         &self,
-        reply: &nuono_app::agent::run::AgentRunReply,
+        reply: &nuono_agent::run::AgentRunReply,
     ) -> Result<()> {
         use crate::domain::{DeliveryTarget, MessageSegment, OutboundAction};
         if let Some(native) = &reply.context.native {
@@ -1845,7 +1845,7 @@ mod tests {
                 "raw_message":"/ai 问题", "message":[{"type":"text","data":{"text":"/ai 问题"}}],
                 "sender":{"user_id":7,"nickname":"tester"}
             });
-            let session = crate::onebot::build_session_id(42, &event);
+            let session = nuono_plugin::onebot::build_session_id(42, &event);
             let mut wait = waits.register_wait(session.clone(), std::time::Duration::from_secs(30));
             let (sender, _replies) = mpsc::channel(4);
             let result = kernel

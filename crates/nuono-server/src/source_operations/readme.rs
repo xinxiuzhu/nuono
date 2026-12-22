@@ -241,7 +241,7 @@ fn merge_remote_sdk_profile(
 
 async fn fetch_remote_manifest_profile(
     client: &reqwest::Client,
-    kind: crate::source_build::SourceKind,
+    kind: nuono_tooling::source_build::SourceKind,
     owner: &str,
     repo: &str,
     reference: &str,

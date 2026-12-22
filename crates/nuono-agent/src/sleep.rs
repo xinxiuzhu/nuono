@@ -23,7 +23,7 @@ use super::{
         PersonaEvolutionRevision,
     },
 };
-use crate::ai::{AiConfig, ChatMessage, ChatRequest};
+use nuono_app::ai::{AiConfig, ChatMessage, ChatRequest};
 
 /// 未绑定具名角色卡时，人格演化层使用的全局默认角色标识。
 pub const GLOBAL_EVOLUTION_PERSONA_ID: &str = "__global__";
@@ -633,7 +633,7 @@ impl AgentRuntime {
     async fn resolve_scope_persona(
         &self,
         scope: &MemoryScope,
-    ) -> Result<Option<crate::persona::PersonaRecord>> {
+    ) -> Result<Option<nuono_app::persona::PersonaRecord>> {
         if scope.scope_type == "group" {
             if let Some((platform, group_id)) = split_platform_group(&scope.scope_key)
                 && let Some(bound) = self

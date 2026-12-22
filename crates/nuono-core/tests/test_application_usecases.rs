@@ -1,6 +1,8 @@
+use nuono_agent::{
+    execution::ToolExecutionService, ports::AgentConfiguration, store::*, tool::*, *,
+};
 use nuono_app::{
     accounts::{AccountMutation, AccountService, AccountStore},
-    agent::{execution::ToolExecutionService, ports::AgentConfiguration, store::*, tool::*, *},
     auth::{CallerIdentity, Role},
     preferences::{ThemeConfig, ThemeService, ThemeStore},
     settings::AIConfig,

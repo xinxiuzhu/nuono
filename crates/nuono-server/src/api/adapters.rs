@@ -32,7 +32,7 @@ pub fn router() -> OpenApiRouter<AppState> {
 )]
 async fn list_adapters(
     state: axum::extract::State<AppState>,
-) -> crate::api::ApiReply<Vec<nuono_core::adapter::AdapterInfo>> {
+) -> crate::api::ApiReply<Vec<nuono_app::adapter::AdapterInfo>> {
     let adapters = state.adapter_manager.get_all().await;
     ApiResponse::ok(adapters)
 }

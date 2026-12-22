@@ -5,8 +5,6 @@ use std::sync::{
 
 use async_trait::async_trait;
 use nuono_adapter_fixture::FixtureAdapter as OneBotAdapter;
-use nuono_core::api::Bot;
-use nuono_core::api::waiter::{WaitManager, WaitScope};
 use nuono_core::config::PluginConfigManager;
 use nuono_core::core::RuntimeBotRoute;
 use nuono_core::core::event_bus::{
@@ -20,6 +18,8 @@ use nuono_core::core::{
 };
 use nuono_core::plugin::Event as PluginEvent;
 use nuono_core::{ConfigManager, Database};
+use nuono_plugin::api::Bot;
+use nuono_plugin::api::waiter::{WaitManager, WaitScope};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -365,7 +365,7 @@ async fn explicit_plugin_namespace_bypasses_waits_and_fallbacks_without_changing
         let mut event = trigger_event();
         event["raw_message"] = json!(text);
         event["message"] = json!([{"type":"text", "data":{"text":text}}]);
-        let session = nuono_core::onebot::build_session_id(42, &event);
+        let session = nuono_plugin::onebot::build_session_id(42, &event);
         let mut wait = fixture
             .wait_manager
             .register_wait(session.clone(), std::time::Duration::from_secs(30));
@@ -419,7 +419,7 @@ async fn conflicting_plugin_prefix_replies_before_callbacks_and_preserves_pendin
     let mut event = trigger_event();
     event["raw_message"] = json!("WW帮助");
     event["message"] = json!([{"type":"text", "data":{"text":"WW帮助"}}]);
-    let session = nuono_core::onebot::build_session_id(42, &event);
+    let session = nuono_plugin::onebot::build_session_id(42, &event);
     let mut wait = fixture
         .wait_manager
         .register_wait(session.clone(), std::time::Duration::from_secs(30));
@@ -505,7 +505,7 @@ async fn core_commands_take_precedence_over_waits_and_plugin_triggers() {
         let mut event = trigger_event();
         event["raw_message"] = json!(command);
         event["message"] = json!([{"type":"text", "data":{"text":command}}]);
-        let session = nuono_core::onebot::build_session_id(42, &event);
+        let session = nuono_plugin::onebot::build_session_id(42, &event);
         let mut wait = fixture
             .wait_manager
             .register_wait(session.clone(), std::time::Duration::from_secs(30));
@@ -651,7 +651,7 @@ async fn status_stats_include_fast_wait_replies_without_saving_their_body() {
     let mut event = message_event();
     event["raw_message"] = json!("private-wait-body");
     event["message"] = json!([{"type":"text", "data":{"text":"private-wait-body"}}]);
-    let session = nuono_core::onebot::build_session_id(42, &event);
+    let session = nuono_plugin::onebot::build_session_id(42, &event);
     let waiting = fixture
         .wait_manager
         .register_wait(session, std::time::Duration::from_secs(10));
@@ -873,7 +873,7 @@ async fn blocked_message_skips_later_stages_and_event_publish() {
         "raw_message": "reply",
         "sender": {"user_id": 7}
     });
-    let session_id = nuono_core::onebot::build_session_id(42, &event);
+    let session_id = nuono_plugin::onebot::build_session_id(42, &event);
     let waiting_reply = fixture.wait_manager.clone();
     let receiver = waiting_reply.register_wait(session_id, std::time::Duration::from_secs(30));
     let (tx, _rx) = mpsc::channel(1);
@@ -1247,7 +1247,7 @@ async fn sandbox_inline_wait_accepts_followup_and_other_sessions_cannot_satisfy_
     let route = RuntimeBotRoute::new("onebot", "sandbox-wait", bot_id.to_string());
     let sink = Arc::new(VirtualConversationSink::default());
     let packet = virtual_message(bot_id, false, "virtual-wait");
-    let session_id = nuono_core::onebot::build_session_id(bot_id, &packet);
+    let session_id = nuono_plugin::onebot::build_session_id(bot_id, &packet);
     let initial = process_virtual_message(&fixture, &route, sink.clone(), packet);
     let followup = async {
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -1339,7 +1339,7 @@ async fn failed_blocking_trigger_still_skips_event_publish() {
 async fn notices_and_requests_cannot_consume_a_private_message_wait() {
     let fixture = RuntimeFixture::new().await;
     let event = message_event();
-    let session = nuono_core::onebot::build_session_id(42, &event);
+    let session = nuono_plugin::onebot::build_session_id(42, &event);
     let mut waiting = fixture
         .wait_manager
         .register_wait(session.clone(), std::time::Duration::from_secs(30));
@@ -1416,7 +1416,7 @@ async fn waiting_replies_recheck_blacklists_permissions_and_plugin_policy() {
             .unwrap();
         let mut event = message_event();
         event["platform"] = json!("onebot");
-        let session = nuono_core::onebot::build_session_id(42, &event);
+        let session = nuono_plugin::onebot::build_session_id(42, &event);
         let required = (policy == "permission")
             .then_some(nuono_core::core::command::PermissionLevel::BotAdmin);
         let waiting = fixture.wait_manager.register_scoped_wait(
@@ -1493,7 +1493,7 @@ async fn disabled_plugin_waits_are_cancelled_without_swallowing_next_message() {
         .register_plugin_config(config.clone())
         .await;
     let event = message_event();
-    let session = nuono_core::onebot::build_session_id(42, &event);
+    let session = nuono_plugin::onebot::build_session_id(42, &event);
     let waiting = fixture.wait_manager.register_scoped_wait(
         session.clone(),
         std::time::Duration::from_secs(30),
@@ -1526,7 +1526,7 @@ async fn reserved_ai_entry_preserves_an_unprefixed_wait_even_with_slash_plugin()
     let mut event = message_event();
     event["raw_message"] = json!("/ai hello");
     event["message"] = json!([{"type":"text", "data":{"text":"/ai hello"}}]);
-    let session = nuono_core::onebot::build_session_id(42, &event);
+    let session = nuono_plugin::onebot::build_session_id(42, &event);
     let mut waiting = fixture
         .wait_manager
         .register_wait(session.clone(), std::time::Duration::from_secs(30));
@@ -1562,7 +1562,7 @@ async fn waiting_replies_respect_group_shutdown_and_fail_closed_on_filter_errors
         let mut event = message_event();
         event["message_type"] = json!("group");
         event["group_id"] = json!(100);
-        let session = nuono_core::onebot::build_session_id(42, &event);
+        let session = nuono_plugin::onebot::build_session_id(42, &event);
         let waiting = fixture.wait_manager.register_scoped_wait(
             session.clone(),
             std::time::Duration::from_secs(30),

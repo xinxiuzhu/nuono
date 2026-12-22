@@ -1,14 +1,14 @@
 //! 针对真实 PostgreSQL / SQLite 存储验证可选长期记忆开关的行为约定。
 use async_trait::async_trait;
+use nuono_agent::{
+    AgentContext, AutonomyLevel,
+    execution::ToolExecutionService,
+    ports::{AgentConfiguration, ModelProviderFactory},
+    runtime::AgentRuntime,
+    store::{AgentMemoryRecord, AgentMemoryUpdateRecord},
+    tool::{BuiltinToolRegistry, ToolExecutionStatus, ToolRegistry},
+};
 use nuono_app::{
-    agent::{
-        AgentContext, AutonomyLevel,
-        execution::ToolExecutionService,
-        ports::{AgentConfiguration, ModelProviderFactory},
-        runtime::AgentRuntime,
-        store::{AgentMemoryRecord, AgentMemoryUpdateRecord},
-        tool::{BuiltinToolRegistry, ToolExecutionStatus, ToolRegistry},
-    },
     ai::{
         AiConfig, AiError, AiService, ChatRequest, ChatResponse, ChatStreamChunk, MessageRole,
         UsageInfo,

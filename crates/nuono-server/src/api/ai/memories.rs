@@ -36,7 +36,7 @@ pub(super) async fn get_memory_graph(
     let Some(scope_type) = normalize_memory_scope(&query.scope_type) else {
         return ApiResponse::bad_request("记忆范围无效");
     };
-    let scope = nuono_app::agent::memory::MemoryScope {
+    let scope = nuono_agent::memory::MemoryScope {
         scope_type,
         scope_key: query.scope_key,
     };
@@ -57,7 +57,7 @@ pub(super) async fn get_memory_graph(
                 Err(e) => return ApiResponse::from_err(&e),
             };
             ApiResponse::ok(
-                serde_json::json!({"record":graph,"stale":nuono_app::agent::memory::fingerprint(&source) != graph.source_fingerprint}),
+                serde_json::json!({"record":graph,"stale":nuono_agent::memory::fingerprint(&source) != graph.source_fingerprint}),
             )
         }
         Ok(None) => ApiResponse::ok(serde_json::json!({"record":null,"stale":false})),
@@ -99,7 +99,7 @@ pub(super) async fn sleep_consolidate_memories(
         .manager
         .event_kernel
         .agent_runtime
-        .sleep_consolidate(nuono_app::agent::sleep::SleepTrigger::Manual)
+        .sleep_consolidate(nuono_agent::sleep::SleepTrigger::Manual)
         .await
     {
         Ok(result) => ApiResponse::ok(
@@ -463,13 +463,14 @@ pub(super) async fn list_memories(
         rows.into_iter()
             .map(|row| {
                 let memory: nuono_app::agent::store::MemoryEntry = row.clone().into();
-                let profile = profiles.get(&row.id).cloned().unwrap_or_else(|| {
-                    nuono_app::agent::memory::MemoryProfile::for_memory(&memory)
-                });
+                let profile = profiles
+                    .get(&row.id)
+                    .cloned()
+                    .unwrap_or_else(|| nuono_agent::memory::MemoryProfile::for_memory(&memory));
                 let mut response = memory_response(row);
                 response.pinned = profile.pinned;
                 response.recall_count = profile.recall_count;
-                response.strength = nuono_app::agent::memory::strength(
+                response.strength = nuono_agent::memory::strength(
                     &memory,
                     &profile,
                     &cfg.ai.agent_memory_policy,
@@ -769,12 +770,12 @@ async fn memory_response_current(
         .await?
         .into_iter()
         .next()
-        .unwrap_or_else(|| nuono_app::agent::memory::MemoryProfile::for_memory(&memory));
+        .unwrap_or_else(|| nuono_agent::memory::MemoryProfile::for_memory(&memory));
     let cfg = state.config.snapshot().await;
     let mut response = memory_response(row);
     response.pinned = profile.pinned;
     response.recall_count = profile.recall_count;
-    response.strength = nuono_app::agent::memory::strength(
+    response.strength = nuono_agent::memory::strength(
         &memory,
         &profile,
         &cfg.ai.agent_memory_policy,
@@ -785,7 +786,7 @@ async fn memory_response_current(
 
 fn memory_response(row: nuono_core::entity::agent_memories::Model) -> MemoryResponse {
     let memory: nuono_app::agent::store::MemoryEntry = row.clone().into();
-    let profile = nuono_app::agent::memory::MemoryProfile::for_memory(&memory);
+    let profile = nuono_agent::memory::MemoryProfile::for_memory(&memory);
     MemoryResponse {
         pinned: profile.pinned,
         strength: 1.0,

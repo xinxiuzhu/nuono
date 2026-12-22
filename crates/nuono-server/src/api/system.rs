@@ -109,7 +109,7 @@ fn system_info_snapshot(server_port: Option<u16>) -> SysInfoResponse {
     let metadata = crate::build_metadata::current();
     let (operating_system, kernel_version) =
         nuono_core::core::system_monitor::operating_system_info();
-    let executable_path = crate::source_build::running_executable()
+    let executable_path = nuono_tooling::source_build::running_executable()
         .or_else(|| std::env::current_exe().ok())
         .map(|path| path.to_string_lossy().into_owned());
     SysInfoResponse {
@@ -178,7 +178,7 @@ mod environment_tests {
         assert!(snapshot.rust_version.is_some());
         assert!(snapshot.target_triple.is_some());
         assert!(snapshot.operating_system.is_some());
-        let executable = crate::source_build::running_executable()
+        let executable = nuono_tooling::source_build::running_executable()
             .unwrap_or_else(|| std::env::current_exe().unwrap());
         assert_eq!(
             snapshot.executable_path,

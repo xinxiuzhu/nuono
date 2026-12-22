@@ -287,7 +287,7 @@ async fn restore(
     // 确认恢复后在独立任务中持锁跑完校验与恢复计划落盘；客户端断开 HTTP 连接不能打断阻塞校验。
     let operations = state.database_operations.clone();
     let work = operations.run(state.restore_lock.clone(), async move {
-        let _source_guard = match crate::source_build::operation_lock().try_lock_owned() {
+        let _source_guard = match nuono_tooling::source_build::operation_lock().try_lock_owned() {
             Ok(guard) => guard,
             Err(_) => {
                 return ApiResponse::conflict("插件构建或缓存维护正在进行，请完成后再安排恢复");
