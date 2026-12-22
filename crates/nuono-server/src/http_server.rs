@@ -323,6 +323,20 @@ async fn spa_fallback(
 }
 
 /// 判断是否为 Trunk 输出的带内容哈希指纹的根级静态资源（可长期不可变缓存）。
+fn is_versioned_i18n_bundle(path: &str, query: Option<&str>) -> bool {
+    if path != "ui-en.json" {
+        return false;
+    }
+    query
+        .and_then(|q| q.split('&').find_map(|pair| pair.strip_prefix("v=")))
+        .is_some_and(|version| {
+            (1..=16).contains(&version.len())
+                && version
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        })
+}
+
 fn is_fingerprinted_asset(path: &str) -> bool {
     if path.contains('/') {
         return false;
@@ -473,7 +487,7 @@ async fn serve_spa(
                 "no-cache, must-revalidate"
             } else if path.ends_with(".html") {
                 "no-cache"
-            } else if is_fingerprinted_asset(path) {
+            } else if is_fingerprinted_asset(path) || is_versioned_i18n_bundle(path, uri.query()) {
                 "public, max-age=31536000, immutable"
             } else {
                 "public, max-age=86400"
@@ -628,6 +642,44 @@ mod spa_fallback_tests {
             res.headers()[axum::http::header::CACHE_CONTROL],
             "public, max-age=31536000, immutable"
         );
+        let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        assert_eq!(body.as_ref(), b"br-wasm");
+
+        std::fs::write(directory.0.join("ui-en.json"), b"raw-i18n").unwrap();
+        std::fs::write(directory.0.join("ui-en.json.br"), b"br-i18n").unwrap();
+        let i18n_versioned = serve_spa(
+            &directory.0,
+            "/ui-en.json?v=0123456789abcdef".parse().unwrap(),
+            &br_headers,
+        )
+        .await;
+        assert_eq!(i18n_versioned.status(), StatusCode::OK);
+        assert_eq!(i18n_versioned.headers()[CONTENT_TYPE], "application/json");
+        assert_eq!(
+            i18n_versioned.headers()[axum::http::header::CONTENT_ENCODING],
+            "br"
+        );
+        assert_eq!(
+            i18n_versioned.headers()[axum::http::header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable"
+        );
+        let i18n_plain = serve_spa(
+            &directory.0,
+            "/ui-en.json".parse().unwrap(),
+            &axum::http::HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(
+            i18n_plain.headers()[axum::http::header::CACHE_CONTROL],
+            "public, max-age=86400"
+        );
+        // 保持下方原断言不变
+        let res = serve_spa(
+            &directory.0,
+            "/app-0123456789abcdef_bg.wasm".parse().unwrap(),
+            &br_headers,
+        )
+        .await;
         let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
         assert_eq!(body.as_ref(), b"br-wasm");
 
