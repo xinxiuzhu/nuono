@@ -15,6 +15,7 @@ pub mod agent_runs;
 pub mod agent_session_summaries;
 pub mod agent_tool_approvals;
 pub mod agent_tool_receipts;
+pub mod ai_context_messages;
 pub mod ai_models;
 pub mod ai_persona_bindings;
 pub mod ai_personas;

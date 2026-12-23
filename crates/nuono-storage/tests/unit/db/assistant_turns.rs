@@ -249,7 +249,9 @@ async fn assistant_settlement_is_atomic_and_old_day_refunds_do_not_touch_new_usa
     let turn = accepted(start(&db, user, "atomic", None).await);
     completed(&db, user, &turn).await;
     db.orm()
-        .execute_unprepared("ALTER TABLE nuono_messages RENAME TO fixture_saved_messages")
+        .execute_unprepared(
+            "ALTER TABLE nuono_ai_context_messages RENAME TO fixture_saved_ai_context_messages",
+        )
         .await
         .unwrap();
     assert!(
@@ -269,7 +271,9 @@ async fn assistant_settlement_is_atomic_and_old_day_refunds_do_not_touch_new_usa
         1
     );
     db.orm()
-        .execute_unprepared("ALTER TABLE fixture_saved_messages RENAME TO nuono_messages")
+        .execute_unprepared(
+            "ALTER TABLE fixture_saved_ai_context_messages RENAME TO nuono_ai_context_messages",
+        )
         .await
         .unwrap();
     db.settle_assistant_turn(user, &turn.id, TurnFailure::ModelFailed)

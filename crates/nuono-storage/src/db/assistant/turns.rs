@@ -14,10 +14,10 @@ use sea_orm::{
 use super::{DAY_SECONDS, Database, companion_epoch_on};
 use crate::{
     conversation_store::{
-        AI_RUN_STATUS_SUCCEEDED, CompletedAiRun, DIRECTION_INBOUND, DIRECTION_OUTBOUND, NewMessage,
-        ROLE_ASSISTANT, ROLE_USER, append_message_on, ensure_session_conversation_on,
-        record_completed_ai_run_on,
+        AI_RUN_STATUS_SUCCEEDED, CompletedAiRun, ROLE_ASSISTANT, ROLE_USER,
+        ensure_session_conversation_on, record_completed_ai_run_on,
     },
+    db::ai_conversations::append_ai_context_message_on,
     entity::{
         account_assistant as accounts, agent_runs, ai_personas, assistant_turns as turns,
         users::orm as users,
@@ -450,48 +450,23 @@ impl Database {
             };
             resolved_conversation_id = Some(conv.id.clone());
             let now_ms = crate::clock::db_now().timestamp_millis();
-            let trigger_message_id = append_message_on(
+            let history_key = companion_history_key(&row.scope_key, row.context_epoch);
+            append_ai_context_message_on(
                 &tx,
-                NewMessage {
-                    conversation_id: Some(conv.id.clone()),
-                    platform: conv.platform.clone(),
-                    bot_instance_id: None,
-                    native_message_id: None,
-                    reply_to_native_message_id: None,
-                    sender_user_id: Some(user_id),
-                    sender_identity_id: None,
-                    native_sender_id: None,
-                    native_group_id: None,
-                    sender_nickname: None,
-                    direction: DIRECTION_INBOUND.to_owned(),
-                    role: ROLE_USER.to_owned(),
-                    text_content: row.text.clone(),
-                    content_blocks_json: "[]".to_owned(),
-                    raw_payload_json: None,
-                    occurred_at_ms: now_ms,
-                },
+                &history_key,
+                ROLE_USER,
+                &row.text,
+                Some(&row.id),
+                now_ms,
             )
             .await?;
-            let reply_message_id = append_message_on(
+            append_ai_context_message_on(
                 &tx,
-                NewMessage {
-                    conversation_id: Some(conv.id.clone()),
-                    platform: conv.platform,
-                    bot_instance_id: None,
-                    native_message_id: None,
-                    reply_to_native_message_id: None,
-                    sender_user_id: None,
-                    sender_identity_id: None,
-                    native_sender_id: None,
-                    native_group_id: None,
-                    sender_nickname: None,
-                    direction: DIRECTION_OUTBOUND.to_owned(),
-                    role: ROLE_ASSISTANT.to_owned(),
-                    text_content: reply.clone(),
-                    content_blocks_json: "[]".to_owned(),
-                    raw_payload_json: None,
-                    occurred_at_ms: now_ms,
-                },
+                &history_key,
+                ROLE_ASSISTANT,
+                reply,
+                Some(&row.id),
+                now_ms,
             )
             .await?;
             let latency_ms =
@@ -501,8 +476,8 @@ impl Database {
                 CompletedAiRun {
                     id: Some(row.id.clone()),
                     conversation_id: conv.id,
-                    trigger_message_id,
-                    reply_message_id,
+                    trigger_message_id: None,
+                    reply_message_id: None,
                     user_id: Some(user_id),
                     provider: String::new(),
                     model: String::new(),

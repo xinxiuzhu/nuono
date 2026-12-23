@@ -75,6 +75,7 @@ pub(super) fn table_owner(name: &str) -> TableOwner {
             | "nuono_agent_session_summaries"
             | "nuono_agent_tool_approvals"
             | "nuono_agent_tool_receipts"
+            | "nuono_ai_context_messages"
             | "nuono_ai_models"
             | "nuono_ai_providers"
             | "nuono_ai_runs"
@@ -1323,6 +1324,7 @@ mod tests {
             "nuono_assistant_turns",
             "nuono_agent_runs",
             "nuono_agent_session_summaries",
+            "nuono_ai_context_messages",
             "nuono_agent_memories",
             "nuono_agent_memory_graphs",
             "nuono_agent_persona_evolutions",

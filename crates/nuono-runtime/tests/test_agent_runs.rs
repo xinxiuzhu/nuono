@@ -3598,7 +3598,7 @@ async fn root_run_list_has_unicode_previews_and_never_exposes_checkpoints() {
     );
     assert_eq!(summary.approval_id, Some(42));
     let serialized = serde_json::to_value(summary).unwrap();
-    assert_eq!(serialized.as_object().unwrap().len(), 12);
+    assert_eq!(serialized.as_object().unwrap().len(), 17);
     for field in [
         "state_json",
         "messages",
@@ -4432,19 +4432,33 @@ async fn reversed_group_answers_retain_their_request_member_and_message() {
         .unwrap()
         .await
         .unwrap();
-    let requests = h.script.requests.lock().unwrap();
-    let answers = requests[2]
-        .messages
-        .iter()
-        .filter(|m| m.role == MessageRole::Assistant)
-        .collect::<Vec<_>>();
-    assert_eq!(answers.len(), 2);
-    assert!(answers[0].content.contains("B answer"));
-    assert!(answers[0].content.contains("request-B"));
-    assert!(answers[0].content.contains("202"));
-    assert!(answers[1].content.contains("A answer"));
-    assert!(answers[1].content.contains("request-A"));
-    assert!(answers[1].content.contains("101"));
+    {
+        let requests = h.script.requests.lock().unwrap();
+        let answers = requests[2]
+            .messages
+            .iter()
+            .filter(|m| m.role == MessageRole::Assistant)
+            .collect::<Vec<_>>();
+        assert_eq!(answers.len(), 2);
+        // 送入模型前的历史助手消息已剥离内部元数据头，防止模型模仿输出 `[AI 回复信息: ...]`。
+        assert_eq!(answers[0].content, "B answer");
+        assert_eq!(answers[1].content, "A answer");
+    }
+
+    // 落库在 AI 上下文专表中的助手记录仍保留完整的回复归属元数据（顺序按完成先后：B 在前、A 在后），供轨迹页还原引用关系。
+    let stored =
+        h.db.recent_ai_conversations(&persona_group("").session_id(), 20)
+            .await
+            .unwrap();
+    let stored_answers: Vec<_> = stored.iter().filter(|m| m.role == "assistant").collect();
+    assert_eq!(stored_answers.len(), 3);
+    assert!(stored_answers[0].content.contains("B answer"));
+    assert!(stored_answers[0].content.contains("request-B"));
+    assert!(stored_answers[0].content.contains("202"));
+    assert!(stored_answers[1].content.contains("A answer"));
+    assert!(stored_answers[1].content.contains("request-A"));
+    assert!(stored_answers[1].content.contains("101"));
+    assert!(stored_answers[2].content.contains("C answer"));
 }
 
 async fn recovery_wait_for_idle(runtime: &AgentRuntime) {
@@ -4478,7 +4492,9 @@ async fn recovery_history_failure_after_create_does_not_keep_the_session_active(
     let runtime = h.runtime();
     // 故障注入仅作用于 Harness::new 创建的独立测试数据库，不会影响其他测试。
     h.db.orm()
-        .execute_unprepared("ALTER TABLE nuono_messages RENAME TO recovery_saved_messages")
+        .execute_unprepared(
+            "ALTER TABLE nuono_ai_context_messages RENAME TO recovery_saved_ai_context_messages",
+        )
         .await
         .unwrap();
     let submitted = runtime.submit_text(context("history failure")).await;
@@ -4488,7 +4504,9 @@ async fn recovery_history_failure_after_create_does_not_keep_the_session_active(
     recovery_assert_interrupted(&h, &failed.id).await;
     assert!(h.script.requests.lock().unwrap().is_empty());
     h.db.orm()
-        .execute_unprepared("ALTER TABLE recovery_saved_messages RENAME TO nuono_messages")
+        .execute_unprepared(
+            "ALTER TABLE recovery_saved_ai_context_messages RENAME TO nuono_ai_context_messages",
+        )
         .await
         .unwrap();
     let reply = runtime

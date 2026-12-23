@@ -1,6 +1,6 @@
 mod agent;
 mod agent_runs;
-mod ai_conversations;
+pub(crate) mod ai_conversations;
 mod ai_models;
 #[cfg(test)]
 #[path = "../../tests/unit/db/ai_usage_shutdown_tests.rs"]

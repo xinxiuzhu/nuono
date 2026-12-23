@@ -1,12 +1,8 @@
 //! 按陪伴角色卡维度隔离的私聊对话查询与隐私数据清理；作用域始终绑定系统账号与角色卡，绝不使用外部聊天平台的用户 ID。
-use std::collections::HashMap;
-
 use super::Database;
 use crate::{
-    conversation_store::{
-        ConversationMessageRow, decode_message_payload, matching_scope_conversation_ids_on,
-    },
-    entity::{ai_runs, conversations, messages},
+    conversation_store::{ConversationMessageRow, matching_scope_conversation_ids_on},
+    entity::{ai_context_messages, ai_runs, conversations, messages},
     error::Result,
 };
 use nuono_app::agent::companion_scope_key;
@@ -20,41 +16,25 @@ impl Database {
         limit: u64,
     ) -> Result<Vec<ConversationMessageRow>> {
         self.companion_card(user_id, card_id).await?;
-        let prefix = format!("{}:context:", companion_scope_key(user_id, card_id));
-        let convs = conversations::Entity::find()
-            .filter(conversations::Column::BotInstanceId.is_null())
-            .filter(conversations::Column::NativeChatId.starts_with(prefix))
-            .all(self.orm())
-            .await?;
-        if convs.is_empty() {
+        if limit == 0 || !self.is_ai_module_installed().await? {
             return Ok(Vec::new());
         }
-        let session_by_id: HashMap<String, String> = convs
-            .into_iter()
-            .map(|conv| (conv.id, conv.native_chat_id))
-            .collect();
-        let conv_ids: Vec<String> = session_by_id.keys().cloned().collect();
-        let mut rows = messages::Entity::find()
-            .filter(messages::Column::ConversationId.is_in(conv_ids))
-            .order_by_desc(messages::Column::Id)
+        let prefix = format!("{}:context:", companion_scope_key(user_id, card_id));
+        let mut rows = ai_context_messages::Entity::find()
+            .filter(ai_context_messages::Column::SessionId.starts_with(prefix))
+            .order_by_desc(ai_context_messages::Column::Id)
             .limit(limit.min(200))
             .all(self.orm())
             .await?;
         rows.reverse();
         Ok(rows
             .into_iter()
-            .filter_map(|row| {
-                let conversation_id = row.conversation_id.clone()?;
-                let session_id = session_by_id.get(&conversation_id)?.clone();
-                let (role, content) = decode_message_payload(&row);
-                Some(ConversationMessageRow {
-                    id: row.id,
-                    conversation_id,
-                    session_id,
-                    role,
-                    content,
-                    timestamp: crate::clock::UtcMillis::from_millis(row.occurred_at_ms),
-                })
+            .map(|row| ConversationMessageRow {
+                id: row.id,
+                session_id: row.session_id,
+                role: row.role,
+                content: row.content,
+                timestamp: crate::clock::UtcMillis::from_millis(row.occurred_at_ms),
             })
             .collect())
     }
@@ -233,9 +213,21 @@ impl Database {
                     )
             };
             if !matches!(deletion.kind, DeletionKind::Forget { .. }) {
+                let through_ms = deletion.through.timestamp_millis();
+                ai_context_messages::Entity::delete_many()
+                    .filter(
+                        Condition::any()
+                            .add(ai_context_messages::Column::SessionId.eq(scope))
+                            .add(
+                                ai_context_messages::Column::SessionId
+                                    .starts_with(format!("{scope}:context:")),
+                            ),
+                    )
+                    .filter(ai_context_messages::Column::OccurredAtMs.lte(through_ms))
+                    .exec(&tx)
+                    .await?;
                 let conv_ids = matching_scope_conversation_ids_on(&tx, scope).await?;
                 if !conv_ids.is_empty() {
-                    let through_ms = deletion.through.timestamp_millis();
                     messages::Entity::delete_many()
                         .filter(messages::Column::ConversationId.is_in(conv_ids.clone()))
                         .filter(messages::Column::OccurredAtMs.lte(through_ms))

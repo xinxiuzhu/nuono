@@ -55,26 +55,13 @@ async fn turn(db: &Database, scope: &CompanionRetentionScope, age_days: i64) -> 
     .insert(db.orm())
     .await
     .unwrap();
-    let msg_id = crate::conversation_store::append_message_on(
+    crate::conversation_store::append_ai_context_message_on(
         db.orm(),
-        crate::conversation_store::NewMessage {
-            conversation_id: Some(conv.id.clone()),
-            platform: conv.platform.clone(),
-            bot_instance_id: None,
-            native_message_id: None,
-            reply_to_native_message_id: None,
-            sender_user_id: Some(scope.user_id),
-            sender_identity_id: None,
-            native_sender_id: None,
-            native_group_id: None,
-            sender_nickname: None,
-            direction: crate::conversation_store::DIRECTION_INBOUND.into(),
-            role: crate::conversation_store::ROLE_USER.into(),
-            text_content: row.text.clone(),
-            content_blocks_json: "[]".into(),
-            raw_payload_json: None,
-            occurred_at_ms: row.created_at.timestamp_millis(),
-        },
+        &history_key,
+        crate::conversation_store::ROLE_USER,
+        &row.text,
+        Some(&id),
+        row.created_at.timestamp_millis(),
     )
     .await
     .unwrap();
@@ -83,7 +70,7 @@ async fn turn(db: &Database, scope: &CompanionRetentionScope, age_days: i64) -> 
         crate::conversation_store::CompletedAiRun {
             id: Some(id.clone()),
             conversation_id: conv.id.clone(),
-            trigger_message_id: msg_id,
+            trigger_message_id: None,
             reply_message_id: None,
             user_id: Some(scope.user_id),
             provider: String::new(),
@@ -178,7 +165,11 @@ async fn verified_summary_reclaims_old_raw_copies_but_preserves_recent_turns() {
         recent
     );
     assert_eq!(
-        messages::Entity::find().all(db.orm()).await.unwrap().len(),
+        ai_context_messages::Entity::find()
+            .all(db.orm())
+            .await
+            .unwrap()
+            .len(),
         1
     );
     assert!(

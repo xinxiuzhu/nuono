@@ -1,20 +1,122 @@
-//! AI 对话历史持久化（基于核心表 `nuono_conversations` 与 `nuono_messages`）。
+//! AI 短期会话上下文与滚动摘要持久化（独立于平台消息流水表 `nuono_messages`，落盘至专表 `nuono_ai_context_messages`）。
 
 use std::collections::HashMap;
 
+use nuono_app::agent::input::USER_CONTEXT_ROLE;
+use nuono_app::agent::store::SessionSummaryRecord;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder,
+    QuerySelect, Set,
 };
 
 use super::Database;
-use crate::conversation_store::{
-    CONVERSATION_STATUS_ACTIVE, ConversationMessageRow, DIRECTION_INBOUND, DIRECTION_OUTBOUND,
-    NewMessage, ROLE_ASSISTANT, append_message_on, decode_message_payload, encode_message_payload,
-    ensure_session_conversation_on, find_session_conversation_on,
-};
-use crate::entity::{agent_session_summaries, conversations, messages};
-use crate::error::Result;
-use nuono_app::agent::store::SessionSummaryRecord;
+use crate::conversation_store::{ConversationMessageRow, ROLE_ASSISTANT, ROLE_SYSTEM, ROLE_USER};
+use crate::entity::{agent_session_summaries, ai_context_messages, messages};
+use crate::error::{NuonoError, Result};
+
+/// 在线滚动摘要推进后，仍保留给管理台「会话记录」回看的最近上下文条数上限。
+/// 超出该窗口且已被压缩进滚动摘要的历史行会自动裁剪，保持 AI 上下文专表为有界热表。
+const RETAINED_COMPACTED_CONTEXT_WINDOW: u64 = 200;
+
+fn normalize_context_role(role: &str) -> &'static str {
+    match role {
+        USER_CONTEXT_ROLE => USER_CONTEXT_ROLE,
+        ROLE_ASSISTANT => ROLE_ASSISTANT,
+        ROLE_SYSTEM => ROLE_SYSTEM,
+        _ => ROLE_USER,
+    }
+}
+
+fn validate_session_id(session_id: &str) -> Result<String> {
+    let trimmed = session_id.trim();
+    if trimmed.is_empty() || trimmed.len() > 1024 || trimmed.contains('\0') {
+        return Err(NuonoError::Validation(
+            "AI 会话标识无效或超过长度上限".into(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn validate_turn_id(turn_id: Option<&str>) -> Result<Option<String>> {
+    match turn_id.map(str::trim).filter(|id| !id.is_empty()) {
+        Some(id) if id.len() <= 64 && !id.contains('\0') => Ok(Some(id.to_owned())),
+        Some(_) => Err(NuonoError::Validation(
+            "对话轮次标识无效或超过长度上限".into(),
+        )),
+        None => Ok(None),
+    }
+}
+
+fn row_to_projection(row: ai_context_messages::Model) -> ConversationMessageRow {
+    ConversationMessageRow {
+        id: row.id,
+        session_id: row.session_id,
+        role: row.role,
+        content: row.content,
+        timestamp: crate::clock::UtcMillis::from_millis(row.occurred_at_ms),
+    }
+}
+
+/// 在调用方事务或连接上向 `nuono_ai_context_messages` 追加一条 AI 上下文消息。
+pub async fn append_ai_context_message_on<C: ConnectionTrait>(
+    conn: &C,
+    session_id: &str,
+    role: &str,
+    content: &str,
+    turn_id: Option<&str>,
+    occurred_at_ms: i64,
+) -> Result<i64> {
+    let session_id = validate_session_id(session_id)?;
+    let turn_id = validate_turn_id(turn_id)?;
+    let role = normalize_context_role(role);
+    let content = content.replace('\0', "");
+    let inserted = ai_context_messages::ActiveModel {
+        session_id: Set(session_id),
+        role: Set(role.to_owned()),
+        content: Set(content),
+        turn_id: Set(turn_id),
+        occurred_at_ms: Set(occurred_at_ms),
+        ..Default::default()
+    }
+    .insert(conn)
+    .await?;
+    Ok(inserted.id)
+}
+
+async fn prune_compacted_context_on<C: ConnectionTrait>(
+    conn: &C,
+    session_id: &str,
+    compacted_through_message_id: i64,
+) -> Result<()> {
+    if compacted_through_message_id <= 0 {
+        return Ok(());
+    }
+    let retained_tail: Vec<i64> = ai_context_messages::Entity::find()
+        .select_only()
+        .column(ai_context_messages::Column::Id)
+        .filter(ai_context_messages::Column::SessionId.eq(session_id))
+        .order_by_desc(ai_context_messages::Column::Id)
+        .limit(RETAINED_COMPACTED_CONTEXT_WINDOW)
+        .into_tuple()
+        .all(conn)
+        .await?;
+    if (retained_tail.len() as u64) < RETAINED_COMPACTED_CONTEXT_WINDOW {
+        return Ok(());
+    }
+    let Some(&window_oldest_id) = retained_tail.last() else {
+        return Ok(());
+    };
+    let prune_max_id = compacted_through_message_id.min(window_oldest_id.saturating_sub(1));
+    if prune_max_id <= 0 {
+        return Ok(());
+    }
+    ai_context_messages::Entity::delete_many()
+        .filter(ai_context_messages::Column::SessionId.eq(session_id))
+        .filter(ai_context_messages::Column::Id.lte(prune_max_id))
+        .exec(conn)
+        .await?;
+    Ok(())
+}
 
 impl Database {
     #[tracing::instrument(skip(self, content), err(Debug))]
@@ -24,117 +126,49 @@ impl Database {
         role: &str,
         content: &str,
     ) -> Result<()> {
+        self.ensure_ai_module().await?;
         let tx = self.begin_write().await?;
         super::account_state::lock_private_account_on(&tx, session_id).await?;
-        let conv = ensure_session_conversation_on(&tx, session_id).await?;
-        let (db_role, text_content, content_blocks_json) = encode_message_payload(role, content)?;
-        let direction = if db_role == ROLE_ASSISTANT {
-            DIRECTION_OUTBOUND
-        } else {
-            DIRECTION_INBOUND
-        };
         let now_ms = crate::clock::db_now().timestamp_millis();
-        append_message_on(
-            &tx,
-            NewMessage {
-                conversation_id: Some(conv.id),
-                platform: conv.platform,
-                bot_instance_id: None,
-                native_message_id: None,
-                reply_to_native_message_id: None,
-                sender_user_id: (direction == DIRECTION_INBOUND)
-                    .then_some(conv.owner_user_id)
-                    .flatten(),
-                sender_identity_id: None,
-                native_sender_id: None,
-                native_group_id: None,
-                sender_nickname: None,
-                direction: direction.to_owned(),
-                role: db_role.to_owned(),
-                text_content,
-                content_blocks_json,
-                raw_payload_json: None,
-                occurred_at_ms: now_ms,
-            },
-        )
-        .await?;
+        append_ai_context_message_on(&tx, session_id, role, content, None, now_ms).await?;
         tx.commit().await?;
         Ok(())
     }
 
     #[tracing::instrument(skip(self), err(Debug))]
     pub async fn list_ai_conversations(&self) -> Result<Vec<ConversationMessageRow>> {
-        let convs = conversations::Entity::find()
-            .filter(conversations::Column::BotInstanceId.is_null())
-            .filter(conversations::Column::Status.eq(CONVERSATION_STATUS_ACTIVE))
-            .filter(
-                conversations::Column::NativeChatId
-                    .not_like(format!("{}%", nuono_app::agent::ACCOUNT_CHAT_PREFIX)),
-            )
-            .all(self.orm())
-            .await?;
-        if convs.is_empty() {
+        if !self.is_ai_module_installed().await? {
             return Ok(Vec::new());
         }
-        let session_by_id: HashMap<String, String> = convs
-            .into_iter()
-            .map(|conv| (conv.id, conv.native_chat_id))
-            .collect();
-        let conv_ids: Vec<String> = session_by_id.keys().cloned().collect();
-        let rows = messages::Entity::find()
-            .filter(messages::Column::ConversationId.is_in(conv_ids))
-            .order_by_asc(messages::Column::Id)
+        let rows = ai_context_messages::Entity::find()
+            .filter(
+                ai_context_messages::Column::SessionId
+                    .not_like(format!("{}%", nuono_app::agent::ACCOUNT_CHAT_PREFIX)),
+            )
+            .order_by_asc(ai_context_messages::Column::Id)
             .all(self.orm())
             .await?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|row| {
-                let conversation_id = row.conversation_id.clone()?;
-                let session_id = session_by_id.get(&conversation_id)?.clone();
-                let (role, content) = decode_message_payload(&row);
-                Some(ConversationMessageRow {
-                    id: row.id,
-                    conversation_id,
-                    session_id,
-                    role,
-                    content,
-                    timestamp: crate::clock::UtcMillis::from_millis(row.occurred_at_ms),
-                })
-            })
-            .collect())
+        Ok(rows.into_iter().map(row_to_projection).collect())
     }
 
-    /// 取某会话最近 `limit` 条 AI 对话，按 id 升序返回（数据库侧过滤与截断）。
+    /// 取某会话最近 `limit` 条 AI 对话上下文，按 id 升序返回（数据库侧过滤与截断）。
     #[tracing::instrument(skip(self), err(Debug))]
     pub async fn recent_ai_conversations(
         &self,
         session_id: &str,
         limit: u64,
     ) -> Result<Vec<ConversationMessageRow>> {
-        let Some(conv) = find_session_conversation_on(self.orm(), session_id).await? else {
+        if limit == 0 || !self.is_ai_module_installed().await? {
             return Ok(Vec::new());
-        };
-        let mut rows = messages::Entity::find()
-            .filter(messages::Column::ConversationId.eq(&conv.id))
-            .order_by_desc(messages::Column::Id)
+        }
+        let mut rows = ai_context_messages::Entity::find()
+            .filter(ai_context_messages::Column::SessionId.eq(session_id))
+            .order_by_desc(ai_context_messages::Column::Id)
             .limit(limit)
             .all(self.orm())
             .await?;
         rows.reverse();
-        Ok(rows
-            .into_iter()
-            .map(|row| {
-                let (role, content) = decode_message_payload(&row);
-                ConversationMessageRow {
-                    id: row.id,
-                    conversation_id: conv.id.clone(),
-                    session_id: conv.native_chat_id.clone(),
-                    role,
-                    content,
-                    timestamp: crate::clock::UtcMillis::from_millis(row.occurred_at_ms),
-                }
-            })
-            .collect())
+        Ok(rows.into_iter().map(row_to_projection).collect())
     }
 
     /// 取某会话在指定消息编号之后的未压缩对话，按 id 升序返回（超出上限时保留最新部分）。
@@ -145,34 +179,18 @@ impl Database {
         after_message_id: i64,
         limit: u64,
     ) -> Result<Vec<ConversationMessageRow>> {
-        if limit == 0 {
+        if limit == 0 || !self.is_ai_module_installed().await? {
             return Ok(Vec::new());
         }
-        let Some(conv) = find_session_conversation_on(self.orm(), session_id).await? else {
-            return Ok(Vec::new());
-        };
-        let mut rows = messages::Entity::find()
-            .filter(messages::Column::ConversationId.eq(&conv.id))
-            .filter(messages::Column::Id.gt(after_message_id))
-            .order_by_desc(messages::Column::Id)
+        let mut rows = ai_context_messages::Entity::find()
+            .filter(ai_context_messages::Column::SessionId.eq(session_id))
+            .filter(ai_context_messages::Column::Id.gt(after_message_id))
+            .order_by_desc(ai_context_messages::Column::Id)
             .limit(limit)
             .all(self.orm())
             .await?;
         rows.reverse();
-        Ok(rows
-            .into_iter()
-            .map(|row| {
-                let (role, content) = decode_message_payload(&row);
-                ConversationMessageRow {
-                    id: row.id,
-                    conversation_id: conv.id.clone(),
-                    session_id: conv.native_chat_id.clone(),
-                    role,
-                    content,
-                    timestamp: crate::clock::UtcMillis::from_millis(row.occurred_at_ms),
-                }
-            })
-            .collect())
+        Ok(rows.into_iter().map(row_to_projection).collect())
     }
 
     /// 读取指定会话已持久化的在线压缩滚动摘要。
@@ -229,7 +247,7 @@ impl Database {
             .collect())
     }
 
-    /// 原子推进会话滚动摘要：仅当新压缩游标大于已存游标（或首次写入）时落库，防止并发旧任务回退摘要。
+    /// 原子推进会话滚动摘要，并自动裁剪超出回看窗口的已压缩旧上下文，防止上下文专表无限增长。
     #[tracing::instrument(skip(self, record), err(Debug))]
     pub async fn save_session_summary(&self, record: SessionSummaryRecord) -> Result<bool> {
         self.ensure_ai_module().await?;
@@ -240,15 +258,17 @@ impl Database {
             query = query.lock_exclusive();
         }
         let existing = query.one(&tx).await?;
+        let compacted_through = record.compacted_through_message_id.max(0);
+        let session_id = record.session_id.clone();
         match existing {
             Some(current) => {
-                if record.compacted_through_message_id <= current.compacted_through_message_id {
+                if compacted_through <= current.compacted_through_message_id {
                     tx.rollback().await?;
                     return Ok(false);
                 }
                 let mut active: agent_session_summaries::ActiveModel = current.into();
                 active.summary = Set(record.summary);
-                active.compacted_through_message_id = Set(record.compacted_through_message_id);
+                active.compacted_through_message_id = Set(compacted_through);
                 active.compacted_message_count = Set(record.compacted_message_count.max(0));
                 active.updated_at = Set(crate::clock::store_time(record.updated_at));
                 active.update(&tx).await?;
@@ -257,7 +277,7 @@ impl Database {
                 agent_session_summaries::ActiveModel {
                     session_id: Set(record.session_id),
                     summary: Set(record.summary),
-                    compacted_through_message_id: Set(record.compacted_through_message_id.max(0)),
+                    compacted_through_message_id: Set(compacted_through),
                     compacted_message_count: Set(record.compacted_message_count.max(0)),
                     updated_at: Set(crate::clock::store_time(record.updated_at)),
                 }
@@ -265,34 +285,24 @@ impl Database {
                 .await?;
             }
         }
+        prune_compacted_context_on(&tx, &session_id, compacted_through).await?;
         tx.commit().await?;
         Ok(true)
     }
 
     #[tracing::instrument(skip(self), err(Debug))]
     pub async fn delete_ai_conversation_session(&self, session_id: &str) -> Result<()> {
+        if !self.is_ai_module_installed().await? {
+            return Ok(());
+        }
         let tx = self.begin_write().await?;
-        let convs = conversations::Entity::find()
-            .filter(conversations::Column::BotInstanceId.is_null())
-            .filter(conversations::Column::NativeChatId.eq(session_id))
-            .all(&tx)
+        ai_context_messages::Entity::delete_many()
+            .filter(ai_context_messages::Column::SessionId.eq(session_id))
+            .exec(&tx)
             .await?;
-        let ids: Vec<String> = convs.into_iter().map(|c| c.id).collect();
-        if !ids.is_empty() {
-            messages::Entity::delete_many()
-                .filter(messages::Column::ConversationId.is_in(ids.clone()))
-                .exec(&tx)
-                .await?;
-            conversations::Entity::delete_many()
-                .filter(conversations::Column::Id.is_in(ids))
-                .exec(&tx)
-                .await?;
-        }
-        if self.is_ai_module_installed().await? {
-            agent_session_summaries::Entity::delete_by_id(session_id.to_owned())
-                .exec(&tx)
-                .await?;
-        }
+        agent_session_summaries::Entity::delete_by_id(session_id.to_owned())
+            .exec(&tx)
+            .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -359,5 +369,163 @@ impl Database {
             }
         }
         Ok(names)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::conversation_store::{
+        DIRECTION_INBOUND, EnsureConversation, NewMessage, SCOPE_GROUP,
+    };
+    use crate::dashboard_stats::{get_command_stats, get_dashboard_counts};
+    use crate::entity::conversations;
+    use sea_orm::PaginatorTrait;
+
+    #[tokio::test]
+    async fn ai_context_messages_stay_isolated_from_platform_messages_and_stats() {
+        let db = crate::test_support::test_db(2).await;
+        let session_id = "group:isolated-session-hash";
+        db.save_ai_conversation(
+            session_id,
+            USER_CONTEXT_ROLE,
+            r#"{"speaker":"onebot:u1","content":"你好"}"#,
+        )
+        .await
+        .unwrap();
+        db.save_ai_conversation(session_id, ROLE_ASSISTANT, "你好呀")
+            .await
+            .unwrap();
+
+        // AI 上下文专表应完整可读，且绝不污染平台消息表 `nuono_messages` 与假会话 `nuono_conversations`。
+        let rows = db.recent_ai_conversations(session_id, 20).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].role, USER_CONTEXT_ROLE);
+        assert_eq!(rows[1].role, ROLE_ASSISTANT);
+
+        assert_eq!(messages::Entity::find().count(db.orm()).await.unwrap(), 0);
+        assert_eq!(
+            conversations::Entity::find().count(db.orm()).await.unwrap(),
+            0
+        );
+        let counts = get_dashboard_counts(&db).await.unwrap();
+        assert_eq!(counts.total_messages, 0);
+        let stats = get_command_stats(&db).await.unwrap();
+        assert_eq!(stats.receive, 0);
+        assert_eq!(stats.send, 0);
+
+        // 写入一条真实平台消息后，清空 AI 会话绝不能影响平台消息流水与统计。
+        let now_ms = crate::clock::db_now().timestamp_millis();
+        let conv = crate::conversation_store::ensure_active_conversation_on(
+            db.orm(),
+            EnsureConversation {
+                platform: "onebot".into(),
+                bot_instance_id: Some("bot-1".into()),
+                scope_type: SCOPE_GROUP.into(),
+                group_id: None,
+                owner_user_id: None,
+                native_chat_id: "10001".into(),
+                native_thread_id: String::new(),
+                title: None,
+            },
+        )
+        .await
+        .unwrap();
+        crate::conversation_store::append_message_on(
+            db.orm(),
+            NewMessage {
+                conversation_id: Some(conv.id),
+                platform: "onebot".into(),
+                bot_instance_id: Some("bot-1".into()),
+                native_message_id: Some("m-1".into()),
+                reply_to_native_message_id: None,
+                sender_user_id: None,
+                sender_identity_id: None,
+                native_sender_id: Some("u1".into()),
+                native_group_id: Some("10001".into()),
+                sender_nickname: Some("测试群友".into()),
+                direction: DIRECTION_INBOUND.into(),
+                role: ROLE_USER.into(),
+                text_content: "你好".into(),
+                content_blocks_json: "[]".into(),
+                raw_payload_json: None,
+                occurred_at_ms: now_ms,
+            },
+        )
+        .await
+        .unwrap();
+
+        db.delete_ai_conversation_session(session_id).await.unwrap();
+        assert!(
+            db.recent_ai_conversations(session_id, 20)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(get_dashboard_counts(&db).await.unwrap().total_messages, 1);
+        assert_eq!(get_command_stats(&db).await.unwrap().receive, 1);
+        db.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn save_session_summary_prunes_old_compacted_context_beyond_retained_window() {
+        let db = crate::test_support::test_db(2).await;
+        let session_id = "group:pruning-window-test";
+        let total = (RETAINED_COMPACTED_CONTEXT_WINDOW + 35) as usize;
+        for idx in 0..total {
+            db.save_ai_conversation(session_id, ROLE_USER, &format!("msg-{idx}"))
+                .await
+                .unwrap();
+        }
+        let all_before = db
+            .recent_ai_conversations(session_id, total as u64 + 10)
+            .await
+            .unwrap();
+        assert_eq!(all_before.len(), total);
+
+        // 先推进压缩游标到第 20 条（少于超出窗口的 35 条）：只应裁剪前 20 条，绝不误删未压缩消息。
+        let first_cut_id = all_before[19].id;
+        assert!(
+            db.save_session_summary(SessionSummaryRecord {
+                session_id: session_id.into(),
+                summary: "阶段摘要一".into(),
+                compacted_through_message_id: first_cut_id,
+                compacted_message_count: 20,
+                updated_at: chrono::Utc::now(),
+            })
+            .await
+            .unwrap()
+        );
+        let after_first = db
+            .recent_ai_conversations(session_id, total as u64 + 10)
+            .await
+            .unwrap();
+        assert_eq!(after_first.len(), total - 20);
+        assert_eq!(after_first[0].id, all_before[20].id);
+
+        // 再推进压缩游标到第 180 条：裁剪超出回看窗口的 15 条旧消息，最终恰好保留最近 RETAINED_COMPACTED_CONTEXT_WINDOW 条。
+        let second_cut_id = all_before[179].id;
+        assert!(
+            db.save_session_summary(SessionSummaryRecord {
+                session_id: session_id.into(),
+                summary: "阶段摘要二".into(),
+                compacted_through_message_id: second_cut_id,
+                compacted_message_count: 180,
+                updated_at: chrono::Utc::now(),
+            })
+            .await
+            .unwrap()
+        );
+        let after_second = db
+            .recent_ai_conversations(session_id, total as u64 + 10)
+            .await
+            .unwrap();
+        assert_eq!(after_second.len() as u64, RETAINED_COMPACTED_CONTEXT_WINDOW);
+        assert_eq!(after_second[0].id, all_before[35].id);
+        assert_eq!(
+            after_second.last().unwrap().id,
+            all_before.last().unwrap().id
+        );
+        db.shutdown().await.unwrap();
     }
 }

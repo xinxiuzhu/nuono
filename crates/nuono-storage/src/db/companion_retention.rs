@@ -14,8 +14,8 @@ use super::Database;
 use crate::{
     entity::{
         agent_memories as memories, agent_memory_embeddings as embeddings,
-        agent_memory_graphs as graphs, agent_runs, ai_runs, assistant_turns as turns,
-        companion_memory_sources as sources, conversations, messages,
+        agent_memory_graphs as graphs, agent_runs, ai_context_messages, ai_runs,
+        assistant_turns as turns, companion_memory_sources as sources, conversations, messages,
     },
     error::{NuonoError, Result},
 };
@@ -349,6 +349,10 @@ impl Database {
             .update(&tx)
             .await?;
         }
+        ai_context_messages::Entity::delete_many()
+            .filter(ai_context_messages::Column::TurnId.is_in(ids.clone()))
+            .exec(&tx)
+            .await?;
         let settled_runs = ai_runs::Entity::find()
             .filter(ai_runs::Column::Id.is_in(ids.clone()))
             .all(&tx)

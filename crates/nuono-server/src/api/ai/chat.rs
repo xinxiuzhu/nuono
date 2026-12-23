@@ -311,10 +311,10 @@ async fn persist_web_chat_run(
     record: WebChatRunRecord<'_>,
 ) -> nuono_runtime::Result<()> {
     use nuono_runtime::conversation_store::{
-        CompletedAiRun, DIRECTION_INBOUND, DIRECTION_OUTBOUND, EnsureConversation, NewMessage,
-        PLATFORM_WEB, ROLE_ASSISTANT, ROLE_USER, SCOPE_WEB, append_message_on,
-        ensure_active_conversation_on, record_completed_ai_run_on,
+        CompletedAiRun, EnsureConversation, PLATFORM_WEB, ROLE_ASSISTANT, ROLE_USER, SCOPE_WEB,
+        append_ai_context_message_on, ensure_active_conversation_on, record_completed_ai_run_on,
     };
+    db.ensure_ai_module().await?;
     let tx = db.begin_write().await?;
     let conv = ensure_active_conversation_on(
         &tx,
@@ -330,67 +330,35 @@ async fn persist_web_chat_run(
         },
     )
     .await?;
-    let trigger_message_id = match record.user_content {
-        Some(text) => {
-            append_message_on(
-                &tx,
-                NewMessage {
-                    conversation_id: Some(conv.id.clone()),
-                    platform: PLATFORM_WEB.to_owned(),
-                    bot_instance_id: None,
-                    native_message_id: None,
-                    reply_to_native_message_id: None,
-                    sender_user_id: conv.owner_user_id,
-                    sender_identity_id: None,
-                    native_sender_id: None,
-                    native_group_id: None,
-                    sender_nickname: None,
-                    direction: DIRECTION_INBOUND.to_owned(),
-                    role: ROLE_USER.to_owned(),
-                    text_content: text.to_owned(),
-                    content_blocks_json: "[]".to_owned(),
-                    raw_payload_json: None,
-                    occurred_at_ms: record.created_at_ms,
-                },
-            )
-            .await?
-        }
-        None => None,
-    };
-    let reply_message_id = match record.assistant_content {
-        Some(text) => {
-            append_message_on(
-                &tx,
-                NewMessage {
-                    conversation_id: Some(conv.id.clone()),
-                    platform: PLATFORM_WEB.to_owned(),
-                    bot_instance_id: None,
-                    native_message_id: None,
-                    reply_to_native_message_id: None,
-                    sender_user_id: None,
-                    sender_identity_id: None,
-                    native_sender_id: None,
-                    native_group_id: None,
-                    sender_nickname: None,
-                    direction: DIRECTION_OUTBOUND.to_owned(),
-                    role: ROLE_ASSISTANT.to_owned(),
-                    text_content: text.to_owned(),
-                    content_blocks_json: "[]".to_owned(),
-                    raw_payload_json: None,
-                    occurred_at_ms: record.finished_at_ms,
-                },
-            )
-            .await?
-        }
-        None => None,
-    };
+    if let Some(text) = record.user_content {
+        append_ai_context_message_on(
+            &tx,
+            record.session_id,
+            ROLE_USER,
+            text,
+            None,
+            record.created_at_ms,
+        )
+        .await?;
+    }
+    if let Some(text) = record.assistant_content {
+        append_ai_context_message_on(
+            &tx,
+            record.session_id,
+            ROLE_ASSISTANT,
+            text,
+            None,
+            record.finished_at_ms,
+        )
+        .await?;
+    }
     record_completed_ai_run_on(
         &tx,
         CompletedAiRun {
             id: None,
             conversation_id: conv.id,
-            trigger_message_id,
-            reply_message_id,
+            trigger_message_id: None,
+            reply_message_id: None,
             user_id: conv.owner_user_id,
             provider: record.provider.to_owned(),
             model: record.model.to_owned(),

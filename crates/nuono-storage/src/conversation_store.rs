@@ -1,9 +1,6 @@
 //! 统一聊天会话容器（`nuono_conversations`）、多平台消息流水（`nuono_messages`）与 AI 推理轨迹（`nuono_ai_runs`）持久化。
 
-use nuono_app::agent::{
-    account_chat_owner,
-    input::{HistoryMessage, USER_CONTEXT_ROLE},
-};
+use nuono_app::agent::account_chat_owner;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, EntityTrait, QueryFilter,
     QueryOrder, QuerySelect, Set, Statement,
@@ -11,6 +8,7 @@ use sea_orm::{
 use serde_json::Value;
 
 use crate::db::Database;
+pub use crate::db::ai_conversations::append_ai_context_message_on;
 use crate::entity::{ai_runs, conversations, messages, users};
 use crate::error::{NuonoError, Result};
 
@@ -36,11 +34,10 @@ pub const AI_RUN_STATUS_SUCCEEDED: &str = "succeeded";
 pub const AI_RUN_STATUS_FAILED: &str = "failed";
 pub const AI_RUN_STATUS_CANCELLED: &str = "cancelled";
 
-/// 供 AI 对话读取与历史接口复用的消息投影（底层来自 `nuono_conversations` 与 `nuono_messages`）。
+/// 供 AI 对话读取与历史接口复用的消息投影（底层来自 AI 短期上下文专表 `nuono_ai_context_messages`）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConversationMessageRow {
     pub id: i64,
-    pub conversation_id: String,
     pub session_id: String,
     pub role: String,
     pub content: String,
@@ -153,43 +150,6 @@ pub(crate) fn parse_session_key(session_id: &str) -> (String, String, Option<i64
     (PLATFORM_WEB.to_owned(), SCOPE_WEB.to_owned(), None)
 }
 
-/// 将上层对话角色与内容编码为 `nuono_messages` 的规范列（保持 `role` 落在允许枚举内，不重复存放纯文本）。
-pub(crate) fn encode_message_payload(
-    role: &str,
-    content: &str,
-) -> Result<(&'static str, String, String)> {
-    if role == USER_CONTEXT_ROLE {
-        let text_content = HistoryMessage::decode(role, content)
-            .map(|msg| msg.content)
-            .unwrap_or_else(|| content.to_owned());
-        let blocks = serde_json::to_string(&serde_json::json!([
-            {"type": "user_context", "raw": content}
-        ]))?;
-        return Ok((ROLE_USER, text_content, blocks));
-    }
-    let db_role = match role {
-        ROLE_ASSISTANT => ROLE_ASSISTANT,
-        ROLE_SYSTEM => ROLE_SYSTEM,
-        _ => ROLE_USER,
-    };
-    Ok((db_role, content.to_owned(), "[]".to_owned()))
-}
-
-/// 将 `nuono_messages` 中的规范列还原为 AI 对话上下文使用的角色与正文。
-pub(crate) fn decode_message_payload(row: &messages::Model) -> (String, String) {
-    if row.content_blocks_json != "[]"
-        && let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&row.content_blocks_json)
-        && let Some(raw) = items.first().and_then(|item| {
-            (item.get("type").and_then(Value::as_str) == Some(USER_CONTEXT_ROLE))
-                .then(|| item.get("raw").and_then(Value::as_str))
-                .flatten()
-        })
-    {
-        return (USER_CONTEXT_ROLE.to_owned(), raw.to_owned());
-    }
-    (row.role.clone(), row.text_content.clone())
-}
-
 /// 在调用方事务或连接上定位或创建活跃会话容器。
 pub async fn ensure_active_conversation_on<C: ConnectionTrait>(
     conn: &C,
@@ -286,24 +246,6 @@ pub async fn ensure_session_conversation_on<C: ConnectionTrait>(
         },
     )
     .await
-}
-
-/// 按运行时会话键查找已有活跃会话容器（不触发创建）。
-pub async fn find_session_conversation_on<C: ConnectionTrait>(
-    conn: &C,
-    session_id: &str,
-) -> Result<Option<conversations::Model>> {
-    let (platform, scope_type, _) = parse_session_key(session_id);
-    Ok(conversations::Entity::find()
-        .filter(conversations::Column::Platform.eq(platform))
-        .filter(conversations::Column::BotInstanceId.is_null())
-        .filter(conversations::Column::ScopeType.eq(scope_type))
-        .filter(conversations::Column::NativeChatId.eq(session_id))
-        .filter(conversations::Column::NativeThreadId.eq(""))
-        .filter(conversations::Column::Status.eq(CONVERSATION_STATUS_ACTIVE))
-        .order_by_desc(conversations::Column::CreatedAtMs)
-        .one(conn)
-        .await?)
 }
 
 /// 归档指定会话（用于 `/new` 重置上下文而不丢失历史记录）。

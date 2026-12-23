@@ -123,29 +123,13 @@ async fn a_restored_conversation_is_deleted_again_but_newer_messages_survive() {
             .unwrap()
             .is_empty()
     );
-    let conv = crate::conversation_store::ensure_session_conversation_on(db.orm(), scope)
-        .await
-        .unwrap();
-    crate::conversation_store::append_message_on(
+    crate::conversation_store::append_ai_context_message_on(
         db.orm(),
-        crate::conversation_store::NewMessage {
-            conversation_id: Some(conv.id),
-            platform: conv.platform,
-            bot_instance_id: None,
-            native_message_id: None,
-            reply_to_native_message_id: None,
-            sender_user_id: conv.owner_user_id,
-            sender_identity_id: None,
-            native_sender_id: None,
-            native_group_id: None,
-            sender_nickname: None,
-            direction: crate::conversation_store::DIRECTION_INBOUND.into(),
-            role: crate::conversation_store::ROLE_USER.into(),
-            text_content: "new conversation".into(),
-            content_blocks_json: "[]".into(),
-            raw_payload_json: None,
-            occurred_at_ms: (deletion.through + chrono::Duration::seconds(1)).timestamp_millis(),
-        },
+        scope,
+        crate::conversation_store::ROLE_USER,
+        "new conversation",
+        None,
+        (deletion.through + chrono::Duration::seconds(1)).timestamp_millis(),
     )
     .await
     .unwrap();

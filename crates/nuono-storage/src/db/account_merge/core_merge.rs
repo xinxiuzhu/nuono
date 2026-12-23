@@ -319,6 +319,7 @@ pub(super) async fn merge_plan(
         // 历史记录中的操作者 ID 与检查点内容保持不变，仅将私聊清理作用域（session_id）迁移到目标账号；
         // 任何尚未结束或待审批的可恢复 Agent 任务必须在合并前完成或取消。
         for table in [
+            "nuono_ai_context_messages",
             "nuono_agent_runs",
             "nuono_agent_session_summaries",
             "nuono_agent_tool_approvals",
@@ -735,6 +736,7 @@ pub(super) async fn merge_assistant_and_notifications(
         ))
         .await?;
         for (table, column) in [
+            ("nuono_ai_context_messages", "session_id"),
             ("nuono_assistant_turns", "scope_key"),
             ("nuono_agent_memories", "scope_key"),
             ("nuono_companion_memory_sources", "scope_key"),

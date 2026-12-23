@@ -64,6 +64,11 @@ const AI_MODULE_MIGRATIONS: &[(&str, &str, &str)] = &[
         include_str!("../../migrations/ai_m0007_persona_quota_reply.sql"),
         include_str!("../../migrations_sqlite/ai_m0007_persona_quota_reply.sql"),
     ),
+    (
+        "ai_m0008_ai_context_messages",
+        include_str!("../../migrations/ai_m0008_ai_context_messages.sql"),
+        include_str!("../../migrations_sqlite/ai_m0008_ai_context_messages.sql"),
+    ),
 ];
 
 /// 供数据库初始化与跨数据库可移植迁移使用的框架核心双端不可变建表 SQL 定义。
@@ -239,6 +244,10 @@ pub(crate) async fn run_framework(conn: &DatabaseConnection) -> Result<bool> {
                     _ => unreachable!(),
                 })
                 .await?;
+            if *name == "ai_m0008_ai_context_messages" {
+                migrate_legacy_ai_context_messages_on(&transaction, conn.get_database_backend())
+                    .await?;
+            }
             transaction.execute_raw(Statement::from_sql_and_values(conn.get_database_backend(),
                 "INSERT INTO nuono_schema_migrations(module,version,description,checksum,applied_at_ms) VALUES('ai',$1,$2,$3,$4)",
                 [version.into(),(*name).into(),digest.into(),chrono::Utc::now().timestamp_millis().into()])).await?;
@@ -293,11 +302,133 @@ pub(crate) async fn ensure_ai_module(conn: &DatabaseConnection) -> Result<()> {
                 _ => unreachable!(),
             })
             .await?;
+        if *name == "ai_m0008_ai_context_messages" {
+            migrate_legacy_ai_context_messages_on(&transaction, conn.get_database_backend())
+                .await?;
+        }
         transaction.execute_raw(Statement::from_sql_and_values(conn.get_database_backend(),
             "INSERT INTO nuono_schema_migrations(module,version,description,checksum,applied_at_ms) VALUES('ai',$1,$2,$3,$4)",
             [version.into(),(*name).into(),digest.into(),chrono::Utc::now().timestamp_millis().into()])).await?;
     }
     transaction.commit().await?;
+    Ok(())
+}
+
+/// 将早期混写在 `nuono_messages`（`bot_instance_id IS NULL`）里的 AI 上下文记录无损迁移到专表
+/// `nuono_ai_context_messages`，保留原始 `id` 以便滚动摘要游标无缝衔接，并清理假会话与重复流水。
+async fn migrate_legacy_ai_context_messages_on(
+    tx: &DatabaseTransaction,
+    backend: DbBackend,
+) -> Result<()> {
+    let sql = match backend {
+        DbBackend::Postgres => {
+            "INSERT INTO nuono_ai_context_messages (id, session_id, role, content, turn_id, occurred_at_ms)
+             SELECT
+                 m.id,
+                 c.native_chat_id,
+                 CASE
+                     WHEN jsonb_typeof(m.content_blocks_json::jsonb) = 'array'
+                          AND jsonb_array_length(m.content_blocks_json::jsonb) > 0
+                          AND m.content_blocks_json::jsonb -> 0 ->> 'type' = 'user_context'
+                          AND m.content_blocks_json::jsonb -> 0 ->> 'raw' IS NOT NULL
+                         THEN 'user_context'
+                     WHEN m.role IN ('user', 'assistant', 'system')
+                         THEN m.role
+                     ELSE 'user'
+                 END,
+                 CASE
+                     WHEN jsonb_typeof(m.content_blocks_json::jsonb) = 'array'
+                          AND jsonb_array_length(m.content_blocks_json::jsonb) > 0
+                          AND m.content_blocks_json::jsonb -> 0 ->> 'type' = 'user_context'
+                          AND m.content_blocks_json::jsonb -> 0 ->> 'raw' IS NOT NULL
+                         THEN m.content_blocks_json::jsonb -> 0 ->> 'raw'
+                     ELSE m.text_content
+                 END,
+                 (
+                     SELECT r.id
+                     FROM nuono_ai_runs r
+                     WHERE (r.trigger_message_id = m.id OR r.reply_message_id = m.id)
+                       AND octet_length(r.id) BETWEEN 1 AND 64
+                     LIMIT 1
+                 ),
+                 m.occurred_at_ms
+             FROM nuono_messages m
+             JOIN nuono_conversations c ON m.conversation_id = c.id
+             WHERE c.bot_instance_id IS NULL
+               AND octet_length(c.native_chat_id) BETWEEN 1 AND 1024;
+             SELECT setval(
+                 pg_get_serial_sequence('nuono_ai_context_messages', 'id'),
+                 COALESCE((SELECT MAX(id) FROM nuono_ai_context_messages), 1),
+                 EXISTS(SELECT 1 FROM nuono_ai_context_messages)
+             );
+             DELETE FROM nuono_messages
+             WHERE conversation_id IN (
+                 SELECT id FROM nuono_conversations WHERE bot_instance_id IS NULL
+             );
+             UPDATE nuono_agent_runs
+             SET conversation_id = NULL
+             WHERE conversation_id IN (
+                 SELECT id FROM nuono_conversations WHERE bot_instance_id IS NULL
+             );
+             DELETE FROM nuono_conversations
+             WHERE bot_instance_id IS NULL
+               AND id NOT IN (SELECT conversation_id FROM nuono_ai_runs)
+               AND id NOT IN (
+                   SELECT conversation_id FROM nuono_assistant_turns WHERE conversation_id IS NOT NULL
+               );"
+        }
+        DbBackend::Sqlite => {
+            "INSERT INTO nuono_ai_context_messages (id, session_id, role, content, turn_id, occurred_at_ms)
+             SELECT
+                 m.id,
+                 c.native_chat_id,
+                 CASE
+                     WHEN json_valid(m.content_blocks_json)
+                          AND json_extract(m.content_blocks_json, '$[0].type') = 'user_context'
+                          AND json_extract(m.content_blocks_json, '$[0].raw') IS NOT NULL
+                         THEN 'user_context'
+                     WHEN m.role IN ('user', 'assistant', 'system')
+                         THEN m.role
+                     ELSE 'user'
+                 END,
+                 CASE
+                     WHEN json_valid(m.content_blocks_json)
+                          AND json_extract(m.content_blocks_json, '$[0].type') = 'user_context'
+                          AND json_extract(m.content_blocks_json, '$[0].raw') IS NOT NULL
+                         THEN CAST(json_extract(m.content_blocks_json, '$[0].raw') AS TEXT)
+                     ELSE m.text_content
+                 END,
+                 (
+                     SELECT r.id
+                     FROM nuono_ai_runs r
+                     WHERE (r.trigger_message_id = m.id OR r.reply_message_id = m.id)
+                       AND length(CAST(r.id AS BLOB)) BETWEEN 1 AND 64
+                     LIMIT 1
+                 ),
+                 m.occurred_at_ms
+             FROM nuono_messages m
+             JOIN nuono_conversations c ON m.conversation_id = c.id
+             WHERE c.bot_instance_id IS NULL
+               AND length(CAST(c.native_chat_id AS BLOB)) BETWEEN 1 AND 1024;
+             DELETE FROM nuono_messages
+             WHERE conversation_id IN (
+                 SELECT id FROM nuono_conversations WHERE bot_instance_id IS NULL
+             );
+             UPDATE nuono_agent_runs
+             SET conversation_id = NULL
+             WHERE conversation_id IN (
+                 SELECT id FROM nuono_conversations WHERE bot_instance_id IS NULL
+             );
+             DELETE FROM nuono_conversations
+             WHERE bot_instance_id IS NULL
+               AND id NOT IN (SELECT conversation_id FROM nuono_ai_runs)
+               AND id NOT IN (
+                   SELECT conversation_id FROM nuono_assistant_turns WHERE conversation_id IS NOT NULL
+               );"
+        }
+        other => return Err(unsupported_backend(other)),
+    };
+    tx.execute_unprepared(sql).await?;
     Ok(())
 }
 
@@ -634,6 +765,133 @@ mod tests {
             .expect("应能读回刚写入的 64 位记录");
         assert_eq!(row.try_get::<i64>("", "id").unwrap(), large_id);
         assert_eq!(row.try_get::<i64>("", "created_at_ms").unwrap(), ts_ms);
+        db.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn ai_m0008_migrates_legacy_ai_context_out_of_nuono_messages_preserving_ids() {
+        let db = crate::test_support::test_db(2).await;
+        // 模拟老库状态：已安装到 ai_m0007，但尚未执行 ai_m0008，且 nuono_messages 中混杂着平台消息与 AI 上下文副本。
+        db.ensure_ai_module().await.unwrap();
+        db.orm()
+            .execute_unprepared("DROP TABLE nuono_ai_context_messages")
+            .await
+            .unwrap();
+        db.orm()
+            .execute_raw(Statement::from_string(
+                db.backend(),
+                "DELETE FROM nuono_schema_migrations WHERE module = 'ai' AND version = 8",
+            ))
+            .await
+            .unwrap();
+
+        let now_ms = crate::clock::db_now().timestamp_millis();
+        let platform_conv = crate::conversation_store::ensure_active_conversation_on(
+            db.orm(),
+            crate::conversation_store::EnsureConversation {
+                platform: "onebot".into(),
+                bot_instance_id: Some("bot-real".into()),
+                scope_type: crate::conversation_store::SCOPE_GROUP.into(),
+                group_id: None,
+                owner_user_id: None,
+                native_chat_id: "88888".into(),
+                native_thread_id: String::new(),
+                title: None,
+            },
+        )
+        .await
+        .unwrap();
+        let legacy_ai_conv = crate::conversation_store::ensure_session_conversation_on(
+            db.orm(),
+            "group:legacy-sha256-session",
+        )
+        .await
+        .unwrap();
+
+        let platform_msg_id = crate::conversation_store::append_message_on(
+            db.orm(),
+            crate::conversation_store::NewMessage {
+                conversation_id: Some(platform_conv.id.clone()),
+                platform: "onebot".into(),
+                bot_instance_id: Some("bot-real".into()),
+                native_message_id: Some("plat-1".into()),
+                reply_to_native_message_id: None,
+                sender_user_id: None,
+                sender_identity_id: None,
+                native_sender_id: Some("u1".into()),
+                native_group_id: Some("88888".into()),
+                sender_nickname: Some("群友A".into()),
+                direction: crate::conversation_store::DIRECTION_INBOUND.into(),
+                role: crate::conversation_store::ROLE_USER.into(),
+                text_content: "平台原始消息".into(),
+                content_blocks_json: "[]".into(),
+                raw_payload_json: None,
+                occurred_at_ms: now_ms,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let raw_envelope = r#"{"speaker":"onebot:u1","content":"旧 AI 上下文"}"#;
+        let blocks = serde_json::json!([{"type": "user_context", "raw": raw_envelope}]).to_string();
+        let legacy_ai_msg_id = crate::conversation_store::append_message_on(
+            db.orm(),
+            crate::conversation_store::NewMessage {
+                conversation_id: Some(legacy_ai_conv.id.clone()),
+                platform: "web".into(),
+                bot_instance_id: None,
+                native_message_id: None,
+                reply_to_native_message_id: None,
+                sender_user_id: None,
+                sender_identity_id: None,
+                native_sender_id: None,
+                native_group_id: None,
+                sender_nickname: None,
+                direction: crate::conversation_store::DIRECTION_INBOUND.into(),
+                role: crate::conversation_store::ROLE_USER.into(),
+                text_content: "旧 AI 上下文".into(),
+                content_blocks_json: blocks,
+                raw_payload_json: None,
+                occurred_at_ms: now_ms,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        // 重新跑 AI 模块迁移：应执行 ai_m0008 并无损搬迁旧上下文、清理假会话与重复流水。
+        ensure_ai_module(db.orm()).await.unwrap();
+
+        let migrated = db
+            .recent_ai_conversations("group:legacy-sha256-session", 10)
+            .await
+            .unwrap();
+        assert_eq!(migrated.len(), 1);
+        assert_eq!(migrated[0].id, legacy_ai_msg_id);
+        assert_eq!(migrated[0].role, nuono_app::agent::input::USER_CONTEXT_ROLE);
+        assert_eq!(migrated[0].content, raw_envelope);
+
+        // 平台消息完好无损，重复 AI 副本和假会话已被清除。
+        let remaining_messages = crate::messages::get_messages(&db, 20).await.unwrap();
+        assert_eq!(remaining_messages.len(), 1);
+        assert_eq!(remaining_messages[0].id, platform_msg_id);
+        assert_eq!(
+            remaining_messages[0].content.as_deref(),
+            Some("平台原始消息")
+        );
+
+        // 迁移后继续写入新 AI 上下文，自增主键必须严格递增且不冲突。
+        db.save_ai_conversation("group:legacy-sha256-session", "assistant", "新回复")
+            .await
+            .unwrap();
+        let after_write = db
+            .recent_ai_conversations("group:legacy-sha256-session", 10)
+            .await
+            .unwrap();
+        assert_eq!(after_write.len(), 2);
+        assert!(after_write[1].id > legacy_ai_msg_id);
+        assert_eq!(after_write[1].content, "新回复");
         db.shutdown().await.unwrap();
     }
 }

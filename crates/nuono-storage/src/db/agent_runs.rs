@@ -30,11 +30,9 @@ impl Database {
         self.ensure_ai_module().await?;
         let tx = self.begin_write().await?;
         super::account_state::lock_private_account_on(&tx, &run.session_id).await?;
-        let conv =
-            crate::conversation_store::ensure_session_conversation_on(&tx, &run.session_id).await?;
         agent_runs::ActiveModel {
             id: Set(run.id),
-            conversation_id: Set(Some(conv.id)),
+            conversation_id: Set(None),
             parent_id: Set(run.parent_id),
             session_id: Set(run.session_id),
             status: Set(run.status),
@@ -204,22 +202,9 @@ impl Database {
             return Ok(false);
         }
         for child in children {
-            let child_conversation_id =
-                if child.session_id == saved.session_id && saved.conversation_id.is_some() {
-                    saved.conversation_id.clone()
-                } else {
-                    Some(
-                        crate::conversation_store::ensure_session_conversation_on(
-                            &tx,
-                            &child.session_id,
-                        )
-                        .await?
-                        .id,
-                    )
-                };
             agent_runs::ActiveModel {
                 id: Set(child.id),
-                conversation_id: Set(child_conversation_id),
+                conversation_id: Set(None),
                 parent_id: Set(child.parent_id),
                 session_id: Set(child.session_id),
                 status: Set(child.status),
