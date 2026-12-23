@@ -51,6 +51,9 @@ async fn event_and_approval_runtimes_follow_plugin_tool_registration_and_removal
         RuntimeToolPlugin,
         nuono_plugin::MountedPlugin::new().with_tool(EchoTool),
     );
+    h.db.sync_plugins_batch(&[(plugin.name(), "1", &serde_json::json!({}))])
+        .await
+        .unwrap();
     h.host.register_scoped_plugin_tools(&plugin).await.unwrap();
     assert!(runtime.tool_registry().get(tool_name).is_some());
     let rebound = h.host.bind_runtime(h.db.clone(), config);

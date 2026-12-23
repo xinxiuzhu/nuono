@@ -80,6 +80,7 @@ pub fn build_tool_command(config_path: &Path) -> Result<(Command, BuildToolKind)
 }
 
 /// 为启动器重启构造构建与运行命令：优先沿用当前识别到的 Forge，否则回退到指定的 Cargo 入口。
+#[cfg(unix)]
 pub(crate) fn build_tool_command_for_restart(
     config_path: &Path,
     fallback_cargo: &OsStr,

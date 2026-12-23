@@ -2521,7 +2521,10 @@ mod resource_tests {
                     ("ratio".into(), ConfigValue::Float(2.5)),
                     ("token".into(), ConfigValue::String("secret-1".into())),
                     ("prefix".into(), ConfigValue::ListStr(vec!["!".into()])),
-                    ("area".into(), ConfigValue::String("ALL".into())),
+                    (
+                        "min_permission".into(),
+                        ConfigValue::String("Everyone".into()),
+                    ),
                 ]),
                 Some(&rev1),
             )
@@ -2532,7 +2535,7 @@ mod resource_tests {
         assert_eq!(
             saved.service,
             serde_json::Map::from_iter([("prefix".into(), serde_json::json!(["!"]))]),
-            "与默认值相同的服务字段 area 不应落库"
+            "与默认值相同的服务字段 min_permission 不应落库"
         );
 
         // 将全部字段改回代码默认值（含浮点 1.0 用整数 1 表示、密钥清空为空串）后，库中差异应全部清空。

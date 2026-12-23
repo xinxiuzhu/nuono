@@ -37,10 +37,12 @@ pub use discovery::{
 };
 #[cfg(test)]
 use discovery::{discover_workspace_patch_crates, generate};
+#[cfg(all(test, unix))]
+use process::stop_child;
+#[cfg(test)]
+use process::strip_verbatim_wide;
 pub use process::{BuildOutput, external_path, run_logged, shutdown_operations, target_dir};
 use process::{CommandLifecycle, run_logged_with_outputs, write_if_changed};
-#[cfg(test)]
-use process::{stop_child, strip_verbatim_wide};
 /// 暂禁编译标记文件：存在该文件的源码扩展将跳过编译链接，但完整保留源码与业务数据。
 pub const DISABLED_MARKER: &str = ".nuono-disabled";
 
