@@ -28,7 +28,7 @@ impl PermissionStore for TestPermissions {
         user_id: &str,
     ) -> std::result::Result<Option<nuono_app::auth::Role>, String> {
         Ok(match user_id {
-            "master" => Some(nuono_app::auth::Role::Owner),
+            "master" | "9999" => Some(nuono_app::auth::Role::Owner),
             "superuser" => Some(nuono_app::auth::Role::Admin),
             _ => None,
         })
@@ -1293,6 +1293,117 @@ async fn help_card_renders_plugin_level2_entries_prefix_changes_and_permissions(
     let detail_img = replies.last_image();
     assert_eq!(detail_img.width(), 1040);
     assert!(detail_img.height() > 250);
+
+    let _ = db.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn clear_command_clears_private_and_admin_group_sessions_only() {
+    let root = std::env::temp_dir().join(format!("nuono-clear-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let db = nuono_storage::test_support::test_db(4).await;
+    db.ensure_ai_module().await.unwrap();
+    let config = Arc::new(ConfigManager::for_test(
+        NuonoConfig::default(),
+        root.join("nuono.toml"),
+    ));
+    let permissions = Arc::new(PermissionManager::new(TestPermissions {
+        fail: Arc::new(AtomicBool::new(false)),
+    }));
+    let commands = CoreCommands::new(config.clone(), permissions, SystemMonitor::new())
+        .with_database(db.clone());
+    let replies = Arc::new(Replies::default());
+
+    let snapshot = config.snapshot().await;
+    for trigger in ["nuono 清空", "nuono清空", "nuono clear"] {
+        let matched = match_command(trigger, &snapshot.core_commands).expect(trigger);
+        assert_eq!(matched.resolved.definition.id, CoreCommandId::Clear);
+    }
+
+    let private_event = json!({
+        "post_type": "message",
+        "message_type": "private",
+        "raw_message": "nuono 清空",
+        "user_id": 1001,
+        "message_id": "m_priv_clear",
+    });
+    let private_sid = nuono_app::agent::AgentContext::from_runtime_event(1, &private_event)
+        .unwrap()
+        .session_id();
+    db.save_ai_conversation(&private_sid, "user", "旧私聊消息")
+        .await
+        .unwrap();
+
+    let group_event = json!({
+        "post_type": "message",
+        "message_type": "group",
+        "raw_message": "nuono clear",
+        "user_id": 9999,
+        "group_id": 2002,
+        "message_id": "m_grp_clear",
+    });
+    let group_sid = nuono_app::agent::AgentContext::from_runtime_event(1, &group_event)
+        .unwrap()
+        .session_id();
+    db.save_ai_conversation(&group_sid, "user", "旧群聊消息")
+        .await
+        .unwrap();
+
+    let make_ctx = |event: Value| RuntimeEventContext {
+        locale: nuono_app::localization::LocaleContext::default(),
+        bot_id: 1,
+        raw_text: "",
+        event,
+        bot_sender: None,
+        action_sink: Some(replies.clone()),
+        action_transport: None,
+        domain_event: None,
+        unified_event: None,
+        resolved_user_id: None,
+        resolved_identity_id: None,
+        web_chat_account_id: None,
+        blocked: false,
+        is_message: true,
+        is_notice: false,
+        service_only: false,
+        quote_reply: true,
+        command_quote_reply: false,
+        markdown_reply: false,
+        reply_attempts: AtomicUsize::new(0),
+        reply_ok: AtomicUsize::new(0),
+    };
+
+    // 1. 私聊普通用户可直接清空自己的会话，不影响群聊会话。
+    let mut priv_ctx = make_ctx(private_event);
+    commands.handle(&mut priv_ctx).await.unwrap();
+    assert!(priv_ctx.blocked);
+    assert!(replies.last_text().contains("已清空当前会话"));
+    assert!(
+        db.recent_ai_conversations(&private_sid, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        db.recent_ai_conversations(&group_sid, 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // 2. 群聊机器人管理员可直接清空群聊会话。
+    let mut grp_ctx = make_ctx(group_event);
+    commands.handle(&mut grp_ctx).await.unwrap();
+    assert!(grp_ctx.blocked);
+    assert!(replies.last_text().contains("已清空当前会话"));
+    assert!(
+        db.recent_ai_conversations(&group_sid, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
     let _ = db.shutdown().await;
     let _ = std::fs::remove_dir_all(&root);

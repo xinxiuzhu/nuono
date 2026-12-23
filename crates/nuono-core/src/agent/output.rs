@@ -18,8 +18,8 @@ use tokio::{
 };
 
 const MAX_SEGMENTS: usize = 32;
-/// 群聊智能自动引用阈值：从收到触发消息到实际发出回复超过该时长时，自动附带引用以便群友定位原问题。
-const AUTO_QUOTE_GROUP_SLOW_SECS: u64 = 8;
+/// 群聊智能自动引用兜底阈值：无人插话时正常推理直接自然接话，仅超过该时长才补附引用避免脱节。
+const AUTO_QUOTE_GROUP_SLOW_SECS: u64 = 120;
 
 /// 进程级会话入站活跃序号表：每次收到聊天消息 O(1) 自增，零数据库开销，用于判断 AI 思考期间群内是否有人插话。
 fn session_activity_map() -> &'static DashMap<String, u64> {

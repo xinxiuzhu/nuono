@@ -6,6 +6,7 @@
 
 mod account;
 mod auth;
+mod clear;
 mod help;
 mod restart;
 mod status;
@@ -29,6 +30,7 @@ use crate::error::{NuonoError, Result};
 pub enum CoreCommandId {
     Help,
     Status,
+    Clear,
     Bind,
     Account,
     Restart,
@@ -40,6 +42,7 @@ impl CoreCommandId {
         match self {
             Self::Help => "help",
             Self::Status => "status",
+            Self::Clear => "clear",
             Self::Bind => "bind",
             Self::Account => "account",
             Self::Restart => "restart",
@@ -129,7 +132,7 @@ pub struct MatchedCoreCommand<'a> {
     pub via_prefix: bool,
 }
 
-const DEFINITIONS: [CoreCommandDefinition; 6] = [
+const DEFINITIONS: [CoreCommandDefinition; 7] = [
     CoreCommandDefinition {
         id: CoreCommandId::Help,
         key: "help",
@@ -151,6 +154,18 @@ const DEFINITIONS: [CoreCommandDefinition; 6] = [
         description: "查看 Nuono 图片状态卡与插件公开统计",
         arg_hint: None,
         default_permission: CoreCommandPermission::Everyone,
+        min_permission: CoreCommandPermission::Everyone,
+        accepts_args: false,
+    },
+    CoreCommandDefinition {
+        id: CoreCommandId::Clear,
+        key: "clear",
+        name: "清空",
+        english: "clear",
+        display_name: "清空 AI 上下文",
+        description: "清空当前群聊或私聊的 AI 对话上下文与滚动摘要（保留长期记忆）",
+        arg_hint: None,
+        default_permission: CoreCommandPermission::GroupAdmin,
         min_permission: CoreCommandPermission::Everyone,
         accepts_args: false,
     },
@@ -749,7 +764,12 @@ impl CoreCommands {
                 }
             }
             CoreCommandPermission::GroupAdmin => {
-                if let Err(error) = auth::authorize_group_admin(self, ctx).await {
+                // 清空上下文在私聊中仅影响发送者自己的会话，直接放行；群聊与频道继续核验群管或机器人管理员。
+                let allow_private_self_clear =
+                    command.id == CoreCommandId::Clear && clear::is_private_session(ctx);
+                if !allow_private_self_clear
+                    && let Err(error) = auth::authorize_group_admin(self, ctx).await
+                {
                     record_outcome(ctx, command.key, "denied");
                     ctx.send_reply_text(error.render(ctx.locale.locale), "CoreCommands")
                         .await;
@@ -765,6 +785,9 @@ impl CoreCommands {
             }
             CoreCommandId::Status => {
                 status::handle(self, ctx).await;
+            }
+            CoreCommandId::Clear => {
+                clear::handle(self, ctx).await;
             }
             CoreCommandId::Bind => {
                 account::handle_bind(

@@ -281,12 +281,13 @@ fn auto_quote_adapts_to_group_interruption_slow_reply_and_private_chat() {
         is_group: true,
         user_replied_to_history: false,
     };
-    // 群聊安静且快速回复：直接接话，不引用。
+    // 群聊安静且无人插话时，正常模型推理耗时（如 30 秒）直接接话，不机械引用。
     assert!(!group_quiet.should_quote_at(10, now + Duration::from_secs(2)));
-    // 思考期间群里有人插话：自动引用。
+    assert!(!group_quiet.should_quote_at(10, now + Duration::from_secs(30)));
+    // 思考期间群里有人插话：立即自动引用。
     assert!(group_quiet.should_quote_at(11, now + Duration::from_secs(2)));
-    // 群聊回复耗时达到阈值：自动引用。
-    assert!(group_quiet.should_quote_at(10, now + Duration::from_secs(9)));
+    // 群聊回复耗时超过 2 分钟兜底阈值：自动引用避免脱节。
+    assert!(group_quiet.should_quote_at(10, now + Duration::from_secs(121)));
 
     let private_dm = QuoteDeliveryPlan {
         is_group: false,

@@ -28,7 +28,7 @@ const fn default_core_command_enabled() -> bool {
 /// 单个系统核心指令的运行策略。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoreCommandPolicy {
-    /// 核心指令稳定标识（`help` / `status` / `bind` / `account` / `restart` / `update_all`）。
+    /// 核心指令稳定标识（`help` / `status` / `clear` / `bind` / `account` / `restart` / `update_all`）。
     pub id: String,
     /// 是否启用该指令。
     #[serde(default = "default_core_command_enabled")]

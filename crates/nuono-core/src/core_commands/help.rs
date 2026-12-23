@@ -25,6 +25,7 @@ const MAX_PLUGIN_HELP_COMMANDS: usize = 20;
 
 const ICON_HELP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 0 1 5 0c0 2-2.5 2-2.5 4"/><circle cx="12" cy="17" r="0.8" fill="#000"/></svg>"##;
 const ICON_STATUS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>"##;
+const ICON_CLEAR: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>"##;
 const ICON_BIND: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.07 0l2.12-2.12a5 5 0 0 0-7.07-7.07L10.5 5.43"/><path d="M14 11a5 5 0 0 0-7.07 0L4.81 13.12a5 5 0 1 0 7.07 7.07L13.5 18.57"/></svg>"##;
 const ICON_ACCOUNT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>"##;
 const ICON_RESTART: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>"##;
@@ -606,6 +607,7 @@ fn core_command_icon(key: &str) -> HelpIcon {
     match key {
         "help" => HelpIcon::svg(ICON_HELP),
         "status" => HelpIcon::svg(ICON_STATUS),
+        "clear" => HelpIcon::svg(ICON_CLEAR),
         "bind" => HelpIcon::svg(ICON_BIND),
         "account" => HelpIcon::svg(ICON_ACCOUNT),
         "restart" => HelpIcon::svg(ICON_RESTART),
@@ -634,6 +636,13 @@ fn localized_title(key: &str, locale: Locale) -> String {
     match key {
         "help" => localized(locale, "系统帮助", "Help", "ヘルプ", "도움말"),
         "status" => localized(locale, "运行状态", "Status", "ステータス", "실행 상태"),
+        "clear" => localized(
+            locale,
+            "清空 AI 上下文",
+            "Clear AI Context",
+            "AI 会話をクリア",
+            "AI 컨텍스트 비우기",
+        ),
         "bind" => localized(
             locale,
             "账号绑定",
@@ -675,6 +684,13 @@ fn localized_description(key: &str, locale: Locale) -> String {
             "Show Nuono status card and public plugin stats",
             "Nuono のステータスカードと公開プラグイン統計を表示",
             "Nuono 상태 카드 및 공개 플러그인 통계 보기",
+        ),
+        "clear" => localized(
+            locale,
+            "清空当前群聊或私聊的 AI 对话上下文与滚动摘要（保留长期记忆）",
+            "Clear AI conversation context and rolling summary for this chat (keeps long-term memories)",
+            "現在のチャットの AI 会話コンテキストと要約をクリア（長期記憶は保持）",
+            "현재 대화의 AI 컨텍스트와 요약을 비움(장기 기억 유지)",
         ),
         "bind" => localized(
             locale,
