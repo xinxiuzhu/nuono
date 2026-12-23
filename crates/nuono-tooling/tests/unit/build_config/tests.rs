@@ -415,6 +415,7 @@ fn build_profile_overrides_apply_from_nuono_toml_and_yield_to_explicit_env() {
 
     // 非法取值必须拒绝加载。
     for bad in [
+        "[build]\ntool = \"rustc\"\n",
         "[build]\njobs = 0\n",
         "[build]\nopt_level = 9\n",
         "[build]\nlto = \"invalid\"\n",
@@ -423,4 +424,143 @@ fn build_profile_overrides_apply_from_nuono_toml_and_yield_to_explicit_env() {
         std::fs::write(&path, bad).unwrap();
         assert!(load_build_config(&path).is_err(), "应拒绝非法配置: {bad}");
     }
+}
+
+#[test]
+fn build_tool_auto_detects_forge_from_runtime_or_compile_time_without_hijacking_cargo() {
+    let root = tempfile::tempdir().unwrap();
+    let forge_home = root.path().join("forge");
+    let forge_bin = forge_home
+        .join("bin")
+        .join(format!("forge{}", std::env::consts::EXE_SUFFIX));
+    let cargo_home = root.path().join("cargo");
+    let rustup_home = root.path().join("rustup");
+    let cargo_name = format!("cargo{}", std::env::consts::EXE_SUFFIX);
+    let old_bin = rustup_home.join("toolchains/1.100.1-host/bin");
+    let proxy = cargo_home.join("bin").join(&cargo_name);
+    std::fs::create_dir_all(forge_bin.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(proxy.parent().unwrap()).unwrap();
+    std::fs::write(&forge_bin, "forge").unwrap();
+    std::fs::write(&proxy, "proxy").unwrap();
+
+    let default_cfg = BuildConfig::default();
+
+    // 1. 仅安装了 Forge（PATH / FORGE_HOME 存在），但用户显式用普通 cargo 启动：保持 Cargo，不误切 Forge。
+    let plain_cargo_env = std::collections::BTreeMap::from([
+        ("FORGE_HOME", forge_home.clone().into_os_string()),
+        (
+            "PATH",
+            std::env::join_paths([forge_bin.parent().unwrap(), Path::new("/usr/bin")]).unwrap(),
+        ),
+    ]);
+    let (cmd, tool) = build_tool_command_for(&default_cfg, OsStr::new("cargo"), "cargo", |key| {
+        plain_cargo_env.get(key).cloned()
+    })
+    .unwrap();
+    assert_eq!(tool, BuildToolKind::Cargo);
+    assert_eq!(cmd.get_program(), "cargo");
+
+    // 2. 通过 `forge run` 启动（运行时携带 RUSTC_WRAPPER=.../forge）：自动识别 Forge，剥离自指包装器并解除旧 rustup 工具链锁定。
+    let forge_run_env = std::collections::BTreeMap::from([
+        ("CARGO_HOME", cargo_home.into_os_string()),
+        ("RUSTUP_HOME", rustup_home.into_os_string()),
+        ("RUSTUP_TOOLCHAIN", OsString::from("1.100.1")),
+        ("CARGO", old_bin.join(&cargo_name).into_os_string()),
+        ("RUSTC_WRAPPER", forge_bin.clone().into_os_string()),
+        ("FORGE_HOME", forge_home.into_os_string()),
+        (
+            "PATH",
+            std::env::join_paths([old_bin.as_path(), Path::new("/usr/bin")]).unwrap(),
+        ),
+    ]);
+    let (cmd, tool) = build_tool_command_for(&default_cfg, OsStr::new("cargo"), "cargo", |key| {
+        forge_run_env.get(key).cloned()
+    })
+    .unwrap();
+    assert_eq!(tool, BuildToolKind::Forge);
+    assert_eq!(cmd.get_program(), forge_bin.as_os_str());
+    let changes: std::collections::BTreeMap<_, _> = cmd.get_envs().collect();
+    assert_eq!(changes.get(OsStr::new("RUSTC_WRAPPER")), Some(&None));
+    assert_eq!(changes.get(OsStr::new("CARGO")), Some(&None));
+    assert_eq!(changes.get(OsStr::new("RUSTUP_TOOLCHAIN")), Some(&None));
+    assert_eq!(
+        changes.get(OsStr::new("PATH")),
+        Some(&Some(OsStr::new("/usr/bin")))
+    );
+
+    // 3. 通过 `forge build && ./target/release/nuono` 直接启动（无运行时 RUSTC_WRAPPER，但编译期记录为 forge）：自动识别 Forge。
+    let (cmd, tool) = build_tool_command_for(&default_cfg, OsStr::new("cargo"), "forge", |key| {
+        plain_cargo_env.get(key).cloned()
+    })
+    .unwrap();
+    assert_eq!(tool, BuildToolKind::Forge);
+    assert_eq!(cmd.get_program(), forge_bin.as_os_str());
+
+    // 4. 自动模式下若编译期为 forge 但机器上已卸载 forge，平滑回退到 Cargo 避免阻塞重启。
+    let (cmd, tool) =
+        build_tool_command_for(&default_cfg, OsStr::new("cargo"), "forge", |_| None).unwrap();
+    assert_eq!(tool, BuildToolKind::Cargo);
+    assert_eq!(cmd.get_program(), "cargo");
+
+    // 5. 显式配置 tool = "cargo" 覆盖自动识别；显式配置 tool = "forge" 且未安装时明确报错。
+    let force_cargo = BuildConfig {
+        tool: Some("cargo".into()),
+        ..BuildConfig::default()
+    };
+    let (_, tool) = build_tool_command_for(&force_cargo, OsStr::new("cargo"), "forge", |key| {
+        forge_run_env.get(key).cloned()
+    })
+    .unwrap();
+    assert_eq!(tool, BuildToolKind::Cargo);
+
+    let force_forge = BuildConfig {
+        tool: Some("forge".into()),
+        ..BuildConfig::default()
+    };
+    assert!(build_tool_command_for(&force_forge, OsStr::new("cargo"), "cargo", |_| None).is_err());
+
+    // 6. 环境变量 NUONO_BUILD_TOOL 优先级高于 nuono.toml [build].tool。
+    let mut env_override = forge_run_env.clone();
+    env_override.insert("NUONO_BUILD_TOOL", OsString::from("cargo"));
+    let (_, tool) = build_tool_command_for(&force_forge, OsStr::new("cargo"), "forge", |key| {
+        env_override.get(key).cloned()
+    })
+    .unwrap();
+    assert_eq!(tool, BuildToolKind::Cargo);
+}
+
+#[test]
+fn fingerprint_distinguishes_cargo_vs_forge_and_matches_across_forge_launch_modes() {
+    let root = tempfile::tempdir().unwrap();
+    let forge_home = root.path().join("forge");
+    let forge_bin = forge_home
+        .join("bin")
+        .join(format!("forge{}", std::env::consts::EXE_SUFFIX));
+    std::fs::create_dir_all(forge_bin.parent().unwrap()).unwrap();
+    std::fs::write(&forge_bin, "forge").unwrap();
+
+    let default_cfg = BuildConfig::default();
+    let forge_run_env = std::collections::BTreeMap::from([
+        (
+            OsString::from("FORGE_HOME"),
+            forge_home.clone().into_os_string(),
+        ),
+        (OsString::from("RUSTC_WRAPPER"), forge_bin.into_os_string()),
+    ]);
+    let direct_binary_env = std::collections::BTreeMap::from([(
+        OsString::from("FORGE_HOME"),
+        forge_home.into_os_string(),
+    )]);
+
+    let fp_forge_run =
+        build_environment_fingerprint_entries_with_tool(&default_cfg, &forge_run_env, "forge");
+    let fp_forge_direct =
+        build_environment_fingerprint_entries_with_tool(&default_cfg, &direct_binary_env, "forge");
+    let fp_cargo =
+        build_environment_fingerprint_entries_with_tool(&default_cfg, &direct_binary_env, "cargo");
+
+    // `forge run` 与 `forge build && ./target/release/nuono` 的构建指纹完全一致，避免误触发重建；
+    // 与普通 Cargo 构建指纹不同，切换工具时会自动触发重建。
+    assert_eq!(fp_forge_run, fp_forge_direct);
+    assert_ne!(fp_forge_direct, fp_cargo);
 }

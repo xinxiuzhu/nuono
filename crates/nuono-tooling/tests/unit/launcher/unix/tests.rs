@@ -83,6 +83,7 @@ fn fixture_entry() {
         let recipe = Recipe {
             executable: std::env::current_exe().unwrap(),
             directory: root.clone(),
+            config_path: root.join("nuono.toml"),
             arguments: vec!["--exact".into(), FIXTURE.into(), "--nocapture".into()],
             restart: RestartCommand::Cargo {
                 program: std::env::var_os("CARGO").unwrap(),
@@ -337,6 +338,7 @@ fn cargo_recipe_keeps_paths_arguments_profile_and_target_without_shell_parsing()
     let recipe = Recipe {
         executable: "/tmp/root with space/nuono".into(),
         directory: "/tmp/root with space".into(),
+        config_path: "/tmp/root with space/nuono.toml".into(),
         arguments: vec![
             "--config".into(),
             "file with spaces.toml".into(),
@@ -411,6 +413,7 @@ fn restart_reuses_launcher_when_workspace_is_unchanged_and_falls_back_on_change(
     let recipe = Recipe {
         executable: executable.clone(),
         directory: root.path().to_path_buf(),
+        config_path: root.path().join("nuono.toml"),
         arguments: vec!["--port".into(), "9934".into()],
         restart: RestartCommand::Cargo {
             program: "/toolchain/cargo".into(),
@@ -524,4 +527,62 @@ fn supervised_worker_detaches_stdin_from_parent() {
     let _keep_stdin_open = child.stdin.take().unwrap();
     let mut running = Running(child);
     assert!(running.wait().success());
+}
+
+#[test]
+fn restart_recipe_uses_forge_run_when_configured_or_detected() {
+    let root = tempfile::tempdir().unwrap();
+    let forge_bin = root
+        .path()
+        .join("forge-home/bin")
+        .join(format!("forge{}", std::env::consts::EXE_SUFFIX));
+    fs::create_dir_all(forge_bin.parent().unwrap()).unwrap();
+    fs::write(&forge_bin, "#!/bin/sh\n").unwrap();
+    let config_path = root.path().join("nuono.toml");
+    fs::write(&config_path, "[build]\ntool = \"forge\"\n").unwrap();
+
+    let (mut command, tool) = crate::build_config::build_tool_command_for(
+        &crate::build_config::load_build_config(&config_path).unwrap(),
+        std::ffi::OsStr::new("/toolchain/cargo"),
+        "cargo",
+        |key| match key {
+            "FORGE_HOME" => Some(root.path().join("forge-home").into_os_string()),
+            _ => None,
+        },
+    )
+    .unwrap();
+    command
+        .arg("run")
+        .arg("--manifest-path")
+        .arg(root.path().join("Cargo.toml"))
+        .args([
+            "--bin",
+            "nuono",
+            "--profile",
+            "release",
+            "--",
+            "--port",
+            "9934",
+        ]);
+    assert_eq!(tool, crate::build_config::BuildToolKind::Forge);
+    assert_eq!(command.get_program(), forge_bin.as_os_str());
+    let args: Vec<_> = command
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        args,
+        [
+            "run",
+            "--manifest-path",
+            &root.path().join("Cargo.toml").to_string_lossy(),
+            "--bin",
+            "nuono",
+            "--profile",
+            "release",
+            "--",
+            "--port",
+            "9934",
+        ]
+    );
 }

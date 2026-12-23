@@ -22,6 +22,9 @@ pub fn is_reserved_plugin_name(name: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BuildConfig {
+    /// 构建工具选择：`"auto"`（默认，自动识别 Cargo / Forge）、`"cargo"` 或 `"forge"`。
+    #[serde(default, deserialize_with = "deserialize_build_tool")]
+    pub tool: Option<String>,
     /// 是否开启增量编译（对应 `CARGO_INCREMENTAL`）。
     pub incremental: bool,
     /// 是否在宿主应用构建中显式链接内置 Obscura 无头浏览器引擎（依赖 v8，默认关闭）。
@@ -50,6 +53,7 @@ pub struct BuildConfig {
 impl Default for BuildConfig {
     fn default() -> Self {
         Self {
+            tool: None,
             incremental: DEFAULT_BUILD_INCREMENTAL,
             obscura: false,
             timeout_mins: None,
@@ -75,6 +79,11 @@ impl BuildConfig {
     /// 校验 `[build]` 段字段取值是否合法，返回面向用户的中文错误列表。
     pub fn validate(&self) -> Result<(), Vec<String>> {
         let mut errors = Vec::new();
+        if let Some(tool) = self.tool.as_deref()
+            && !matches!(tool, "auto" | "cargo" | "forge")
+        {
+            errors.push("build.tool 必须是 \"auto\"/\"cargo\"/\"forge\" 之一".to_string());
+        }
         if let Some(jobs) = self.jobs
             && jobs == 0
         {
@@ -107,6 +116,16 @@ impl BuildConfig {
             Err(errors)
         }
     }
+}
+
+fn deserialize_build_tool<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<String>::deserialize(deserializer)?;
+    Ok(value
+        .map(|raw| raw.trim().to_ascii_lowercase())
+        .filter(|normalized| !normalized.is_empty()))
 }
 
 fn deserialize_opt_level<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>

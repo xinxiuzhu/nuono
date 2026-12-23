@@ -221,7 +221,9 @@ impl ServerRestartService {
         else {
             return Ok(false);
         };
-        if !managed_source_entry(&executable, &build.target) || !cargo_available() {
+        if !managed_source_entry(&executable, &build.target)
+            || !build_tool_available(&self.config_path)
+        {
             return Ok(false);
         }
         let config_path = self.config_path.clone();
@@ -376,8 +378,8 @@ impl ServerRestartService {
     }
 }
 
-fn cargo_available() -> bool {
-    std::env::var_os("CARGO").is_some_and(|path| Path::new(&path).is_file())
+fn build_tool_available(config_path: &Path) -> bool {
+    nuono_tooling::build_config::has_build_tool(config_path)
         || crate::source_operations::jobs::tool_exists("cargo")
 }
 

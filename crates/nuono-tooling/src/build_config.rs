@@ -37,9 +37,220 @@ use std::{
     process::Command,
 };
 
+/// 实际用于源码编译与重启的构建前端（标准 Cargo 或兼容 Cargo CLI 的 Forge）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildToolKind {
+    Cargo,
+    Forge,
+}
+
+impl BuildToolKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cargo => "cargo",
+            Self::Forge => "forge",
+        }
+    }
+
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Cargo => "Cargo",
+            Self::Forge => "Forge",
+        }
+    }
+}
+
 /// 构造用于宿主应用构建与发行校验的 Cargo 命令，按目标仓库的 `rust-toolchain.toml` 重新选择工具链。
 pub fn cargo_command() -> Result<Command> {
     cargo_command_for(OsStr::new("cargo"), |key| std::env::var_os(key))
+}
+
+/// 根据 `NUONO_BUILD_TOOL`、`nuono.toml [build].tool`、当前进程环境与编译期记录，
+/// 自动选择 `forge` 或 `cargo` 执行源码构建。
+pub fn build_tool_command(config_path: &Path) -> Result<(Command, BuildToolKind)> {
+    let config = load_build_config(config_path)?;
+    build_tool_command_for(
+        &config,
+        OsStr::new("cargo"),
+        env!("NUONO_BUILD_TOOL"),
+        |key| std::env::var_os(key),
+    )
+}
+
+/// 为启动器重启构造构建与运行命令：优先沿用当前识别到的 Forge，否则回退到指定的 Cargo 入口。
+pub(crate) fn build_tool_command_for_restart(
+    config_path: &Path,
+    fallback_cargo: &OsStr,
+) -> Result<(Command, BuildToolKind)> {
+    let config = load_build_config(config_path)?;
+    build_tool_command_for(&config, fallback_cargo, env!("NUONO_BUILD_TOOL"), |key| {
+        std::env::var_os(key)
+    })
+}
+
+/// 检查当前环境下是否具备可用的源码构建工具（Cargo 或已识别/配置的 Forge）。
+pub fn has_build_tool(config_path: &Path) -> bool {
+    let Ok(config) = load_build_config(config_path) else {
+        return false;
+    };
+    let lookup = |key: &str| std::env::var_os(key);
+    if resolve_forge_program(&config, env!("NUONO_BUILD_TOOL"), &lookup)
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        return true;
+    }
+    lookup("CARGO").is_some_and(|path| Path::new(&path).is_file())
+        || find_executable_in_path("cargo", &lookup).is_some()
+}
+
+fn is_forge_binary_name(value: &OsStr) -> bool {
+    Path::new(value)
+        .file_stem()
+        .and_then(OsStr::to_str)
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("forge"))
+}
+
+fn is_forge_wrapper(value: &OsStr) -> bool {
+    Path::new(value)
+        .file_stem()
+        .and_then(OsStr::to_str)
+        .is_some_and(|stem| {
+            let lower = stem.to_ascii_lowercase();
+            lower == "forge" || lower.starts_with("forge-")
+        })
+}
+
+fn find_executable_in_path(
+    name: &str,
+    environment: &impl Fn(&str) -> Option<OsString>,
+) -> Option<PathBuf> {
+    let filename = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let path = environment("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(&filename))
+        .find(|candidate| candidate.is_file())
+}
+
+fn find_forge_executable(environment: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    for key in ["RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "CARGO"] {
+        if let Some(value) = environment(key)
+            && is_forge_binary_name(&value)
+        {
+            let candidate = PathBuf::from(&value);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    if let Some(found) = find_executable_in_path("forge", environment) {
+        return Some(found);
+    }
+    let filename = format!("forge{}", std::env::consts::EXE_SUFFIX);
+    let home = environment("HOME")
+        .or_else(|| environment("USERPROFILE"))
+        .map(PathBuf::from);
+    let mut candidates = Vec::new();
+    if let Some(forge_home) = environment("FORGE_HOME").map(PathBuf::from) {
+        candidates.push(forge_home.join("bin").join(&filename));
+    }
+    if let Some(home) = &home {
+        candidates.push(home.join(".forge").join("bin").join(&filename));
+    }
+    if let Some(cargo_home) = environment("CARGO_HOME").map(PathBuf::from) {
+        candidates.push(cargo_home.join("bin").join(&filename));
+    }
+    if let Some(home) = &home {
+        candidates.push(home.join(".cargo").join("bin").join(&filename));
+    }
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+fn runtime_env_uses_forge(environment: &impl Fn(&str) -> Option<OsString>) -> bool {
+    for key in ["RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "CARGO"] {
+        if environment(key).is_some_and(|value| is_forge_wrapper(&value)) {
+            return true;
+        }
+    }
+    if environment("FORGE_BACKEND").is_some_and(|value| !value.is_empty()) {
+        return true;
+    }
+    for key in ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"] {
+        if environment(key)
+            .is_some_and(|value| value.to_string_lossy().contains("rustc_codegen_forge"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn requested_tool_mode(
+    configured: &BuildConfig,
+    environment: &impl Fn(&str) -> Option<OsString>,
+) -> Result<String> {
+    if let Some(raw) = environment("NUONO_BUILD_TOOL") {
+        let mode = raw.to_string_lossy().trim().to_ascii_lowercase();
+        if !mode.is_empty() {
+            if !matches!(mode.as_str(), "auto" | "cargo" | "forge") {
+                anyhow::bail!(
+                    "环境变量 NUONO_BUILD_TOOL 无效：{mode}（仅支持 auto / cargo / forge）"
+                );
+            }
+            return Ok(mode);
+        }
+    }
+    Ok(configured.tool.as_deref().unwrap_or("auto").to_string())
+}
+
+fn resolve_forge_program(
+    configured: &BuildConfig,
+    compiled_tool: &str,
+    environment: &impl Fn(&str) -> Option<OsString>,
+) -> Result<Option<PathBuf>> {
+    match requested_tool_mode(configured, environment)?.as_str() {
+        "cargo" => Ok(None),
+        "forge" => find_forge_executable(environment)
+            .map(Some)
+            .context("已指定使用 Forge 构建，但未找到 forge 可执行文件，请检查 PATH 或 FORGE_HOME"),
+        _ => {
+            if runtime_env_uses_forge(environment) || compiled_tool == "forge" {
+                Ok(find_forge_executable(environment))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+}
+
+pub(crate) fn build_tool_command_for(
+    configured: &BuildConfig,
+    fallback_cargo: &OsStr,
+    compiled_tool: &str,
+    environment: impl Fn(&str) -> Option<OsString>,
+) -> Result<(Command, BuildToolKind)> {
+    if let Some(forge) = resolve_forge_program(configured, compiled_tool, &environment)? {
+        let context = inspect_rustup(fallback_cargo, &environment);
+        let mut command = Command::new(forge);
+        if context.uses_rustup {
+            apply_rustup_unpin(&mut command, &context, &environment)?;
+        }
+        // 外层 `forge run` 会把自身写入 `RUSTC_WRAPPER` 传递给子进程；
+        // 再次调用顶层 `forge` 前先清除自指包装器，交由新一轮 `forge` 自行配置，同时保留 sccache 等其他包装器。
+        for key in ["RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"] {
+            if environment(key).is_some_and(|value| is_forge_wrapper(&value)) {
+                command.env_remove(key);
+            }
+        }
+        return Ok((command, BuildToolKind::Forge));
+    }
+    Ok((
+        cargo_command_for(fallback_cargo, environment)?,
+        BuildToolKind::Cargo,
+    ))
 }
 
 /// 构造用于探测当前有效编译器的 `rustc` 命令，复用与 `cargo_command` 相同的工具链解除锁定规则。
@@ -197,8 +408,10 @@ pub(crate) fn build_environment_fingerprint_entries(
 ) -> Result<Vec<(String, String)>> {
     let config = load_build_config(config_path)?;
     let env_map: std::collections::BTreeMap<OsString, OsString> = std::env::vars_os().collect();
-    Ok(build_environment_fingerprint_entries_from(
-        &config, &env_map,
+    Ok(build_environment_fingerprint_entries_with_tool(
+        &config,
+        &env_map,
+        env!("NUONO_BUILD_TOOL"),
     ))
 }
 
@@ -219,13 +432,30 @@ fn is_build_affecting_env(key: &str) -> bool {
             && key != "CARGO_TARGET_TMPDIR")
 }
 
+#[cfg(test)]
 pub(crate) fn build_environment_fingerprint_entries_from(
     configured: &BuildConfig,
     environment: &std::collections::BTreeMap<OsString, OsString>,
 ) -> Vec<(String, String)> {
+    build_environment_fingerprint_entries_with_tool(configured, environment, "cargo")
+}
+
+pub(crate) fn build_environment_fingerprint_entries_with_tool(
+    configured: &BuildConfig,
+    environment: &std::collections::BTreeMap<OsString, OsString>,
+    compiled_tool: &str,
+) -> Vec<(String, String)> {
     let lookup = |key: &str| environment.get(OsStr::new(key)).cloned();
     let context = inspect_rustup(OsStr::new("cargo"), &lookup);
+    let active_tool = match resolve_forge_program(configured, compiled_tool, &lookup) {
+        Ok(Some(_)) => BuildToolKind::Forge,
+        _ => BuildToolKind::Cargo,
+    };
     let mut entries = Vec::new();
+    entries.push((
+        "NUONO_BUILD_TOOL".to_string(),
+        active_tool.as_str().to_string(),
+    ));
     if let Some(value) = lookup("CARGO_INCREMENTAL") {
         entries.push((
             "CARGO_INCREMENTAL".to_string(),
@@ -273,6 +503,14 @@ pub(crate) fn build_environment_fingerprint_entries_from(
             continue;
         };
         if is_build_affecting_env(name) {
+            // 使用 Forge 时，我们会在调用顶层 `forge` 前剥离其自指的 `RUSTC_WRAPPER`；
+            // 这里同步归一化，确保 `forge run` 与直接运行 `./target/.../nuono` 产生一致的构建指纹。
+            if active_tool == BuildToolKind::Forge
+                && matches!(name, "RUSTC_WRAPPER" | "RUSTC_WORKSPACE_WRAPPER")
+                && is_forge_wrapper(value)
+            {
+                continue;
+            }
             entries.push((name.to_string(), value.to_string_lossy().into_owned()));
         }
     }

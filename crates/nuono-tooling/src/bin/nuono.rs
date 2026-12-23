@@ -17,7 +17,7 @@ fn main() -> Result<()> {
             }
             return Ok(());
         }
-        if let Some(code) = launcher::supervise_if_needed()? {
+        if let Some(code) = launcher::supervise_if_needed(config)? {
             if code != 0 {
                 std::process::exit(code);
             }

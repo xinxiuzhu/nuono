@@ -31,7 +31,7 @@ pub use unix::{StartupSignals, supervise_if_needed};
 // 非 Unix 平台没有进程组与信号语义，这里只做最基础的守护：子进程以约定的重启退出码退出时
 // 重新拉起自己（重新走一遍启动准备，从而完成构建发布与「重启并生效」），其余退出码原样返回。
 #[cfg(not(unix))]
-pub fn supervise_if_needed() -> anyhow::Result<Option<i32>> {
+pub fn supervise_if_needed(_config_path: Option<&std::path::Path>) -> anyhow::Result<Option<i32>> {
     use std::process::Command;
     if std::env::var("NUONO_SUPERVISED").is_ok_and(|value| value == "1") {
         return Ok(None);

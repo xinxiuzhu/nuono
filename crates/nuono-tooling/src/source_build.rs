@@ -621,7 +621,7 @@ fn build_prepared_application_locked(
         BUILD_PROFILE_HELPER.as_bytes(),
     )?;
     cargo_build::sync_lockfile(root, &project)?;
-    let mut command = crate::build_config::cargo_command()?;
+    let (mut command, build_tool) = crate::build_config::build_tool_command(config_path)?;
     let incremental = crate::build_config::apply(&mut command, config_path)?;
     network.apply_cargo_env(&mut command);
     let jobs = command
@@ -634,8 +634,9 @@ fn build_prepared_application_locked(
         .or_else(|| std::env::var("CARGO_BUILD_JOBS").ok())
         .unwrap_or_else(|| "自动（Cargo 配置或可用 CPU）".into());
     eprintln!(
-        "构建应用：{} 个已安装源码扩展，增量编译：{}，并行任务：{}（配置：{}；正在编译宿主及源码扩展，尚未启动服务）",
+        "构建应用：{} 个已安装源码扩展，构建工具：{}，增量编译：{}，并行任务：{}（配置：{}；正在编译宿主及源码扩展，尚未启动服务）",
         prepared.selected.len(),
+        build_tool.display_name(),
         incremental,
         jobs,
         config_path.display()
@@ -652,10 +653,16 @@ fn build_prepared_application_locked(
         command.arg("--offline");
     }
     preparation.finish();
-    let compilation = crate::startup_progress::Stage::visible_with(
-        "Cargo 编译宿主与插件",
-        "Cargo 正在编译宿主与插件，请等待",
-    );
+    let (compilation_stage, compilation_hint) = match build_tool {
+        crate::build_config::BuildToolKind::Forge => {
+            ("Forge 编译宿主与插件", "Forge 正在编译宿主与插件，请等待")
+        }
+        crate::build_config::BuildToolKind::Cargo => {
+            ("Cargo 编译宿主与插件", "Cargo 正在编译宿主与插件，请等待")
+        }
+    };
+    let compilation =
+        crate::startup_progress::Stage::visible_with(compilation_stage, compilation_hint);
     let selected_extensions: Vec<cargo_build::SelectedExtension> = prepared
         .selected
         .iter()
@@ -811,7 +818,7 @@ fn prebuild_launcher_if_needed(
         return Ok(());
     }
     let cargo_profile = if profile == "debug" { "dev" } else { profile };
-    let mut command = crate::build_config::cargo_command()?;
+    let (mut command, _) = crate::build_config::build_tool_command(config_path)?;
     crate::build_config::apply(&mut command, config_path)?;
     command
         .args(["build", "--manifest-path"])

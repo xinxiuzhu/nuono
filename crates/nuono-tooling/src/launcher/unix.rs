@@ -3,7 +3,7 @@ use anyhow::{Context, Result};
 use rustix::process::{Pid, Signal, kill_process_group};
 use std::{
     ffi::OsString,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
     sync::{atomic::Ordering, mpsc},
     thread::JoinHandle,
@@ -25,14 +25,20 @@ enum RestartCommand {
 struct Recipe {
     executable: PathBuf,
     directory: PathBuf,
+    config_path: PathBuf,
     arguments: Vec<OsString>,
     restart: RestartCommand,
 }
 
 impl Recipe {
-    fn current() -> Result<Self> {
+    fn current(config_path: Option<&Path>) -> Result<Self> {
         let executable = std::env::current_exe().context("读取启动程序路径失败")?;
         let directory = std::env::current_dir().context("读取启动目录失败")?;
+        let config_path = match config_path {
+            Some(path) if path.is_absolute() => path.to_path_buf(),
+            Some(path) => directory.join(path),
+            None => directory.join("nuono.toml"),
+        };
         let mut restart = RestartCommand::Program;
         if let Some(root) = crate::find_nuono_repository_root(&directory) {
             let target_dir = crate::source_build::target_dir(&root)?;
@@ -62,6 +68,7 @@ impl Recipe {
         Ok(Self {
             executable,
             directory,
+            config_path,
             arguments: std::env::args_os().skip(1).collect(),
             restart,
         })
@@ -92,9 +99,10 @@ impl Recipe {
                 if reuse_launcher {
                     Command::new(&self.executable)
                 } else {
-                    let mut command = crate::build_config::cargo_command_for(program, |key| {
-                        std::env::var_os(key)
-                    })?;
+                    let (mut command, _) = crate::build_config::build_tool_command_for_restart(
+                        &self.config_path,
+                        program,
+                    )?;
                     command
                         .arg("run")
                         .arg("--manifest-path")
@@ -108,7 +116,7 @@ impl Recipe {
                         &mut command,
                         std::env::vars_os().map(|(key, _)| key),
                     );
-                    // 新一轮 Cargo 进程会自行创建 jobserver；外层 Cargo 首次调用时留下的文件描述符编号此时已不再打开，必须移除。
+                    // 新一轮构建进程会自行创建 jobserver；外层首次调用时留下的文件描述符编号此时已不再打开，必须移除。
                     command.env_remove("CARGO_MAKEFLAGS");
                     command
                 }
@@ -133,11 +141,11 @@ impl Recipe {
     }
 }
 
-pub fn supervise_if_needed() -> Result<Option<i32>> {
+pub fn supervise_if_needed(config_path: Option<&Path>) -> Result<Option<i32>> {
     if std::env::var("NUONO_SUPERVISED").is_ok_and(|value| value == "1") {
         return Ok(None);
     }
-    let recipe = Recipe::current()?;
+    let recipe = Recipe::current(config_path)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

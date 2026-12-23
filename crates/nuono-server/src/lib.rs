@@ -205,7 +205,9 @@ fn run_inner(
     }
 
     // 只有实际运行服务的进程校验发行包并初始化运行时。
-    if let Some(code) = launcher::supervise_if_needed()? {
+    if let Some(code) =
+        launcher::supervise_if_needed(cli.config.as_deref().map(std::path::Path::new))?
+    {
         if code != 0 {
             std::process::exit(code);
         }
