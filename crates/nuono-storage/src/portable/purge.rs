@@ -246,6 +246,7 @@ pub async fn apply(conn: &DatabaseConnection, data: &Path, reviewed: &PurgePlan)
     }
     for table in [
         "nuono_plugin_overrides",
+        "nuono_plugin_scope_targets",
         "nuono_plugin_kv",
         "nuono_plugin_migrations",
     ] {
@@ -267,7 +268,7 @@ pub async fn apply(conn: &DatabaseConnection, data: &Path, reviewed: &PurgePlan)
     tx.execute_raw(Statement::from_sql_and_values(conn.get_database_backend(),
         "UPDATE nuono_group_authorizations SET revoked_at_ms=$1,updated_at_ms=$1,revision=revision+1 WHERE (plugin_id=$2 OR issuer_plugin_id=$2) AND revoked_at_ms IS NULL",[now.into(),reviewed.plugin_id.clone().into()])).await?;
     tx.execute_raw(Statement::from_sql_and_values(conn.get_database_backend(),
-        "UPDATE nuono_plugins SET enabled=$1,allow_user_overrides=$1,allow_group_overrides=$1,config_json='{}',service_config_json='{}',trigger_policy_json=NULL,slow_threshold_ms=NULL,revision=revision+1,updated_at_ms=$2 WHERE plugin_id=$3",
+        "UPDATE nuono_plugins SET enabled=$1,group_scope='all',direct_scope='all',allow_user_overrides=$1,allow_group_overrides=$1,config_json='{}',service_config_json='{}',trigger_policy_json=NULL,slow_threshold_ms=NULL,revision=revision+1,updated_at_ms=$2 WHERE plugin_id=$3",
         [if conn.get_database_backend()==DbBackend::Postgres{false.into()}else{0_i64.into()},now.into(),reviewed.plugin_id.clone().into()])).await?;
     crate::plugins::override_field_policy::delete_on(&tx, &reviewed.plugin_id).await?;
     tx.execute_raw(Statement::from_sql_and_values(conn.get_database_backend(),

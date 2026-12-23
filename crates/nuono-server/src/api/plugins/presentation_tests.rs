@@ -11,9 +11,6 @@ async fn service_patch_preserves_omitted_policy_and_supports_explicit_clears() {
         .prefix(["old"])
         .auto_listen_enabled(false);
     policy.min_permission = PermissionLevel::BotOwner;
-    policy.area = PluginArea::Direct;
-    policy.white_list = vec!["trusted".into()];
-    policy.black_list = vec!["blocked".into()];
     manager
         .register_with_service_config("PatchProbe", ConfigSchema::new(), Some(&policy))
         .await
@@ -28,22 +25,18 @@ async fn service_patch_preserves_omitted_policy_and_supports_explicit_clears() {
     let saved = manager.read_latest("PatchProbe").await.unwrap().values;
     assert_eq!(saved["prefix"], serde_json::json!(["parse"]));
     assert_eq!(saved["min_permission"], "BotOwner");
-    assert_eq!(saved["area"], "DIRECT");
-    assert_eq!(saved["white_list"], serde_json::json!(["trusted"]));
-    assert_eq!(saved["black_list"], serde_json::json!(["blocked"]));
     assert_eq!(saved["auto_listen_enabled"], false);
 
     let patch: PluginServicePatch = serde_json::from_value(serde_json::json!({
-        "white_list": [], "area": "GROUP"
+        "prefix": [], "min_permission": "GroupAdmin"
     }))
     .unwrap();
     let patch = patch.into_values();
     assert_eq!(patch.len(), 2);
     manager.set_values("PatchProbe", patch).await.unwrap();
     let saved = manager.read_latest("PatchProbe").await.unwrap().values;
-    assert_eq!(saved["white_list"], serde_json::json!([]));
-    assert_eq!(saved["area"], "GROUP");
-    assert_eq!(saved["min_permission"], "BotOwner");
+    assert_eq!(saved["prefix"], serde_json::json!([]));
+    assert_eq!(saved["min_permission"], "GroupAdmin");
     assert_eq!(saved["auto_listen_enabled"], false);
     let patch: PluginServicePatch = serde_json::from_value(serde_json::json!({
         "auto_listen_enabled": true,
@@ -55,7 +48,7 @@ async fn service_patch_preserves_omitted_policy_and_supports_explicit_clears() {
         .unwrap();
     let saved = manager.read_latest("PatchProbe").await.unwrap().values;
     assert_eq!(saved["auto_listen_enabled"], true);
-    assert_eq!(saved["prefix"], serde_json::json!(["parse"]));
+    assert_eq!(saved["prefix"], serde_json::json!([]));
     assert!(
         serde_json::from_value::<PluginServicePatch>(serde_json::json!({}))
             .unwrap()
@@ -160,9 +153,6 @@ fn command_handlers_share_matching_kind_and_summary() {
             min_permission: PermissionLevel::Everyone,
             priority: 0,
             enabled: true,
-            area: "ALL".into(),
-            black_list: vec![],
-            white_list: vec![],
         },
         command_count: 2,
         triggers,
@@ -186,6 +176,8 @@ fn plugin_list_exposes_description_beside_existing_fields() {
             required_dependencies: Vec::new(),
             optional_dependencies: Vec::new(),
             enabled: true,
+            group_scope: PluginScopeMode::All,
+            direct_scope: PluginScopeMode::All,
             customer_toggleable: false,
             allow_user_overrides: false,
             override_field_policy: Default::default(),
@@ -193,6 +185,7 @@ fn plugin_list_exposes_description_beside_existing_fields() {
         description: "Plugin metadata supplied by the host".into(),
         icon_url: None,
         diagnostics: PluginDiagnostics::default(),
+        access_scope_summary: scope_summary(&PluginAccessScope::default()),
         config_error: None,
     };
     let json = serde_json::to_value(item).unwrap();
@@ -250,9 +243,6 @@ fn rule_metadata_preserves_signed_priorities_and_block() {
             min_permission: PermissionLevel::Everyone,
             priority: i32::MIN,
             enabled: true,
-            area: "ALL".into(),
-            black_list: vec![],
-            white_list: vec![],
         },
         command_count: 1,
         triggers: vec![trigger],
@@ -268,9 +258,6 @@ fn rule_metadata_preserves_signed_priorities_and_block() {
         enabled: true,
         min_permission: PermissionLevel::Everyone,
         priority: i32::MAX,
-        area: "ALL".into(),
-        black_list: vec![],
-        white_list: vec![],
         prefix: vec![],
         trigger_count: 1,
     };

@@ -20,6 +20,11 @@ const FRAMEWORK_MIGRATIONS: &[(&str, &str, &str)] = &[
         include_str!("../../migrations/m0002_group_member_counts.sql"),
         include_str!("../../migrations_sqlite/m0002_group_member_counts.sql"),
     ),
+    (
+        "m0003_plugin_access_scopes",
+        include_str!("../../migrations/m0003_plugin_access_scopes.sql"),
+        include_str!("../../migrations_sqlite/m0003_plugin_access_scopes.sql"),
+    ),
 ];
 const AI_MODULE_MIGRATIONS: &[(&str, &str, &str)] = &[
     (
@@ -198,6 +203,9 @@ pub(crate) async fn run_framework(conn: &DatabaseConnection) -> Result<bool> {
                 _ => unreachable!(),
             })
             .await?;
+        if *name == "m0003_plugin_access_scopes" {
+            crate::plugin_scopes::migrate_legacy_plugin_scopes(&transaction).await?;
+        }
         transaction.execute_raw(Statement::from_sql_and_values(conn.get_database_backend(),
             "INSERT INTO nuono_schema_migrations(module,version,description,checksum,applied_at_ms) VALUES('core',$1,$2,$3,$4)",
             [version.into(),(*name).into(),digest.into(),chrono::Utc::now().timestamp_millis().into()])).await?;

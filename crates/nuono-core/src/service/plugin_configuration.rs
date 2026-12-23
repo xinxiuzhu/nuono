@@ -5,8 +5,31 @@ use crate::{
     error::{NuonoError, Result},
 };
 use nuono_app::configuration::ConfigurationActor;
+use nuono_app::plugin_scope::PluginAccessScope;
 use nuono_storage::plugin_overrides::{OverridePatch, OverrideTarget};
 use std::{collections::HashMap, sync::Arc};
+
+/// 解析运行时配置时用于校验站点级准入范围的会话目标。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeTarget {
+    /// 群聊会话（规范群对象 ID）。
+    Group(i64),
+    /// 私聊会话（已绑定站内账号 ID，未绑定则为 `None`）。
+    Direct(Option<i64>),
+    /// 系统内部/非会话路径（无群/私聊范围限制）。
+    System,
+}
+
+impl ScopeTarget {
+    #[must_use]
+    pub const fn override_target(self) -> Option<OverrideTarget> {
+        match self {
+            Self::Group(id) => Some(OverrideTarget::Group(id)),
+            Self::Direct(Some(id)) => Some(OverrideTarget::User(id)),
+            Self::Direct(None) | Self::System => None,
+        }
+    }
+}
 
 pub async fn resolve(
     db: &Database,
@@ -14,21 +37,63 @@ pub async fn resolve(
     plugin: &str,
     target: Option<OverrideTarget>,
 ) -> Result<nuono_plugin::config::RuntimePluginConfiguration> {
-    let (policy, field_policy, saved, row) =
-        db.plugin_configuration_snapshot(plugin, target).await?;
-    resolve_snapshot(manager, plugin, target, policy, field_policy, saved, row).await
+    let scope_target = match target {
+        Some(OverrideTarget::Group(id)) => ScopeTarget::Group(id),
+        Some(OverrideTarget::User(id)) => ScopeTarget::Direct(Some(id)),
+        None => ScopeTarget::System,
+    };
+    resolve_with_scope_target(db, manager, plugin, scope_target).await
 }
+
+pub async fn resolve_with_scope_target(
+    db: &Database,
+    manager: &PluginConfigManager,
+    plugin: &str,
+    scope_target: ScopeTarget,
+) -> Result<nuono_plugin::config::RuntimePluginConfiguration> {
+    let (policy, field_policy, saved, scope, row) = db
+        .plugin_configuration_snapshot(plugin, scope_target.override_target())
+        .await?;
+    resolve_snapshot(
+        manager,
+        plugin,
+        scope_target,
+        policy,
+        field_policy,
+        saved,
+        &scope,
+        row,
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "配置快照聚合了策略、字段策略、准入范围与覆盖行"
+)]
 pub(crate) async fn resolve_snapshot(
     manager: &PluginConfigManager,
     plugin: &str,
-    target: Option<OverrideTarget>,
+    scope_target: ScopeTarget,
     policy: nuono_storage::entity::plugins::Model,
     field_policy: nuono_storage::plugins::PluginOverrideFieldPolicy,
     saved: nuono_storage::plugins::PluginConfiguration,
+    scope: &PluginAccessScope,
     row: Option<nuono_storage::plugin_overrides::Override>,
 ) -> Result<nuono_plugin::config::RuntimePluginConfiguration> {
     let mut values = manager.runtime_from_configuration(plugin, &saved).await?;
-    let permitted = if policy.plugin_role == nuono_app::plugin_role::PluginRole::Service.as_str() {
+    let target = scope_target.override_target();
+    let is_service = policy.plugin_role == nuono_app::plugin_role::PluginRole::Service.as_str();
+    let scope_allowed = if is_service {
+        true
+    } else {
+        match scope_target {
+            ScopeTarget::Group(group_id) => scope.allows_group(group_id),
+            ScopeTarget::Direct(user_id) => scope.allows_direct(user_id),
+            ScopeTarget::System => true,
+        }
+    };
+    let permitted = if is_service {
         false
     } else {
         match target {
@@ -38,7 +103,8 @@ pub(crate) async fn resolve_snapshot(
         }
     };
     let row = if permitted { row } else { None };
-    let enabled = policy.enabled && row.as_ref().and_then(|row| row.enabled).unwrap_or(true);
+    let enabled =
+        policy.enabled && scope_allowed && row.as_ref().and_then(|row| row.enabled).unwrap_or(true);
     if let Some(row) = row {
         let schema = manager
             .get_schema(plugin)
@@ -182,11 +248,10 @@ pub async fn event_configurations(
     manager: &PluginConfigManager,
     event: Option<&nuono_domain::DomainEvent>,
 ) -> Result<HashMap<String, nuono_plugin::config::RuntimePluginConfiguration>> {
-    let target = match event.and_then(|event| event.conversation.as_ref()) {
-        Some(nuono_domain::ConversationRef::Direct { participant, .. }) => db
-            .account_for_platform_identity(participant)
-            .await?
-            .map(OverrideTarget::User),
+    let scope_target = match event.and_then(|event| event.conversation.as_ref()) {
+        Some(nuono_domain::ConversationRef::Direct { participant, .. }) => {
+            ScopeTarget::Direct(db.account_for_platform_identity(participant).await?)
+        }
         Some(conversation) => {
             let identity = nuono_storage::groups::GroupIdentity::from_conversation(conversation)?
                 .ok_or_else(|| NuonoError::Validation("群对象身份缺失".into()))?;
@@ -194,24 +259,25 @@ pub async fn event_configurations(
             if !group.enabled {
                 return Err(NuonoError::PermissionDenied("群对象已停用".into()));
             }
-            Some(OverrideTarget::Group(group.id))
+            ScopeTarget::Group(group.id)
         }
-        None => None,
+        None => ScopeTarget::System,
     };
     let mut configurations = HashMap::new();
     for plugin in manager.list_configs().await {
-        let configuration = match resolve(db, manager, &plugin, target).await {
-            Ok(value) => value,
-            Err(error) => {
-                manager
-                    .set_runtime_error(&plugin, Some(error.to_string()))
-                    .await;
-                nuono_plugin::config::RuntimePluginConfiguration {
-                    values: Arc::new(serde_json::json!({})),
-                    enabled: false,
+        let configuration =
+            match resolve_with_scope_target(db, manager, &plugin, scope_target).await {
+                Ok(value) => value,
+                Err(error) => {
+                    manager
+                        .set_runtime_error(&plugin, Some(error.to_string()))
+                        .await;
+                    nuono_plugin::config::RuntimePluginConfiguration {
+                        values: Arc::new(serde_json::json!({})),
+                        enabled: false,
+                    }
                 }
-            }
-        };
+            };
         configurations.insert(plugin, configuration);
     }
     Ok(configurations)
@@ -242,6 +308,8 @@ mod tests {
                 .as_str()
                 .into(),
             enabled: true,
+            group_scope: "all".into(),
+            direct_scope: "all".into(),
             allow_user_overrides: true,
             allow_group_overrides: true,
             slow_threshold_ms: None,
@@ -289,10 +357,11 @@ mod tests {
         let resolved = resolve_snapshot(
             &manager,
             "probe",
-            Some(OverrideTarget::Group(9)),
+            ScopeTarget::Group(9),
             policy.clone(),
             Default::default(),
             saved.clone(),
+            &PluginAccessScope::default(),
             Some(stale_row),
         )
         .await
@@ -312,10 +381,11 @@ mod tests {
         let locked_resolved = resolve_snapshot(
             &manager,
             "probe",
-            Some(OverrideTarget::Group(9)),
+            ScopeTarget::Group(9),
             policy,
             locked_fields,
             saved,
+            &PluginAccessScope::default(),
             Some(nuono_storage::plugin_overrides::Override {
                 id: 1,
                 plugin_id: "probe".into(),

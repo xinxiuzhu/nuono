@@ -604,6 +604,8 @@ url = "sqlite://data/db/nuono.db?mode=rwc"
 max_connections = 5
 
 [build]
+# 构建工具：auto 自动识别（默认，兼容 Forge 与 Cargo），也可显式固定为 cargo 或 forge
+# tool = "auto"
 # 增量编译缓存，true 加速重复构建，false 省磁盘且降低内存峰值
 incremental = true
 # 内置 Obscura 无头浏览器引擎（依赖 V8），需 AI 本机浏览器抓取时改为 true

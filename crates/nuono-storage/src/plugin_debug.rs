@@ -380,6 +380,11 @@ impl Database {
                 .await?;
             result.overrides_deleted = overrides_res.rows_affected;
 
+            crate::entity::plugin_scope_targets::Entity::delete_many()
+                .filter(crate::entity::plugin_scope_targets::Column::PluginId.eq(plugin_id))
+                .exec(&tx)
+                .await?;
+
             let secrets_res = tx
                 .execute_raw(Statement::from_sql_and_values(
                     tx.get_database_backend(),
@@ -399,6 +404,8 @@ impl Database {
                     let next_rev = row.revision.saturating_add(1);
                     let mut active: plugins::ActiveModel = row.into();
                     active.enabled = Set(true);
+                    active.group_scope = Set("all".to_owned());
+                    active.direct_scope = Set("all".to_owned());
                     active.allow_user_overrides = Set(false);
                     active.allow_group_overrides = Set(false);
                     active.slow_threshold_ms = Set(None);

@@ -154,13 +154,13 @@ impl MountedTestPlugin {
         }
 
         let msg_type = event.message_type();
-        let user_id = event.user_id_str().unwrap_or_default();
-        let group_id = event.group_id_str();
+        let scope_allowed = match self.policy.area {
+            nuono_plugin::PluginArea::Group => msg_type == "group",
+            nuono_plugin::PluginArea::Direct => msg_type == "private",
+            _ => true,
+        };
 
-        if !self.policy.check_area(msg_type)
-            || !self.policy.check_permission(actor_perm)
-            || !self.policy.check_access(&user_id, group_id.as_deref())
-        {
+        if !scope_allowed || !self.policy.check_permission(actor_perm) {
             return Ok(DispatchOutcome::unmatched());
         }
 

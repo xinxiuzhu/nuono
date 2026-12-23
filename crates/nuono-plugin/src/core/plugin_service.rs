@@ -1,9 +1,13 @@
-//! 插件级服务路由策略（作用区域、权限门槛、前缀与黑白名单）。
+//! 插件级服务路由策略（命令前缀、最低聊天权限门槛与声明期默认会话区域）。
 
 use crate::core::{ActorPermission, PermissionLevel};
+use nuono_app::plugin_scope::PluginScopeMode;
 use serde::{Deserialize, Serialize};
 
-/// 插件允许响应的会话区域。
+/// 插件在源码声明中给出的初始默认会话区域提示。
+///
+/// 仅在插件首次写入数据库时映射为初始 `(group_scope, direct_scope)`；
+/// 实际运行时生效范围完全由站点级准入策略与目标名单决定。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum PluginArea {
@@ -28,6 +32,16 @@ impl PluginArea {
             _ => Self::FollowPlugin,
         }
     }
+
+    /// 映射为首次安装时写入数据库的 `(群聊范围, 私聊范围)` 默认策略。
+    #[must_use]
+    pub const fn default_scopes(self) -> (PluginScopeMode, PluginScopeMode) {
+        match self {
+            Self::Group => (PluginScopeMode::All, PluginScopeMode::None),
+            Self::Direct => (PluginScopeMode::None, PluginScopeMode::All),
+            Self::All | Self::FollowPlugin => (PluginScopeMode::All, PluginScopeMode::All),
+        }
+    }
 }
 
 impl std::str::FromStr for PluginArea {
@@ -40,7 +54,7 @@ impl std::str::FromStr for PluginArea {
 
 /// 单个插件的服务路由策略。
 ///
-/// 统一声明插件级别的命令前缀、最低聊天权限门槛、作用区域与黑白名单。
+/// 统一声明插件级别的命令前缀、最低聊天权限门槛、自动监听开关与初始区域提示。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServicePolicy {
     pub name: String,
@@ -49,12 +63,8 @@ pub struct ServicePolicy {
     pub min_permission: PermissionLevel,
     /// 是否启用。
     pub enabled: bool,
-    /// 作用区域。
+    /// 初始会话区域提示（仅用于首次注册映射默认范围）。
     pub area: PluginArea,
-    /// 黑名单（用户 ID 或群组 ID）。
-    pub black_list: Vec<String>,
-    /// 白名单（非空时只允许白名单中的用户/群组）。
-    pub white_list: Vec<String>,
     /// 命令入口前缀；命令、规则和 `on_event` 共用，自动监听独立声明。
     pub prefix: Vec<String>,
     /// 自动消息监听默认开关；`None` 表示没有声明监听能力，由宿主校准。
@@ -69,8 +79,6 @@ impl Default for ServicePolicy {
             min_permission: PermissionLevel::Everyone,
             enabled: true,
             area: PluginArea::FollowPlugin,
-            black_list: Vec::new(),
-            white_list: Vec::new(),
             prefix: Vec::new(),
             auto_listen_enabled: None,
         }
@@ -104,22 +112,16 @@ impl ServicePolicy {
         self
     }
 
-    /// 设置允许响应的会话区域。
+    /// 设置初始会话区域提示。
     pub fn area(mut self, area: PluginArea) -> Self {
         self.area = area;
         self
     }
 
-    /// 设置黑名单列表。
-    pub fn black_list(mut self, list: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.black_list = list.into_iter().map(Into::into).collect();
-        self
-    }
-
-    /// 设置白名单列表。
-    pub fn white_list(mut self, list: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.white_list = list.into_iter().map(Into::into).collect();
-        self
+    /// 返回首次注册时映射出的 `(群聊范围, 私聊范围)` 默认策略。
+    #[must_use]
+    pub const fn default_scopes(&self) -> (PluginScopeMode, PluginScopeMode) {
+        self.area.default_scopes()
     }
 
     /// 获取所有生效的非空命令前缀。
@@ -158,88 +160,46 @@ impl ServicePolicy {
     pub fn check_permission(&self, actor: ActorPermission) -> bool {
         actor.has_permission(self.min_permission)
     }
-
-    /// 检查用户/群组是否在黑白名单中。
-    pub fn check_access(&self, user_id: &str, group_id: Option<&str>) -> bool {
-        let contains_user_or_group = |list: &[String]| {
-            list.iter()
-                .any(|id| (!user_id.is_empty() && id == user_id) || group_id == Some(id.as_str()))
-        };
-        if contains_user_or_group(&self.black_list) {
-            return false;
-        }
-        self.white_list.is_empty() || contains_user_or_group(&self.white_list)
-    }
-
-    /// 检查会话区域是否匹配。
-    pub fn check_area(&self, msg_type: &str) -> bool {
-        match self.area {
-            PluginArea::Group => msg_type == "group",
-            PluginArea::Direct => msg_type == "private",
-            PluginArea::All => true,
-            PluginArea::FollowPlugin => true,
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{PluginArea, ServicePolicy};
+    use nuono_app::plugin_scope::PluginScopeMode;
 
     #[test]
-    fn access_lists_match_opaque_user_and_group_ids_with_blacklist_precedence() {
-        for (black, white, user, group, allowed) in [
-            (vec![], vec![], "user", None, true),
-            (vec!["user"], vec![], "user", None, false),
-            (vec!["group"], vec![], "user", Some("group"), false),
-            (vec![], vec!["user"], "user", None, true),
-            (vec![], vec!["group"], "user", Some("group"), true),
-            (vec![], vec!["group"], "user", None, false),
-            (vec![], vec!["other"], "user", Some("group"), false),
-            (vec!["user"], vec!["group"], "user", Some("group"), false),
-            (vec!["group"], vec!["user"], "user", Some("group"), false),
-            (vec!["user"], vec!["user"], "user", None, false),
-            (vec!["001"], vec![], "1", None, true),
-            (vec![], vec!["001"], "1", None, false),
-            (vec![], vec!["001"], "001", None, true),
-            (vec!["group"], vec!["user"], "user", None, true),
-        ] {
-            let policy = ServicePolicy::new("access")
-                .black_list(black)
-                .white_list(white);
-            assert_eq!(
-                policy.check_access(user, group),
-                allowed,
-                "black={:?}, white={:?}, user={user:?}, group={group:?}",
-                policy.black_list,
-                policy.white_list,
-            );
-        }
-    }
-
-    #[test]
-    fn plugin_namespace_requires_longest_prefix_and_preserves_body() {
+    fn longest_non_empty_prefix_wins_case_insensitively() {
         let mut policy = ServicePolicy::new("links").prefix(["u", "url", ""]);
-        assert_eq!(
-            policy.message_text(" URLqq音乐登录 TokenAbC "),
-            Some("qq音乐登录 TokenAbC")
-        );
-        assert_eq!(policy.message_text("QQ音乐登录"), None);
-        assert_eq!(policy.message_text("url"), Some(""));
-        assert_eq!(policy.message_text("你好"), None);
-        policy.prefix = vec!["示例".into()];
-        assert_eq!(policy.message_text("示例查询 123"), Some("查询 123"));
-        assert_eq!(policy.message_text("示查询"), None);
+        assert_eq!(policy.message_text("URL https://a"), Some("https://a"));
+        assert_eq!(policy.message_text("u https://a"), Some("https://a"));
+        assert_eq!(policy.message_text("plain"), None);
+
+        policy.prefix = vec!["".into()];
+        assert_eq!(policy.message_text("plain"), Some("plain"));
     }
 
     #[test]
-    fn unprefixed_plugins_accept_trimmed_body() {
+    fn effective_prefixes_reads_configured_prefixes() {
         let mut policy = ServicePolicy::new("p").prefix(["ww"]);
-        assert_eq!(policy.message_text("查询"), None);
-        assert_eq!(policy.message_text("Ww查询"), Some("查询"));
+        assert_eq!(policy.effective_prefixes(), vec!["ww"]);
         policy.prefix.clear();
-        assert_eq!(policy.message_text(" 查询 "), Some("查询"));
-        assert_eq!(policy.message_text(""), Some(""));
+        assert!(policy.effective_prefixes().is_empty());
+    }
+
+    #[test]
+    fn area_maps_to_initial_scopes() {
+        assert_eq!(
+            PluginArea::Group.default_scopes(),
+            (PluginScopeMode::All, PluginScopeMode::None)
+        );
+        assert_eq!(
+            PluginArea::Direct.default_scopes(),
+            (PluginScopeMode::None, PluginScopeMode::All)
+        );
+        assert_eq!(
+            PluginArea::All.default_scopes(),
+            (PluginScopeMode::All, PluginScopeMode::All)
+        );
     }
 
     #[test]

@@ -211,16 +211,21 @@ impl UserMergeParticipant for CoreEntitlementsParticipant {
         let (auth_moved, auth_dedup) =
             merge_group_authorizations(tx, source_user_id, target_user_id, now).await?;
         let ov_moved = merge_plugin_overrides(tx, source_user_id, target_user_id, now).await?;
+        let (scope_moved, scope_dedup) =
+            crate::Database::merge_plugin_scope_targets_on(tx, source_user_id, target_user_id)
+                .await?;
         Ok(MergeStepSummary {
             participant_id: self.participant_id().to_owned(),
-            migrated_rows: ent_moved + auth_moved + ov_moved,
-            deduplicated_rows: ent_dedup + auth_dedup,
+            migrated_rows: ent_moved + auth_moved + ov_moved + scope_moved,
+            deduplicated_rows: ent_dedup + auth_dedup + scope_dedup,
             details: json!({
                 "entitlements_migrated": ent_moved,
                 "entitlements_deduplicated": ent_dedup,
                 "group_authorizations_migrated": auth_moved,
                 "group_authorizations_deduplicated": auth_dedup,
                 "plugin_overrides_migrated": ov_moved,
+                "plugin_scope_targets_migrated": scope_moved,
+                "plugin_scope_targets_deduplicated": scope_dedup,
             }),
         })
     }

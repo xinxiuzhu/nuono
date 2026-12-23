@@ -233,7 +233,11 @@ async fn build_plugin_detail_card(
     let configs = source.host.list_plugin_configs().await;
     let mut matched = None;
     for plugin in configs {
-        if !plugin.enabled || !plugin.check_permission(actor) {
+        if !plugin.enabled
+            || !plugin.check_permission(actor)
+            || nuono_plugin::config::runtime_configuration(&plugin.name)
+                .is_some_and(|cfg| !cfg.enabled)
+        {
             continue;
         }
         let info = source.host.get_plugin_info(&plugin.name).await;
@@ -425,7 +429,12 @@ async fn collect_visible_plugins(
     actor: ActorPermission,
 ) -> Vec<VisiblePluginEntry> {
     let mut configs = host.list_plugin_configs().await;
-    configs.retain(|plugin| plugin.enabled && plugin.check_permission(actor));
+    configs.retain(|plugin| {
+        plugin.enabled
+            && plugin.check_permission(actor)
+            && nuono_plugin::config::runtime_configuration(&plugin.name)
+                .is_none_or(|cfg| cfg.enabled)
+    });
     configs.sort_by(|a, b| a.name.cmp(&b.name));
     if configs.is_empty() {
         return Vec::new();

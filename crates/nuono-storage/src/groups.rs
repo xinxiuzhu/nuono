@@ -244,10 +244,16 @@ impl Database {
             [group_id.into()],
         ))
         .await?;
-        // 清理该群的插件覆盖、管理授权与周期配额权益。
+        // 清理该群的插件覆盖、准入范围名单、管理授权与周期配额权益。
         tx.execute_raw(Statement::from_sql_and_values(
             backend,
             "DELETE FROM nuono_plugin_overrides WHERE group_id = $1",
+            [group_id.into()],
+        ))
+        .await?;
+        tx.execute_raw(Statement::from_sql_and_values(
+            backend,
+            "DELETE FROM nuono_plugin_scope_targets WHERE group_id = $1",
             [group_id.into()],
         ))
         .await?;

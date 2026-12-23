@@ -55,6 +55,7 @@ pub(super) fn table_owner(name: &str) -> TableOwner {
             | "nuono_groups"
             | "nuono_group_bots"
             | "nuono_plugin_overrides"
+            | "nuono_plugin_scope_targets"
             | "nuono_deployment"
             | "nuono_schema_migrations"
             | "nuono_platform_identities"
@@ -243,6 +244,8 @@ fn readable_columns(table: &str) -> &'static [&'static str] {
         "nuono_plugins" => &[
             "plugin_id",
             "enabled",
+            "group_scope",
+            "direct_scope",
             "allow_user_overrides",
             "allow_group_overrides",
             "config_version",
@@ -275,6 +278,14 @@ fn readable_columns(table: &str) -> &'static [&'static str] {
             "revision",
             "created_at_ms",
             "updated_at_ms",
+        ],
+        "nuono_plugin_scope_targets" => &[
+            "id",
+            "plugin_id",
+            "user_id",
+            "group_id",
+            "rule",
+            "created_at_ms",
         ],
         "nuono_messages" => &[
             "id",

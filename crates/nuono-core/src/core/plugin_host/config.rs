@@ -331,14 +331,11 @@ impl PluginHost {
         for (key, value) in values {
             match (key.as_str(), value) {
                 ("prefix", ConfigValue::ListStr(v)) => cfg.prefix = v,
-                ("black_list", ConfigValue::ListStr(v)) => cfg.black_list = v,
-                ("white_list", ConfigValue::ListStr(v)) => cfg.white_list = v,
                 ("min_permission", ConfigValue::String(v)) => {
                     if let Some(level) = crate::core::permission::PermissionLevel::parse(&v) {
                         cfg.min_permission = level;
                     }
                 }
-                ("area", ConfigValue::String(v)) => cfg.area = PluginArea::parse_lossy(&v),
                 ("auto_listen_enabled", ConfigValue::Bool(v))
                     if cfg.auto_listen_enabled.is_some() =>
                 {
@@ -411,26 +408,30 @@ impl super::PluginHost {
         future: F,
     ) -> F::Output {
         let manager = self.config_manager.read().await.as_ref().cloned().unwrap();
-        let target = if let Some(native) = native {
-            Some(nuono_storage::plugin_overrides::OverrideTarget::Group(
+        let scope_target = if let Some(native) = native {
+            crate::service::plugin_configuration::ScopeTarget::Group(
                 self.db
                     .ensure_group(&nuono_storage::groups::GroupIdentity::onebot(native), "")
                     .await
                     .unwrap()
                     .id,
-            ))
+            )
         } else {
-            None
+            crate::service::plugin_configuration::ScopeTarget::Direct(None)
         };
         let mut values = std::collections::HashMap::new();
         for plugin in manager.list_configs().await {
-            let value =
-                crate::service::plugin_configuration::resolve(&self.db, &manager, &plugin, target)
-                    .await
-                    .unwrap_or_else(|_| nuono_plugin::config::RuntimePluginConfiguration {
-                        enabled: false,
-                        values: std::sync::Arc::new(serde_json::json!({})),
-                    });
+            let value = crate::service::plugin_configuration::resolve_with_scope_target(
+                &self.db,
+                &manager,
+                &plugin,
+                scope_target,
+            )
+            .await
+            .unwrap_or_else(|_| nuono_plugin::config::RuntimePluginConfiguration {
+                enabled: false,
+                values: std::sync::Arc::new(serde_json::json!({})),
+            });
             values.insert(plugin, value);
         }
         nuono_plugin::config::with_runtime_configurations(values, future).await

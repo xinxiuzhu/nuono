@@ -6,8 +6,8 @@ use crate::api::ApiResponse;
 use crate::api::input::ApiJson as Json;
 
 use super::{
-    PluginServiceConfig, PluginServicePatch, ensure_plugin_accessible, expected_revision,
-    plugin_service_config,
+    PluginAccessScopeView, PluginServiceConfig, PluginServicePatch, SavePluginAccessScopeBody,
+    build_access_scope_view, ensure_plugin_accessible, expected_revision, plugin_service_config,
 };
 
 #[utoipa::path(
@@ -122,6 +122,89 @@ pub async fn save_service(
             Err(error) => ApiResponse::from_err(&error),
         },
         Err(e) => ApiResponse::from_err(&e),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/{name}/scope",
+    operation_id = "plugins_save_scope",
+    tag = "plugins",
+    request_body = SavePluginAccessScopeBody,
+    params(("name" = String, Path)),
+    responses((status = 200, description = "保存插件的站点级生效范围", body = ApiResponse<PluginAccessScopeView>))
+)]
+pub async fn save_scope(
+    State(state): State<AppState>,
+    crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
+    crate::api::input::ApiPath(name): crate::api::input::ApiPath<String>,
+    Json(body): Json<SavePluginAccessScopeBody>,
+) -> crate::api::ApiReply<PluginAccessScopeView> {
+    if let Err(error) = ensure_plugin_accessible(&state, &caller, &name).await {
+        return ApiResponse::from_err(&error);
+    }
+    let parse_ids = |raw: Vec<String>, label: &str| -> Result<Vec<i64>, String> {
+        let mut parsed = Vec::with_capacity(raw.len());
+        for value in raw {
+            let trimmed = value.trim();
+            let id = trimmed
+                .parse::<i64>()
+                .ok()
+                .filter(|id| *id > 0)
+                .ok_or_else(|| format!("{label}包含无效 ID: {trimmed}"))?;
+            parsed.push(id);
+        }
+        Ok(parsed)
+    };
+    let allowed_group_ids = match parse_ids(body.allowed_group_ids, "开放群组") {
+        Ok(ids) => ids,
+        Err(message) => return ApiResponse::bad_request(message),
+    };
+    let denied_group_ids = match parse_ids(body.denied_group_ids, "排除群组") {
+        Ok(ids) => ids,
+        Err(message) => return ApiResponse::bad_request(message),
+    };
+    let allowed_user_ids = match parse_ids(body.allowed_user_ids, "开放账号") {
+        Ok(ids) => ids,
+        Err(message) => return ApiResponse::bad_request(message),
+    };
+    let denied_user_ids = match parse_ids(body.denied_user_ids, "排除账号") {
+        Ok(ids) => ids,
+        Err(message) => return ApiResponse::bad_request(message),
+    };
+
+    let scope = nuono_app::plugin_scope::PluginAccessScope {
+        group_scope: body.group_scope,
+        direct_scope: body.direct_scope,
+        allowed_group_ids,
+        denied_group_ids,
+        allowed_user_ids,
+        denied_user_ids,
+    };
+    match state.db.save_plugin_access_scope(&name, &scope).await {
+        Ok(saved) => {
+            let _ = nuono_core::audit::record_event(
+                &state.db,
+                "plugin.scope_updated",
+                None,
+                Some(caller.username.as_str()),
+                serde_json::json!({
+                    "plugin": name,
+                    "group_scope": saved.group_scope.as_str(),
+                    "direct_scope": saved.direct_scope.as_str(),
+                    "allowed_groups": saved.allowed_group_ids.len(),
+                    "denied_groups": saved.denied_group_ids.len(),
+                    "allowed_users": saved.allowed_user_ids.len(),
+                    "denied_users": saved.denied_user_ids.len(),
+                }),
+            )
+            .await;
+            match build_access_scope_view(&state, &saved).await {
+                Ok(view) => ApiResponse::ok(view),
+                Err(error) => ApiResponse::from_err(&error),
+            }
+        }
+        Err(error) => ApiResponse::from_err(&error),
     }
 }
 

@@ -413,6 +413,8 @@ fn installed_plugin(
         required_dependencies: Vec::new(),
         optional_dependencies: Vec::new(),
         enabled,
+        group_scope: nuono_app::plugin_scope::PluginScopeMode::All,
+        direct_scope: nuono_app::plugin_scope::PluginScopeMode::All,
         customer_toggleable: true,
         allow_user_overrides: true,
         override_field_policy: Default::default(),

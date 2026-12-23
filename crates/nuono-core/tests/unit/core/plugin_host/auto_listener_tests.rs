@@ -202,25 +202,32 @@ async fn automatic_listener_cannot_capture_another_owner_reserved_route_or_confl
 }
 
 #[tokio::test]
-async fn automatic_listener_checks_switch_permission_area_and_access_before_callback() {
+async fn automatic_listener_checks_switch_permission_and_runtime_scope_before_callback() {
     let f = Fixture::new("url").await;
     let original = (*f.h.host.get_plugin_config(&f.h.plugin).await.unwrap()).clone();
-    for change in 0..5 {
+    for change in 0..3 {
         let mut cfg = original.clone();
         match change {
             0 => cfg.enabled = false,
             1 => cfg.auto_listen_enabled = Some(false),
-            2 => cfg.min_permission = PermissionLevel::BotAdmin,
-            3 => cfg.area = PluginArea::Group,
-            _ => cfg.black_list = vec!["u1".into()],
+            _ => cfg.min_permission = PermissionLevel::BotAdmin,
         }
         f.h.host.register_plugin_config(cfg).await;
         f.run(Fixture::event("https://example.com")).await;
     }
-    let mut cfg = original;
-    cfg.white_list = vec!["another-user".into()];
-    f.h.host.register_plugin_config(cfg).await;
-    f.run(Fixture::event("https://example.com")).await;
+    f.h.host.register_plugin_config(original).await;
+    let mut configs = std::collections::HashMap::new();
+    configs.insert(
+        f.h.plugin.clone(),
+        nuono_plugin::config::RuntimePluginConfiguration {
+            values: std::sync::Arc::new(serde_json::json!({})),
+            enabled: false,
+        },
+    );
+    nuono_plugin::config::with_runtime_configurations(configs, async {
+        f.run(Fixture::event("https://example.com")).await
+    })
+    .await;
     assert!(f.received.lock().unwrap().is_empty());
     assert_eq!(f.h.host.plugin_diagnostics(&f.h.plugin).calls, 0);
     f.h.cleanup().await;

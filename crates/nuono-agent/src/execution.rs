@@ -193,9 +193,24 @@ impl ToolExecutionService {
             name: name.to_string(),
             input,
         };
+        let plugin_scope_rejection =
+            if let Some(plugin_name) = nuono_app::agent::policy::plugin_name_from_tool(name) {
+                match self
+                    .db
+                    .is_plugin_allowed_for_context(plugin_name, &ctx)
+                    .await
+                {
+                    Ok(true) => None,
+                    Ok(false) => Some(format!("插件 {plugin_name} 未对当前会话开放")),
+                    Err(error) => Some(format!("无法核验插件 {plugin_name} 准入范围: {error}")),
+                }
+            } else {
+                None
+            };
         let execution = if let Some(reason) = (!ctx.enabled_in(&current))
             .then(|| "AI 功能已停用".to_string())
             .or_else(|| memory_tool_rejection(name, current.agent_memory_enabled))
+            .or(plugin_scope_rejection)
             .or(run_rejection)
             .or_else(|| self.tools.lease_rejection(&lease))
             .or_else(|| policy.context_rejection(&ctx))

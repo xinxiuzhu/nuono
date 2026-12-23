@@ -6,7 +6,7 @@ use crate::config::schema::{
     ConfigField, ConfigSchema, ConfigValue, StructuredConfig, StructuredConfigField,
 };
 use crate::core::config_schema::{ConfigFieldType, PluginConfigField};
-use crate::core::plugin_service::{PluginArea, ServicePolicy};
+use crate::core::plugin_service::ServicePolicy;
 use crate::error::{NuonoError, Result};
 
 pub(super) fn toml_contains_datetime(value: &toml::Value) -> bool {
@@ -197,53 +197,6 @@ pub(super) fn service_schema(service_config: Option<&ServicePolicy>) -> ConfigSc
                     "BotAdmin".to_string(),
                     "BotOwner".to_string(),
                 ],
-                section: Some("服务配置".to_string()),
-            },
-        );
-    }
-
-    if !structured.contains_key("area") {
-        structured.insert(
-            "area".to_string(),
-            StructuredConfigField::Select {
-                title: "生效区域".to_string(),
-                desc: "限制插件在群聊、私聊或全部场景生效".to_string(),
-                data: service_config
-                    .map(|cfg| area_to_string(cfg.area))
-                    .unwrap_or_else(|| "ALL".to_string()),
-                options: vec!["ALL".to_string(), "GROUP".to_string(), "DIRECT".to_string()],
-                section: Some("服务配置".to_string()),
-            },
-        );
-    }
-
-    if !structured.contains_key("black_list") {
-        let black_list = service_config
-            .map(|cfg| cfg.black_list.clone())
-            .unwrap_or_default();
-        structured.insert(
-            "black_list".to_string(),
-            StructuredConfigField::ListStr {
-                title: "黑名单".to_string(),
-                desc: "禁止使用该插件的用户 ID 或群 ID".to_string(),
-                data: black_list,
-                options: vec![],
-                section: Some("服务配置".to_string()),
-            },
-        );
-    }
-
-    if !structured.contains_key("white_list") {
-        let white_list = service_config
-            .map(|cfg| cfg.white_list.clone())
-            .unwrap_or_default();
-        structured.insert(
-            "white_list".to_string(),
-            StructuredConfigField::ListStr {
-                title: "白名单".to_string(),
-                desc: "非空时，仅允许列表中的用户 ID 或群 ID 使用该插件".to_string(),
-                data: white_list,
-                options: vec![],
                 section: Some("服务配置".to_string()),
             },
         );
@@ -632,15 +585,6 @@ pub(crate) fn set_entry_data(
         }
     }
     Ok(())
-}
-
-fn area_to_string(area: PluginArea) -> String {
-    match area {
-        PluginArea::Group => "GROUP",
-        PluginArea::Direct => "DIRECT",
-        PluginArea::All | PluginArea::FollowPlugin | _ => "ALL",
-    }
-    .to_string()
 }
 
 /// 所有文件和 HTTP 保存入口共用的校验。错误只描述字段和约束，不包含配置值。

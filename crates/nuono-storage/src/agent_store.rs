@@ -392,6 +392,13 @@ impl AgentStore for Database {
         Database::check_persona_token_quota(self, persona_id, persona_name, day_limit, month_limit)
             .await
     }
+    async fn is_plugin_allowed_for_context(
+        &self,
+        plugin_id: &str,
+        ctx: &nuono_app::agent::AgentContext,
+    ) -> Result<bool> {
+        Database::is_plugin_allowed_for_agent_context(self, plugin_id, ctx).await
+    }
     async fn record_event(
         &self,
         event_type: &str,

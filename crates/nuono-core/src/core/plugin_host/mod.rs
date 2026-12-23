@@ -23,7 +23,7 @@ use crate::core::{
     cooldown::CooldownTracker,
     framework_control::FrameworkControl,
     permission::{ActorPermission, PermissionLevel, PermissionManager},
-    plugin_service::{PluginArea, ServicePolicy},
+    plugin_service::ServicePolicy,
     stats::CommandStatsManager,
 };
 use crate::db::Database;

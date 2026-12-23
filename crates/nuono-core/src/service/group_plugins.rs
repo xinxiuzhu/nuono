@@ -6,6 +6,7 @@ use crate::{
     error::{NuonoError, Result},
 };
 use nuono_app::configuration::{ConfigurationActor, ConfigurationMode};
+use nuono_app::plugin_scope::{PluginAccessScope, PluginScopeMode};
 use nuono_storage::plugin_overrides::{OverridePatch, OverrideTarget};
 use serde_json::Value;
 
@@ -14,6 +15,8 @@ pub struct ResolvedPluginConfig {
     pub plugin_name: String,
     pub enabled: bool,
     pub global_enabled: bool,
+    pub scope_allowed: bool,
+    pub group_scope: PluginScopeMode,
     pub values: Value,
 }
 #[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
@@ -33,6 +36,8 @@ pub struct GroupPluginState {
     pub display_name: String,
     pub enabled: bool,
     pub global_enabled: bool,
+    pub scope_allowed: bool,
+    pub group_scope: PluginScopeMode,
     pub enabled_overridden: bool,
     pub customer_toggleable: bool,
     pub fields: Vec<GroupPluginFieldState>,
@@ -100,6 +105,7 @@ pub async fn resolve_for_group(
     let id = group_id
         .parse::<i64>()
         .map_err(|_| NuonoError::Validation("需要 Nuono 群对象 ID".into()))?;
+    let scope = db.plugin_access_scope(plugin).await?;
     let resolved =
         super::plugin_configuration::resolve(db, manager, plugin, Some(OverrideTarget::Group(id)))
             .await?;
@@ -107,6 +113,8 @@ pub async fn resolve_for_group(
         plugin_name: plugin.into(),
         enabled: resolved.enabled,
         global_enabled: db.is_plugin_enabled(plugin).await?,
+        scope_allowed: scope.allows_group(id),
+        group_scope: scope.group_scope,
         values: resolved.values.as_ref().clone(),
     })
 }
@@ -129,6 +137,7 @@ pub async fn list_for_group(
     actor: &ConfigurationActor,
 ) -> Result<Vec<GroupPluginState>> {
     ensure_group_settings_writable(db, group_id, None, actor).await?;
+    let is_site_admin = matches!(actor.mode, ConfigurationMode::Administrator);
     let mut out = Vec::new();
     for plugin in super::plugins::get_installed_plugins(db, host).await? {
         if plugin.plugin_role.is_service() {
@@ -144,6 +153,10 @@ pub async fn list_for_group(
             .plugin_override(&plugin.name, OverrideTarget::Group(group_id))
             .await?;
         let config = resolve_for_group(db, manager, &plugin.name, &group_id.to_string()).await?;
+        // 非站点管理员不能看到或操作站长未向本群开放的插件。
+        if !is_site_admin && !config.scope_allowed {
+            continue;
+        }
         let saved = db.plugin_configuration(&plugin.name).await?;
         let mut explicit = serde_json::Map::new();
         if let Some(row) = &row {
@@ -182,6 +195,8 @@ pub async fn list_for_group(
             display_name: plugin.display_name,
             enabled: config.enabled,
             global_enabled: config.global_enabled,
+            scope_allowed: config.scope_allowed,
+            group_scope: config.group_scope,
             enabled_overridden: row.as_ref().is_some_and(|row| row.enabled.is_some()),
             customer_toggleable: plugin.customer_toggleable,
             fields,
@@ -213,6 +228,12 @@ pub async fn save_override(
         ));
     }
     ensure_group_settings_writable(db, group_id, Some(plugin), actor).await?;
+    let scope = db.plugin_access_scope(plugin).await?;
+    if !scope.allows_group(group_id) {
+        return Err(NuonoError::PermissionDenied(
+            "该插件当前未向本群开放，无法修改群级配置".into(),
+        ));
+    }
     super::plugin_configuration::save(
         db,
         manager,
@@ -222,4 +243,24 @@ pub async fn save_override(
         patch,
     )
     .await
+}
+
+/// 站点管理员快捷调整某群对指定插件的站点级准入权限。
+pub async fn set_group_scope_access(
+    db: &Database,
+    host: &PluginHost,
+    group_id: i64,
+    plugin: &str,
+    allowed: bool,
+) -> Result<PluginAccessScope> {
+    if !host.is_plugin_installed(plugin).await {
+        return Err(NuonoError::PluginNotFound(plugin.into()));
+    }
+    if host.plugin_role(plugin).await.is_service() {
+        return Err(NuonoError::PermissionDenied(
+            "底层服务插件不支持按群调整生效范围".into(),
+        ));
+    }
+    db.set_group_plugin_scope_access(plugin, group_id, allowed)
+        .await
 }

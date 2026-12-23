@@ -183,6 +183,7 @@ struct RuntimeFixture {
     wait_manager: Arc<WaitManager>,
     trigger_registry: Arc<TriggerRegistry>,
     plugin_host: Arc<nuono_core::core::plugin_host::PluginHost>,
+    plugin_config: Arc<PluginConfigManager>,
     core_commands: Arc<nuono_core::core_commands::CoreCommands>,
     config: Arc<ConfigManager>,
     db: Database,
@@ -230,7 +231,7 @@ impl RuntimeFixture {
             Paths::with_root(&root),
             wait_manager.clone(),
             FrameworkControl::new(),
-            plugin_config_manager,
+            plugin_config_manager.clone(),
         )
         .await
         .unwrap();
@@ -280,6 +281,7 @@ impl RuntimeFixture {
             wait_manager,
             trigger_registry,
             plugin_host,
+            plugin_config: plugin_config_manager,
             core_commands,
             config,
             db,
@@ -1373,18 +1375,29 @@ async fn notices_and_requests_cannot_consume_a_private_message_wait() {
 
 #[tokio::test]
 async fn waiting_replies_recheck_blacklists_permissions_and_plugin_policy() {
-    use nuono_core::core::{PluginArea, ServicePolicy};
+    use nuono_app::plugin_scope::{PluginAccessScope, PluginScopeMode};
+    use nuono_core::core::ServicePolicy;
     for policy in [
         "blacklist",
         "banned",
         "permission",
         "plugin_pm",
-        "area",
-        "plugin_blacklist",
-        "plugin_whitelist",
+        "direct_none",
+        "direct_denied",
+        "direct_selected_excluded",
     ] {
         let fixture = RuntimeFixture::new().await;
         let mut config = ServicePolicy::new("WaitingPolicy");
+        fixture
+            .db
+            .sync_plugin("WaitingPolicy", "1.0.0", &json!({}))
+            .await
+            .unwrap();
+        fixture
+            .plugin_config
+            .register("WaitingPolicy", Default::default())
+            .await
+            .unwrap();
         fixture
             .plugin_host
             .register_plugin_config(config.clone())
@@ -1456,14 +1469,45 @@ async fn waiting_replies_recheck_blacklists_permissions_and_plugin_policy() {
             "plugin_pm" => {
                 config.min_permission = nuono_core::core::permission::PermissionLevel::BotOwner;
             }
-            "area" => {
-                config.area = PluginArea::Group;
+            "direct_none" => {
+                fixture
+                    .db
+                    .save_plugin_access_scope(
+                        "WaitingPolicy",
+                        &PluginAccessScope {
+                            direct_scope: PluginScopeMode::None,
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
             }
-            "plugin_blacklist" => {
-                config.black_list = vec!["7".into()];
+            "direct_denied" => {
+                fixture
+                    .db
+                    .save_plugin_access_scope(
+                        "WaitingPolicy",
+                        &PluginAccessScope {
+                            direct_scope: PluginScopeMode::All,
+                            denied_user_ids: vec![admin.id],
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
             }
-            "plugin_whitelist" => {
-                config.white_list = vec!["8".into()];
+            "direct_selected_excluded" => {
+                fixture
+                    .db
+                    .save_plugin_access_scope(
+                        "WaitingPolicy",
+                        &PluginAccessScope {
+                            direct_scope: PluginScopeMode::Selected,
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
             }
             _ => unreachable!(),
         }

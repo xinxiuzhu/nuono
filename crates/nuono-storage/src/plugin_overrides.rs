@@ -39,6 +39,7 @@ impl Database {
         plugins::Model,
         crate::plugins::PluginOverrideFieldPolicy,
         crate::plugins::PluginConfiguration,
+        nuono_app::plugin_scope::PluginAccessScope,
         Option<Override>,
     )> {
         let tx = if self.backend() == DbBackend::Postgres {
@@ -56,6 +57,7 @@ impl Database {
             .await?
             .ok_or_else(|| NuonoError::PluginNotFound(plugin.into()))?;
         let field_policy = crate::plugins::override_field_policy::load_on(&tx, plugin).await?;
+        let scope = crate::plugin_scopes::load_plugin_scope_on(&tx, &policy).await?;
         let mut values = serde_json::from_str(&policy.config_json)?;
         crate::plugin_global_settings::hydrate_secrets(&tx, plugin, &mut values).await?;
         let configuration = crate::plugins::PluginConfiguration {
@@ -79,7 +81,7 @@ impl Database {
             row.config_patch_json = serde_json::Value::Object(values).to_string();
         }
         tx.commit().await?;
-        Ok((policy, field_policy, configuration, row))
+        Ok((policy, field_policy, configuration, scope, row))
     }
 
     pub async fn plugin_override(
@@ -706,7 +708,7 @@ mod tests {
         let policy = db.plugin_policy("settings_probe").await.unwrap();
         assert!(!policy.config_json.contains("private-token"));
         assert!(policy.config_json.contains("$secret"));
-        let (_, _, global, _) = db
+        let (_, _, global, _, _) = db
             .plugin_configuration_snapshot("settings_probe", Some(OverrideTarget::User(user)))
             .await
             .unwrap();
@@ -737,7 +739,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!row.config_patch_json.contains("personal-token"));
-        let (_, _, _, row) = db
+        let (_, _, _, _, row) = db
             .plugin_configuration_snapshot("settings_probe", Some(OverrideTarget::User(user)))
             .await
             .unwrap();

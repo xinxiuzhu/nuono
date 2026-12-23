@@ -581,6 +581,14 @@ pub trait AgentStore: Send + Sync + std::fmt::Debug {
     ) -> Result<Option<crate::persona::PersonaTokenQuotaExceeded>> {
         Ok(None)
     }
+    /// 检查指定插件在当前 Agent 会话上下文中是否启用且处于站长开放范围内。
+    async fn is_plugin_allowed_for_context(
+        &self,
+        _plugin_id: &str,
+        _ctx: &super::AgentContext,
+    ) -> Result<bool> {
+        Ok(true)
+    }
     async fn record_event(
         &self,
         event_type: &str,

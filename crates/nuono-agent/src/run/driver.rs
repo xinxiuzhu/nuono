@@ -515,7 +515,9 @@ impl AgentRuntime {
                 let autonomy =
                     effective_run_autonomy(&state.context, state.child_scope.as_ref(), &cfg);
                 let readonly_subset = assistant_readonly_subset(&state.context, &cfg);
-                let mut tools = self
+                let mut tools = Vec::new();
+                let mut plugin_allowed_cache = std::collections::HashMap::<String, bool>::new();
+                for tool in self
                     .tool_registry
                     .chat_tools_with_memory(autonomy, cfg.agent_memory_enabled)
                     .into_iter()
@@ -550,7 +552,28 @@ impl AgentRuntime {
                             })
                         })
                     })
-                    .collect::<Vec<_>>();
+                {
+                    if let Some(plugin_name) =
+                        nuono_app::agent::policy::plugin_name_from_tool(&tool.name)
+                    {
+                        let allowed = match plugin_allowed_cache.get(plugin_name) {
+                            Some(cached) => *cached,
+                            None => {
+                                let ok = self
+                                    .db
+                                    .is_plugin_allowed_for_context(plugin_name, &state.context)
+                                    .await
+                                    .unwrap_or(false);
+                                plugin_allowed_cache.insert(plugin_name.to_owned(), ok);
+                                ok
+                            }
+                        };
+                        if !allowed {
+                            continue;
+                        }
+                    }
+                    tools.push(tool);
+                }
                 if run.parent_id.is_none()
                     && state.context.account_chat.is_none()
                     && autonomy != AutonomyLevel::ReplyOnly

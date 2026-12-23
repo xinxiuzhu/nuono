@@ -122,10 +122,68 @@ pub async fn clear_config(
     .await
 }
 
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+#[schema(as = api::group_plugins::SetGroupPluginScopeAccessBody)]
+pub struct SetGroupPluginScopeAccessBody {
+    pub allowed: bool,
+}
+
+#[utoipa::path(
+    operation_id = "group_plugins_set_scope_access",
+    post,
+    path = "/{group_id}/plugins/{name}/scope",
+    tag = "group_plugins",
+    params(("group_id" = String, Path), ("name" = String, Path)),
+    request_body = SetGroupPluginScopeAccessBody,
+    responses((status = 200, description = "站点管理员开放或撤销该群对该插件的准入权限", body = ApiResponse<super::docs::AnyJson>))
+)]
+pub async fn set_scope_access(
+    State(state): State<AppState>,
+    crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
+    crate::api::input::ApiPath((group_id, name)): crate::api::input::ApiPath<(i64, String)>,
+    Json(body): Json<SetGroupPluginScopeAccessBody>,
+) -> ApiReply<serde_json::Value> {
+    if !caller.has(Capability::ManageAllGroups) {
+        return ApiResponse::forbidden(Capability::ManageAllGroups.denial_message());
+    }
+    match svc::set_group_scope_access(
+        &state.db,
+        &state.manager.plugin_host,
+        group_id,
+        &name,
+        body.allowed,
+    )
+    .await
+    {
+        Ok(scope) => {
+            let _ = nuono_core::audit::record_event(
+                &state.db,
+                "plugin.group_scope_toggled",
+                None,
+                Some(caller.username.as_str()),
+                serde_json::json!({
+                    "plugin": name,
+                    "group_id": group_id.to_string(),
+                    "allowed": body.allowed,
+                    "group_scope": scope.group_scope.as_str(),
+                }),
+            )
+            .await;
+            ApiResponse::ok(serde_json::json!({
+                "group_scope": scope.group_scope,
+                "scope_allowed": scope.allows_group(group_id),
+            }))
+        }
+        Err(error) => ApiResponse::from_err(&error),
+    }
+}
+
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list))
         .routes(routes!(toggle))
+        .routes(routes!(set_scope_access))
         .routes(routes!(save_config, clear_config))
         .routes(routes!(list_subscriptions, delete_subscription))
         .routes(routes!(list_authorizations, grant_authorization))

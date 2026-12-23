@@ -48,6 +48,7 @@ pub mod preferences;
 pub mod plugin_data;
 pub mod plugin_manifest;
 pub mod plugin_role;
+pub mod plugin_scope;
 
 pub mod account_security;
 

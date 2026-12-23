@@ -7,6 +7,8 @@ pub struct Model {
     pub plugin_id: String,
     pub plugin_role: String,
     pub enabled: bool,
+    pub group_scope: String,
+    pub direct_scope: String,
     pub allow_user_overrides: bool,
     pub allow_group_overrides: bool,
     /// 宿主管理的慢调用阈值（毫秒）；None 使用默认值，0 关闭慢调用提示。

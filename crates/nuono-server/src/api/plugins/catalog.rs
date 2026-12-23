@@ -12,9 +12,9 @@ use crate::api::input::ApiPath as Path;
 use super::{
     CommandInfo, MessageListenerInfo, PluginDetail, PluginListItem, PluginRuntimeOverview,
     PluginRuntimePolicyView, PluginServiceConfig, ServiceListItem, ServiceView, SvConfig,
-    TriggerListItem, TriggerView, apply_saved_service_values, area_to_string,
-    ensure_plugin_accessible, plugin_service_config, rule_priority, summarize_triggers,
-    trigger_type_to_string,
+    TriggerListItem, TriggerView, apply_saved_service_values, build_access_scope_view,
+    ensure_plugin_accessible, plugin_service_config, rule_priority, scope_summary,
+    summarize_triggers, trigger_type_to_string,
 };
 
 #[utoipa::path(
@@ -31,6 +31,11 @@ pub async fn list(
     match get_installed_plugins(&state.db, &state.manager.plugin_host).await {
         Ok(plugins) => {
             let metadata = state.manager.plugin_host.installed_plugin_infos().await;
+            let scopes = state
+                .db
+                .plugin_access_scopes_all()
+                .await
+                .unwrap_or_default();
             let mut items = Vec::with_capacity(plugins.len());
             for info in plugins {
                 if info.plugin_role.is_service() && !caller.is_owner() {
@@ -42,11 +47,18 @@ pub async fn list(
                 let icon_url = crate::plugin_icons::url(&info.name);
                 let diagnostics = state.manager.plugin_host.plugin_diagnostics(&info.name);
                 let config_error = state.plugin_config.status(&info.name).await.error;
+                let access_scope_summary = scopes
+                    .get(&info.name)
+                    .map(scope_summary)
+                    .unwrap_or_else(|| {
+                        scope_summary(&nuono_app::plugin_scope::PluginAccessScope::default())
+                    });
                 items.push(PluginListItem {
                     info,
                     description: metadata.description.clone(),
                     icon_url,
                     diagnostics,
+                    access_scope_summary,
                     config_error,
                 });
             }
@@ -112,9 +124,6 @@ pub async fn list_services(
                 enabled: plugin.enabled,
                 min_permission: service_config.min_permission,
                 priority,
-                area: service_config.area.clone(),
-                black_list: service_config.black_list.clone(),
-                white_list: service_config.white_list.clone(),
                 prefix: service_config.prefix.clone(),
                 trigger_count: triggers.len(),
             });
@@ -164,7 +173,6 @@ pub async fn list_triggers(
                     to_me: trigger.to_me,
                     priority: trigger.priority,
                     min_permission: service_config.min_permission,
-                    area: service_config.area.clone(),
                 });
             }
         }
@@ -249,9 +257,6 @@ pub async fn detail(
         .as_ref()
         .map(|p| PluginServiceConfig {
             min_permission: p.min_permission,
-            area: area_to_string(p.area),
-            black_list: p.black_list.clone(),
-            white_list: p.white_list.clone(),
             prefix: p.prefix.clone(),
             auto_listen_enabled: p.auto_listen_enabled.unwrap_or(false),
         })
@@ -293,9 +298,6 @@ pub async fn detail(
                     min_permission: service_config.min_permission,
                     priority,
                     enabled: true,
-                    area: service_config.area.clone(),
-                    black_list: service_config.black_list.clone(),
-                    white_list: service_config.white_list.clone(),
                 },
                 command_count: trigger_views.len(),
                 triggers: trigger_views,
@@ -311,6 +313,16 @@ pub async fn detail(
         _ => service_config.prefix.clone(),
     };
 
+    let raw_scope = state
+        .db
+        .plugin_access_scope(&name)
+        .await
+        .unwrap_or_default();
+    let access_scope = match build_access_scope_view(&state, &raw_scope).await {
+        Ok(view) => view,
+        Err(error) => return ApiResponse::from_err(&error),
+    };
+
     ApiResponse::ok(PluginDetail {
         name: name.clone(),
         display_name: info.display_name.clone(),
@@ -323,6 +335,7 @@ pub async fn detail(
         diagnostics: state.manager.plugin_host.plugin_diagnostics(&name),
         trigger_policy: state.manager.plugin_host.plugin_trigger_policy(&name),
         enabled,
+        access_scope,
         customer_toggleable: settings.customer_toggleable,
         allow_user_overrides: settings.allow_user_overrides,
         override_field_policy: settings.override_field_policy.clone(),
@@ -351,9 +364,6 @@ pub async fn detail(
         commands,
         prefix,
         min_permission: service_config.min_permission,
-        area: service_config.area.clone(),
-        black_list: service_config.black_list.clone(),
-        white_list: service_config.white_list.clone(),
         trigger_summary,
     })
 }

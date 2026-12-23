@@ -51,6 +51,8 @@ pub struct PluginInfo {
     #[schema(value_type = String, example = "feature")]
     pub plugin_role: nuono_app::plugin_role::PluginRole,
     pub enabled: bool,
+    pub group_scope: nuono_app::plugin_scope::PluginScopeMode,
+    pub direct_scope: nuono_app::plugin_scope::PluginScopeMode,
     /// 客户能否在自己管理的群里开关这个插件。false = 由管理员统一管理。
     pub customer_toggleable: bool,
     pub allow_user_overrides: bool,
@@ -70,6 +72,10 @@ pub async fn get_plugins(db: &Database) -> Result<Vec<PluginInfo>> {
             plugin_role: nuono_app::plugin_role::PluginRole::parse(&r.plugin_role)
                 .unwrap_or_default(),
             enabled: r.enabled,
+            group_scope: nuono_app::plugin_scope::PluginScopeMode::parse(&r.group_scope)
+                .unwrap_or_default(),
+            direct_scope: nuono_app::plugin_scope::PluginScopeMode::parse(&r.direct_scope)
+                .unwrap_or_default(),
             customer_toggleable: r.allow_group_overrides,
             allow_user_overrides: r.allow_user_overrides,
             override_field_policy,

@@ -4,9 +4,10 @@ mod lifecycle;
 #[cfg(test)]
 mod presentation_tests;
 
+use nuono_app::plugin_scope::{PluginAccessScope, PluginScopeMode};
+use nuono_core::core::TriggerType;
 use nuono_core::core::permission::PermissionLevel;
 use nuono_core::core::plugin_host::{PluginDiagnostics, PluginTriggerPolicy};
-use nuono_core::core::{PluginArea, TriggerType};
 use nuono_core::service::plugins::InstalledPluginInfo;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -19,8 +20,8 @@ pub use catalog::{
     __path_runtime_overview, detail, icon, list, list_services, list_triggers, runtime_overview,
 };
 pub use config::{
-    __path_config_status, __path_reset_config_fields, __path_save_config, __path_save_service,
-    config_status, reset_config_fields, save_config, save_service,
+    __path_config_status, __path_reset_config_fields, __path_save_config, __path_save_scope,
+    __path_save_service, config_status, reset_config_fields, save_config, save_scope, save_service,
 };
 #[cfg(test)]
 use lifecycle::DiagnosticsBody;
@@ -28,6 +29,62 @@ pub use lifecycle::{
     __path_reload, __path_save_diagnostics, __path_save_trigger_policy, __path_toggle,
     __path_trigger_policy, reload, save_diagnostics, save_trigger_policy, toggle, trigger_policy,
 };
+
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[schema(as = api::plugins::PluginScopeSummary)]
+pub struct PluginScopeSummary {
+    pub group_scope: PluginScopeMode,
+    pub direct_scope: PluginScopeMode,
+    pub allowed_group_count: usize,
+    pub denied_group_count: usize,
+    pub allowed_user_count: usize,
+    pub denied_user_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[schema(as = api::plugins::PluginScopeTargetGroupView)]
+pub struct PluginScopeTargetGroupView {
+    pub id: String,
+    pub platform: String,
+    pub native_group_id: String,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[schema(as = api::plugins::PluginScopeTargetUserView)]
+pub struct PluginScopeTargetUserView {
+    pub id: String,
+    pub username: String,
+    pub display_name: String,
+    pub role: String,
+}
+
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[schema(as = api::plugins::PluginAccessScopeView)]
+pub struct PluginAccessScopeView {
+    pub group_scope: PluginScopeMode,
+    pub direct_scope: PluginScopeMode,
+    pub allowed_groups: Vec<PluginScopeTargetGroupView>,
+    pub denied_groups: Vec<PluginScopeTargetGroupView>,
+    pub allowed_users: Vec<PluginScopeTargetUserView>,
+    pub denied_users: Vec<PluginScopeTargetUserView>,
+}
+
+#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+#[schema(as = api::plugins::SavePluginAccessScopeBody)]
+pub struct SavePluginAccessScopeBody {
+    pub group_scope: PluginScopeMode,
+    pub direct_scope: PluginScopeMode,
+    #[serde(default)]
+    pub allowed_group_ids: Vec<String>,
+    #[serde(default)]
+    pub denied_group_ids: Vec<String>,
+    #[serde(default)]
+    pub allowed_user_ids: Vec<String>,
+    #[serde(default)]
+    pub denied_user_ids: Vec<String>,
+}
 
 #[derive(Serialize, utoipa::ToSchema)]
 #[schema(as = api::plugins::PluginListItem)]
@@ -39,6 +96,8 @@ pub struct PluginListItem {
     pub icon_url: Option<String>,
     /// 当前宿主启动以来的实际插件调用统计，以及当前生效的慢调用阈值。
     pub diagnostics: PluginDiagnostics,
+    /// 插件站点级生效范围摘要（供列表展示定向群/禁私聊等标签）。
+    pub access_scope_summary: PluginScopeSummary,
     /// 若插件处于配置校验异常/待修复状态，返回简要错误摘要供列表标记。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_error: Option<String>,
@@ -59,6 +118,8 @@ pub struct PluginDetail {
     /// 实例禁用或重建保留累计值；宿主重启统计归零，阈值从数据库恢复。
     pub diagnostics: PluginDiagnostics,
     pub enabled: bool,
+    /// 站点级准入范围（群聊/私聊开放模式及规范群组/账号名单）。
+    pub access_scope: PluginAccessScopeView,
     /// 插件在宿主侧的触发准入与限流策略，独立于插件业务设置和慢调用诊断。
     pub trigger_policy: PluginTriggerPolicy,
     /// 客户能否在自己管理的群里调整这个插件（开关/配置/恢复默认）。
@@ -80,9 +141,6 @@ pub struct PluginDetail {
     pub prefix: Vec<String>,
     #[schema(value_type = String, example = "Everyone")]
     pub min_permission: PermissionLevel,
-    pub area: String,
-    pub black_list: Vec<String>,
-    pub white_list: Vec<String>,
     pub trigger_summary: TriggerSummary,
 }
 
@@ -117,9 +175,6 @@ pub struct CommandInfo {
 pub struct PluginServiceConfig {
     #[schema(value_type = String, example = "Everyone")]
     pub min_permission: PermissionLevel,
-    pub area: String,
-    pub black_list: Vec<String>,
-    pub white_list: Vec<String>,
     pub prefix: Vec<String>,
     /// 插件自动监听的全局默认值；支持能力由详情的 message_listener 表示。
     pub auto_listen_enabled: bool,
@@ -129,9 +184,6 @@ impl Default for PluginServiceConfig {
     fn default() -> Self {
         Self {
             min_permission: PermissionLevel::Everyone,
-            area: "ALL".to_string(),
-            black_list: Vec::new(),
-            white_list: Vec::new(),
             prefix: Vec::new(),
             auto_listen_enabled: false,
         }
@@ -144,9 +196,6 @@ impl Default for PluginServiceConfig {
 pub struct PluginServicePatch {
     #[schema(value_type = Option<String>, example = "Everyone")]
     pub min_permission: Option<PermissionLevel>,
-    pub area: Option<String>,
-    pub black_list: Option<Vec<String>>,
-    pub white_list: Option<Vec<String>>,
     pub prefix: Option<Vec<String>>,
     pub auto_listen_enabled: Option<bool>,
 }
@@ -155,23 +204,14 @@ impl PluginServicePatch {
     fn into_values(self) -> HashMap<String, nuono_core::config::ConfigValue> {
         use nuono_core::config::ConfigValue;
         let mut values = HashMap::new();
-        for (key, value) in [
-            ("prefix", self.prefix),
-            ("black_list", self.black_list),
-            ("white_list", self.white_list),
-        ] {
-            if let Some(value) = value {
-                values.insert(key.into(), ConfigValue::ListStr(value));
-            }
+        if let Some(value) = self.prefix {
+            values.insert("prefix".into(), ConfigValue::ListStr(value));
         }
         if let Some(value) = self.min_permission {
             values.insert(
                 "min_permission".into(),
                 ConfigValue::String(value.as_str().to_owned()),
             );
-        }
-        if let Some(value) = self.area {
-            values.insert("area".into(), ConfigValue::String(value));
         }
         if let Some(value) = self.auto_listen_enabled {
             values.insert("auto_listen_enabled".into(), ConfigValue::Bool(value));
@@ -222,9 +262,6 @@ pub struct SvConfig {
     /// 服务内规则的最小优先级，保留完整有符号值。
     pub priority: i32,
     pub enabled: bool,
-    pub area: String,
-    pub black_list: Vec<String>,
-    pub white_list: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
@@ -251,9 +288,6 @@ pub struct ServiceListItem {
     pub min_permission: PermissionLevel,
     /// 服务内规则的最小优先级，保留完整有符号值。
     pub priority: i32,
-    pub area: String,
-    pub black_list: Vec<String>,
-    pub white_list: Vec<String>,
     pub prefix: Vec<String>,
     pub trigger_count: usize,
 }
@@ -272,7 +306,6 @@ pub struct TriggerListItem {
     pub priority: i32,
     #[schema(value_type = String, example = "Everyone")]
     pub min_permission: PermissionLevel,
-    pub area: String,
 }
 
 #[derive(Debug, Default, Clone, Serialize, utoipa::ToSchema)]
@@ -314,6 +347,7 @@ pub fn router() -> OpenApiRouter<AppState> {
             crate::api::plugin_settings::delegation
         ))
         .routes(routes!(save_service))
+        .routes(routes!(save_scope))
         .routes(routes!(toggle))
         .routes(routes!(reload))
         .routes(routes!(save_diagnostics))
@@ -332,9 +366,6 @@ async fn plugin_service_config(state: &AppState, name: &str) -> PluginServiceCon
         .as_ref()
         .map(|p| PluginServiceConfig {
             min_permission: p.min_permission,
-            area: area_to_string(p.area),
-            black_list: p.black_list.clone(),
-            white_list: p.white_list.clone(),
             prefix: p.prefix.clone(),
             auto_listen_enabled: p.auto_listen_enabled.unwrap_or(false),
         })
@@ -347,6 +378,84 @@ async fn plugin_service_config(state: &AppState, name: &str) -> PluginServiceCon
             .is_some_and(|p| p.auto_listen_enabled.is_some()),
     );
     service_config
+}
+
+pub(super) fn scope_summary(scope: &PluginAccessScope) -> PluginScopeSummary {
+    PluginScopeSummary {
+        group_scope: scope.group_scope,
+        direct_scope: scope.direct_scope,
+        allowed_group_count: scope.allowed_group_ids.len(),
+        denied_group_count: scope.denied_group_ids.len(),
+        allowed_user_count: scope.allowed_user_ids.len(),
+        denied_user_count: scope.denied_user_ids.len(),
+    }
+}
+
+pub(super) async fn build_access_scope_view(
+    state: &AppState,
+    scope: &PluginAccessScope,
+) -> nuono_core::error::Result<PluginAccessScopeView> {
+    let group_ids: Vec<i64> = scope
+        .allowed_group_ids
+        .iter()
+        .chain(&scope.denied_group_ids)
+        .copied()
+        .collect();
+    let user_ids: Vec<i64> = scope
+        .allowed_user_ids
+        .iter()
+        .chain(&scope.denied_user_ids)
+        .copied()
+        .collect();
+    let groups_map = state.db.groups_by_ids(&group_ids).await?;
+    let users_map = state.db.users_by_ids(&user_ids).await?;
+
+    let map_groups = |ids: &[i64]| -> Vec<PluginScopeTargetGroupView> {
+        ids.iter()
+            .filter_map(|id| groups_map.get(id))
+            .map(|row| PluginScopeTargetGroupView {
+                id: row.id.to_string(),
+                platform: row.platform.clone(),
+                native_group_id: row.native_group_id.clone(),
+                display_name: if row.display_name.trim().is_empty() {
+                    row.native_group_id.clone()
+                } else {
+                    row.display_name.clone()
+                },
+            })
+            .collect()
+    };
+    let map_users = |ids: &[i64]| -> Vec<PluginScopeTargetUserView> {
+        ids.iter()
+            .filter_map(|id| users_map.get(id))
+            .map(|row| {
+                let username = row
+                    .username
+                    .clone()
+                    .unwrap_or_else(|| format!("账号 #{}", row.id));
+                let display_name = if row.display_name.trim().is_empty() {
+                    username.clone()
+                } else {
+                    row.display_name.clone()
+                };
+                PluginScopeTargetUserView {
+                    id: row.id.to_string(),
+                    username,
+                    display_name,
+                    role: row.role.clone(),
+                }
+            })
+            .collect()
+    };
+
+    Ok(PluginAccessScopeView {
+        group_scope: scope.group_scope,
+        direct_scope: scope.direct_scope,
+        allowed_groups: map_groups(&scope.allowed_group_ids),
+        denied_groups: map_groups(&scope.denied_group_ids),
+        allowed_users: map_users(&scope.allowed_user_ids),
+        denied_users: map_users(&scope.denied_user_ids),
+    })
 }
 
 async fn ensure_installed(state: &AppState, name: &str) -> nuono_core::error::Result<()> {
@@ -383,17 +492,6 @@ fn expected_revision(headers: &axum::http::HeaderMap) -> Option<&str> {
         .get(axum::http::header::IF_MATCH)
         .and_then(|v| v.to_str().ok())
         .map(|v| v.trim_matches('"'))
-}
-
-fn area_to_string(area: PluginArea) -> String {
-    match area {
-        PluginArea::Group => "GROUP",
-        PluginArea::Direct => "DIRECT",
-        PluginArea::All => "ALL",
-        PluginArea::FollowPlugin => "FOLLOW_PLUGIN",
-        _ => "ALL",
-    }
-    .to_string()
 }
 
 fn trigger_type_to_string(trigger_type: TriggerType) -> String {
@@ -449,19 +547,10 @@ fn apply_saved_service_values(
     if let Some(nuono_core::config::ConfigValue::ListStr(v)) = values.get("prefix") {
         service.prefix = v.clone();
     }
-    if let Some(nuono_core::config::ConfigValue::ListStr(v)) = values.get("black_list") {
-        service.black_list = v.clone();
-    }
-    if let Some(nuono_core::config::ConfigValue::ListStr(v)) = values.get("white_list") {
-        service.white_list = v.clone();
-    }
     if let Some(nuono_core::config::ConfigValue::String(v)) = values.get("min_permission")
         && let Some(level) = PermissionLevel::parse(v)
     {
         service.min_permission = level;
-    }
-    if let Some(nuono_core::config::ConfigValue::String(v)) = values.get("area") {
-        service.area = v.clone();
     }
     if auto_listen_supported
         && let Some(nuono_core::config::ConfigValue::Bool(v)) = values.get("auto_listen_enabled")

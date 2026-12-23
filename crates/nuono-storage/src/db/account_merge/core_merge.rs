@@ -142,6 +142,7 @@ pub(super) async fn verify_core_account_coverage(
             ("nuono_users", "merged_into_user_id")
                 | ("nuono_platform_identities", "user_id")
                 | ("nuono_plugin_overrides", "user_id")
+                | ("nuono_plugin_scope_targets", "user_id")
                 | ("nuono_group_authorizations", "user_id" | "issuer_user_id")
                 | ("nuono_ai_personas", "owner_user_id")
                 | (
@@ -207,6 +208,7 @@ pub(super) async fn merge_plan(
     for table in [
         "nuono_platform_identities",
         "nuono_plugin_overrides",
+        "nuono_plugin_scope_targets",
         "nuono_group_authorizations",
         "nuono_notifications",
     ] {

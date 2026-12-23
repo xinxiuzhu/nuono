@@ -76,23 +76,36 @@ impl PluginHost {
             .iter()
             .map(|candidate| {
                 let declaration = &candidate.declaration;
+                let (group_scope, direct_scope) = declaration.service_config.default_scopes();
                 (
                     declaration.name.clone(),
                     declaration.version.clone(),
                     declaration.config_schema.clone(),
                     declaration.service_config.enabled,
                     declaration.plugin_role,
+                    group_scope,
+                    direct_scope,
                 )
             })
             .collect();
         // 任一同步失败整体回滚；此时新候选尚未发布 schema、配置或实例。
         let records: Vec<_> = records
             .iter()
-            .map(|(name, version, schema, enabled, role)| {
-                (name.as_str(), version.as_str(), schema, *enabled, *role)
-            })
+            .map(
+                |(name, version, schema, enabled, role, group_scope, direct_scope)| {
+                    (
+                        name.as_str(),
+                        version.as_str(),
+                        schema,
+                        *enabled,
+                        *role,
+                        *group_scope,
+                        *direct_scope,
+                    )
+                },
+            )
             .collect();
-        self.db.sync_plugins_batch_with_roles(&records).await?;
+        self.db.sync_plugins_batch_with_scopes(&records).await?;
         for candidate in &plan.candidates {
             let declaration = &candidate.declaration;
             self.db

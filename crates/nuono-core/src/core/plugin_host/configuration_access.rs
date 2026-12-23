@@ -303,7 +303,7 @@ impl PluginConfigurationAccess for Access {
         let tx = self.db.begin_write().await?;
         nuono_storage::plugin_identity::require_group_on(&tx, group).await?;
         tx.commit().await?;
-        let (policy, field_policy, saved, row) = self
+        let (policy, field_policy, saved, scope, row) = self
             .db
             .plugin_configuration_snapshot(&self.plugin, Some(OverrideTarget::Group(group.id)))
             .await?;
@@ -313,10 +313,11 @@ impl PluginConfigurationAccess for Access {
         let resolved = crate::service::plugin_configuration::resolve_snapshot(
             &self.manager,
             &self.plugin,
-            Some(OverrideTarget::Group(group.id)),
+            crate::service::plugin_configuration::ScopeTarget::Group(group.id),
             policy,
             field_policy,
             saved,
+            &scope,
             row,
         )
         .await?;
@@ -339,14 +340,14 @@ impl PluginConfigurationAccess for Access {
         group: &CanonicalGroup,
     ) -> Result<PluginConfigurationSnapshot> {
         self.require(access, group).await?;
-        let (policy, field_policy, saved, row) = self
+        let (policy, field_policy, saved, scope, row) = self
             .db
             .plugin_configuration_snapshot(&self.plugin, Some(OverrideTarget::Group(group.id)))
             .await?;
         let override_id = row.as_ref().map(|r| r.id);
         let revision = row.as_ref().map_or(0, |r| r.revision);
         let config_version = policy.config_version;
-        let can_configure = if policy.allow_group_overrides {
+        let can_configure = if policy.allow_group_overrides && scope.allows_group(group.id) {
             match self.actor(access, group).await {
                 Ok(actor) => crate::service::group_plugins::ensure_group_settings_writable(
                     &self.db,
@@ -365,10 +366,11 @@ impl PluginConfigurationAccess for Access {
         let resolved = crate::service::plugin_configuration::resolve_snapshot(
             &self.manager,
             &self.plugin,
-            Some(OverrideTarget::Group(group.id)),
+            crate::service::plugin_configuration::ScopeTarget::Group(group.id),
             policy,
             field_policy,
             saved,
+            &scope,
             row,
         )
         .await?;

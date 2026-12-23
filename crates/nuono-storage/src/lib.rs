@@ -20,6 +20,7 @@ pub mod plugin_config_migration;
 pub mod plugin_debug;
 pub mod plugin_global_settings;
 pub mod plugin_overrides;
+pub mod plugin_scopes;
 pub mod plugins;
 pub mod portable;
 pub mod security;

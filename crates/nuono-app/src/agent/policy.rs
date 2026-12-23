@@ -130,7 +130,7 @@ fn pattern_matches(pattern: &str, value: &str) -> bool {
     pattern == value
 }
 
-fn plugin_name_from_tool(tool_name: &str) -> Option<&str> {
+pub fn plugin_name_from_tool(tool_name: &str) -> Option<&str> {
     tool_name
         .strip_prefix("plugin.")
         .and_then(|rest| rest.split('.').next())

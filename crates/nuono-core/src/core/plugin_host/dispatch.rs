@@ -403,10 +403,7 @@ impl PluginHost {
         plugin: &ServicePolicy,
         filter_ctx: &PluginFilterContext,
     ) -> bool {
-        plugin.enabled
-            && plugin.check_area(&filter_ctx.msg_type)
-            && plugin.check_permission(filter_ctx.actor_permission)
-            && plugin.check_access(&filter_ctx.user_id, filter_ctx.group_id.as_deref())
+        plugin.enabled && plugin.check_permission(filter_ctx.actor_permission)
     }
 
     async fn auto_listening_allows(
@@ -418,8 +415,8 @@ impl PluginHost {
         let Some(default) = config.auto_listen_enabled else {
             return false;
         };
-        if nuono_plugin::config::runtime_configuration(name).is_some() {
-            return default;
+        if let Some(configuration) = nuono_plugin::config::runtime_configuration(name) {
+            return configuration.enabled && default;
         }
         group.is_none() && default
     }

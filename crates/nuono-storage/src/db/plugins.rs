@@ -1,10 +1,11 @@
 //! 插件注册表持久化。
 
 use super::Database;
-use crate::entity::plugins;
+use crate::entity::{plugin_scope_targets, plugins};
 use crate::error::{NuonoError, Result};
 use crate::plugins::{MAX_SLOW_PLUGIN_THRESHOLD_MS, PluginTriggerPolicy};
 use nuono_app::plugin_role::PluginRole;
+use nuono_app::plugin_scope::PluginScopeMode;
 use sea_orm::sea_query::{Expr, ExprTrait, OnConflict};
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set};
 
@@ -23,16 +24,22 @@ mod trigger_policy_tests;
 async fn sync_plugin<C: ConnectionTrait>(
     connection: &C,
     name: &str,
-    _version: &str,
-    _config: &serde_json::Value,
     default_enabled: bool,
     plugin_role: PluginRole,
+    default_scopes: (PluginScopeMode, PluginScopeMode),
 ) -> Result<()> {
     let now = chrono::Utc::now().timestamp_millis();
+    let (group_scope, direct_scope) = if plugin_role.is_service() {
+        (PluginScopeMode::All, PluginScopeMode::All)
+    } else {
+        default_scopes
+    };
     plugins::Entity::insert(plugins::ActiveModel {
         plugin_id: Set(name.to_string()),
         plugin_role: Set(plugin_role.as_str().to_owned()),
         enabled: Set(default_enabled),
+        group_scope: Set(group_scope.as_str().to_owned()),
+        direct_scope: Set(direct_scope.as_str().to_owned()),
         allow_user_overrides: Set(false),
         allow_group_overrides: Set(false),
         config_json: Set("{}".into()),
@@ -50,10 +57,12 @@ async fn sync_plugin<C: ConnectionTrait>(
     )
     .exec_without_returning(connection)
     .await?;
-    // 已有记录时仅在代码声明的角色发生变化时更新；若转为底层服务插件，同步关闭群/个人覆盖开关。
+    // 已有记录时仅在代码声明的角色发生变化时更新；若转为底层服务插件，同步重置覆盖开关与范围限制。
     if plugin_role.is_service() {
         plugins::Entity::update_many()
             .col_expr(plugins::Column::PluginRole, Expr::value("service"))
+            .col_expr(plugins::Column::GroupScope, Expr::value("all"))
+            .col_expr(plugins::Column::DirectScope, Expr::value("all"))
             .col_expr(plugins::Column::AllowUserOverrides, Expr::value(false))
             .col_expr(plugins::Column::AllowGroupOverrides, Expr::value(false))
             .col_expr(plugins::Column::UpdatedAtMs, Expr::value(now))
@@ -61,9 +70,15 @@ async fn sync_plugin<C: ConnectionTrait>(
             .filter(
                 plugins::Column::PluginRole
                     .ne("service")
+                    .or(plugins::Column::GroupScope.ne("all"))
+                    .or(plugins::Column::DirectScope.ne("all"))
                     .or(plugins::Column::AllowUserOverrides.eq(true))
                     .or(plugins::Column::AllowGroupOverrides.eq(true)),
             )
+            .exec(connection)
+            .await?;
+        plugin_scope_targets::Entity::delete_many()
+            .filter(plugin_scope_targets::Column::PluginId.eq(name))
             .exec(connection)
             .await?;
         crate::plugins::override_field_policy::delete_on(connection, name).await?;
@@ -137,10 +152,17 @@ impl Database {
     pub async fn sync_plugin(
         &self,
         name: &str,
-        version: &str,
-        config: &serde_json::Value,
+        _version: &str,
+        _config: &serde_json::Value,
     ) -> Result<()> {
-        sync_plugin(self.orm(), name, version, config, true, PluginRole::Feature).await
+        sync_plugin(
+            self.orm(),
+            name,
+            true,
+            PluginRole::Feature,
+            (PluginScopeMode::All, PluginScopeMode::All),
+        )
+        .await
     }
 
     /// 整批同步在同一事务内提交，失败时不会留下半启用状态。
@@ -149,8 +171,15 @@ impl Database {
         plugins: &[(&str, &str, &serde_json::Value)],
     ) -> Result<()> {
         let tx = self.begin_write().await?;
-        for (name, version, config) in plugins {
-            sync_plugin(&tx, name, version, config, true, PluginRole::Feature).await?;
+        for (name, _version, _config) in plugins {
+            sync_plugin(
+                &tx,
+                name,
+                true,
+                PluginRole::Feature,
+                (PluginScopeMode::All, PluginScopeMode::All),
+            )
+            .await?;
         }
         tx.commit().await?;
         Ok(())
@@ -162,8 +191,15 @@ impl Database {
         plugins: &[(&str, &str, &serde_json::Value, bool)],
     ) -> Result<()> {
         let tx = self.begin_write().await?;
-        for (name, version, config, enabled) in plugins {
-            sync_plugin(&tx, name, version, config, *enabled, PluginRole::Feature).await?;
+        for (name, _version, _config, enabled) in plugins {
+            sync_plugin(
+                &tx,
+                name,
+                *enabled,
+                PluginRole::Feature,
+                (PluginScopeMode::All, PluginScopeMode::All),
+            )
+            .await?;
         }
         tx.commit().await?;
         Ok(())
@@ -175,8 +211,36 @@ impl Database {
         plugins: &[(&str, &str, &serde_json::Value, bool, PluginRole)],
     ) -> Result<()> {
         let tx = self.begin_write().await?;
-        for (name, version, config, enabled, role) in plugins {
-            sync_plugin(&tx, name, version, config, *enabled, *role).await?;
+        for (name, _version, _config, enabled, role) in plugins {
+            sync_plugin(
+                &tx,
+                name,
+                *enabled,
+                *role,
+                (PluginScopeMode::All, PluginScopeMode::All),
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// 首次登记采用插件声明的启用默认值、角色分级与初始默认开放范围；已存在记录保留站长配置。
+    pub async fn sync_plugins_batch_with_scopes(
+        &self,
+        plugins: &[(
+            &str,
+            &str,
+            &serde_json::Value,
+            bool,
+            PluginRole,
+            PluginScopeMode,
+            PluginScopeMode,
+        )],
+    ) -> Result<()> {
+        let tx = self.begin_write().await?;
+        for (name, _version, _config, enabled, role, group_scope, direct_scope) in plugins {
+            sync_plugin(&tx, name, *enabled, *role, (*group_scope, *direct_scope)).await?;
         }
         tx.commit().await?;
         Ok(())

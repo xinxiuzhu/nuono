@@ -1,6 +1,7 @@
 use super::*;
 use crate::config::PluginConfigManager;
 use crate::core::command::{Command, CommandHandler};
+use crate::core::plugin_service::PluginArea;
 use crate::core::trigger::{MatchData, Trigger, TriggerType};
 use crate::plugin::{LoadedPlugin, Plugin};
 use crate::service::group_plugins;

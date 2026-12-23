@@ -34,6 +34,7 @@ pub mod messages;
 pub mod notifications;
 pub mod plugin_kv;
 pub mod plugin_overrides;
+pub mod plugin_scope_targets;
 pub mod plugins;
 pub mod runtime_secrets;
 pub mod scheduled_task_runs;

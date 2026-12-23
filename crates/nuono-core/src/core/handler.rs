@@ -6,7 +6,7 @@ use crate::core::{
     CommandStatsManager, CooldownTracker, EventBus, PermissionManager,
     event_kernel::RuntimeActionSink,
     plugin_host::PluginHost,
-    plugin_service::{PluginArea, ServicePolicy},
+    plugin_service::ServicePolicy,
     trigger::{MatchData, Trigger},
     trigger_registry::TriggerRegistry,
 };
@@ -196,10 +196,6 @@ impl EventHandler {
         let group_id = get_identity_opt(&event_value, "group_id")?;
         let self_id = get_identity(&event_value, "self_id")?;
         let raw_text = get_text(&event_value, "raw_message");
-        let msg_type = event_value
-            .get("message_type")
-            .and_then(|m| m.as_str())
-            .unwrap_or("private");
 
         self.stats.record_receive(&bot_id.to_string(), &self_id);
 
@@ -280,8 +276,7 @@ impl EventHandler {
                         debug!(plugin = %plugin_name, "插件已禁用，跳过触发器");
                         continue;
                     }
-                    // 群级开关：客户在自己群里关掉的插件，命令同样不该响应。
-                    // 私聊（group_id 为 None）没有这一层，直接跟随上面的全局开关。
+                    // 站点准入范围与群/个人自助开关统一在运行时配置快照里判定。
                     let group_allows = match group_enablement.get(plugin_name.as_str()) {
                         Some(cached) => *cached,
                         None => {
@@ -293,19 +288,8 @@ impl EventHandler {
                         }
                     };
                     if !group_allows {
-                        debug!(plugin = %plugin_name, "插件在本群已停用，跳过触发器");
+                        debug!(plugin = %plugin_name, "插件未对当前会话开放或已停用，跳过触发器");
                         continue;
-                    }
-                    match plugin.area {
-                        PluginArea::Group if msg_type != "group" => {
-                            debug!(plugin = %plugin_name, "插件仅限群聊，跳过");
-                            continue;
-                        }
-                        PluginArea::Direct if msg_type != "private" => {
-                            debug!(plugin = %plugin_name, "插件仅限私聊，跳过");
-                            continue;
-                        }
-                        _ => {}
                     }
                     if !plugin.check_permission(actor_permission) {
                         debug!(
@@ -315,27 +299,6 @@ impl EventHandler {
                             "权限不足，跳过触发器"
                         );
                         continue;
-                    }
-                    if plugin.black_list.contains(&user_id) {
-                        debug!(plugin = %plugin_name, user = %user_id, "用户在黑名单中");
-                        continue;
-                    }
-                    if let Some(ref gid) = group_id
-                        && plugin.black_list.contains(gid)
-                    {
-                        debug!(plugin = %plugin_name, group = %gid, "群组在黑名单中");
-                        continue;
-                    }
-                    if !plugin.white_list.is_empty() {
-                        let in_whitelist = plugin.white_list.contains(&user_id)
-                            || group_id
-                                .as_ref()
-                                .map(|g| plugin.white_list.contains(g))
-                                .unwrap_or(false);
-                        if !in_whitelist {
-                            debug!(plugin = %plugin_name, "不在白名单中，跳过");
-                            continue;
-                        }
                     }
 
                     plugin_cfg = Some(plugin);

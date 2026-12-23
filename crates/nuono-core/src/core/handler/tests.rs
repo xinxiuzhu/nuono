@@ -1039,36 +1039,63 @@ async fn cross_platform_non_command_triggers_match_event_directly() {
     h.cleanup().await;
 }
 
-/// 插件级 area / 黑白名单关键路径：命中前的 plugin 门控必须同样作用于 接收 Event 的指令。
+/// 插件级准入范围与权限门控：命中前的 plugin 门控必须同样作用于接收 Event 的指令。
 #[tokio::test]
-async fn command_area_black_white_gate() {
-    // area=Group + 私聊 => 跳过。
-    let h = NativeHarness::new("area").await;
-    h.set_plugin_cfg(|c| c.area(PluginArea::Group)).await;
+async fn command_runtime_scope_and_permission_gate() {
+    use nuono_app::plugin_scope::{PluginAccessScope, PluginScopeMode};
+
+    // 私聊范围关闭（direct_scope=none）=> 私聊消息跳过。
+    let h = NativeHarness::new("scope_gate").await;
     h.register_native("ping", true, false);
-    assert!(
-        !h.dispatch(&native_private("qq", "bot", "u-1", "m-1", "ping"))
-            .await
-            .matched
-    );
+    h.db.save_plugin_access_scope(
+        &h.plugin,
+        &PluginAccessScope {
+            group_scope: PluginScopeMode::Selected,
+            direct_scope: PluginScopeMode::None,
+            ..PluginAccessScope::default()
+        },
+    )
+    .await
+    .unwrap();
+    let res = h
+        .dispatch(&native_private("qq", "bot", "u-1", "m-1", "ping"))
+        .await;
+    assert!(!res.matched);
     assert!(h.capture("ping").is_none());
+
+    // 群聊范围为定向开放且未加入该群 => 跳过；加入该群后放行。
+    let mut group_evt = native_private("qq", "bot", "u-1", "m-2", "ping");
+    group_evt["message_type"] = json!("group");
+    group_evt["group_id"] = json!("g-scope-1");
+    assert!(!h.dispatch(&group_evt).await.matched);
+    assert!(h.capture("ping").is_none());
+
+    let group =
+        h.db.ensure_group(
+            &nuono_storage::groups::GroupIdentity::onebot("g-scope-1"),
+            "测试群",
+        )
+        .await
+        .unwrap();
+    h.db.save_plugin_access_scope(
+        &h.plugin,
+        &PluginAccessScope {
+            group_scope: PluginScopeMode::Selected,
+            direct_scope: PluginScopeMode::None,
+            allowed_group_ids: vec![group.id],
+            ..PluginAccessScope::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(h.dispatch(&group_evt).await.matched);
+    assert!(h.capture("ping").is_some());
     h.cleanup().await;
 
-    // black_list 命中 => 跳过。
-    let h = NativeHarness::new("black").await;
-    h.set_plugin_cfg(|c| c.black_list(["u-1"])).await;
-    h.register_native("ping", true, false);
-    assert!(
-        !h.dispatch(&native_private("qq", "bot", "u-1", "m-1", "ping"))
-            .await
-            .matched
-    );
-    assert!(h.capture("ping").is_none());
-    h.cleanup().await;
-
-    // white_list 不含当前用户 => 跳过。
-    let h = NativeHarness::new("white").await;
-    h.set_plugin_cfg(|c| c.white_list(["other"])).await;
+    // 权限门槛高于调用者 => 跳过。
+    let h = NativeHarness::new("perm_gate").await;
+    h.set_plugin_cfg(|c| c.min_permission(PermissionLevel::BotAdmin))
+        .await;
     h.register_native("ping", true, false);
     assert!(
         !h.dispatch(&native_private("qq", "bot", "u-1", "m-1", "ping"))
