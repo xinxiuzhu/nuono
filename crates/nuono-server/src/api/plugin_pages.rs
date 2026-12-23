@@ -8,7 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use nuono_core::{
+use nuono_runtime::{
     auth::{Capability, Role},
     core::plugin_host::PluginWebPageView,
     plugin::PluginWebPagePlacement,

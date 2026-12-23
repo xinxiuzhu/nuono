@@ -7,7 +7,7 @@ pub use backup_status::BackupHealth;
 mod tests;
 
 use crate::AppState;
-use nuono_core::db::Database;
+use nuono_runtime::db::Database;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -159,16 +159,18 @@ impl OperationsMonitor {
         &self,
         state: &AppState,
         confirmation: &str,
-    ) -> nuono_core::error::Result<CleanResult> {
+    ) -> nuono_runtime::error::Result<CleanResult> {
         if confirmation != "清理构建缓存" {
-            return Err(nuono_core::NuonoError::Validation(
+            return Err(nuono_runtime::NuonoError::Validation(
                 "请输入“清理构建缓存”确认操作".into(),
             ));
         }
         let operation = nuono_tooling::source_build::operation_lock()
             .try_lock_owned()
             .map_err(|_| {
-                nuono_core::NuonoError::Conflict("正在安装、更新或构建插件，请完成后再清理".into())
+                nuono_runtime::NuonoError::Conflict(
+                    "正在安装、更新或构建插件，请完成后再清理".into(),
+                )
             })?;
         let root = state.paths.root.clone();
         let result = tokio::task::spawn_blocking(move || {
@@ -177,9 +179,9 @@ impl OperationsMonitor {
         })
         .await
         .map_err(|_| {
-            nuono_core::NuonoError::Internal("清理任务未完成，请刷新磁盘占用后重试".into())
+            nuono_runtime::NuonoError::Internal("清理任务未完成，请刷新磁盘占用后重试".into())
         })?
-        .map_err(nuono_core::NuonoError::Internal)?;
+        .map_err(nuono_runtime::NuonoError::Internal)?;
         *self.disk.lock().await = None;
         Ok(result)
     }
@@ -341,7 +343,7 @@ async fn collect(state: &AppState) -> CollectedHealth {
         .filter(|sender| !sender.is_closed())
         .count();
     if db_connected {
-        if let Ok(configured) = nuono_core::service::bots::get_bot_list_with_runtime(
+        if let Ok(configured) = nuono_runtime::service::bots::get_bot_list_with_runtime(
             &state.db,
             &state.manager.bot_states,
         )
@@ -445,7 +447,7 @@ async fn collect(state: &AppState) -> CollectedHealth {
         }
     }
     if db_connected {
-        if let Ok(installed) = nuono_core::service::plugins::get_installed_plugins(
+        if let Ok(installed) = nuono_runtime::service::plugins::get_installed_plugins(
             &state.db,
             &state.manager.plugin_host,
         )
@@ -596,7 +598,7 @@ async fn collect(state: &AppState) -> CollectedHealth {
 
 /// 只核对当前构建的插件。数据库保存的历史设置不代表当前安装清单。
 fn plugin_runtime_issues(
-    installed: &[nuono_core::service::plugins::InstalledPluginInfo],
+    installed: &[nuono_runtime::service::plugins::InstalledPluginInfo],
     loaded: &[String],
     enabled_registry: &BTreeSet<String>,
     checks: &mut ConnectionChecks,

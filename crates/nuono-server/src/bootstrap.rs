@@ -4,7 +4,7 @@ use crate::{
 };
 use axum::serve::ListenerExt;
 use metrics_exporter_prometheus::PrometheusBuilder;
-use nuono_core::{config::ConfigManager, core::ConnectionManager, db::Database, telemetry};
+use nuono_runtime::{config::ConfigManager, core::ConnectionManager, db::Database, telemetry};
 use nuono_tooling::startup_progress;
 use std::{
     net::SocketAddr,
@@ -51,7 +51,7 @@ pub(crate) async fn async_main(cli: Cli) -> anyhow::Result<i32> {
     let cfg_manager = ConfigManager::load(cli.config.map(std::path::PathBuf::from)).await?;
     config_stage.finish();
 
-    let paths = nuono_core::core::Paths::root();
+    let paths = nuono_runtime::core::Paths::root();
     // 明文密钥（runtime_secrets、SQLite 整库）的既定安全边界是文件系统权限：
     // 启动即建立/修复 data 与 logs 根目录的 0700，覆盖历史宽松安装。
     paths.ensure_private_dirs();
@@ -120,7 +120,7 @@ pub(crate) async fn async_main(cli: Cli) -> anyhow::Result<i32> {
     }
     db.register_deployment_assets(&external_assets).await?;
 
-    nuono_core::service::privacy_journal::PrivacyJournal::new(&paths.data)
+    nuono_runtime::service::privacy_journal::PrivacyJournal::new(&paths.data)
         .replay(&db)
         .await?;
     let restart_receipt = crate::restart_receipt::load(&db).await;
@@ -133,7 +133,7 @@ pub(crate) async fn async_main(cli: Cli) -> anyhow::Result<i32> {
             _ => "其他后端",
         }, database_started.elapsed().as_secs_f64());
     if let Some(name) = restored_backup.as_deref() {
-        let _ = nuono_core::audit::record_event(
+        let _ = nuono_runtime::audit::record_event(
             &db,
             "database.restore_completed",
             None,
@@ -181,7 +181,7 @@ pub(crate) async fn async_main(cli: Cli) -> anyhow::Result<i32> {
         warn!(error = %e, "应用日志级别失败，沿用启动时的级别");
     }
     telemetry::update_retention_policy(cfg.log.retention_days, cfg.log.max_total_mb);
-    info!(target: "nuono_core::config", "配置就绪：系统设置与密钥已加载");
+    info!(target: "nuono_runtime::config", "配置就绪：系统设置与密钥已加载");
     settings_stage.finish();
 
     // 9. 构建速率限制器
@@ -239,7 +239,7 @@ pub(crate) async fn async_main(cli: Cli) -> anyhow::Result<i32> {
     // 10. 构建应用状态
     // 注册插件配置管理器
     let plugin_config_manager = Arc::new(
-        nuono_core::config::PluginConfigManager::with_legacy_database(
+        nuono_runtime::config::PluginConfigManager::with_legacy_database(
             paths.data.clone(),
             db.clone(),
         ),
@@ -260,7 +260,7 @@ pub(crate) async fn async_main(cli: Cli) -> anyhow::Result<i32> {
             addr
         }
     );
-    nuono_core::core::media_links::init_global(media_link_base);
+    nuono_runtime::core::media_links::init_global(media_link_base);
     let adapter = nuono_adapter::running()
         .legacy_codec_provider()
         .and_then(|provider| provider.legacy_codec())
@@ -479,10 +479,10 @@ pub(crate) async fn async_main(cli: Cli) -> anyhow::Result<i32> {
             .await;
 
             match signal {
-                Some(nuono_core::core::FrameworkControlSignal::Restart { reason }) => {
+                Some(nuono_runtime::core::FrameworkControlSignal::Restart { reason }) => {
                     info!(reason = %reason, "♻️ 收到框架重启请求，正在优雅关闭...");
                 }
-                Some(nuono_core::core::FrameworkControlSignal::Shutdown { reason }) => {
+                Some(nuono_runtime::core::FrameworkControlSignal::Shutdown { reason }) => {
                     info!(reason = %reason, "🛑 收到框架关闭请求，正在优雅关闭...");
                 }
                 Some(_) | None => {
@@ -585,9 +585,9 @@ async fn run_http_phase(
 
 async fn await_shutdown(
     os_signal: impl std::future::Future<Output = ()>,
-    mut framework: tokio::sync::broadcast::Receiver<nuono_core::core::FrameworkControlSignal>,
+    mut framework: tokio::sync::broadcast::Receiver<nuono_runtime::core::FrameworkControlSignal>,
     notify: impl FnOnce(),
-) -> Option<nuono_core::core::FrameworkControlSignal> {
+) -> Option<nuono_runtime::core::FrameworkControlSignal> {
     let signal = tokio::select! {
         _ = os_signal => None,
         signal = framework.recv() => signal.ok(),
@@ -625,7 +625,7 @@ async fn shutdown_signal() {
     }
 }
 
-// 跨 crate 契约测试：nuono-core 的 routed `build_send_msg_action` 产物，必须能被
+// 跨 crate 契约测试：nuono-runtime 的 routed `build_send_msg_action` 产物，必须能被
 // nuono-server 各平台真实 target parser 正确解析。两个方向（core builder 产物 + server
 // 真实 parser）在这里同时执行，才能抓住两侧漂移。故意不复制 SDK 键名到期望后喂另一个
 // 复制函数，而让 parser 读 builder 的原始输出。

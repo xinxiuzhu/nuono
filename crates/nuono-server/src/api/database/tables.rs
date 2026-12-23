@@ -8,7 +8,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use nuono_core::{
+use nuono_runtime::{
     db::{DropTablesRequest, DropTablesResult, TruncateTablesRequest, TruncateTablesResult},
     error::NuonoError,
 };

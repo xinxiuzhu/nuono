@@ -7,7 +7,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
-use nuono_core::auth::{CallerIdentity, Role};
+use nuono_runtime::auth::{CallerIdentity, Role};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
@@ -55,7 +55,7 @@ pub(super) async fn request_email_change(
     {
         return error_response(StatusCode::TOO_MANY_REQUESTS, "操作过于频繁，请稍后再试");
     }
-    let mail = nuono_core::service::account_mail::AccountMailAdapter::new(
+    let mail = nuono_runtime::service::account_mail::AccountMailAdapter::new(
         state.db.clone(),
         state.config.snapshot().await,
     );
@@ -110,8 +110,8 @@ pub(super) async fn list_users(State(state): State<AppState>, headers: HeaderMap
                     email_verified: u.email_verified,
                     role: u.role,
                     status: u.status,
-                    last_login_at: u.last_login_at.map(nuono_core::clock::format_wire_ts),
-                    created_at: nuono_core::clock::format_wire_ts(u.created_at),
+                    last_login_at: u.last_login_at.map(nuono_runtime::clock::format_wire_ts),
+                    created_at: nuono_runtime::clock::format_wire_ts(u.created_at),
                 })
                 .collect::<Vec<UserSummary>>(),
         )
@@ -169,7 +169,7 @@ pub(super) async fn create_user(
         .await
     {
         Ok(user) => {
-            let _ = nuono_core::audit::record_event(&state.db, "account.created_by_admin", None, Some(&actor.username),
+            let _ = nuono_runtime::audit::record_event(&state.db, "account.created_by_admin", None, Some(&actor.username),
                 serde_json::json!({"username":user.username,"role":user.role,"actor":actor.username,"actor_role":actor.role})).await;
             ApiResponse::ok(UserSummary::from(user)).into_response()
         }
@@ -180,7 +180,7 @@ pub(super) async fn create_user(
 /// DELETE /api/users/{id}
 ///
 /// owner 专属（`AssignRoles`）。业务护栏在
-/// [`nuono_core::service::users::delete_user`]：不能删自己、不能删最后一个 owner、
+/// [`nuono_runtime::service::users::delete_user`]：不能删自己、不能删最后一个 owner、
 /// 名下还有 Bot/群归属时先转移或停用。
 #[utoipa::path(
     delete,
@@ -202,13 +202,13 @@ pub(super) async fn delete_user_handler(
 
     match nuono_app::accounts::AccountService::new(&state.db)
         .delete(
-            &nuono_core::auth::CallerIdentity::from_user(&actor),
+            &nuono_runtime::auth::CallerIdentity::from_user(&actor),
             user_id,
         )
         .await
     {
         Ok(deletion) => {
-            let _ = nuono_core::audit::record_event(
+            let _ = nuono_runtime::audit::record_event(
                 &state.db,
                 "account.deleted",
                 None,
@@ -245,7 +245,7 @@ pub struct SetRoleRequest {
 /// PATCH /api/users/{id}/role
 ///
 /// 业务规则（禁自我降级、禁降最后一个 owner）全在
-/// [`nuono_core::service::users::set_user_role`] 里，这里只做鉴权、解析和文案。
+/// [`nuono_runtime::service::users::set_user_role`] 里，这里只做鉴权、解析和文案。
 #[utoipa::path(
     patch,
     path = "/users/{id}/role",
@@ -272,7 +272,7 @@ pub(super) async fn set_user_role_handler(
 
     match nuono_app::accounts::AccountService::new(&state.db)
         .set_role(
-            &nuono_core::auth::CallerIdentity::from_user(&actor),
+            &nuono_runtime::auth::CallerIdentity::from_user(&actor),
             target_id,
             role,
         )
@@ -283,7 +283,7 @@ pub(super) async fn set_user_role_handler(
             // 真正的角色变更反而更难捞出来。
             let changed = outcome.previous != outcome.current;
             if changed {
-                let _ = nuono_core::audit::record_event(
+                let _ = nuono_runtime::audit::record_event(
                     &state.db,
                     "account.role_changed",
                     None,
@@ -332,7 +332,7 @@ pub struct SetStatusRequest {
 /// 停用 / 恢复账号。与改角色同级门槛（owner-only）：停用是人员退场的最后一道闸，
 /// 交给 admin 意味着 admin 可以踢掉所有客户甚至 owner。
 /// 业务规则（不能停自己、不能停最后一个 owner）在
-/// [`nuono_core::service::users::set_user_status`] 里。
+/// [`nuono_runtime::service::users::set_user_status`] 里。
 #[utoipa::path(
     patch,
     path = "/users/{id}/status",
@@ -354,13 +354,13 @@ pub(super) async fn set_user_status_handler(
     };
 
     let status = body.status.trim();
-    if status != nuono_core::db::STATUS_ACTIVE && status != nuono_core::db::STATUS_DISABLED {
+    if status != nuono_runtime::db::STATUS_ACTIVE && status != nuono_runtime::db::STATUS_DISABLED {
         return error_response(StatusCode::BAD_REQUEST, "账号状态只能设为正常或停用");
     }
 
     match nuono_app::accounts::AccountService::new(&state.db)
         .set_status(
-            &nuono_core::auth::CallerIdentity::from_user(&actor),
+            &nuono_runtime::auth::CallerIdentity::from_user(&actor),
             target_id,
             status,
         )
@@ -369,7 +369,7 @@ pub(super) async fn set_user_status_handler(
         Ok(outcome) => {
             let changed = outcome.previous != outcome.current;
             if changed {
-                let _ = nuono_core::audit::record_event(
+                let _ = nuono_runtime::audit::record_event(
                     &state.db,
                     "account.status_changed",
                     None,
@@ -450,7 +450,7 @@ pub(super) async fn set_user_ai_access_handler(
     blocked.dedup();
     if let Err(e) = state
         .config
-        .update_patch(nuono_core::db::RuntimeConfigPatch {
+        .update_patch(nuono_runtime::db::RuntimeConfigPatch {
             settings: serde_json::json!({ "ai": { "blocked_accounts": blocked } }),
             secrets: Vec::new(),
         })
@@ -459,7 +459,7 @@ pub(super) async fn set_user_ai_access_handler(
         return ApiResponse::<serde_json::Value>::from_err(&e).into_response();
     }
     if was_blocked != body.blocked {
-        let _ = nuono_core::audit::record_event(
+        let _ = nuono_runtime::audit::record_event(
             &state.db,
             "account.ai_access_changed",
             None,
@@ -623,7 +623,7 @@ pub(super) async fn set_user_ai_quota_handler(
         Ok(snapshot) => snapshot,
         Err(e) => return ApiResponse::<serde_json::Value>::from_err(&e).into_response(),
     };
-    let _ = nuono_core::audit::record_event(
+    let _ = nuono_runtime::audit::record_event(
         &state.db,
         "account.ai_quota_changed",
         None,

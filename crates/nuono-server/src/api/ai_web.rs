@@ -10,7 +10,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use nuono_app::web_settings::{SearchDepth, WebProvider, WebProxyMode, WebSettings, WebStrategy};
-use nuono_core::{config::web_settings_revision, db::RuntimeConfigPatch};
+use nuono_runtime::{config::web_settings_revision, db::RuntimeConfigPatch};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -41,7 +41,7 @@ struct ProviderStatus {
     supports_search: bool,
     supports_fetch: bool,
 }
-fn response(settings: &WebSettings) -> Result<WebConfigResponse, nuono_core::error::NuonoError> {
+fn response(settings: &WebSettings) -> Result<WebConfigResponse, nuono_runtime::error::NuonoError> {
     Ok(WebConfigResponse {
         revision: web_settings_revision(settings)?,
         search: serde_json::to_value(&settings.search)?,
@@ -218,7 +218,7 @@ async fn update_web(
         .await
     {
         Ok(()) => get_web(State(state)).await,
-        Err(nuono_core::error::NuonoError::Conflict(error)) => {
+        Err(nuono_runtime::error::NuonoError::Conflict(error)) => {
             no_cache(ApiReply::<Value>::error(StatusCode::CONFLICT, error))
         }
         Err(error) => no_cache(ApiResponse::<Value>::from_err(&error)),

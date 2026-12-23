@@ -95,7 +95,7 @@ pub(super) fn sanitize_build_line(line: &str, secrets: &[String]) -> String {
     for secret in secrets {
         line = line.replace(secret, "[REDACTED]");
     }
-    nuono_core::telemetry::sanitize_file_line(&line).0
+    nuono_runtime::telemetry::sanitize_file_line(&line).0
 }
 
 pub(crate) fn log_output(directory: PathBuf, id: String) -> source_build::BuildOutput {

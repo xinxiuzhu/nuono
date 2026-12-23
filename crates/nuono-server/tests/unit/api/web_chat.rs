@@ -1,9 +1,9 @@
 use super::*;
-use nuono_core::{
+use nuono_plugin::api::Bot;
+use nuono_runtime::{
     core::{Command, CommandHandler, MatchData, ServicePolicy},
     plugin::Event,
 };
-use nuono_plugin::api::Bot;
 
 struct ReplyCommand;
 #[async_trait::async_trait]
@@ -180,7 +180,7 @@ impl CommandHandler for AdminOnlyCommand {
 
 #[tokio::test]
 async fn web_chat_maps_site_roles_avoids_shadow_users_and_routes_fallback_to_assistant() {
-    use nuono_core::core::permission::PermissionLevel;
+    use nuono_runtime::core::permission::PermissionLevel;
     use sea_orm::{ConnectionTrait, Statement};
 
     let f = Fixture::new(true).await;

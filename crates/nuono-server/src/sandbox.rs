@@ -8,12 +8,12 @@ mod tests;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures::FutureExt;
-use nuono_core::core::platform::{
+use nuono_plugin::api::waiter::WaitManager;
+use nuono_runtime::core::platform::{
     MessageType, SenderInfo, UnifiedEvent, UnifiedMessage, UnifiedSegment,
 };
-use nuono_core::core::{EventKernel, RuntimeActionRouter, RuntimeBotRoute};
-use nuono_core::error::{NuonoError, Result};
-use nuono_plugin::api::waiter::WaitManager;
+use nuono_runtime::core::{EventKernel, RuntimeActionRouter, RuntimeBotRoute};
+use nuono_runtime::error::{NuonoError, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
@@ -663,7 +663,7 @@ impl SandboxManager {
         if bytes.len() > MAX_UPLOAD_IMAGE_BYTES {
             return Err(validation("单张图片不能超过 4 MiB"));
         }
-        let (content_type, ext) = nuono_core::ai::image_gen::detect_image_format(&bytes)
+        let (content_type, ext) = nuono_runtime::ai::image_gen::detect_image_format(&bytes)
             .ok_or_else(|| validation("仅支持 PNG、JPEG 或 WebP 格式的图片"))?;
         let file_name = sanitize_upload_file_name(raw_name, ext);
         let size = bytes.len();
@@ -778,7 +778,7 @@ impl SandboxManager {
             &message.text
         };
         let input_preview =
-            nuono_core::core::message_log::sanitize_diagnostic_preview(preview_source, 200);
+            nuono_runtime::core::message_log::sanitize_diagnostic_preview(preview_source, 200);
         let event = session.event(&receipt, &message, &attached_images);
         let unified = session.unified_event(event, &message, &attached_images);
         let kernel = self.kernel.clone();

@@ -45,7 +45,7 @@ impl FromRequestParts<AppState> for CardOwner {
         if account_id <= 0 {
             return Err(ApiResponse::bad_request("账号 ID 无效"));
         }
-        let is_admin = caller.has(nuono_core::auth::Capability::ManageRuntime);
+        let is_admin = caller.has(nuono_runtime::auth::Capability::ManageRuntime);
         if account_id != caller.user_id && !is_admin {
             return Err(ApiResponse::forbidden("仅管理员可分配其他账号的角色"));
         }

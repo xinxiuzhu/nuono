@@ -7,10 +7,10 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use nuono_core::db::{
+use nuono_runtime::db::{
     BrowseFilter, BrowsePage, BrowseRequest, MAX_EXPORT_LIMIT, TableInspection, TableSchema,
 };
-use nuono_core::error::NuonoError;
+use nuono_runtime::error::NuonoError;
 use serde::Deserialize;
 use std::{future::Future, time::Duration};
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -72,22 +72,22 @@ impl BrowseQuery {
 }
 
 async fn assign_persisted_plugin_owners(state: &AppState, tables: &mut [TableInspection]) {
-    let Ok(plugins) = nuono_core::db::portable::registered_plugins(state.db.orm()).await else {
+    let Ok(plugins) = nuono_runtime::db::portable::registered_plugins(state.db.orm()).await else {
         return;
     };
     let mut persisted = std::collections::BTreeMap::<String, String>::new();
     for plugin in plugins {
-        if let Ok(owned) = nuono_core::db::portable::manifest_tables(&plugin.manifest) {
+        if let Ok(owned) = nuono_runtime::db::portable::manifest_tables(&plugin.manifest) {
             for table in owned {
                 persisted.insert(table, plugin.plugin_id.clone());
             }
         }
     }
     for table in tables {
-        if table.owner == nuono_core::db::TableOwner::Unassigned
+        if table.owner == nuono_runtime::db::TableOwner::Unassigned
             && let Some(plugin_id) = persisted.get(&table.name)
         {
-            table.owner = nuono_core::db::TableOwner::Plugin {
+            table.owner = nuono_runtime::db::TableOwner::Plugin {
                 name: plugin_id.clone(),
             };
         }
@@ -266,7 +266,7 @@ async fn bounded_with<T>(
         .map_err(|_| NuonoError::Timeout("数据库查询超时，请缩小筛选范围或稍后重试".into()))?
 }
 
-fn export_error(error: &nuono_core::error::NuonoError) -> Response {
+fn export_error(error: &nuono_runtime::error::NuonoError) -> Response {
     (
         [(header::CACHE_CONTROL, "no-store")],
         ApiResponse::<String>::from_err(error),
@@ -432,7 +432,7 @@ mod tests {
 
     #[test]
     fn export_errors_cannot_be_mistaken_for_downloads() {
-        use nuono_core::error::NuonoError;
+        use nuono_runtime::error::NuonoError;
         for (error, status) in [
             (
                 NuonoError::InvalidInput("过大".into()),

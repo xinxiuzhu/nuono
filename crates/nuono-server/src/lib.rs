@@ -53,7 +53,7 @@ pub fn register_build_metadata(metadata: &'static BuildMetadata) {
 use crate::middleware::RateLimiter;
 use clap::Parser;
 use metrics_exporter_prometheus::PrometheusHandle;
-use nuono_core::{config::ConfigManager, core::ConnectionManager, db::Database};
+use nuono_runtime::{config::ConfigManager, core::ConnectionManager, db::Database};
 use nuono_tooling::{find_nuono_repository_root, launcher, source_build, startup_progress};
 use std::{
     sync::{Arc, OnceLock, atomic::AtomicBool},
@@ -71,7 +71,7 @@ use nuono_tooling::cli::{AdminCommand, Cli, Command, ReleaseCommand};
 pub struct AppState {
     pub db: Database,
     pub operations: Arc<operations::OperationsMonitor>,
-    pub paths: nuono_core::core::Paths,
+    pub paths: nuono_runtime::core::Paths,
     pub(crate) web_dist: Arc<web_dist::WebDistManager>,
     pub identity_assets_lock: Arc<Mutex<()>>,
     pub(crate) asset_uploads: Arc<asset_uploads::AssetUploads>,
@@ -83,7 +83,7 @@ pub struct AppState {
     /// 在完成 bind 后发布，使运行时信息反映 CLI 覆盖与实际分配端口。
     pub(crate) listen_port: Arc<OnceLock<u16>>,
     pub rate_limiter: Arc<RateLimiter>,
-    pub plugin_config: Arc<nuono_core::config::PluginConfigManager>,
+    pub plugin_config: Arc<nuono_runtime::config::PluginConfigManager>,
     pub adapter_manager: Arc<nuono_app::adapter::AdapterManager>,
     pub bot_instances: Arc<bot_instances::BotInstanceRuntimeManager>,
     pub(crate) sandbox: Arc<sandbox::SandboxManager>,
@@ -102,7 +102,7 @@ impl axum::extract::FromRef<AppState> for Arc<ConnectionManager> {
 fn run_offline_command(
     command: Command,
     config_path: Option<&std::path::Path>,
-    factories: Option<&[nuono_core::plugin::source_loader::PluginFactory]>,
+    factories: Option<&[nuono_runtime::plugin::source_loader::PluginFactory]>,
 ) -> i32 {
     match command {
         Command::Release {
@@ -139,14 +139,14 @@ pub fn run() -> anyhow::Result<()> {
 
 /// 生成应用的插件入口（插件工厂与宿主共享同一个 Cargo 依赖图）。
 pub fn run_with_plugins(
-    factories: Vec<nuono_core::plugin::source_loader::PluginFactory>,
+    factories: Vec<nuono_runtime::plugin::source_loader::PluginFactory>,
 ) -> anyhow::Result<()> {
     run_inner(Some(factories))
 }
 
 /// 生成应用的完整扩展入口（仅静态链接并注册当前已安装的源码插件与平台适配器）。
 pub fn run_with_extensions(
-    factories: Vec<nuono_core::plugin::source_loader::PluginFactory>,
+    factories: Vec<nuono_runtime::plugin::source_loader::PluginFactory>,
     adapters: Vec<AdapterFactory>,
 ) -> anyhow::Result<()> {
     nuono_adapter::register_running(adapters)?;
@@ -171,7 +171,7 @@ pub fn run_with_extensions(
 }
 
 fn run_inner(
-    factories: Option<Vec<nuono_core::plugin::source_loader::PluginFactory>>,
+    factories: Option<Vec<nuono_runtime::plugin::source_loader::PluginFactory>>,
 ) -> anyhow::Result<()> {
     // 1. 解析一次 CLI。
     let mut cli = Cli::parse();
@@ -190,7 +190,7 @@ fn run_inner(
                 .config
                 .as_deref()
                 .map(std::path::PathBuf::from)
-                .unwrap_or_else(nuono_core::config::default_config_path);
+                .unwrap_or_else(nuono_runtime::config::default_config_path);
             return admin::reset_password(&path, &username, disable_two_factor);
         }
         let code = run_offline_command(
@@ -223,8 +223,8 @@ fn run_inner(
         .config
         .as_deref()
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(nuono_core::config::default_config_path);
-    if nuono_core::config::ensure_bootstrap_config(&config_path)? {
+        .unwrap_or_else(nuono_runtime::config::default_config_path);
+    if nuono_runtime::config::ensure_bootstrap_config(&config_path)? {
         eprintln!(
             "已生成配置文件：{}（构建选项在 [build]，修改后下次启动生效）",
             config_path.display()
@@ -238,7 +238,7 @@ fn run_inner(
         let validation_stage = startup_progress::Stage::new("运行程序与插件来源校验");
         source_startup::remember_runtime_executable();
         source_startup::validate_source_startup()?;
-        nuono_core::plugin::source_loader::register_factories(factories)?;
+        nuono_runtime::plugin::source_loader::register_factories(factories)?;
         validation_stage.finish();
     } else {
         match source_startup::prepare_startup(&config_path)? {
@@ -247,7 +247,7 @@ fn run_inner(
             }
             source_startup::StartupPreparation::EmptySourceWorkspace => {
                 // 经源码目录检查确认零插件，区别于未提供完整工厂清单的嵌入入口。
-                nuono_core::plugin::source_loader::register_factories(Vec::new())?;
+                nuono_runtime::plugin::source_loader::register_factories(Vec::new())?;
             }
             source_startup::StartupPreparation::Unmanaged => {}
         }
@@ -264,7 +264,7 @@ fn run_inner(
     // 将 `_service_lease` 放在 `async_main` 之外、且先于 Tokio Runtime 声明，
     // 确保即便异常或超时退出，也会先销毁 Runtime（及其残留异步任务），最后才释放数据目录锁。
     let _service_lease =
-        bootstrap::service_lease::ServiceLease::acquire(&nuono_core::core::Paths::root().data)?;
+        bootstrap::service_lease::ServiceLease::acquire(&nuono_runtime::core::Paths::root().data)?;
 
     // Obscura 浏览器引擎要求其首个 V8 isolate 必须在主线程初始化；
     // 仅当本次构建（宿主动配置或已安装源码插件）启用了 `obscura` 特性时才执行主线程预热。

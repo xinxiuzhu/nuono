@@ -113,7 +113,7 @@ async fn disconnected_accepted_persona_upload_keeps_capacity_and_publishes_one_c
     let other = f.state.asset_uploads.admit().unwrap();
     assert!(matches!(
         f.state.asset_uploads.admit(),
-        Err(nuono_core::NuonoError::Overloaded(_))
+        Err(nuono_runtime::NuonoError::Overloaded(_))
     ));
     assert!(!f.state.paths.persona_assets().join(&id).exists());
     drop(guard);

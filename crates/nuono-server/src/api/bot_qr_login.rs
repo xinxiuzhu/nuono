@@ -10,7 +10,7 @@ use crate::{
     middleware::CallerIdentity,
 };
 use axum::{Extension, extract::State};
-use nuono_core::{
+use nuono_runtime::{
     auth::Capability,
     error::{NuonoError, Result},
 };

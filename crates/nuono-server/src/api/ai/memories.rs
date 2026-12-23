@@ -9,8 +9,8 @@ use super::{private_scope, public_memory};
 use crate::AppState;
 use crate::api::ApiResponse;
 use crate::api::input::{ApiJson as Json, ApiPath as Path, ApiQuery as Query};
-use nuono_core::audit;
-use nuono_core::db::{AgentMemoryRecord, AgentMemoryUpdateRecord};
+use nuono_runtime::audit;
+use nuono_runtime::db::{AgentMemoryRecord, AgentMemoryUpdateRecord};
 
 fn normalize_optional_string(value: Option<String>) -> Option<String> {
     value
@@ -324,7 +324,7 @@ pub struct PinMemoryPayload {
 #[utoipa::path(patch, path = "/memories/{id}/pin", operation_id = "ai_memory_pin", tag = "ai", params(("id"=String, Path)), request_body = PinMemoryPayload, responses((status = 200, body = ApiResponse<serde_json::Value>)))]
 pub(super) async fn pin_memory(
     State(state): State<AppState>,
-    caller: Option<axum::extract::Extension<nuono_core::auth::CallerIdentity>>,
+    caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,
     Path(id): Path<i64>,
     Json(body): Json<PinMemoryPayload>,
 ) -> crate::api::ApiReply<serde_json::Value> {
@@ -550,7 +550,7 @@ pub(super) async fn create_memory(
             tags_json: memory_tags_json(body.tags),
             enabled: body.enabled.unwrap_or(true),
             expires_at: normalize_optional_string(body.expires_at)
-                .and_then(|s| nuono_core::clock::parse_db_ts(&s)),
+                .and_then(|s| nuono_runtime::clock::parse_db_ts(&s)),
             actor: normalize_optional_string(body.actor),
         })
         .await
@@ -646,7 +646,7 @@ pub(super) async fn update_memory(
                 expires_at: body
                     .expires_at
                     .map(|value| normalize_optional_string(Some(value)))
-                    .map(|opt| opt.and_then(|s| nuono_core::clock::parse_db_ts(&s))),
+                    .map(|opt| opt.and_then(|s| nuono_runtime::clock::parse_db_ts(&s))),
                 actor: normalize_optional_string(body.actor),
             },
         )
@@ -734,7 +734,7 @@ pub(super) async fn purge_expired_memories(
 async fn record_memory_audit(
     state: &AppState,
     event_type: &str,
-    row: &nuono_core::entity::agent_memories::Model,
+    row: &nuono_runtime::entity::agent_memories::Model,
     action: &str,
 ) {
     let actor = row.updated_by.as_deref().or(row.created_by.as_deref());
@@ -747,12 +747,12 @@ async fn record_memory_audit(
         "content_len": row.content.len(),
         "tags": parse_memory_tags(&row.tags_json),
         "enabled": row.enabled,
-        "expires_at": &row.expires_at.map(nuono_core::clock::format_wire_ts),
+        "expires_at": &row.expires_at.map(nuono_runtime::clock::format_wire_ts),
         "actor": actor,
         "created_by": &row.created_by,
         "updated_by": &row.updated_by,
-        "created_at": &nuono_core::clock::format_wire_ts(row.created_at),
-        "updated_at": &nuono_core::clock::format_wire_ts(row.updated_at),
+        "created_at": &nuono_runtime::clock::format_wire_ts(row.created_at),
+        "updated_at": &nuono_runtime::clock::format_wire_ts(row.updated_at),
     });
     if let Err(e) = audit::record_event(&state.db, event_type, None, actor, data).await {
         tracing::warn!(error = %e, memory_id = row.id, event_type, "Agent memory audit record failed");
@@ -761,8 +761,8 @@ async fn record_memory_audit(
 
 async fn memory_response_current(
     state: &AppState,
-    row: nuono_core::entity::agent_memories::Model,
-) -> nuono_core::error::Result<MemoryResponse> {
+    row: nuono_runtime::entity::agent_memories::Model,
+) -> nuono_runtime::error::Result<MemoryResponse> {
     let memory: nuono_app::agent::store::MemoryEntry = row.clone().into();
     let profile = state
         .db
@@ -784,7 +784,7 @@ async fn memory_response_current(
     Ok(response)
 }
 
-fn memory_response(row: nuono_core::entity::agent_memories::Model) -> MemoryResponse {
+fn memory_response(row: nuono_runtime::entity::agent_memories::Model) -> MemoryResponse {
     let memory: nuono_app::agent::store::MemoryEntry = row.clone().into();
     let profile = nuono_agent::memory::MemoryProfile::for_memory(&memory);
     MemoryResponse {
@@ -799,11 +799,11 @@ fn memory_response(row: nuono_core::entity::agent_memories::Model) -> MemoryResp
         tier: row.tier,
         tags: parse_memory_tags(&row.tags_json),
         enabled: row.enabled,
-        expires_at: row.expires_at.map(nuono_core::clock::format_wire_ts),
+        expires_at: row.expires_at.map(nuono_runtime::clock::format_wire_ts),
         created_by: row.created_by,
         updated_by: row.updated_by,
-        created_at: nuono_core::clock::format_wire_ts(row.created_at),
-        updated_at: nuono_core::clock::format_wire_ts(row.updated_at),
+        created_at: nuono_runtime::clock::format_wire_ts(row.created_at),
+        updated_at: nuono_runtime::clock::format_wire_ts(row.updated_at),
     }
 }
 

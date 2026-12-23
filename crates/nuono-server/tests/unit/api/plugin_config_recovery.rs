@@ -1,5 +1,6 @@
 use super::*;
-use nuono_core::{
+use nuono_host_ext::PluginDescriptorHostExt;
+use nuono_runtime::{
     AgentContext, AgentTool, AgentToolContext,
     core::{
         command::{Command, CommandHandler},
@@ -8,7 +9,6 @@ use nuono_core::{
     },
     plugin::{Event, LoadedPlugin, Plugin, PluginRole, PluginWebAccessPolicy},
 };
-use nuono_host_ext::PluginDescriptorHostExt;
 use sea_orm::ConnectionTrait;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::Notify;
@@ -61,7 +61,11 @@ impl AgentTool for EchoTool {
         "热恢复验证工具"
     }
 
-    async fn call(&self, _ctx: AgentToolContext, args: Value) -> nuono_core::error::Result<Value> {
+    async fn call(
+        &self,
+        _ctx: AgentToolContext,
+        args: Value,
+    ) -> nuono_runtime::error::Result<Value> {
         Ok(json!({ "ok": true, "echo": args }))
     }
 }
@@ -116,7 +120,7 @@ impl Plugin for RecoveryFixturePlugin {
 
     async fn mount(
         &self,
-        ctx: nuono_core::plugin::PluginContext,
+        ctx: nuono_runtime::plugin::PluginContext,
     ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         self.probe.record("on_load");
         let probe = self.probe.clone();
@@ -527,7 +531,7 @@ async fn mixed_same_version_obsolete_and_conflict_repairs_via_post_and_delete_ov
             .state
             .db
             .ensure_group(
-                &nuono_core::db::groups::GroupIdentity::onebot("667788"),
+                &nuono_runtime::db::groups::GroupIdentity::onebot("667788"),
                 "mixed-http-group",
             )
             .await
@@ -680,7 +684,7 @@ async fn mixed_same_version_obsolete_and_conflict_repairs_via_post_and_delete_ov
                 .db
                 .plugin_override(
                     "mixed_http_cfg",
-                    nuono_core::db::plugin_overrides::OverrideTarget::User(member_id),
+                    nuono_runtime::db::plugin_overrides::OverrideTarget::User(member_id),
                 )
                 .await
                 .unwrap()
@@ -691,7 +695,7 @@ async fn mixed_same_version_obsolete_and_conflict_repairs_via_post_and_delete_ov
                 .db
                 .plugin_override(
                     "mixed_http_cfg",
-                    nuono_core::db::plugin_overrides::OverrideTarget::Group(group_id),
+                    nuono_runtime::db::plugin_overrides::OverrideTarget::Group(group_id),
                 )
                 .await
                 .unwrap()

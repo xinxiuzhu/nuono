@@ -1,7 +1,7 @@
 //! 聊天平台入站事件的并发控制与分发（交互回调 ACK 确认与挂起会话等待唤醒直接放行，不占用常规业务并发槽位）。
 use async_trait::async_trait;
 use nuono_app::platform::UnifiedEvent;
-use nuono_core::{
+use nuono_runtime::{
     core::{EventKernel, RuntimeActionSink, RuntimeBotRoute},
     error::{NuonoError, Result},
 };

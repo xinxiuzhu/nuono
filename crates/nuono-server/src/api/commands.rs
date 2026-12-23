@@ -6,9 +6,9 @@ use crate::api::ApiResponse;
 use crate::api::input::ApiJson as Json;
 use crate::middleware::CallerIdentity;
 use axum::{Extension, extract::State};
-use nuono_core::config::{ConfigValue, CoreCommandPolicy, CoreCommandsConfig};
-use nuono_core::core::TriggerRegistry;
-use nuono_core::core_commands::{CoreCommandPermission, ResolvedCoreCommand, resolve_commands};
+use nuono_runtime::config::{ConfigValue, CoreCommandPolicy, CoreCommandsConfig};
+use nuono_runtime::core::TriggerRegistry;
+use nuono_runtime::core_commands::{CoreCommandPermission, ResolvedCoreCommand, resolve_commands};
 use serde::{Deserialize, Serialize};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -163,8 +163,8 @@ pub async fn list_commands(
                 plugin_name: c.plugin_name.clone(),
                 group: c.group.clone(),
                 trigger_type: match c.trigger_type {
-                    nuono_core::core::TriggerType::Command
-                    | nuono_core::core::TriggerType::EventCommand => "Command".to_string(),
+                    nuono_runtime::core::TriggerType::Command
+                    | nuono_runtime::core::TriggerType::EventCommand => "Command".to_string(),
                     kind => format!("{kind:?}"),
                 },
                 enabled: c.enabled,
@@ -180,8 +180,9 @@ pub async fn list_commands(
     });
 
     let config = state.config.snapshot().await;
-    let mut result =
-        Vec::with_capacity(nuono_core::core_commands::definitions().len() + plugin_commands.len());
+    let mut result = Vec::with_capacity(
+        nuono_runtime::core_commands::definitions().len() + plugin_commands.len(),
+    );
     append_core_commands(&mut result, &config.core_commands);
     result.extend(plugin_commands);
     ApiResponse::ok(result)
@@ -261,7 +262,7 @@ pub async fn update_core_config(
         Err(error) => return ApiResponse::from_err(&error),
     };
     let actor = caller.map(|caller| caller.0.username);
-    let _ = nuono_core::audit::record_event(
+    let _ = nuono_runtime::audit::record_event(
         &state.db,
         "core_commands.update",
         None,
@@ -334,7 +335,7 @@ pub async fn toggle_command(
                 return ApiResponse::from_err(&error);
             }
             let actor = caller.map(|caller| caller.0.username);
-            let _ = nuono_core::audit::record_event(
+            let _ = nuono_runtime::audit::record_event(
                 &state.db,
                 "core_command.toggle",
                 None,
@@ -434,7 +435,7 @@ mod tests {
 
     #[test]
     fn list_keeps_core_and_plugin_names_and_enabled_states_independent() {
-        let key = nuono_core::core_commands::definitions()[0].key;
+        let key = nuono_runtime::core_commands::definitions()[0].key;
         let mut commands = vec![CommandView {
             origin: CommandOrigin::Plugin,
             name: key.into(),

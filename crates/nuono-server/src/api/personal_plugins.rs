@@ -8,7 +8,7 @@ use crate::{
 };
 use axum::extract::State;
 use nuono_app::configuration::{ConfigurationActor, ConfigurationMode};
-use nuono_core::{
+use nuono_runtime::{
     db::plugin_overrides::{OverridePatch, OverrideTarget},
     service::plugin_configuration,
 };
@@ -20,7 +20,7 @@ pub async fn list(
 ) -> ApiReply<Vec<serde_json::Value>> {
     let result=async {
   let mut result=Vec::new();
-  for plugin in nuono_core::service::plugins::get_installed_plugins(&state.db,&state.manager.plugin_host).await? {
+  for plugin in nuono_runtime::service::plugins::get_installed_plugins(&state.db,&state.manager.plugin_host).await? {
    if plugin.plugin_role.is_service() {
     continue;
    }
@@ -31,7 +31,7 @@ pub async fn list(
    let mut explicit=serde_json::Map::new();
    if let Some(row)=&row {explicit.extend(serde_json::from_str::<serde_json::Map<String,serde_json::Value>>(&row.config_patch_json)?);explicit.extend(serde_json::from_str::<serde_json::Map<String,serde_json::Value>>(&row.service_patch_json)?);}
    let schema = state.plugin_config.get_schema(&plugin.name).await.unwrap_or_default();
-   let secrets = nuono_core::config::plugin_config::secret_fields(&schema);
+   let secrets = nuono_runtime::config::plugin_config::secret_fields(&schema);
    let mut fields=Vec::new();
    for (key,field) in schema {
     if field.user_scoped() && plugin.override_field_policy.allows_user_field(&key) {
@@ -40,7 +40,7 @@ pub async fn list(
       "title": field.title(),
       "desc": field.desc(),
       "schema": field,
-      "service": nuono_core::config::plugin_config::is_service_field(&key),
+      "service": nuono_runtime::config::plugin_config::is_service_field(&key),
       "value": if secrets.contains(&key) { None } else { configuration.values.get(&key) },
       "overridden": explicit.contains_key(&key),
      }));
@@ -49,7 +49,7 @@ pub async fn list(
    fields.sort_by(|a,b|a["key"].as_str().cmp(&b["key"].as_str()));
    result.push(serde_json::json!({"plugin_id":plugin.name,"display_name":plugin.display_name,"enabled":configuration.enabled,"global_enabled":plugin.enabled,"allow_overrides":plugin.allow_user_overrides,"fields":fields,"override_id":row.as_ref().map(|r|r.id.to_string()),"revision":row.as_ref().map_or_else(||"0".into(),|r|r.revision.to_string()),"config_version":saved.config_version.to_string()}));
   }
-  Ok::<_,nuono_core::NuonoError>(result)
+  Ok::<_,nuono_runtime::NuonoError>(result)
  }.await;
     ApiResponse::from_result(result)
 }

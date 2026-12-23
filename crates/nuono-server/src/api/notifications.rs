@@ -10,7 +10,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::AppState;
 use crate::api::ApiResponse;
-use nuono_core::entity::notifications;
+use nuono_runtime::entity::notifications;
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[schema(as = api::notifications::NotificationItem)]
@@ -34,8 +34,8 @@ impl From<notifications::Model> for NotificationItem {
             title: m.title,
             body: m.body,
             link: m.link,
-            read_at: m.read_at.map(nuono_core::clock::format_wire_ts),
-            created_at: nuono_core::clock::format_wire_ts(m.created_at),
+            read_at: m.read_at.map(nuono_runtime::clock::format_wire_ts),
+            created_at: nuono_runtime::clock::format_wire_ts(m.created_at),
         }
     }
 }
@@ -44,7 +44,7 @@ impl From<notifications::Model> for NotificationItem {
 async fn own_account(
     state: &AppState,
     headers: &HeaderMap,
-) -> Result<nuono_core::entity::users::Model, crate::api::ApiReply<serde_json::Value>> {
+) -> Result<nuono_runtime::entity::users::Model, crate::api::ApiReply<serde_json::Value>> {
     let token = crate::api::auth::extract_token_from_headers(headers)
         .ok_or_else(|| ApiResponse::unauthenticated("请先登录"))?;
     crate::api::auth::authenticated_user_checked(&state.db, &token)

@@ -13,8 +13,8 @@ use super::private_scope;
 use crate::AppState;
 use crate::api::ApiResponse;
 use crate::api::input::{ApiJson as Json, ApiPath as Path};
-use nuono_core::ai::{AiService, ChatMessage, ChatRequest};
-use nuono_core::service::ai_models::build_chat_provider;
+use nuono_runtime::ai::{AiService, ChatMessage, ChatRequest};
+use nuono_runtime::service::ai_models::build_chat_provider;
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[schema(as = api::ai::ChatPayload)]
@@ -84,7 +84,7 @@ pub(super) async fn chat(
     let snapshot = state.config.snapshot().await;
     let log_cfg = snapshot.log.clone();
     if log_cfg.show_receive {
-        nuono_core::core::message_log::log_web_chat_receive(
+        nuono_runtime::core::message_log::log_web_chat_receive(
             &conversation_label,
             &sender_label,
             None,
@@ -108,7 +108,7 @@ pub(super) async fn chat(
     {
         Ok(p) => p,
         Err(e) => {
-            let preview = nuono_core::core::message_log::sanitize_diagnostic_preview(
+            let preview = nuono_runtime::core::message_log::sanitize_diagnostic_preview(
                 last_user.unwrap_or(""),
                 200,
             );
@@ -140,20 +140,20 @@ pub(super) async fn chat(
     let req = ChatRequest::new(messages).with_model(model_name);
 
     let timeout = snapshot.ai.provider_timeout_secs.clamp(1, 300);
-    let started_at_ms = nuono_core::clock::db_now().timestamp_millis();
+    let started_at_ms = nuono_runtime::clock::db_now().timestamp_millis();
     let started_instant = std::time::Instant::now();
     let response =
         tokio::time::timeout(std::time::Duration::from_secs(timeout), provider.chat(req)).await;
-    let finished_at_ms = nuono_core::clock::db_now().timestamp_millis();
+    let finished_at_ms = nuono_runtime::clock::db_now().timestamp_millis();
     let latency_ms = started_instant.elapsed().as_millis().min(i32::MAX as u128) as i32;
 
     match response {
         Ok(Ok(resp)) => {
             if log_cfg.show_send {
-                nuono_core::core::message_log::log_web_chat_send(
+                nuono_runtime::core::message_log::log_web_chat_send(
                     &conversation_label,
                     "private",
-                    nuono_core::core::message_log::SendState::Confirmed,
+                    nuono_runtime::core::message_log::SendState::Confirmed,
                     Some("AiChat"),
                     &resp.content,
                     None,
@@ -170,7 +170,7 @@ pub(super) async fn chat(
                         assistant_content: Some(resp.content.as_str()),
                         provider: &provider_name,
                         model: &resp.model,
-                        status: nuono_core::conversation_store::AI_RUN_STATUS_SUCCEEDED,
+                        status: nuono_runtime::conversation_store::AI_RUN_STATUS_SUCCEEDED,
                         prompt_tokens: resp.usage.prompt_tokens.min(i32::MAX as u32) as i32,
                         completion_tokens: resp.usage.completion_tokens.min(i32::MAX as u32) as i32,
                         latency_ms,
@@ -186,11 +186,11 @@ pub(super) async fn chat(
                 model: resp.model,
             })
         }
-        Ok(Err(nuono_core::ai::AiError::Timeout(error))) => {
-            nuono_core::core::message_log::log_web_chat_send(
+        Ok(Err(nuono_runtime::ai::AiError::Timeout(error))) => {
+            nuono_runtime::core::message_log::log_web_chat_send(
                 &conversation_label,
                 "private",
-                nuono_core::core::message_log::SendState::Timeout,
+                nuono_runtime::core::message_log::SendState::Timeout,
                 Some("AiChat"),
                 last_user.unwrap_or(""),
                 Some(&error),
@@ -206,7 +206,7 @@ pub(super) async fn chat(
                         assistant_content: None,
                         provider: &provider_name,
                         model: &requested_model,
-                        status: nuono_core::conversation_store::AI_RUN_STATUS_FAILED,
+                        status: nuono_runtime::conversation_store::AI_RUN_STATUS_FAILED,
                         prompt_tokens: 0,
                         completion_tokens: 0,
                         latency_ms,
@@ -221,10 +221,10 @@ pub(super) async fn chat(
         }
         Ok(Err(e)) => {
             let msg = format!("AI 请求失败: {}", e);
-            nuono_core::core::message_log::log_web_chat_send(
+            nuono_runtime::core::message_log::log_web_chat_send(
                 &conversation_label,
                 "private",
-                nuono_core::core::message_log::SendState::Failed,
+                nuono_runtime::core::message_log::SendState::Failed,
                 Some("AiChat"),
                 last_user.unwrap_or(""),
                 Some(&msg),
@@ -240,7 +240,7 @@ pub(super) async fn chat(
                         assistant_content: None,
                         provider: &provider_name,
                         model: &requested_model,
-                        status: nuono_core::conversation_store::AI_RUN_STATUS_FAILED,
+                        status: nuono_runtime::conversation_store::AI_RUN_STATUS_FAILED,
                         prompt_tokens: 0,
                         completion_tokens: 0,
                         latency_ms,
@@ -255,10 +255,10 @@ pub(super) async fn chat(
         }
         Err(_) => {
             let msg = format!("模型请求超过 {timeout} 秒，请检查连接或调整超时");
-            nuono_core::core::message_log::log_web_chat_send(
+            nuono_runtime::core::message_log::log_web_chat_send(
                 &conversation_label,
                 "private",
-                nuono_core::core::message_log::SendState::Timeout,
+                nuono_runtime::core::message_log::SendState::Timeout,
                 Some("AiChat"),
                 last_user.unwrap_or(""),
                 Some(&msg),
@@ -274,7 +274,7 @@ pub(super) async fn chat(
                         assistant_content: None,
                         provider: &provider_name,
                         model: &requested_model,
-                        status: nuono_core::conversation_store::AI_RUN_STATUS_FAILED,
+                        status: nuono_runtime::conversation_store::AI_RUN_STATUS_FAILED,
                         prompt_tokens: 0,
                         completion_tokens: 0,
                         latency_ms,
@@ -307,10 +307,10 @@ struct WebChatRunRecord<'a> {
 }
 
 async fn persist_web_chat_run(
-    db: &nuono_core::Database,
+    db: &nuono_runtime::Database,
     record: WebChatRunRecord<'_>,
-) -> nuono_core::Result<()> {
-    use nuono_core::conversation_store::{
+) -> nuono_runtime::Result<()> {
+    use nuono_runtime::conversation_store::{
         CompletedAiRun, DIRECTION_INBOUND, DIRECTION_OUTBOUND, EnsureConversation, NewMessage,
         PLATFORM_WEB, ROLE_ASSISTANT, ROLE_USER, SCOPE_WEB, append_message_on,
         ensure_active_conversation_on, record_completed_ai_run_on,
@@ -441,7 +441,7 @@ pub(super) async fn chat_stream(
         .unwrap_or_default();
     let log_cfg = state.config.snapshot().await.log.clone();
     if log_cfg.show_receive {
-        nuono_core::core::message_log::log_web_chat_receive(
+        nuono_runtime::core::message_log::log_web_chat_receive(
             &conversation_label,
             &sender_label,
             None,
@@ -466,7 +466,7 @@ pub(super) async fn chat_stream(
         Ok(provider) => provider,
         Err(error) => {
             let preview =
-                nuono_core::core::message_log::sanitize_diagnostic_preview(&last_user, 200);
+                nuono_runtime::core::message_log::sanitize_diagnostic_preview(&last_user, 200);
             tracing::warn!(
                 user_id = ?user_id,
                 session_id = ?body.session_id,
@@ -502,10 +502,10 @@ pub(super) async fn chat_stream(
             Ok(rx) => rx,
             Err(e) => {
                 let err_msg = format!("上游模型请求失败 ({provider_name}/{requested_model}): {e}");
-                nuono_core::core::message_log::log_web_chat_send(
+                nuono_runtime::core::message_log::log_web_chat_send(
                     &conversation_label,
                     "private",
-                    nuono_core::core::message_log::SendState::Failed,
+                    nuono_runtime::core::message_log::SendState::Failed,
                     Some("AiChat"),
                     &last_user,
                     Some(&err_msg),
@@ -543,10 +543,10 @@ pub(super) async fn chat_stream(
                     failed = true;
                     let err_msg =
                         format!("上游模型流中断 ({provider_name}/{requested_model}): {e}");
-                    nuono_core::core::message_log::log_web_chat_send(
+                    nuono_runtime::core::message_log::log_web_chat_send(
                         &conversation_label,
                         "private",
-                        nuono_core::core::message_log::SendState::Failed,
+                        nuono_runtime::core::message_log::SendState::Failed,
                         Some("AiChat"),
                         &last_user,
                         Some(&err_msg),
@@ -559,10 +559,10 @@ pub(super) async fn chat_stream(
             }
         }
         if !failed && log_cfg.show_send {
-            nuono_core::core::message_log::log_web_chat_send(
+            nuono_runtime::core::message_log::log_web_chat_send(
                 &conversation_label,
                 "private",
-                nuono_core::core::message_log::SendState::Confirmed,
+                nuono_runtime::core::message_log::SendState::Confirmed,
                 Some("AiChat"),
                 &reply_preview,
                 None,
@@ -625,7 +625,7 @@ pub(super) async fn list_conversations(
                 id: m.id,
                 role,
                 content,
-                timestamp: m.timestamp.map(nuono_core::clock::format_wire_ts),
+                timestamp: m.timestamp.map(nuono_runtime::clock::format_wire_ts),
             });
     }
 

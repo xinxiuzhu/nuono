@@ -1,8 +1,8 @@
 use super::*;
-use nuono_core::plugin::{
+use nuono_host_ext::PluginDescriptorHostExt;
+use nuono_runtime::plugin::{
     LoadedPlugin, Plugin, PluginRole, PluginServiceError, PluginServiceHandler, PluginServiceResult,
 };
-use nuono_host_ext::PluginDescriptorHostExt;
 use serde_json::{Value, json};
 
 struct DummyUpstreamHandler;
@@ -33,7 +33,7 @@ impl Plugin for RoleFixturePlugin {
 
     async fn mount(
         &self,
-        ctx: nuono_core::plugin::PluginContext,
+        ctx: nuono_runtime::plugin::PluginContext,
     ) -> nuono_plugin::NuonoResult<nuono_plugin::MountedPlugin> {
         if self.role.is_service() {
             ctx.register_service(Arc::new(DummyUpstreamHandler));
@@ -81,7 +81,7 @@ async fn service_plugins_are_hidden_from_group_personal_and_non_owner_apis() {
         .state
         .db
         .ensure_group(
-            &nuono_core::db::groups::GroupIdentity::onebot("556677"),
+            &nuono_runtime::db::groups::GroupIdentity::onebot("556677"),
             "role-test-group",
         )
         .await

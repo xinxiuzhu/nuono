@@ -7,8 +7,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use nuono_app::account_security::{AccountSecurityService, MfaOperation};
-use nuono_core::auth::CallerIdentity;
-use nuono_core::entity::users;
+use nuono_runtime::auth::CallerIdentity;
+use nuono_runtime::entity::users;
 use serde::Deserialize;
 
 use super::account_security_error;
@@ -118,7 +118,7 @@ pub(super) async fn totp_confirm(
         .await
     {
         Ok(result) => {
-            let _ = nuono_core::audit::record_event(
+            let _ = nuono_runtime::audit::record_event(
                 &state.db,
                 "account.totp_enabled",
                 None,
@@ -164,7 +164,7 @@ pub(super) async fn totp_disable(
         .await
     {
         Ok(result) => {
-            let _ = nuono_core::audit::record_event(
+            let _ = nuono_runtime::audit::record_event(
                 &state.db,
                 "account.totp_disabled",
                 None,
@@ -210,7 +210,7 @@ pub(super) async fn totp_regenerate_recovery(
         .await
     {
         Ok(result) => {
-            let _ = nuono_core::audit::record_event(
+            let _ = nuono_runtime::audit::record_event(
                 &state.db,
                 "account.totp_recovery_regenerated",
                 None,

@@ -174,7 +174,7 @@ async fn decoded_uploads_keep_capacity_while_waiting_for_the_publication_lock() 
     assert!(!avatar.is_finished() && !logo.is_finished());
     assert!(matches!(
         f.state.asset_uploads.admit(),
-        Err(nuono_core::NuonoError::Overloaded(_))
+        Err(nuono_runtime::NuonoError::Overloaded(_))
     ));
     drop(guard);
     for task in [avatar, logo] {
@@ -217,7 +217,7 @@ async fn cancelling_an_accepted_avatar_keeps_its_lease_and_finishes_publication(
     let spare = f.state.asset_uploads.admit().unwrap();
     assert!(matches!(
         f.state.asset_uploads.admit(),
-        Err(nuono_core::NuonoError::Overloaded(_))
+        Err(nuono_runtime::NuonoError::Overloaded(_))
     ));
     drop(spare);
     drop(guard);

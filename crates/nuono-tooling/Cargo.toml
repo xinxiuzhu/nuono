@@ -9,10 +9,6 @@ repository.workspace = true
 publish.workspace = true
 description = "Source application builds, recovery, development commands and local supervision"
 
-[[bin]]
-name = "nuono"
-path = "src/bin/nuono.rs"
-
 [dependencies]
 nuono-domain = { workspace = true }
 anyhow = { workspace = true }

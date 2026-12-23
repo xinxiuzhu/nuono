@@ -3,8 +3,8 @@ use crate::interaction_ingress::RuntimeIngress;
 use nuono_adapter::{
     AdapterHost, ImageResolver, RouteLease, RuntimeActionSink, RuntimeBotRoute, UnifiedEvent,
 };
-use nuono_core::error::{NuonoError, Result};
-use nuono_core::{
+use nuono_runtime::error::{NuonoError, Result};
+use nuono_runtime::{
     core::{EventKernel, RuntimeActionRouter},
     media::HostImageResolver,
 };

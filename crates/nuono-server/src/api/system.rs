@@ -108,7 +108,7 @@ pub struct CoreDependencyResponse {
 fn system_info_snapshot(server_port: Option<u16>) -> SysInfoResponse {
     let metadata = crate::build_metadata::current();
     let (operating_system, kernel_version) =
-        nuono_core::core::system_monitor::operating_system_info();
+        nuono_runtime::core::system_monitor::operating_system_info();
     let executable_path = nuono_tooling::source_build::running_executable()
         .or_else(|| std::env::current_exe().ok())
         .map(|path| path.to_string_lossy().into_owned());
@@ -201,11 +201,11 @@ mod environment_tests {
     path = "/status",
     operation_id = "system_system_status",
     tag = "system",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<nuono_core::SystemStatus>))
+    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<nuono_runtime::SystemStatus>))
 )]
 async fn system_status(
     State(state): State<AppState>,
-) -> crate::api::ApiReply<nuono_core::SystemStatus> {
+) -> crate::api::ApiReply<nuono_runtime::SystemStatus> {
     let status = state.manager.system_monitor.get_status();
     ApiResponse::ok(status)
 }

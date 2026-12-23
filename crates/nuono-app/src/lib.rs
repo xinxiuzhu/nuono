@@ -1,6 +1,7 @@
-//! Nuono 应用层核心业务逻辑与抽象接口（与底层数据库存储及具体聊天平台实现解耦）。
+//! Nuono 应用层业务契约与抽象端口（与底层数据库存储、HTTP 服务及具体聊天平台实现解耦）。
 //!
-//! 上层宿主负责注入事件处理阶段与协议传输层；本 crate 负责事件管线编排、消费状态与故障分类、Agent 运行时以及出站动作的校验与鉴权分发。
+//! 本 crate 负责跨层共享的业务契约、事件管线编排、权限与准入范围模型、Agent 端口与数据结构以及出站动作校验；
+//! 具体的持久化实现由 `nuono-storage` 提供，Agent 执行引擎由 `nuono-agent` 提供，宿主运行时装配由 `nuono-runtime` 与 `nuono-server` 负责。
 
 pub mod action;
 pub mod business_runtime;

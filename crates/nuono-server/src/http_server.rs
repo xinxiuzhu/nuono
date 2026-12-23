@@ -122,7 +122,7 @@ async fn livez() -> StatusCode {
 async fn media_link(
     axum::extract::Path(token): axum::extract::Path<String>,
 ) -> axum::response::Response {
-    let Some(links) = nuono_core::core::media_links::global() else {
+    let Some(links) = nuono_runtime::core::media_links::global() else {
         metrics::counter!("nuono_media_link_rejected_total", "reason" => "unsupported")
             .increment(1);
         return StatusCode::NOT_FOUND.into_response();
@@ -258,7 +258,7 @@ async fn metrics_handler(
     let token = crate::api::auth::extract_token_from_headers(&headers);
     let metrics_token_valid = match (&token, cfg.metrics.token.as_deref()) {
         (Some(provided), Some(expected)) if !expected.is_empty() => {
-            nuono_core::auth::constant_time_eq(provided.as_bytes(), expected.as_bytes())
+            nuono_runtime::auth::constant_time_eq(provided.as_bytes(), expected.as_bytes())
         }
         _ => false,
     };
@@ -266,7 +266,7 @@ async fn metrics_handler(
         Some(token) => crate::api::auth::authenticated_with(
             &state.db,
             token,
-            nuono_core::auth::Capability::ViewObservability,
+            nuono_runtime::auth::Capability::ViewObservability,
         )
         .await
         .is_some(),
@@ -823,7 +823,7 @@ mod media_link_tests {
 
     #[tokio::test]
     async fn signed_token_streams_the_file_with_media_content_type() {
-        let links = nuono_core::core::media_links::init_global("http://127.0.0.1:9".into());
+        let links = nuono_runtime::core::media_links::init_global("http://127.0.0.1:9".into());
         let file = TempFile::new("clip.mp4", b"ftypmp42-payload");
         let link = links
             .issue(&file.0, std::time::Duration::from_secs(60))
@@ -849,7 +849,7 @@ mod media_link_tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_symlink_swapped_in_after_signing_is_not_followed() {
-        let links = nuono_core::core::media_links::init_global("http://127.0.0.1:9".into());
+        let links = nuono_runtime::core::media_links::init_global("http://127.0.0.1:9".into());
         let file = TempFile::new("clip.mp4", b"original");
         let link = links
             .issue(&file.0, std::time::Duration::from_secs(60))
@@ -867,7 +867,7 @@ mod media_link_tests {
 
     #[tokio::test]
     async fn unsigned_and_tampered_tokens_are_indistinguishable_404s() {
-        let links = nuono_core::core::media_links::init_global("http://127.0.0.1:9".into());
+        let links = nuono_runtime::core::media_links::init_global("http://127.0.0.1:9".into());
         let file = TempFile::new("clip.mp4", b"payload");
         let link = links
             .issue(&file.0, std::time::Duration::from_secs(60))
@@ -884,7 +884,7 @@ mod media_link_tests {
 
     #[tokio::test]
     async fn a_valid_token_for_a_removed_file_is_also_404() {
-        let links = nuono_core::core::media_links::init_global("http://127.0.0.1:9".into());
+        let links = nuono_runtime::core::media_links::init_global("http://127.0.0.1:9".into());
         let file = TempFile::new("clip.mp4", b"payload");
         let link = links
             .issue(&file.0, std::time::Duration::from_secs(60))

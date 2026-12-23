@@ -452,9 +452,9 @@ mod tests {
         fs::create_dir_all(&plugin_dir).unwrap();
         let plugin_manifest = plugin_dir.join("Cargo.toml");
         fs::write(&plugin_manifest, "[package]\nname = \"linkshownn\"\n").unwrap();
-        let other_manifest = root.join("crates/nuono-core/Cargo.toml");
+        let other_manifest = root.join("crates/nuono-runtime/Cargo.toml");
         fs::create_dir_all(other_manifest.parent().unwrap()).unwrap();
-        fs::write(&other_manifest, "[package]\nname = \"nuono-core\"\n").unwrap();
+        fs::write(&other_manifest, "[package]\nname = \"nuono-runtime\"\n").unwrap();
 
         let state = Mutex::new(ArtifactOutput::with_extensions(vec![SelectedExtension {
             kind: SourceKind::Plugin,

@@ -1,7 +1,7 @@
 use super::*;
 use nuono_app::media::{FileSendResponse, NativeFileSendRequest};
-use nuono_core::core::RuntimeActionSink;
-use nuono_core::domain::{DeliveryTarget, IdentityKind, IdentityRef, IdentityScheme, Platform};
+use nuono_runtime::core::RuntimeActionSink;
+use nuono_runtime::domain::{DeliveryTarget, IdentityKind, IdentityRef, IdentityScheme, Platform};
 
 fn session(group: bool) -> Arc<Session> {
     Session::new(
@@ -137,11 +137,12 @@ async fn virtual_group_roles_and_mentions_reach_the_onebot_projection() {
         },
         &[],
     );
-    let projected = nuono_core::core::runtime_projection::unified_event_to_runtime_json_with_route(
-        "onebot",
-        &unified,
-        Some(&group.route),
-    );
+    let projected =
+        nuono_runtime::core::runtime_projection::unified_event_to_runtime_json_with_route(
+            "onebot",
+            &unified,
+            Some(&group.route),
+        );
     assert_eq!(projected["sender"]["role"], "admin");
     assert_eq!(projected["raw_message"], "help");
     let sink = sink::SandboxSink::new(Arc::downgrade(&group));

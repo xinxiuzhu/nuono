@@ -4,7 +4,7 @@
 //! 仅在错过预定窗口超过宽限期或读取备份目录异常时发出告警。
 use crate::backup::{self, BackupFormat};
 use chrono::{DateTime, Local, Utc};
-use nuono_core::config::BackupConfig;
+use nuono_runtime::config::BackupConfig;
 use serde::Serialize;
 use std::{io, path::Path};
 

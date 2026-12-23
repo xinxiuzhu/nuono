@@ -12,8 +12,8 @@ use axum::{
     http::HeaderMap,
     response::{IntoResponse, Response},
 };
-use nuono_core::domain::{IdentityKind, IdentityRef, IdentityScheme, Platform};
-use nuono_core::error::NuonoError;
+use nuono_runtime::domain::{IdentityKind, IdentityRef, IdentityScheme, Platform};
+use nuono_runtime::error::NuonoError;
 use serde::Deserialize;
 
 use super::{require_role_assignment, require_user_management};
@@ -40,7 +40,7 @@ pub(super) struct AdminUnbindIdentityRequest {
 
 fn parse_admin_identity(
     body: &AdminBindPlatformIdentityRequest,
-) -> nuono_core::error::Result<IdentityRef> {
+) -> nuono_runtime::error::Result<IdentityRef> {
     let platform_key = body.platform.trim().to_ascii_lowercase();
     let native_user_id = body.native_user_id.trim();
     if native_user_id.is_empty()
@@ -108,7 +108,7 @@ fn parse_admin_identity(
     })
 }
 
-fn positive_decimal(value: &str, message: &str) -> nuono_core::error::Result<i64> {
+fn positive_decimal(value: &str, message: &str) -> nuono_runtime::error::Result<i64> {
     value
         .parse::<i64>()
         .ok()
@@ -124,7 +124,7 @@ fn positive_decimal(value: &str, message: &str) -> nuono_core::error::Result<i64
     path = "/users/identities",
     operation_id = "account_list_user_identities",
     tag = "account",
-    responses((status = 200, description = "全站已绑定平台身份列表", body = ApiResponse<Vec<nuono_core::db::AccountPlatformIdentityView>>))
+    responses((status = 200, description = "全站已绑定平台身份列表", body = ApiResponse<Vec<nuono_runtime::db::AccountPlatformIdentityView>>))
 )]
 pub(super) async fn list_user_identities(
     State(state): State<AppState>,
@@ -146,7 +146,7 @@ pub(super) async fn list_user_identities(
     tag = "account",
     params(("id" = i64, Path)),
     request_body = AdminBindPlatformIdentityRequest,
-    responses((status = 200, description = "绑定成功的平台身份", body = ApiResponse<nuono_core::db::PlatformIdentityView>))
+    responses((status = 200, description = "绑定成功的平台身份", body = ApiResponse<nuono_runtime::db::PlatformIdentityView>))
 )]
 pub(super) async fn admin_bind_user_identity(
     State(state): State<AppState>,

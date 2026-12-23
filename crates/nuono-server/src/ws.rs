@@ -31,7 +31,7 @@ use tokio_tungstenite::{
 use tracing::{debug, info, warn};
 
 use crate::{AppState, api::auth};
-use nuono_core::auth::Capability;
+use nuono_runtime::auth::Capability;
 
 /// 单片最大出站 WebSocket 负载（64 KiB）。
 ///
@@ -65,7 +65,7 @@ fn onebot_token_is_authorized(configured: &str, provided: Option<&str>) -> bool 
     // 常数时间比较：逐字节短路比较会泄露前缀匹配长度。
     configured.is_empty()
         || provided.is_some_and(|token| {
-            nuono_core::auth::constant_time_eq(token.as_bytes(), configured.as_bytes())
+            nuono_runtime::auth::constant_time_eq(token.as_bytes(), configured.as_bytes())
         })
 }
 
@@ -151,7 +151,7 @@ pub async fn onebot_ws_handler(
     let manager = state.manager.clone();
     // 记录当前 OneBot 网关连接所使用的 Host/Origin，使后续签发的临时媒体链接能生成该网关可访问的回源 URL
     // （OneBot 网关通常部署在另一台机器或独立容器中）。
-    let base_url = nuono_core::core::media_links::base_from_headers(request.headers());
+    let base_url = nuono_runtime::core::media_links::base_from_headers(request.headers());
 
     if auth_enabled {
         info!(client_ip = %ip, role = %role, "收到已认证的 OneBot WebSocket 连接");
@@ -443,18 +443,18 @@ fn from_tungstenite_message(
 
 pub async fn handle_log_ws(
     socket: axum::extract::ws::WebSocket,
-    _manager: std::sync::Arc<nuono_core::core::ConnectionManager>,
+    _manager: std::sync::Arc<nuono_runtime::core::ConnectionManager>,
 ) {
     use futures::{StreamExt, sink::SinkExt};
 
     debug!("[LogViewer] WebSocket 连接已建立");
 
     let (mut sender, mut receiver) = socket.split();
-    let mut broadcast_rx = nuono_core::telemetry::log_broadcast_subscribe();
+    let mut broadcast_rx = nuono_runtime::telemetry::log_broadcast_subscribe();
 
     // 先订阅实时日志广播、再读取最近 200 条缓存快照：快照序列化期间产生的新日志会留在广播队列中随后下发，
     // 前端日志页会按进程内递增的日志事件 ID 自动去重。
-    let entries = nuono_core::telemetry::get_recent_logs(200);
+    let entries = nuono_runtime::telemetry::get_recent_logs(200);
     debug!(count = entries.len(), "发送日志历史快照");
     let batch = serde_json::to_string(&entries).unwrap_or_default();
     if batch.is_empty()

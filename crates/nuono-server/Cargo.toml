@@ -10,7 +10,7 @@ publish.workspace = true
 
 [features]
 # 按需链接内置 Obscura 无头浏览器引擎（供 AI 本机浏览器抓取与插件浏览器能力使用）。
-obscura = ["nuono-core/obscura", "nuono-plugin/obscura"]
+obscura = ["nuono-runtime/obscura", "nuono-plugin/obscura"]
 
 [dependencies]
 nuono-domain = { workspace = true }
@@ -19,7 +19,7 @@ nuono-adapter = { workspace = true }
 nuono-plugin = { workspace = true }
 nuono-app = { workspace = true }
 nuono-agent = { workspace = true }
-nuono-core = { workspace = true }
+nuono-runtime = { workspace = true }
 # 数据库备份/恢复与隔离库测试统一使用 SeaORM。
 sea-orm = { workspace = true }
 urlencoding = { workspace = true }

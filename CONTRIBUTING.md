@@ -19,7 +19,7 @@ cargo --version  # 应输出 1.100.1 对应版本
 ```
 
 ### 2. 本地运行后端
-根 workspace 的默认成员是提供源码入口的 `nuono-tooling`，直接运行即可：
+根 workspace 的默认成员是提供命令行主入口的 `nuono-cli`，直接运行即可：
 
 ```bash
 cargo run
@@ -57,7 +57,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --lock
 
 ### 独立单元测试的存放位置
 
-`nuono-core`、`nuono-server`、`nuono-storage`、`nuono-plugin` 和 `nuono-tooling` 的独立单元测试文件放在各包的 `tests/unit/`，内部沿用 `src/` 的目录层级。生产模块保留原来的 `#[cfg(test)]` 模块入口，通过 `#[path = "…"]` 引入测试文件。例如 `src/foo.rs` 可以写：
+`nuono-runtime`、`nuono-server`、`nuono-storage`、`nuono-plugin` 和 `nuono-tooling` 的独立单元测试文件放在各包的 `tests/unit/`，内部沿用 `src/` 的目录层级。生产模块保留原来的 `#[cfg(test)]` 模块入口，通过 `#[path = "…"]` 引入测试文件。例如 `src/foo.rs` 可以写：
 
 ```rust
 #[cfg(test)]

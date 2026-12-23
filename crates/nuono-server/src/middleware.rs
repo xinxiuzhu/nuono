@@ -11,8 +11,8 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use nuono_core::auth::Capability;
-use nuono_core::plugin::PluginWebAccessPolicy;
+use nuono_runtime::auth::Capability;
+use nuono_runtime::plugin::PluginWebAccessPolicy;
 use std::net::{IpAddr, SocketAddr};
 
 use ipnet::IpNet;
@@ -81,7 +81,7 @@ impl RateLimiter {
 fn rate_limit_bucket(
     path: &str,
     client_ip: &str,
-    security: &nuono_core::config::SecurityConfig,
+    security: &nuono_runtime::config::SecurityConfig,
 ) -> (String, u32) {
     let is_platform_webhook = path.starts_with("/ingress/")
         || path.starts_with("/webhook/qq/")
@@ -152,7 +152,7 @@ pub(crate) fn is_public_api_request(method: &axum::http::Method, path: &str) -> 
 /// 外面并立刻被发现；反过来（默认放行）后果是提权。让疏漏往安全一侧倒。
 ///
 /// 登记为客户可访问的标准没变：要么只碰调用者自己的账号数据，要么 handler 内部已按
-/// [`nuono_core::auth::Scope`] 过滤了归属。`/api/groups` 系列满足第二条 —— `list` 按
+/// [`nuono_runtime::auth::Scope`] 过滤了归属。`/api/groups` 系列满足第二条 —— `list` 按
 /// Scope 过滤，写操作逐个经 `ensure_group_writable` 校验。**去掉那层校验就必须同时把这里
 /// 改回管理能力。**
 pub(crate) fn route_capability(method: &axum::http::Method, path: &str) -> Capability {
@@ -218,7 +218,7 @@ pub(crate) fn route_capability(method: &axum::http::Method, path: &str) -> Capab
                 Some(Capability::ManageOwnAccount)
             }
             ["generated-media", filename]
-                if nuono_core::ai::image_gen::is_safe_generated_media_filename(filename)
+                if nuono_runtime::ai::image_gen::is_safe_generated_media_filename(filename)
                     && matches!(*method, Method::GET | Method::HEAD) =>
             {
                 Some(Capability::ManageOwnAccount)
@@ -643,10 +643,10 @@ fn extract_client_connection(req: &Request, trusted_proxy_cidrs: &[String]) -> C
 /// 与中间件的路由级授权分工明确：中间件决定「能不能进这个接口」，
 /// 这份身份决定「在接口里能看到哪些行」。
 ///
-/// 类型本身定义在 [`nuono_core::auth`]，这里只做转出以免各 handler 的 import 全部改写。
-/// 定义下沉到 core 是为了让 `service` 层能直接接 [`nuono_core::auth::Scope`]，
+/// 类型本身定义在 [`nuono_runtime::auth`]，这里只做转出以免各 handler 的 import 全部改写。
+/// 定义下沉到 core 是为了让 `service` 层能直接接 [`nuono_runtime::auth::Scope`]，
 /// 不必每个 handler 手工桥接一次身份到范围 —— 忘了桥就是全量返回。
-pub use nuono_core::auth::CallerIdentity;
+pub use nuono_runtime::auth::CallerIdentity;
 
 /// 登出请求是否需要单独执行 CSRF 双提交校验。
 ///

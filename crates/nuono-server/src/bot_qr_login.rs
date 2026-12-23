@@ -4,7 +4,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use nuono_adapter::{
     AdapterDescriptor, AdapterProvider, BotProfile, QrLoginSession, QrLoginStatus,
 };
-use nuono_core::error::{NuonoError, Result};
+use nuono_runtime::error::{NuonoError, Result};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{

@@ -36,7 +36,7 @@ pub struct SendMessagePayload {
     pub route: Option<nuono_app::transport::RuntimeBotRoute>,
     #[serde(default)]
     #[schema(value_type = Option<Object>)]
-    pub target: Option<nuono_core::domain::DeliveryTarget>,
+    pub target: Option<nuono_runtime::domain::DeliveryTarget>,
 }
 
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
@@ -101,9 +101,9 @@ async fn send_message(
         Err(error) => return ApiResponse::from_err(&error),
     };
     let target_type = match &request.target {
-        nuono_core::domain::DeliveryTarget::Actor { .. } => "private",
-        nuono_core::domain::DeliveryTarget::Conversation {
-            conversation: nuono_core::domain::ConversationRef::Group { .. },
+        nuono_runtime::domain::DeliveryTarget::Actor { .. } => "private",
+        nuono_runtime::domain::DeliveryTarget::Conversation {
+            conversation: nuono_runtime::domain::ConversationRef::Group { .. },
         } => "group",
         _ => "channel",
     }
@@ -139,14 +139,14 @@ async fn send_message(
         nuono_app::managed_messages::MessageType::Text => "text",
         nuono_app::managed_messages::MessageType::Markdown => "markdown",
     };
-    match nuono_core::service::managed_messages::send(&router, &request, authority).await {
+    match nuono_runtime::service::managed_messages::send(&router, &request, authority).await {
         Ok(receipt) => {
             let message_id = receipt
                 .message_ids
                 .first()
                 .filter(|_| receipt.message_ids.len() == 1)
                 .and_then(|id| id.parse::<i64>().ok());
-            let _ = nuono_core::audit::record_event(
+            let _ = nuono_runtime::audit::record_event(
                 &state.db,
                 "admin.message_sent",
                 Some(&request.route.bot_self_id),
@@ -176,7 +176,7 @@ async fn send_message(
             })
         }
         Err(e) => {
-            let _ = nuono_core::audit::record_event(
+            let _ = nuono_runtime::audit::record_event(
                 &state.db,
                 "admin.message_send_failed",
                 Some(&request.route.bot_self_id),
@@ -212,7 +212,7 @@ async fn message_history(
     crate::api::input::ApiQuery(query): crate::api::input::ApiQuery<MessageHistoryQuery>,
 ) -> crate::api::ApiReply<Vec<MessageHistoryItem>> {
     let limit = query.limit.unwrap_or(30).clamp(1, 100);
-    let rows = match nuono_core::audit::get_admin_message_history(&state.db, limit).await {
+    let rows = match nuono_runtime::audit::get_admin_message_history(&state.db, limit).await {
         Ok(rows) => rows,
         Err(error) => return ApiResponse::from_err(&error),
     };
@@ -294,9 +294,9 @@ async fn message_history(
 fn normalize_message(
     body: &SendMessagePayload,
     routes: &[nuono_app::transport::RuntimeBotRoute],
-) -> nuono_core::Result<nuono_app::managed_messages::ManagedMessage> {
-    use nuono_core::NuonoError;
-    use nuono_core::domain::{
+) -> nuono_runtime::Result<nuono_app::managed_messages::ManagedMessage> {
+    use nuono_runtime::NuonoError;
+    use nuono_runtime::domain::{
         ConversationRef, DeliveryTarget, IdentityKind, IdentityRef, IdentityScheme, Platform,
     };
     let (route, target) = match (&body.route, &body.target) {

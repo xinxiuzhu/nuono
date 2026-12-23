@@ -7,7 +7,7 @@ use crate::{
     },
 };
 use axum::extract::State;
-use nuono_core::{
+use nuono_runtime::{
     config::plugin_config::{PluginImportPreview, PluginImportRequest},
     db::plugin_global_settings::PluginPolicyPatch,
 };
@@ -31,7 +31,7 @@ pub async fn policy(
     let result = async {
         let row = state.db.plugin_policy(&name).await?;
         let override_field_policy = state.db.plugin_override_field_policy(&name).await?;
-        Ok::<_, nuono_core::NuonoError>(serde_json::json!({
+        Ok::<_, nuono_runtime::NuonoError>(serde_json::json!({
             "plugin_id": row.plugin_id,
             "plugin_role": row.plugin_role,
             "enabled": row.enabled,
@@ -132,7 +132,7 @@ pub async fn read_delegation(
     ApiCaller(caller): ApiCaller,
     ApiPath(name): ApiPath<String>,
 ) -> ApiReply<serde_json::Value> {
-    let capability = nuono_core::auth::Capability::ManageRuntime;
+    let capability = nuono_runtime::auth::Capability::ManageRuntime;
     if !caller.has(capability) {
         return ApiResponse::forbidden(capability.denial_message());
     }

@@ -1,6 +1,6 @@
 use crate::api::input::{ApiJson as Json, ApiPath as Path};
 use axum::extract::State;
-use nuono_core::service::{
+use nuono_runtime::service::{
     BotStatus,
     bots::{delete_bot, get_bot_list_with_runtime},
 };
@@ -124,7 +124,7 @@ pub async fn ping_bot(
         Ok(bot) => {
             let response = BotPingResponse::from(bot);
             let bot = &response.bot;
-            let _ = nuono_core::audit::record_event(
+            let _ = nuono_runtime::audit::record_event(
                 &state.db,
                 "admin.bot_ping",
                 Some(&bot_id),
@@ -142,7 +142,7 @@ pub async fn ping_bot(
             ApiResponse::ok(response)
         }
         Err(e) => {
-            let _ = nuono_core::audit::record_event(
+            let _ = nuono_runtime::audit::record_event(
                 &state.db,
                 "admin.bot_ping_failed",
                 Some(&bot_id),
@@ -213,7 +213,7 @@ pub async fn send_test_message(
         .await
     {
         Ok(data) if confirmed_message_receipt(&data) => {
-            let _ = nuono_core::audit::record_event(
+            let _ = nuono_runtime::audit::record_event(
                 &state.db,
                 "admin.bot_test_message_sent",
                 Some(&bot_id),
@@ -224,7 +224,7 @@ pub async fn send_test_message(
             ApiResponse::ok(())
         }
         Ok(_) => {
-            let _ = nuono_core::audit::record_event(
+            let _ = nuono_runtime::audit::record_event(
                 &state.db,
                 "admin.bot_test_message_failed",
                 Some(&bot_id),
@@ -236,7 +236,7 @@ pub async fn send_test_message(
                 .context("发送结果待确认；请先核实接收方或客户端，避免重复发送")
         }
         Err(e) => {
-            let _ = nuono_core::audit::record_event(
+            let _ = nuono_runtime::audit::record_event(
                 &state.db,
                 "admin.bot_test_message_failed",
                 Some(&bot_id),

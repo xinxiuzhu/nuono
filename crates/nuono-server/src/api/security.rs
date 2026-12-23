@@ -11,12 +11,12 @@ use crate::api::ApiResponse;
     path = "/blacklists",
     operation_id = "security_list_blacklists",
     tag = "security",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<nuono_core::service::security::BlacklistRecord>>))
+    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<nuono_runtime::service::security::BlacklistRecord>>))
 )]
 pub async fn list_blacklists(
     State(state): State<AppState>,
-) -> crate::api::ApiReply<Vec<nuono_core::service::security::BlacklistRecord>> {
-    ApiResponse::from_result(nuono_core::service::security::get_blacklists(&state.db).await)
+) -> crate::api::ApiReply<Vec<nuono_runtime::service::security::BlacklistRecord>> {
+    ApiResponse::from_result(nuono_runtime::service::security::get_blacklists(&state.db).await)
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -52,7 +52,7 @@ pub async fn add_blacklist(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    match nuono_core::service::security::add_blacklist(&state.db, target_type, target_id, reason)
+    match nuono_runtime::service::security::add_blacklist(&state.db, target_type, target_id, reason)
         .await
     {
         Ok(id) => ApiResponse::ok(id.to_string()),
@@ -72,7 +72,7 @@ pub async fn delete_blacklist(
     State(state): State<AppState>,
     crate::api::input::ApiPath(id): crate::api::input::ApiPath<i64>,
 ) -> crate::api::ApiReply<()> {
-    match nuono_core::service::security::delete_blacklist(&state.db, id).await {
+    match nuono_runtime::service::security::delete_blacklist(&state.db, id).await {
         Ok(()) => ApiResponse::ok(()),
         Err(e) => ApiResponse::from_err(&e),
     }
@@ -83,12 +83,12 @@ pub async fn delete_blacklist(
     path = "/filter-rules",
     operation_id = "security_list_filter_rules",
     tag = "security",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<nuono_core::service::security::FilterRuleRecord>>))
+    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<nuono_runtime::service::security::FilterRuleRecord>>))
 )]
 pub async fn list_filter_rules(
     State(state): State<AppState>,
-) -> crate::api::ApiReply<Vec<nuono_core::service::security::FilterRuleRecord>> {
-    ApiResponse::from_result(nuono_core::service::security::get_filter_rules(&state.db).await)
+) -> crate::api::ApiReply<Vec<nuono_runtime::service::security::FilterRuleRecord>> {
+    ApiResponse::from_result(nuono_runtime::service::security::get_filter_rules(&state.db).await)
 }
 
 fn default_filter_type() -> String {
@@ -133,7 +133,7 @@ pub async fn add_filter_rule(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    match nuono_core::service::security::add_filter_rule(
+    match nuono_runtime::service::security::add_filter_rule(
         &state.db,
         filter_type,
         pattern,
@@ -167,7 +167,7 @@ pub async fn toggle_filter_rule(
     crate::api::input::ApiPath(id): crate::api::input::ApiPath<i64>,
     Json(body): Json<ToggleFilterBody>,
 ) -> crate::api::ApiReply<()> {
-    match nuono_core::service::security::toggle_filter_rule(&state.db, id, body.enabled).await {
+    match nuono_runtime::service::security::toggle_filter_rule(&state.db, id, body.enabled).await {
         Ok(()) => ApiResponse::ok(()),
         Err(e) => ApiResponse::from_err(&e),
     }
@@ -185,7 +185,7 @@ pub async fn delete_filter_rule(
     State(state): State<AppState>,
     crate::api::input::ApiPath(id): crate::api::input::ApiPath<i64>,
 ) -> crate::api::ApiReply<()> {
-    match nuono_core::service::security::delete_filter_rule(&state.db, id).await {
+    match nuono_runtime::service::security::delete_filter_rule(&state.db, id).await {
         Ok(()) => ApiResponse::ok(()),
         Err(e) => ApiResponse::from_err(&e),
     }

@@ -16,7 +16,7 @@ use std::{
 };
 
 use flate2::read::GzDecoder;
-use nuono_core::config::ConfigManager;
+use nuono_runtime::config::ConfigManager;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tar::{Archive, EntryType};

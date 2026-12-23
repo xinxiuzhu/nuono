@@ -19,7 +19,7 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::api::ApiResponse;
 use crate::asset_uploads::UploadLease;
-use nuono_core::auth::Role;
+use nuono_runtime::auth::Role;
 
 const BRANDING_CONFIG_KEY: &str = "dashboard_branding";
 const PROFILE_CONFIG_KEY: &str = "admin_profile";
@@ -220,8 +220,8 @@ impl IntoResponse for ApiError {
     }
 }
 
-impl From<nuono_core::NuonoError> for ApiError {
-    fn from(error: nuono_core::NuonoError) -> Self {
+impl From<nuono_runtime::NuonoError> for ApiError {
+    fn from(error: nuono_runtime::NuonoError) -> Self {
         // 复用统一错误分类（保留服务过载/停机等 HTTP 状态码及错误文案映射）。
         let reply = ApiResponse::<()>::from_err(&error);
         Self::new(
@@ -444,7 +444,7 @@ fn branding_response(record: &AssetRecord) -> BrandingResponse {
 }
 
 fn profile_response(
-    user: &nuono_core::entity::users::Model,
+    user: &nuono_runtime::entity::users::Model,
     record: &AssetRecord,
     personal: nuono_app::personal_profile::PersonalProfile,
 ) -> ProfileResponse {
@@ -466,7 +466,7 @@ fn profile_response(
 async fn load_caller_user(
     state: &AppState,
     user_id: i64,
-) -> Result<nuono_core::entity::users::Model, ApiError> {
+) -> Result<nuono_runtime::entity::users::Model, ApiError> {
     state
         .db
         .find_user_by_id(user_id)

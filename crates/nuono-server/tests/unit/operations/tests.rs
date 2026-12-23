@@ -314,9 +314,9 @@ fn failed_connection_check_keeps_the_problem_until_online_is_confirmed() {
 
 #[tokio::test]
 async fn startup_preserves_notification_history_without_replaying_connection_notices() {
-    use nuono_core::db::{NewUser, ROLE_ADMIN, STATUS_ACTIVE};
+    use nuono_runtime::db::{NewUser, ROLE_ADMIN, STATUS_ACTIVE};
 
-    let db = nuono_core::test_support::test_db(2).await;
+    let db = nuono_runtime::test_support::test_db(2).await;
     let admin = db
         .create_user(NewUser {
             username: "startup-notices".into(),
@@ -403,13 +403,13 @@ async fn startup_preserves_notification_history_without_replaying_connection_not
 fn installed_plugin(
     name: &str,
     enabled: bool,
-) -> nuono_core::service::plugins::InstalledPluginInfo {
-    nuono_core::service::plugins::InstalledPluginInfo {
+) -> nuono_runtime::service::plugins::InstalledPluginInfo {
+    nuono_runtime::service::plugins::InstalledPluginInfo {
         id: Some("probe".into()),
         name: name.into(),
         display_name: name.into(),
         version: "1.0.0".into(),
-        plugin_role: nuono_core::plugin::PluginRole::Feature,
+        plugin_role: nuono_runtime::plugin::PluginRole::Feature,
         required_dependencies: Vec::new(),
         optional_dependencies: Vec::new(),
         enabled,
@@ -565,8 +565,8 @@ fn dashboard_backup_coverage_requires_real_files_and_tracks_auto_schedule() {
     let dir = tempfile::tempdir().unwrap();
     let now_utc = chrono::Utc::now();
     let anchor_local = chrono::Local::now();
-    let daily_policy = nuono_core::config::BackupConfig::default();
-    let disabled_policy = nuono_core::config::BackupConfig {
+    let daily_policy = nuono_runtime::config::BackupConfig::default();
+    let disabled_policy = nuono_runtime::config::BackupConfig {
         enabled: false,
         ..Default::default()
     };
@@ -643,7 +643,7 @@ fn dashboard_backup_coverage_requires_real_files_and_tracks_auto_schedule() {
             .status,
         "overdue"
     );
-    let weekly_policy = nuono_core::config::BackupConfig {
+    let weekly_policy = nuono_runtime::config::BackupConfig {
         interval_days: 7,
         ..Default::default()
     };
@@ -695,7 +695,7 @@ async fn health_and_stats_count_onebot_and_platform_instances_without_duplicates
             }
         }
 
-        async fn run(&self, mut stop: watch::Receiver<bool>) -> nuono_core::error::Result<()> {
+        async fn run(&self, mut stop: watch::Receiver<bool>) -> nuono_runtime::error::Result<()> {
             while !*stop.borrow_and_update() && stop.changed().await.is_ok() {}
             Ok(())
         }
@@ -730,7 +730,7 @@ async fn health_and_stats_count_onebot_and_platform_instances_without_duplicates
             &self,
             _: AdapterInstanceConfig,
             _: Arc<dyn AdapterHost>,
-        ) -> nuono_core::error::Result<Arc<dyn AdapterRuntime>> {
+        ) -> nuono_runtime::error::Result<Arc<dyn AdapterRuntime>> {
             Ok(Arc::new(ConnectedRuntime))
         }
     }

@@ -10,7 +10,7 @@ use chrono::{DateTime, Utc};
 use nuono_app::assistant::{
     AssistantAdmission, AssistantGrant, AssistantSettings, MAX_DAILY_LIMIT,
 };
-use nuono_core::{auth::Capability, db::RuntimeConfigPatch, service::assistant::AssistantView};
+use nuono_runtime::{auth::Capability, db::RuntimeConfigPatch, service::assistant::AssistantView};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -54,23 +54,26 @@ async fn get_generated_media(
     ApiCaller(caller): ApiCaller,
     ApiPath(filename): ApiPath<String>,
 ) -> axum::response::Response {
-    if !nuono_core::ai::image_gen::is_safe_generated_media_filename(&filename) {
+    if !nuono_runtime::ai::image_gen::is_safe_generated_media_filename(&filename) {
         return ApiResponse::<()>::not_found("生成图片不存在").into_response();
     }
-    if let Some(owner) = nuono_core::ai::image_gen::parse_owner_account_id(&filename)
+    if let Some(owner) = nuono_runtime::ai::image_gen::parse_owner_account_id(&filename)
         && owner != caller.user_id
         && !caller.has(Capability::ManageRuntime)
     {
         return ApiResponse::<()>::forbidden("无权访问该生成图片").into_response();
     }
-    let Some(content_type) = nuono_core::ai::image_gen::content_type_for_filename(&filename) else {
+    let Some(content_type) = nuono_runtime::ai::image_gen::content_type_for_filename(&filename)
+    else {
         return ApiResponse::<()>::not_found("生成图片不存在").into_response();
     };
     let path = state.paths.generated_media().join(&filename);
     let Ok(meta) = tokio::fs::symlink_metadata(&path).await else {
         return ApiResponse::<()>::not_found("生成图片不存在或已过期").into_response();
     };
-    if !meta.is_file() || meta.len() > nuono_core::ai::image_gen::MAX_GENERATED_IMAGE_BYTES as u64 {
+    if !meta.is_file()
+        || meta.len() > nuono_runtime::ai::image_gen::MAX_GENERATED_IMAGE_BYTES as u64
+    {
         return ApiResponse::<()>::not_found("生成图片不存在").into_response();
     }
     match tokio::fs::read(&path).await {
@@ -337,9 +340,9 @@ async fn set_grant(
     if let Err(error) = state.db.set_assistant_grant(body.account_id, grant).await {
         return ApiResponse::from_err(&error);
     }
-    let _ = nuono_core::audit::record_event(
+    let _ = nuono_runtime::audit::record_event(
         &state.db, "admin.assistant_grant_updated", None, Some(&caller.username),
-        json!({"account_id": body.account_id.to_string(), "expires_at": body.expires_at.map(nuono_core::clock::format_wire_ts), "daily_limit": body.daily_limit}),
+        json!({"account_id": body.account_id.to_string(), "expires_at": body.expires_at.map(nuono_runtime::clock::format_wire_ts), "daily_limit": body.daily_limit}),
     ).await;
     ApiResponse::ok(())
 }

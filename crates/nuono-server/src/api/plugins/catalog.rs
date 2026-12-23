@@ -3,7 +3,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
-use nuono_core::service::plugins::get_installed_plugins;
+use nuono_runtime::service::plugins::get_installed_plugins;
 
 use crate::AppState;
 use crate::api::ApiResponse;
@@ -225,7 +225,7 @@ pub async fn detail(
 
     // 表单只携带可编辑的声明字段；避免旧客户端将保留的未知键原样提交。
     values.retain(|key, _| schema.contains_key(key));
-    for key in nuono_core::config::plugin_config::secret_fields(&schema) {
+    for key in nuono_runtime::config::plugin_config::secret_fields(&schema) {
         values.remove(&key);
     }
 
@@ -309,7 +309,7 @@ pub async fn detail(
 
     // 从插件配置读取 prefix，缺省时回落到 service config。
     let prefix = match values.get("prefix") {
-        Some(nuono_core::config::ConfigValue::ListStr(v)) => v.clone(),
+        Some(nuono_runtime::config::ConfigValue::ListStr(v)) => v.clone(),
         _ => service_config.prefix.clone(),
     };
 

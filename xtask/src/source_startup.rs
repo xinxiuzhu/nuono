@@ -599,14 +599,7 @@ pub fn run(root: &Path, profile: &str) -> Result<()> {
     );
     let target = cargo_target(root)?;
     let mut build = command("cargo", root, &target);
-    build.args([
-        "build",
-        "--locked",
-        "-p",
-        "nuono-tooling",
-        "--profile",
-        profile,
-    ]);
+    build.args(["build", "--locked", "-p", "nuono-cli", "--profile", profile]);
     if env::var_os("NUONO_CARGO_OFFLINE").is_some_and(|value| !value.is_empty()) {
         build.arg("--offline");
     }
@@ -746,7 +739,8 @@ pub fn run(root: &Path, profile: &str) -> Result<()> {
         "changed plugin and application were not rebuilt:\n{changed}"
     );
     ensure!(
-        !changed.contains("Compiling nuono-core ") && !changed.contains("Compiling nuono-server "),
+        !changed.contains("Compiling nuono-runtime ")
+            && !changed.contains("Compiling nuono-server "),
         "a plugin change rebuilt the host:\n{changed}"
     );
     ensure!(

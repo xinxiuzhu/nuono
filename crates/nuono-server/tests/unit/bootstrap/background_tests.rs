@@ -1,7 +1,7 @@
 use super::{await_shutdown, run_http_phase};
 use crate::background_tasks::HostBackgroundTasks;
 use futures::FutureExt;
-use nuono_core::core::{FrameworkControl, FrameworkControlSignal};
+use nuono_runtime::core::{FrameworkControl, FrameworkControlSignal};
 use std::{
     cell::Cell,
     future::pending,

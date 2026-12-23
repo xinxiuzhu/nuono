@@ -5,8 +5,8 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use nuono_core::auth::{CallerIdentity, Capability};
-use nuono_core::error::{NuonoError, Result};
+use nuono_runtime::auth::{CallerIdentity, Capability};
+use nuono_runtime::error::{NuonoError, Result};
 use serde::Deserialize;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -181,7 +181,7 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nuono_core::auth::Role;
+    use nuono_runtime::auth::Role;
 
     #[test]
     fn sandbox_http_routes_construct_without_method_conflicts() {

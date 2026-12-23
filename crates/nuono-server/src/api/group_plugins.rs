@@ -4,8 +4,8 @@ use crate::{
     api::{ApiReply, ApiResponse, input::ApiJson as Json},
 };
 use axum::extract::State;
-use nuono_core::db::plugin_overrides::{OverridePatch, OverrideTarget};
-use nuono_core::{auth::Capability, service::group_plugins as svc};
+use nuono_runtime::db::plugin_overrides::{OverridePatch, OverrideTarget};
+use nuono_runtime::{auth::Capability, service::group_plugins as svc};
 use serde::Deserialize;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -157,7 +157,7 @@ pub async fn set_scope_access(
     .await
     {
         Ok(scope) => {
-            let _ = nuono_core::audit::record_event(
+            let _ = nuono_runtime::audit::record_event(
                 &state.db,
                 "plugin.group_scope_toggled",
                 None,
@@ -414,7 +414,7 @@ pub async fn grant_authorization(
         Ok(value) => value,
         Err(_) => return ApiResponse::bad_request("授权有效期无效"),
     };
-    let grant = nuono_core::db::group_authorizations::ManualGroupGrant {
+    let grant = nuono_runtime::db::group_authorizations::ManualGroupGrant {
         user_id,
         group_id,
         plugin_id: body.plugin_id,
@@ -457,7 +457,7 @@ pub async fn revoke_authorization(
 }
 
 fn authorization_json(
-    row: &nuono_core::db::group_authorizations::GroupAuthorization,
+    row: &nuono_runtime::db::group_authorizations::GroupAuthorization,
 ) -> serde_json::Value {
     serde_json::json!({
         "id": row.id.to_string(), "user_id": row.user_id.to_string(), "group_id": row.group_id.to_string(),

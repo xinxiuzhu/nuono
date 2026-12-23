@@ -15,8 +15,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use nuono_app::account_security::{AccountSecurityService, TokenOperation};
-use nuono_core::auth::{CallerIdentity, Capability};
-use nuono_core::entity::users as user_entity;
+use nuono_runtime::auth::{CallerIdentity, Capability};
+use nuono_runtime::entity::users as user_entity;
 use tracing::warn;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -197,7 +197,7 @@ async fn redeem_token_response(
         .await
     {
         Ok(Some(result)) => {
-            let _=nuono_core::audit::record_event(&state.db,event,None,None,
+            let _=nuono_runtime::audit::record_event(&state.db,event,None,None,
                 serde_json::json!({"user_id":result.user_id.to_string(),"revoked_sessions":result.revoked_sessions})).await;
             ApiResponse::ok(serde_json::json!({"message":message})).into_response()
         }
@@ -205,7 +205,7 @@ async fn redeem_token_response(
         Err(error) => account_security_error(error),
     }
 }
-fn account_security_error(error: nuono_core::NuonoError) -> Response {
+fn account_security_error(error: nuono_runtime::NuonoError) -> Response {
     ApiResponse::<()>::from_err(&error).into_response()
 }
 

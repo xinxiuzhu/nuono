@@ -1,5 +1,5 @@
 use axum::{Extension, extract::State};
-use nuono_core::service::plugin_debug::{
+use nuono_runtime::service::plugin_debug::{
     ClearPluginKvRequest, ClearPluginKvResult, DeletePluginKvRequest, PluginKvRecord,
     UpsertPluginKvRequest,
 };
@@ -20,7 +20,7 @@ use crate::middleware::CallerIdentity;
 pub async fn list_plugin_kv(
     State(state): State<AppState>,
 ) -> crate::api::ApiReply<Vec<PluginKvRecord>> {
-    match nuono_core::service::plugin_debug::get_plugin_kv(&state.db, 500).await {
+    match nuono_runtime::service::plugin_debug::get_plugin_kv(&state.db, 500).await {
         Ok(rows) => ApiResponse::ok(rows),
         Err(e) => ApiResponse::from_err(&e),
     }
@@ -42,7 +42,8 @@ pub async fn upsert_plugin_kv(
     let actor = caller
         .map(|Extension(identity)| identity.username)
         .unwrap_or_else(|| "local-admin".into());
-    match nuono_core::service::plugin_debug::upsert_plugin_kv(&state.db, &request, &actor).await {
+    match nuono_runtime::service::plugin_debug::upsert_plugin_kv(&state.db, &request, &actor).await
+    {
         Ok(record) => ApiResponse::ok(record),
         Err(e) => ApiResponse::from_err(&e),
     }
@@ -64,7 +65,8 @@ pub async fn delete_plugin_kv(
     let actor = caller
         .map(|Extension(identity)| identity.username)
         .unwrap_or_else(|| "local-admin".into());
-    match nuono_core::service::plugin_debug::delete_plugin_kv(&state.db, &request, &actor).await {
+    match nuono_runtime::service::plugin_debug::delete_plugin_kv(&state.db, &request, &actor).await
+    {
         Ok(()) => ApiResponse::ok(format!("已删除键值 {}", request.key)),
         Err(e) => ApiResponse::from_err(&e),
     }
@@ -86,7 +88,7 @@ pub async fn clear_plugin_kv(
     let actor = caller
         .map(|Extension(identity)| identity.username)
         .unwrap_or_else(|| "local-admin".into());
-    match nuono_core::service::plugin_debug::clear_plugin_kv(&state.db, &request, &actor).await {
+    match nuono_runtime::service::plugin_debug::clear_plugin_kv(&state.db, &request, &actor).await {
         Ok(result) => ApiResponse::ok(result),
         Err(e) => ApiResponse::from_err(&e),
     }

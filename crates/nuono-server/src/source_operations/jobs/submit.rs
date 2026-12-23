@@ -202,7 +202,7 @@ pub(crate) async fn submit_framework_checkout_with_isolations(
                     format!("{error}；恢复框架源码失败: {recovery}，请在终端检查仓库状态")
                 }
             };
-            let (error, _) = nuono_core::telemetry::sanitize_file_line(&error);
+            let (error, _) = nuono_runtime::telemetry::sanitize_file_line(&error);
             job.error = Some(error.clone());
             log_output(directory(&state), job.id.clone())(&error);
             let msg = if job.failed_extensions.is_empty() {
@@ -322,7 +322,7 @@ pub(crate) async fn submit_enable(state: OperationContext, id: String) -> OpResu
                 let _ = fs::write(&marker, bytes);
             }
             let _ = recover_source_locked(&root, &job, &build_lock).await;
-            let (error, _) = nuono_core::telemetry::sanitize_file_line(&error);
+            let (error, _) = nuono_runtime::telemetry::sanitize_file_line(&error);
             job.error = Some(format!("{error}；已保持该扩展的暂禁编译状态"));
             log_output(directory(&state), job.id.clone())(&error);
             let _ = phase(
@@ -658,7 +658,7 @@ async fn submit_with_id_mode(
                     format!("{error}；恢复源码失败: {recovery}，请保留源码目录并检查任务日志")
                 }
             };
-            let (error, _) = nuono_core::telemetry::sanitize_file_line(&error);
+            let (error, _) = nuono_runtime::telemetry::sanitize_file_line(&error);
             job.error = Some(error.clone());
             log_output(directory(&state), job.id.clone())(&error);
             let _ = phase(

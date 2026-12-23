@@ -11,7 +11,7 @@ use nuono_app::persona::{
     PersonaBinding, PersonaCapabilityTier, PersonaExpressionStyle, PersonaInput, PersonaOutputMode,
     PersonaQuotaUsage, PersonaQuoteReply, PersonaRecord, PersonaScope,
 };
-use nuono_core::Capability;
+use nuono_runtime::Capability;
 use serde::{Deserialize, Serialize};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -404,7 +404,7 @@ async fn remove_binding(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nuono_core::{CallerIdentity, Role};
+    use nuono_runtime::{CallerIdentity, Role};
 
     #[test]
     fn persona_management_requires_runtime_capability() {

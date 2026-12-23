@@ -19,12 +19,12 @@ pub fn router() -> OpenApiRouter<AppState> {
     path = "/",
     operation_id = "subscriptions_list",
     tag = "subscriptions",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<nuono_core::service::pubsub::subscriptions::Subscription>>))
+    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<nuono_runtime::service::pubsub::subscriptions::Subscription>>))
 )]
 async fn list(
     State(state): State<AppState>,
-) -> crate::api::ApiReply<Vec<nuono_core::service::pubsub::subscriptions::Subscription>> {
-    ApiResponse::from_result(nuono_core::service::pubsub::subscriptions::list(&state.db).await)
+) -> crate::api::ApiReply<Vec<nuono_runtime::service::pubsub::subscriptions::Subscription>> {
+    ApiResponse::from_result(nuono_runtime::service::pubsub::subscriptions::list(&state.db).await)
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -41,13 +41,13 @@ struct CreateBody {
     operation_id = "subscriptions_create",
     tag = "subscriptions",
     request_body = CreateBody,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<nuono_core::service::pubsub::subscriptions::Subscription>))
+    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<nuono_runtime::service::pubsub::subscriptions::Subscription>))
 )]
 async fn create(
     State(state): State<AppState>,
     Json(body): Json<CreateBody>,
-) -> crate::api::ApiReply<nuono_core::service::pubsub::subscriptions::Subscription> {
-    match nuono_core::service::pubsub::subscriptions::create(
+) -> crate::api::ApiReply<nuono_runtime::service::pubsub::subscriptions::Subscription> {
+    match nuono_runtime::service::pubsub::subscriptions::create(
         &state.db,
         &body.subscriber_id,
         &body.topic,
@@ -80,7 +80,7 @@ async fn toggle(
     Path(id): Path<i64>,
     Json(body): Json<ToggleBody>,
 ) -> crate::api::ApiReply<()> {
-    match nuono_core::service::pubsub::subscriptions::toggle(&state.db, id, body.enabled).await {
+    match nuono_runtime::service::pubsub::subscriptions::toggle(&state.db, id, body.enabled).await {
         Ok(()) => ApiResponse::ok(()),
         Err(e) => ApiResponse::from_err(&e),
     }
@@ -95,7 +95,7 @@ async fn toggle(
     responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<super::docs::Empty>))
 )]
 async fn remove(State(state): State<AppState>, Path(id): Path<i64>) -> crate::api::ApiReply<()> {
-    match nuono_core::service::pubsub::subscriptions::remove(&state.db, id).await {
+    match nuono_runtime::service::pubsub::subscriptions::remove(&state.db, id).await {
         Ok(()) => ApiResponse::ok(()),
         Err(e) => ApiResponse::from_err(&e),
     }

@@ -1,6 +1,6 @@
 //! 本机管理员密码应急重置命令（不启动 HTTP 服务、平台连接或插件编译，也不依赖邮件服务）。
 use anyhow::{Context, Result, bail, ensure};
-use nuono_core::{Database, config::NuonoConfig};
+use nuono_runtime::{Database, config::NuonoConfig};
 use std::{io::IsTerminal, path::Path};
 
 fn check_config_file(path: &Path) -> Result<String> {
@@ -37,7 +37,7 @@ pub fn reset_password(config_path: &Path, username: &str, disable_two_factor: bo
             .validate_bootstrap()
             .map_err(|_| anyhow::anyhow!("启动配置无效，请检查数据库与启动参数；未修改账号"))?;
         if config.database.url.starts_with("sqlite:") {
-            let file = nuono_core::db::sqlite_database_path(&config.database.url)
+            let file = nuono_runtime::db::sqlite_database_path(&config.database.url)
                 .map_err(|_| anyhow::anyhow!("SQLite 地址无效"))?
                 .context("救援需要已有的 SQLite 文件库，不能使用内存数据库")?;
             ensure!(
@@ -45,7 +45,7 @@ pub fn reset_password(config_path: &Path, username: &str, disable_two_factor: bo
                 "SQLite 数据库文件不存在，请确认工作目录与原数据库路径；不会创建空库"
             );
         }
-        let data = nuono_core::core::Paths::root().data;
+        let data = nuono_runtime::core::Paths::root().data;
         ensure!(
             !data.join(crate::backup::RESTORE_MARKER).exists()
                 && !crate::backup::transfer::is_pending(&data),

@@ -12,7 +12,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use nuono_core::auth::{CallerIdentity, Capability};
+use nuono_runtime::auth::{CallerIdentity, Capability};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::net::IpAddr;
@@ -199,16 +199,16 @@ fn session_key(token: &str) -> String {
 }
 
 async fn checked_session_account(
-    db: &nuono_core::Database,
+    db: &nuono_runtime::Database,
     token: &str,
-) -> nuono_core::error::Result<Option<nuono_core::entity::users::Model>> {
+) -> nuono_runtime::error::Result<Option<nuono_runtime::entity::users::Model>> {
     db.authenticate_session(token).await
 }
 
 async fn checked_session_token(
-    db: &nuono_core::Database,
+    db: &nuono_runtime::Database,
     token: &str,
-) -> nuono_core::error::Result<Option<String>> {
+) -> nuono_runtime::error::Result<Option<String>> {
     Ok(checked_session_account(db, token)
         .await?
         .map(|user| user.username))
@@ -221,15 +221,15 @@ async fn checked_session_token(
 ///
 /// 账号被停用（`status != active`）时一并拒绝，避免停用只挡登录、不挡已签发的会话。
 pub async fn authenticated_user(
-    db: &nuono_core::Database,
+    db: &nuono_runtime::Database,
     token: &str,
-) -> Option<nuono_core::entity::users::Model> {
+) -> Option<nuono_runtime::entity::users::Model> {
     authenticated_user_checked(db, token).await.ok().flatten()
 }
 pub(crate) async fn authenticated_user_checked(
-    db: &nuono_core::Database,
+    db: &nuono_runtime::Database,
     token: &str,
-) -> nuono_core::error::Result<Option<nuono_core::entity::users::Model>> {
+) -> nuono_runtime::error::Result<Option<nuono_runtime::entity::users::Model>> {
     checked_session_account(db, token).await
 }
 
@@ -240,12 +240,12 @@ pub(crate) async fn authenticated_user_checked(
 /// `role=user` 的会话都能读到全量服务器日志和 Prometheus 指标。
 ///
 /// 判据是能力而非「是不是管理员」，与 `security_middleware` 的路由授权共用同一套词汇：
-/// 将来把可观测数据部分开放给客户，只需要改 [`nuono_core::auth::Role::capabilities`] 一处。
+/// 将来把可观测数据部分开放给客户，只需要改 [`nuono_runtime::auth::Role::capabilities`] 一处。
 pub async fn authenticated_with(
-    db: &nuono_core::Database,
+    db: &nuono_runtime::Database,
     token: &str,
     capability: Capability,
-) -> Option<nuono_core::entity::users::Model> {
+) -> Option<nuono_runtime::entity::users::Model> {
     let user = authenticated_user(db, token).await?;
     let caller = CallerIdentity::from_user(&user);
     if !caller.has(capability) {
@@ -426,7 +426,7 @@ async fn login(
                 .increment(1);
             // actor 留空：登录失败时没有任何已验证身份，提交的登录名只作为
             // （截断后的）数据字段记录，不冒充真实 actor。
-            let _ = nuono_core::audit::record_event(
+            let _ = nuono_runtime::audit::record_event(
                 &state.db,
                 "auth.login_failed",
                 None,
@@ -466,7 +466,7 @@ async fn login(
         // 验证码通过后立刻消费时间步（重放保护，RFC 6238 §5.2）：同一个码在
         // 窗口内第二次出现时 consume_totp_step 返回 false，按验证码错误处理，
         // 防止实时钓鱼代理拿到码后立刻重放登录。
-        let code_ok = match nuono_core::auth::validate_code_counter(
+        let code_ok = match nuono_runtime::auth::validate_code_counter(
             user.totp_secret.as_deref().unwrap_or_default(),
             code,
             now,
@@ -484,7 +484,7 @@ async fn login(
             false
         } else {
             // 恢复码是一次性的：命中即从列表删除。
-            let hash = nuono_core::auth::recovery_code_hash(code);
+            let hash = nuono_runtime::auth::recovery_code_hash(code);
             match state.db.consume_recovery_code(user.id, &hash).await {
                 Ok(true) => true,
                 Ok(false) => false,
@@ -508,7 +508,7 @@ async fn login(
                 cfg.security.ban_duration_minutes,
             );
             metrics::counter!("nuono_auth_login_rejected_total", "reason" => "totp").increment(1);
-            let _ = nuono_core::audit::record_event(
+            let _ = nuono_runtime::audit::record_event(
                 &state.db,
                 "auth.login_failed",
                 None,
@@ -524,7 +524,7 @@ async fn login(
         }
 
         if recovery_ok {
-            let _ = nuono_core::audit::record_event(
+            let _ = nuono_runtime::audit::record_event(
                 &state.db,
                 "account.totp_recovery_used",
                 None,
@@ -559,7 +559,7 @@ async fn login(
         }
         LOGIN_ATTEMPTS.remove(&connection.ip);
         ACCOUNT_LOGIN_ATTEMPTS.remove(&account_key);
-        let _ = nuono_core::audit::record_event(
+        let _ = nuono_runtime::audit::record_event(
             &state.db,
             "auth.login_succeeded",
             None,
@@ -614,11 +614,11 @@ fn unauthorized_login() -> Response {
 }
 
 fn password_operation_error<T: Serialize>(
-    error: &nuono_core::NuonoError,
+    error: &nuono_runtime::NuonoError,
     context: &str,
     message: &str,
 ) -> Response {
-    if matches!(error, nuono_core::NuonoError::Overloaded(_)) {
+    if matches!(error, nuono_runtime::NuonoError::Overloaded(_)) {
         metrics::counter!("nuono_auth_password_rejected_total", "reason" => "full").increment(1);
         return ApiResponse::<T>::from_err(error).into_response();
     }
@@ -671,7 +671,7 @@ async fn status(
     // 并且顺带拒掉已停用账号，让状态查询和授权中间件对「谁算已登录」保持同一判断。
     match authenticated_user_checked(&state.db, &token).await {
         Ok(Some(user)) => {
-            let role = nuono_core::auth::Role::from_db_value(&user.role);
+            let role = nuono_runtime::auth::Role::from_db_value(&user.role);
             let ai_enabled = state.config.snapshot().await.ai.enabled;
             ApiResponse::ok(AuthStatus {
                 authenticated: true,
@@ -691,14 +691,14 @@ async fn status(
 ///
 /// 顺序固定下来是为了让前端和排查都能按位置比对 —— 扩展能力的注入不该改变框架
 /// 那些条目的相对次序。
-fn capabilities_for(role: nuono_core::auth::Role) -> Vec<String> {
+fn capabilities_for(role: nuono_runtime::auth::Role) -> Vec<String> {
     let mut capabilities: Vec<String> = role
         .capabilities()
         .iter()
         .map(|c| c.as_str().to_string())
         .collect();
     capabilities.extend(
-        nuono_core::auth::extension_capabilities(role)
+        nuono_runtime::auth::extension_capabilities(role)
             .into_iter()
             .map(str::to_string),
     );
@@ -846,8 +846,8 @@ mod tests {
         account_login_is_blocked, audit_username, authenticated_user, authenticated_with,
         record_account_login_failure, session_key, session_ttl,
     };
-    use nuono_core::Database;
-    use nuono_core::auth::Capability;
+    use nuono_runtime::Database;
+    use nuono_runtime::auth::Capability;
 
     #[test]
     fn account_lockout_blocks_across_ips_and_ignores_oversized_names() {
@@ -882,13 +882,13 @@ mod tests {
         assert_eq!(audit_username("正常名"), "正常名");
     }
 
-    use nuono_core::db::{
+    use nuono_runtime::db::{
         NewUser, ROLE_ADMIN, ROLE_OWNER, ROLE_USER, STATUS_ACTIVE, STATUS_DISABLED,
     };
 
     #[tokio::test]
     async fn password_work_overload_is_retryable_and_does_not_become_bad_credentials() {
-        let error = nuono_core::NuonoError::Overloaded("internal-work-capacity-detail".into());
+        let error = nuono_runtime::NuonoError::Overloaded("internal-work-capacity-detail".into());
         for response in [
             super::password_operation_error::<super::LoginResponse>(
                 &error,
@@ -923,7 +923,7 @@ mod tests {
     #[tokio::test]
     async fn password_work_internal_failure_keeps_generic_server_error() {
         let response = super::password_operation_error::<super::LoginResponse>(
-            &nuono_core::NuonoError::Internal("sensitive-worker-failure".into()),
+            &nuono_runtime::NuonoError::Internal("sensitive-worker-failure".into()),
             "login",
             "暂时无法登录，请稍后再试",
         );
@@ -964,7 +964,7 @@ mod tests {
     }
 
     async fn test_db() -> Database {
-        nuono_core::test_support::test_db(2).await
+        nuono_runtime::test_support::test_db(2).await
     }
 
     /// 建号并直接写一条有效会话，返回会话令牌。
@@ -993,8 +993,8 @@ mod tests {
         );
         if status != STATUS_ACTIVE {
             use sea_orm::{EntityTrait, Set};
-            nuono_core::entity::users::orm::Entity::update(
-                nuono_core::entity::users::orm::ActiveModel {
+            nuono_runtime::entity::users::orm::Entity::update(
+                nuono_runtime::entity::users::orm::ActiveModel {
                     id: Set(user.id),
                     status: Set(status.into()),
                     ..Default::default()

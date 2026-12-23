@@ -114,9 +114,10 @@ fn forbidden_dependencies(tree: &str, forbid_test_sdk: bool) -> BTreeSet<&str> {
         .filter(|name| {
             matches!(
                 *name,
-                "nuono-core"
+                "nuono-runtime"
                     | "nuono-server"
                     | "nuono-tooling"
+                    | "nuono-cli"
                     | "nuono-storage"
                     | "nuono-ai-provider"
                     | "sea-query-sqlx"

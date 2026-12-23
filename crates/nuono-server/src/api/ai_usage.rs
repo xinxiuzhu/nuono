@@ -29,7 +29,7 @@ struct UsageTrendQuery {
     /// 统计窗口：`today`（今天）、`yesterday`（昨天）、`week`（7 天）、`month`（30 天），默认 `today`。
     #[serde(default)]
     #[param(inline)]
-    range: Option<nuono_core::service::messages::MessageTrendRange>,
+    range: Option<nuono_runtime::service::messages::MessageTrendRange>,
     /// 客户端相对 UTC 的分钟偏移（如东八区为 `480`），缺省时使用服务器本地时区。
     #[serde(default)]
     tz_offset: Option<i32>,
@@ -113,7 +113,9 @@ async fn get_usage(
             Ok(value) => ApiResponse::ok(value),
             Err(_) => ApiResponse::internal("AI 用量统计序列化失败"),
         },
-        Ok(Err(nuono_core::NuonoError::Validation(message))) => ApiResponse::bad_request(message),
+        Ok(Err(nuono_runtime::NuonoError::Validation(message))) => {
+            ApiResponse::bad_request(message)
+        }
         Ok(Err(_)) => ApiResponse::internal("读取 AI 用量统计失败，请稍后重试"),
         Err(_) => ApiResponse::timeout("读取 AI 用量统计超时，请稍后重试"),
     };
@@ -177,7 +179,9 @@ async fn get_usage_trend(
                 })
                 .collect(),
         }),
-        Ok(Err(nuono_core::NuonoError::Validation(message))) => ApiResponse::bad_request(message),
+        Ok(Err(nuono_runtime::NuonoError::Validation(message))) => {
+            ApiResponse::bad_request(message)
+        }
         Ok(Err(_)) => ApiResponse::internal("读取 Token 趋势失败，请稍后重试"),
         Err(_) => ApiResponse::timeout("读取 Token 趋势超时，请稍后重试"),
     };

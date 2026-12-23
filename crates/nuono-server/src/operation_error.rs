@@ -1,6 +1,6 @@
 //! 本机运维操作（插件商店、数据迁移等）的错误分类包装：
 //! 未细分的字符串/I/O 错误默认归为内部错误（500），参数校验失败、状态冲突、资源不存在及上游请求错误则在源头显式分类。
-use nuono_core::NuonoError;
+use nuono_runtime::NuonoError;
 #[derive(Debug)]
 pub(crate) struct OperationError(pub NuonoError);
 pub(crate) type Result<T> = std::result::Result<T, OperationError>;

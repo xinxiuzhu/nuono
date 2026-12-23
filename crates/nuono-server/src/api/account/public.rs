@@ -8,7 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use nuono_app::account_security::TokenOperation;
-use nuono_core::db::{REGISTRATION_OTP_LENGTH, RegistrationOtpVerification};
+use nuono_runtime::db::{REGISTRATION_OTP_LENGTH, RegistrationOtpVerification};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
@@ -38,7 +38,7 @@ pub(super) async fn registration_status(
 ) -> crate::api::ApiReply<RegistrationStatus> {
     let cfg = state.config.snapshot().await;
     // 用 is_ready 而非 cfg.mail.enabled：开关开着但 SMTP 凭据还没录入时，入口就该继续隐藏。
-    let mail_ready = nuono_core::service::mail::is_ready(&cfg.mail);
+    let mail_ready = nuono_runtime::service::mail::is_ready(&cfg.mail);
     ApiResponse::ok(RegistrationStatus {
         registration_enabled: cfg.mail.registration_enabled && mail_ready,
         mail_enabled: mail_ready,
@@ -77,7 +77,7 @@ pub(super) async fn register(
     {
         return error_response(StatusCode::TOO_MANY_REQUESTS, "操作过于频繁，请稍后再试");
     }
-    let mail = nuono_core::service::account_mail::AccountMailAdapter::new(
+    let mail = nuono_runtime::service::account_mail::AccountMailAdapter::new(
         state.db.clone(),
         state.config.snapshot().await,
     );
@@ -91,7 +91,7 @@ pub(super) async fn register(
             } else {
                 "account.registration_retried"
             };
-            let _ = nuono_core::audit::record_event(
+            let _ = nuono_runtime::audit::record_event(
                 &state.db,
                 event,
                 None,
@@ -207,7 +207,7 @@ pub(super) async fn verify_registration_otp(
 
     match outcome {
         RegistrationOtpVerification::Verified { user_id } => {
-            let _ = nuono_core::audit::record_event(
+            let _ = nuono_runtime::audit::record_event(
                 &state.db,
                 "account.registration_otp_verified",
                 None,
@@ -246,7 +246,7 @@ pub(super) async fn resend_verification(
     State(state): State<AppState>,
     Json(body): Json<EmailRequest>,
 ) -> Response {
-    let mail = nuono_core::service::account_mail::AccountMailAdapter::new(
+    let mail = nuono_runtime::service::account_mail::AccountMailAdapter::new(
         state.db.clone(),
         state.config.snapshot().await,
     );
@@ -293,7 +293,7 @@ pub(super) async fn forgot_password(
     State(state): State<AppState>,
     Json(body): Json<EmailRequest>,
 ) -> Response {
-    let mail = nuono_core::service::account_mail::AccountMailAdapter::new(
+    let mail = nuono_runtime::service::account_mail::AccountMailAdapter::new(
         state.db.clone(),
         state.config.snapshot().await,
     );

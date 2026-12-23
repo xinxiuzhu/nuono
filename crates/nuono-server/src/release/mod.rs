@@ -2,7 +2,7 @@
 
 use crate::build_metadata;
 use anyhow::{Context, Result, ensure};
-use nuono_core::plugin::source_loader::PluginFactory;
+use nuono_runtime::plugin::source_loader::PluginFactory;
 use nuono_tooling::source_build::{self, SourceKind};
 
 use nuono_tooling::release::verify;
@@ -42,7 +42,7 @@ pub(super) fn collect(factories: &[PluginFactory]) -> Result<ApplicationDescript
     );
     let mut sets = vec![MigrationSet {
         namespace: "framework".into(),
-        migrations: nuono_core::db::framework_migration_sources()
+        migrations: nuono_runtime::db::framework_migration_sources()
             .into_iter()
             .map(|(name, pg, sqlite)| Migration {
                 version: name.into(),

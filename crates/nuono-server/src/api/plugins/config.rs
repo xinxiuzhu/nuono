@@ -15,7 +15,7 @@ use super::{
     path = "/{name}/config",
     operation_id = "plugins_save_config",
     tag = "plugins",
-    request_body = HashMap<String, nuono_core::config::ConfigValue>,
+    request_body = HashMap<String, nuono_runtime::config::ConfigValue>,
     params(("name" = String, Path)),
     responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<crate::api::docs::Empty>))
 )]
@@ -24,7 +24,7 @@ pub async fn save_config(
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
     crate::api::input::ApiPath(name): crate::api::input::ApiPath<String>,
     headers: axum::http::HeaderMap,
-    Json(values): Json<HashMap<String, nuono_core::config::ConfigValue>>,
+    Json(values): Json<HashMap<String, nuono_runtime::config::ConfigValue>>,
 ) -> crate::api::ApiReply<()> {
     if let Err(error) = ensure_plugin_accessible(&state, &caller, &name).await {
         return ApiResponse::from_err(&error);
@@ -183,7 +183,7 @@ pub async fn save_scope(
     };
     match state.db.save_plugin_access_scope(&name, &scope).await {
         Ok(saved) => {
-            let _ = nuono_core::audit::record_event(
+            let _ = nuono_runtime::audit::record_event(
                 &state.db,
                 "plugin.scope_updated",
                 None,
@@ -214,13 +214,13 @@ pub async fn save_scope(
     operation_id = "plugins_config_status",
     tag = "plugins",
     params(("name" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<nuono_core::config::PluginConfigStatus>))
+    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<nuono_runtime::config::PluginConfigStatus>))
 )]
 pub async fn config_status(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
     crate::api::input::ApiPath(name): crate::api::input::ApiPath<String>,
-) -> crate::api::ApiReply<nuono_core::config::PluginConfigStatus> {
+) -> crate::api::ApiReply<nuono_runtime::config::PluginConfigStatus> {
     if let Err(error) = ensure_plugin_accessible(&state, &caller, &name).await {
         return ApiResponse::from_err(&error);
     }

@@ -5,10 +5,10 @@ mod lifecycle;
 mod presentation_tests;
 
 use nuono_app::plugin_scope::{PluginAccessScope, PluginScopeMode};
-use nuono_core::core::TriggerType;
-use nuono_core::core::permission::PermissionLevel;
-use nuono_core::core::plugin_host::{PluginDiagnostics, PluginTriggerPolicy};
-use nuono_core::service::plugins::InstalledPluginInfo;
+use nuono_runtime::core::TriggerType;
+use nuono_runtime::core::permission::PermissionLevel;
+use nuono_runtime::core::plugin_host::{PluginDiagnostics, PluginTriggerPolicy};
+use nuono_runtime::service::plugins::InstalledPluginInfo;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -125,18 +125,18 @@ pub struct PluginDetail {
     /// 客户能否在自己管理的群里调整这个插件（开关/配置/恢复默认）。
     pub customer_toggleable: bool,
     pub allow_user_overrides: bool,
-    pub override_field_policy: nuono_core::service::plugins::PluginOverrideFieldPolicy,
+    pub override_field_policy: nuono_runtime::service::plugins::PluginOverrideFieldPolicy,
     pub status: String,
     pub service_config: PluginServiceConfig,
     /// 加载时声明的自动监听范围；没有声明的插件不显示监听开关。
     pub message_listener: Option<MessageListenerInfo>,
     pub groups: Vec<ServiceView>,
-    pub config_fields: Vec<nuono_core::core::config_schema::PluginConfigField>,
-    pub schema: nuono_core::config::ConfigSchema,
-    pub values: HashMap<String, nuono_core::config::ConfigValue>,
+    pub config_fields: Vec<nuono_runtime::core::config_schema::PluginConfigField>,
+    pub schema: nuono_runtime::config::ConfigSchema,
+    pub values: HashMap<String, nuono_runtime::config::ConfigValue>,
     /// 已在持久化层显式覆盖（非代码默认）的业务配置键列表。
     pub overridden_keys: Vec<String>,
-    pub config_status: nuono_core::config::PluginConfigStatus,
+    pub config_status: nuono_runtime::config::PluginConfigStatus,
     pub commands: Vec<CommandInfo>,
     pub prefix: Vec<String>,
     #[schema(value_type = String, example = "Everyone")]
@@ -201,8 +201,8 @@ pub struct PluginServicePatch {
 }
 
 impl PluginServicePatch {
-    fn into_values(self) -> HashMap<String, nuono_core::config::ConfigValue> {
-        use nuono_core::config::ConfigValue;
+    fn into_values(self) -> HashMap<String, nuono_runtime::config::ConfigValue> {
+        use nuono_runtime::config::ConfigValue;
         let mut values = HashMap::new();
         if let Some(value) = self.prefix {
             values.insert("prefix".into(), ConfigValue::ListStr(value));
@@ -230,7 +230,7 @@ pub struct PluginRuntimePolicyView {
     pub enabled: bool,
     pub allow_user_overrides: bool,
     pub allow_group_overrides: bool,
-    pub override_field_policy: nuono_core::service::plugins::PluginOverrideFieldPolicy,
+    pub override_field_policy: nuono_runtime::service::plugins::PluginOverrideFieldPolicy,
     pub revision: String,
     pub config_version: String,
 }
@@ -394,7 +394,7 @@ pub(super) fn scope_summary(scope: &PluginAccessScope) -> PluginScopeSummary {
 pub(super) async fn build_access_scope_view(
     state: &AppState,
     scope: &PluginAccessScope,
-) -> nuono_core::error::Result<PluginAccessScopeView> {
+) -> nuono_runtime::error::Result<PluginAccessScopeView> {
     let group_ids: Vec<i64> = scope
         .allowed_group_ids
         .iter()
@@ -458,11 +458,11 @@ pub(super) async fn build_access_scope_view(
     })
 }
 
-async fn ensure_installed(state: &AppState, name: &str) -> nuono_core::error::Result<()> {
+async fn ensure_installed(state: &AppState, name: &str) -> nuono_runtime::error::Result<()> {
     if state.manager.plugin_host.is_plugin_installed(name).await {
         Ok(())
     } else {
-        Err(nuono_core::NuonoError::PluginNotFound(name.to_string()))
+        Err(nuono_runtime::NuonoError::PluginNotFound(name.to_string()))
     }
 }
 
@@ -470,7 +470,7 @@ pub(crate) async fn ensure_plugin_accessible(
     state: &AppState,
     caller: &crate::middleware::CallerIdentity,
     name: &str,
-) -> nuono_core::error::Result<()> {
+) -> nuono_runtime::error::Result<()> {
     ensure_installed(state, name).await?;
     if state
         .manager
@@ -480,7 +480,7 @@ pub(crate) async fn ensure_plugin_accessible(
         .is_service()
         && !caller.is_owner()
     {
-        return Err(nuono_core::NuonoError::PermissionDenied(
+        return Err(nuono_runtime::NuonoError::PermissionDenied(
             "仅部署所有者可查看或管理底层服务插件".into(),
         ));
     }
@@ -531,7 +531,7 @@ fn summarize_triggers(groups: &[ServiceView]) -> TriggerSummary {
     summary
 }
 
-fn rule_priority(triggers: &[std::sync::Arc<nuono_core::core::Trigger>]) -> i32 {
+fn rule_priority(triggers: &[std::sync::Arc<nuono_runtime::core::Trigger>]) -> i32 {
     triggers
         .iter()
         .map(|trigger| trigger.priority)
@@ -541,19 +541,19 @@ fn rule_priority(triggers: &[std::sync::Arc<nuono_core::core::Trigger>]) -> i32 
 
 fn apply_saved_service_values(
     service: &mut PluginServiceConfig,
-    values: &HashMap<String, nuono_core::config::ConfigValue>,
+    values: &HashMap<String, nuono_runtime::config::ConfigValue>,
     auto_listen_supported: bool,
 ) {
-    if let Some(nuono_core::config::ConfigValue::ListStr(v)) = values.get("prefix") {
+    if let Some(nuono_runtime::config::ConfigValue::ListStr(v)) = values.get("prefix") {
         service.prefix = v.clone();
     }
-    if let Some(nuono_core::config::ConfigValue::String(v)) = values.get("min_permission")
+    if let Some(nuono_runtime::config::ConfigValue::String(v)) = values.get("min_permission")
         && let Some(level) = PermissionLevel::parse(v)
     {
         service.min_permission = level;
     }
     if auto_listen_supported
-        && let Some(nuono_core::config::ConfigValue::Bool(v)) = values.get("auto_listen_enabled")
+        && let Some(nuono_runtime::config::ConfigValue::Bool(v)) = values.get("auto_listen_enabled")
     {
         service.auto_listen_enabled = *v;
     }

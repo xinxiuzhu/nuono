@@ -1,7 +1,7 @@
 //! 备份文件管理；路由统一由站长专属的 ManageDatabase 权限保护。
 
 use crate::api::input::{ApiJson as Json, ApiPath as UrlPath};
-use nuono_core::{NuonoError, Result as NuonoResult};
+use nuono_runtime::{NuonoError, Result as NuonoResult};
 use std::path::{Path, PathBuf};
 
 use axum::{
@@ -87,7 +87,7 @@ pub(super) fn inspect_backup(
     let sqlite_target = lower.starts_with("sqlite:") || lower == ":memory:";
     let sqlite_file = sqlite_target
         && matches!(
-            nuono_core::db::sqlite_database_path(database_url),
+            nuono_runtime::db::sqlite_database_path(database_url),
             Ok(Some(_))
         );
     let (format, compatible, format_error) = match backup::detect_backup_format(&path) {
@@ -225,7 +225,7 @@ async fn download_backup(
         .as_ref()
         .map(|Extension(identity)| identity.username.as_str())
         .unwrap_or("local-admin");
-    if let Err(error) = nuono_core::audit::record_event(
+    if let Err(error) = nuono_runtime::audit::record_event(
         &state.db,
         "database.backup_download_requested",
         None,
@@ -276,7 +276,7 @@ async fn delete_backup(
         .map(|Extension(identity)| identity.username.as_str())
         .unwrap_or("local-admin");
     // 先持久记录删除意图；数据库不可用时保留备份。
-    if let Err(error) = nuono_core::audit::record_event(
+    if let Err(error) = nuono_runtime::audit::record_event(
         &state.db,
         "database.backup_delete_requested",
         None,
@@ -292,7 +292,7 @@ async fn delete_backup(
         tracing::warn!(%filename, %error, "备份文件删除失败");
         return ApiResponse::internal("备份文件删除失败，请检查文件状态和访问权限");
     }
-    if let Err(error) = nuono_core::audit::record_event(
+    if let Err(error) = nuono_runtime::audit::record_event(
         &state.db,
         "database.backup_deleted",
         None,
@@ -438,7 +438,7 @@ async fn update_backup_policy(
     caller: Option<Extension<CallerIdentity>>,
     Json(body): Json<UpdateBackupPolicyRequest>,
 ) -> crate::api::ApiReply<BackupPolicyView> {
-    let next = nuono_core::config::BackupConfig {
+    let next = nuono_runtime::config::BackupConfig {
         enabled: body.enabled,
         interval_days: body.interval_days,
         schedule_time: body.schedule_time.trim().to_string(),
@@ -447,7 +447,7 @@ async fn update_backup_policy(
     if let Err(error) = next.validate() {
         return ApiResponse::bad_request(error);
     }
-    let patch = nuono_core::db::RuntimeConfigPatch {
+    let patch = nuono_runtime::db::RuntimeConfigPatch {
         settings: serde_json::json!({ "backup": next }),
         secrets: vec![],
     };
@@ -458,7 +458,7 @@ async fn update_backup_policy(
         .as_ref()
         .map(|Extension(identity)| identity.username.as_str())
         .unwrap_or("local-admin");
-    let _ = nuono_core::audit::record_event(
+    let _ = nuono_runtime::audit::record_event(
         &state.db,
         "database.backup_policy_updated",
         None,
@@ -649,7 +649,7 @@ mod tests {
     #[test]
     fn backup_management_routes_require_database_management_capability() {
         use axum::http::Method;
-        use nuono_core::auth::Capability;
+        use nuono_runtime::auth::Capability;
 
         for (method, path) in [
             (

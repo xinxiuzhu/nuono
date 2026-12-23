@@ -6,7 +6,7 @@ use axum::{
     response::Response,
 };
 use nuono_app::localization::{Locale, LocaleContext, LocaleSource};
-use nuono_core::config::ConfigManager;
+use nuono_runtime::config::ConfigManager;
 use std::sync::Arc;
 
 pub(crate) async fn middleware(

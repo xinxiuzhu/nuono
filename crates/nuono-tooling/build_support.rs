@@ -157,8 +157,8 @@ pub fn core_dependencies(
             }
         }
     }
-    // SeaORM 属于宿主 `nuono-core` / `nuono-storage` 的依赖图，不能取自插件的依赖版本。
-    if let Some(cores) = direct_dependencies(&packages, server, "nuono-core") {
+    // SeaORM 属于宿主 `nuono-runtime` / `nuono-storage` 的依赖图，不能取自插件的依赖版本。
+    if let Some(cores) = direct_dependencies(&packages, server, "nuono-runtime") {
         let versions = cores
             .iter()
             .map(|core| direct_dependencies(&packages, core, "sea-orm"))
@@ -273,9 +273,9 @@ dependencies = ["nuono-server", "plugin"]
 [[package]]
 name = "nuono-server"
 version = "0.0.1"
-dependencies = ["nuono-core", "reqwest 0.13.5", "tokio 1.50.0 (registry+https://example.test/core)"]
+dependencies = ["nuono-runtime", "reqwest 0.13.5", "tokio 1.50.0 (registry+https://example.test/core)"]
 [[package]]
-name = "nuono-core"
+name = "nuono-runtime"
 version = "0.0.1"
 dependencies = ["sea-orm"]
 [[package]]

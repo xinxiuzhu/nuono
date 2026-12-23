@@ -124,7 +124,7 @@ async fn get_config(State(state): State<AppState>) -> crate::api::ApiReply<Confi
     let cfg = state.config.get().await;
 
     let message_interactions_revision =
-        match nuono_core::config::message_interactions_revision(&cfg.message_interactions) {
+        match nuono_runtime::config::message_interactions_revision(&cfg.message_interactions) {
             Ok(revision) => revision,
             Err(error) => return ApiResponse::from_err(&error),
         };
@@ -242,7 +242,7 @@ const MAIL_ENCRYPTIONS: &[&str] = &["starttls", "tls", "none"];
 ///
 /// 关键约束是 `enabled = true` 时必须有 host 和 from_address：缺了它们 `mail::send`
 /// 每次都会失败，而失败点在用户注册时才暴露，排查成本远高于在这里拒绝保存。
-fn validate_mail(mail: &nuono_core::config::MailConfig) -> std::result::Result<(), String> {
+fn validate_mail(mail: &nuono_runtime::config::MailConfig) -> std::result::Result<(), String> {
     if !MAIL_ENCRYPTIONS.contains(&mail.encryption.as_str()) {
         return Err("加密方式请选择 TLS、STARTTLS 或不加密".to_string());
     }
@@ -424,7 +424,7 @@ async fn update_config(
                 let mut bytes = [0u8; 32];
                 if let Err(e) = rand::rngs::SysRng.try_fill_bytes(&mut bytes) {
                     tracing::error!(error = %e, "生成注册验证码 pepper 失败");
-                    return ApiResponse::from_err(&nuono_core::error::NuonoError::Internal(
+                    return ApiResponse::from_err(&nuono_runtime::error::NuonoError::Internal(
                         "无法生成注册验证码密钥".into(),
                     ));
                 }
@@ -509,7 +509,7 @@ async fn update_config(
         settings.insert("mail".into(), serde_json::Value::Object(mail_settings));
     }
 
-    let patch = nuono_core::db::RuntimeConfigPatch {
+    let patch = nuono_runtime::db::RuntimeConfigPatch {
         settings: serde_json::Value::Object(settings),
         secrets,
     };
@@ -525,7 +525,7 @@ async fn update_config(
     match result {
         Ok(()) => {
             if let Some(level) = new_log_level
-                && let Err(e) = nuono_core::telemetry::reload_filter(&level)
+                && let Err(e) = nuono_runtime::telemetry::reload_filter(&level)
             {
                 tracing::error!(error = %e, "配置已保存，但日志级别即时应用失败");
                 return super::ApiReply::error(
@@ -535,7 +535,7 @@ async fn update_config(
             }
             ApiResponse::ok(())
         }
-        Err(nuono_core::error::NuonoError::Conflict(message)) => {
+        Err(nuono_runtime::error::NuonoError::Conflict(message)) => {
             super::ApiReply::error(StatusCode::CONFLICT, message)
         }
         Err(e) => {
@@ -576,7 +576,7 @@ enum SecretWriteTarget {
 
 /// 分类某个 secret 键应走哪条写入路径。
 fn classify_secret_key(key: &str) -> SecretWriteTarget {
-    if nuono_core::db::SECRET_KEYS.contains(&key) {
+    if nuono_runtime::db::SECRET_KEYS.contains(&key) {
         SecretWriteTarget::Framework
     } else if key.starts_with("plugin.") {
         SecretWriteTarget::Plugin
@@ -614,7 +614,7 @@ async fn list_secrets(
         }
     };
 
-    let statuses = nuono_core::db::SECRET_KEYS
+    let statuses = nuono_runtime::db::SECRET_KEYS
         .iter()
         .map(|key| SecretStatus {
             key: (*key).to_string(),
@@ -799,16 +799,16 @@ async fn send_test_mail(
         return ApiResponse::conflict("邮件功能未启用，请先开启并保存配置");
     }
 
-    let mail = nuono_core::service::mail::ComposedMail {
+    let mail = nuono_runtime::service::mail::ComposedMail {
         subject: format!("[{}] SMTP 配置测试", cfg.mail.from_name),
         text_body: "这是一封来自 Nuono 的测试邮件。\n\n收到它说明 SMTP 配置可用，注册验证和密码重置邮件可以正常送达。\n".to_string(),
         html_body: "<html><body style=\"font-family:system-ui,-apple-system,Segoe UI,sans-serif;line-height:1.6;color:#1f2328;\"><p>这是一封来自 Nuono 的测试邮件。</p><p>收到它说明 SMTP 配置可用，注册验证和密码重置邮件可以正常送达。</p></body></html>".to_string(),
     };
 
-    match nuono_core::service::mail::send(&cfg.mail, &to, &mail).await {
+    match nuono_runtime::service::mail::send(&cfg.mail, &to, &mail).await {
         Ok(()) => {
             // 只记录收件地址，不记录 SMTP 凭据。
-            let _ = nuono_core::audit::record_event(
+            let _ = nuono_runtime::audit::record_event(
                 &state.db,
                 "config.mail_test_sent",
                 None,

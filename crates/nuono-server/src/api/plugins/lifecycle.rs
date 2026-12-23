@@ -1,5 +1,5 @@
 use axum::extract::State;
-use nuono_core::core::plugin_host::{PluginDiagnostics, PluginTriggerPolicy};
+use nuono_runtime::core::plugin_host::{PluginDiagnostics, PluginTriggerPolicy};
 use serde::Deserialize;
 
 use crate::AppState;
@@ -136,7 +136,7 @@ pub async fn toggle(
         .save_policy_and_apply(
             caller.user_id,
             &name,
-            nuono_core::db::plugin_global_settings::PluginPolicyPatch {
+            nuono_runtime::db::plugin_global_settings::PluginPolicyPatch {
                 expected_revision,
                 enabled: Some(body.enabled),
                 ..Default::default()

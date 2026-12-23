@@ -1,6 +1,6 @@
 //! 网页控制复用框架的优雅停止、重启与维护锁。
 use axum::extract::State;
-use nuono_core::core_commands::RestartService;
+use nuono_runtime::core_commands::RestartService;
 use serde::Deserialize;
 use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};

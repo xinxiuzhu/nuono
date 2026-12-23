@@ -562,12 +562,12 @@ fn tee_build_output_persists_job_log_and_captures_error_tail_for_chat() {
     )));
     let sink = tee_build_output(job_log, Some(captured.clone()));
 
-    sink("   Compiling nuono-core v0.0.17");
+    sink("   Compiling nuono-runtime v0.0.17");
     sink("error[E0425]: cannot find value `missing` in this scope");
     sink("error: could not compile `demo-plugin`");
 
     let persisted = fs::read_to_string(temp.path().join("chat-job-1.log")).unwrap();
-    assert!(persisted.contains("Compiling nuono-core v0.0.17"));
+    assert!(persisted.contains("Compiling nuono-runtime v0.0.17"));
     assert!(persisted.contains("error[E0425]: cannot find value `missing` in this scope"));
     assert!(persisted.contains("error: could not compile `demo-plugin`"));
 

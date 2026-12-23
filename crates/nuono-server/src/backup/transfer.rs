@@ -224,7 +224,7 @@ fn sqlite_relative(url: &str, data: &Path) -> Result<Option<PathBuf>, String> {
     if backend(url) != "sqlite" {
         return Ok(None);
     }
-    let p = nuono_core::db::sqlite_database_path(url)
+    let p = nuono_runtime::db::sqlite_database_path(url)
         .map_err(ioerr)?
         .ok_or("内存数据库不能迁移")?;
     let abs = if p.is_absolute() {
@@ -550,7 +550,7 @@ pub fn inspect_upload(
         let manifest: Manifest = serde_json::from_slice(&bytes).map_err(OpError::invalid)?;
         validate_manifest(&manifest).map_err(OpError::invalid)?;
         let required = manifest.files.iter().map(|f| f.size).sum::<u64>();
-        let available = nuono_core::core::system_monitor::disk_space(&stage)
+        let available = nuono_runtime::core::system_monitor::disk_space(&stage)
             .map(|space| space.available_bytes)
             .ok_or_else(|| ioerr(std::io::Error::other("无法读取目标磁盘剩余空间")))?;
         if available < required.saturating_add(64 * 1024 * 1024) {
@@ -996,7 +996,7 @@ mod tests {
     async fn db(path: &Path, value: &str) -> String {
         let url = format!("sqlite://{}?mode=rwc", path.display());
         let framework =
-            nuono_core::db::Database::from_config(&nuono_core::config::DatabaseConfig {
+            nuono_runtime::db::Database::from_config(&nuono_runtime::config::DatabaseConfig {
                 url: url.clone(),
                 max_connections: 1,
             })

@@ -5,9 +5,9 @@ use axum::extract::State;
 use nuono_app::preferences::{ThemeConfig, ThemeService, ThemeStore};
 use utoipa_axum::{router::OpenApiRouter, routes};
 pub(crate) async fn initialize(
-    db: &nuono_core::db::Database,
-    paths: &nuono_core::core::Paths,
-) -> nuono_core::error::Result<()> {
+    db: &nuono_runtime::db::Database,
+    paths: &nuono_runtime::core::Paths,
+) -> nuono_runtime::error::Result<()> {
     if let Some(config) = db.load_theme().await? {
         config.validate()?;
         return Ok(());
@@ -15,11 +15,11 @@ pub(crate) async fn initialize(
     let path = paths.data.join("theme_config.toml");
     let seed = match tokio::fs::read_to_string(&path).await {
         Ok(content) => toml::from_str(&content).map_err(|e| {
-            nuono_core::error::NuonoError::ConfigLoad(format!("{}: {e}", path.display()))
+            nuono_runtime::error::NuonoError::ConfigLoad(format!("{}: {e}", path.display()))
         })?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => ThemeConfig::default(),
         Err(error) => {
-            return Err(nuono_core::error::NuonoError::ConfigLoad(format!(
+            return Err(nuono_runtime::error::NuonoError::ConfigLoad(format!(
                 "{}: {error}",
                 path.display()
             )));

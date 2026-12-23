@@ -7,7 +7,7 @@ use axum::{
 };
 use nuono_app::persona::PersonaAssetKind;
 use nuono_canvas::{DecodeLimits, FitMode, Image, ImageFormat, ResizeFilter, detect_format};
-use nuono_core::NuonoError;
+use nuono_runtime::NuonoError;
 use tokio::io::AsyncWriteExt;
 
 pub(super) const MAX_REQUEST_BYTES: usize = 21 * 1024 * 1024;

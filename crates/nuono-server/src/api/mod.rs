@@ -68,7 +68,7 @@ pub struct ApiResponse<T: Serialize> {
 
 impl<T: Serialize> ApiResponse<T> {
     /// 将服务层 `Result` 统一包装为带状态码与 JSON 信封的 HTTP 响应。
-    pub fn from_result(result: nuono_core::Result<T>) -> ApiReply<T> {
+    pub fn from_result(result: nuono_runtime::Result<T>) -> ApiReply<T> {
         match result {
             Ok(data) => Self::ok(data),
             Err(error) => Self::from_err(&error),
@@ -101,18 +101,18 @@ impl<T: Serialize> ApiResponse<T> {
         ApiReply::error(StatusCode::UNAUTHORIZED, message)
     }
     pub fn internal(error: impl std::fmt::Display) -> ApiReply<T> {
-        Self::from_err(&nuono_core::NuonoError::Internal(error.to_string()))
+        Self::from_err(&nuono_runtime::NuonoError::Internal(error.to_string()))
     }
     pub fn upstream(error: impl std::fmt::Display) -> ApiReply<T> {
-        Self::from_err(&nuono_core::NuonoError::Http(error.to_string()))
+        Self::from_err(&nuono_runtime::NuonoError::Http(error.to_string()))
     }
     pub fn timeout(error: impl std::fmt::Display) -> ApiReply<T> {
-        Self::from_err(&nuono_core::NuonoError::Timeout(error.to_string()))
+        Self::from_err(&nuono_runtime::NuonoError::Timeout(error.to_string()))
     }
     /// 将业务层错误映射为对应的 HTTP 状态码与统一 JSON 错误响应。
     /// 注意：业务层的 `Unauthorized` 代表权限不足（返回 403），只有会话认证中间件才会返回 401。
-    pub fn from_err(err: &nuono_core::error::NuonoError) -> ApiReply<T> {
-        use nuono_core::error::NuonoError as E;
+    pub fn from_err(err: &nuono_runtime::error::NuonoError) -> ApiReply<T> {
+        use nuono_runtime::error::NuonoError as E;
         let status = match err {
             E::PermissionDenied(_) | E::PermissionValidation(_) | E::Unauthorized(_) => {
                 StatusCode::FORBIDDEN
@@ -289,7 +289,7 @@ mod tests {
     use super::{ApiReply, ApiResponse};
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
-    use nuono_core::error::NuonoError;
+    use nuono_runtime::error::NuonoError;
 
     fn status_of(err: NuonoError) -> StatusCode {
         ApiResponse::<String>::from_err(&err)

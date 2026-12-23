@@ -6,7 +6,7 @@ use axum::{
     response::{Html, IntoResponse, Response},
 };
 use futures::StreamExt;
-use nuono_core::plugin::{PluginWebRequest, PluginWebResponse, PluginWebRoute};
+use nuono_runtime::plugin::{PluginWebRequest, PluginWebResponse, PluginWebRoute};
 use std::collections::HashMap;
 
 pub(super) async fn handle(
@@ -49,7 +49,7 @@ pub(super) async fn handle(
         body,
         user: caller.map(|Extension(caller)| {
             let role = caller.role.to_string();
-            nuono_core::plugin::PluginWebUser {
+            nuono_runtime::plugin::PluginWebUser {
                 user_id: caller.user_id,
                 username: caller.username,
                 role,

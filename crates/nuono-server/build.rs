@@ -34,7 +34,7 @@ fn main() {
                 "crates/nuono-tooling/Cargo.toml",
                 "crates/nuono-tooling/build.rs",
                 "crates/nuono-tooling/templates",
-                "crates/nuono-core/src",
+                "crates/nuono-runtime/src",
                 "crates/nuono-storage/src",
                 "crates/nuono-plugin/src",
                 "crates/nuono-canvas/src",
@@ -47,10 +47,6 @@ fn main() {
 fn fingerprint(root: &std::path::Path, paths: &[&str]) -> String {
     use sha2::{Digest, Sha256};
     fn visit(root: &std::path::Path, path: &std::path::Path, hash: &mut Sha256) {
-        if path == root.join("crates/nuono-tooling/src/bin") {
-            return;
-        }
-        // 监听具体文件而非整个 tooling 目录，因为 bin 子目录改动也会刷新该目录的 mtime。
         if !path.is_dir() {
             println!("cargo:rerun-if-changed={}", path.display());
         }

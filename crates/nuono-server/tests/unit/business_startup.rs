@@ -1,7 +1,7 @@
 use super::*;
 use crate::api::contract_tests::Fixture;
 use axum::{body::Body, http::Request};
-use nuono_core::db::{NewUser, ROLE_OWNER, STATUS_ACTIVE};
+use nuono_runtime::db::{NewUser, ROLE_OWNER, STATUS_ACTIVE};
 use serde_json::json;
 use std::sync::atomic::AtomicBool;
 use tower::ServiceExt;

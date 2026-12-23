@@ -5,7 +5,7 @@ pub(crate) mod git;
 pub(crate) mod jobs;
 pub(crate) mod readme;
 pub(crate) mod update_all;
-use nuono_core::{
+use nuono_runtime::{
     config::ConfigManager,
     core::{FrameworkControl, plugin_host::PluginHost},
     db::Database,
@@ -406,7 +406,7 @@ pub struct StoreSettingsBody {
 
 /// 将商店配置转换为源码拉取与构建子进程的独立网络配置。
 pub(crate) fn source_network(
-    cfg: &nuono_core::config::PluginStoreConfig,
+    cfg: &nuono_runtime::config::PluginStoreConfig,
 ) -> nuono_tooling::source_build::SourceNetwork {
     nuono_tooling::source_build::SourceNetwork {
         github_mirror: cfg.effective_github_mirror().map(str::to_string),
@@ -418,16 +418,16 @@ pub(crate) fn source_network(
 pub(crate) async fn save_settings(
     config: &ConfigManager,
     body: StoreSettingsBody,
-) -> nuono_core::error::Result<()> {
+) -> nuono_runtime::error::Result<()> {
     let index_url = body.index_url.trim().to_string();
     let index_url = (!index_url.is_empty()
-        && index_url != nuono_core::config::OFFICIAL_PLUGIN_STORE_INDEX_URL)
+        && index_url != nuono_runtime::config::OFFICIAL_PLUGIN_STORE_INDEX_URL)
         .then_some(index_url);
     let github_mirror = body.github_mirror.trim().trim_end_matches('/').to_string();
     let github_mirror = (!github_mirror.is_empty()).then_some(github_mirror);
     let proxy_url = body.proxy_url.trim().to_string();
     let proxy_url = (!proxy_url.is_empty()).then_some(proxy_url);
-    let patch = nuono_core::db::RuntimeConfigPatch {
+    let patch = nuono_runtime::db::RuntimeConfigPatch {
         settings: serde_json::json!({"plugin_store": {
             "index_url": index_url,
             "github_mirror": github_mirror,
@@ -545,7 +545,7 @@ fn append_local_store_plugins(
 
 /// 加载远端与本地 `plugins_store/` 中的原始已发布商店条目（不按本地安装目录改写 ID）。
 pub(crate) async fn published_store_plugins(
-    cfg: &nuono_core::config::PluginStoreConfig,
+    cfg: &nuono_runtime::config::PluginStoreConfig,
     force: bool,
 ) -> crate::operation_error::Result<(Vec<StorePlugin>, bool, Option<String>)> {
     let root = store_root()?;
@@ -711,7 +711,7 @@ pub(crate) async fn installed_extensions() -> crate::operation_error::Result<Vec
 
 /// 合并已发布商店条目与本地安装/运行状态（不包含未上架的本地源码扩展）。
 pub(crate) async fn store_catalog(
-    cfg: &nuono_core::config::PluginStoreConfig,
+    cfg: &nuono_runtime::config::PluginStoreConfig,
     force: bool,
 ) -> crate::operation_error::Result<StoreCatalog> {
     let root = store_root()?;
@@ -1101,7 +1101,7 @@ async fn git_at(target: &std::path::Path, args: &[&str]) -> Result<std::process:
 fn successful_git(result: Result<std::process::Output, String>) -> Result<String, String> {
     let output = result?;
     if !output.status.success() {
-        return Err(nuono_core::telemetry::sanitize_file_line(
+        return Err(nuono_runtime::telemetry::sanitize_file_line(
             String::from_utf8_lossy(&output.stderr).trim(),
         )
         .0);
@@ -1154,7 +1154,7 @@ where
 /// 按扩展标识在商店目录中查找对应条目（含已按仓库合并到商店卡片的本地安装）。
 async fn find_store_plugin(
     id: &str,
-    cfg: &nuono_core::config::PluginStoreConfig,
+    cfg: &nuono_runtime::config::PluginStoreConfig,
 ) -> Result<Option<StorePlugin>, String> {
     let (kind, id) = parse_source_key(id)?;
     Ok(store_catalog(cfg, false)
@@ -1169,7 +1169,7 @@ pub(crate) async fn find_published_store_plugin(
     kind: SourceKind,
     id: &str,
     repo_url: Option<&str>,
-    cfg: &nuono_core::config::PluginStoreConfig,
+    cfg: &nuono_runtime::config::PluginStoreConfig,
 ) -> Result<Option<StorePlugin>, String> {
     let (plugins, _, _) = published_store_plugins(cfg, false)
         .await
@@ -1191,7 +1191,7 @@ pub(crate) async fn find_published_store_plugin(
 /// 尽力在已发布商店目录中按归一化仓库地址反查规范条目（目录不可用时不阻断离线/私有仓库链接安装）。
 pub(crate) async fn find_published_store_plugin_by_repo(
     repo_url: &str,
-    cfg: &nuono_core::config::PluginStoreConfig,
+    cfg: &nuono_runtime::config::PluginStoreConfig,
 ) -> Option<StorePlugin> {
     let (plugins, _, _) = published_store_plugins(cfg, false).await.ok()?;
     plugins

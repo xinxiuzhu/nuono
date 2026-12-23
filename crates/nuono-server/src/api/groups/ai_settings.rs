@@ -51,7 +51,7 @@ pub async fn set_ai_access(
     blocked.dedup();
     if let Err(e) = state
         .config
-        .update_patch(nuono_core::db::RuntimeConfigPatch {
+        .update_patch(nuono_runtime::db::RuntimeConfigPatch {
             settings: serde_json::json!({ "ai": { "blocked_groups": blocked } }),
             secrets: Vec::new(),
         })
@@ -60,7 +60,7 @@ pub async fn set_ai_access(
         return ApiResponse::from_err(&e);
     }
     if was_blocked != body.blocked {
-        let _ = nuono_core::audit::record_event(
+        let _ = nuono_runtime::audit::record_event(
             &state.db,
             "group.ai_access_changed",
             None,
@@ -219,7 +219,7 @@ pub async fn set_ai_quota(
         .get_default_group_ai_quota_limits()
         .await
         .unwrap_or_default();
-    let _ = nuono_core::audit::record_event(
+    let _ = nuono_runtime::audit::record_event(
         &state.db,
         "group.ai_quota_changed",
         None,
@@ -273,7 +273,7 @@ pub async fn update_settings(
     {
         return ApiResponse::from_err(&e);
     }
-    let _ = nuono_core::audit::record_event(
+    let _ = nuono_runtime::audit::record_event(
         &state.db,
         "groups.default_enabled_changed",
         None,

@@ -6,7 +6,7 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use nuono_core::{config::DatabaseConnectionSettings, error::NuonoError};
+use nuono_runtime::{config::DatabaseConnectionSettings, error::NuonoError};
 use serde::{Deserialize, Serialize};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -44,7 +44,7 @@ pub(super) struct SaveDatabaseConnection {
     expected_revision: String,
 }
 
-fn reply(result: nuono_core::error::Result<DatabaseConnectionSettings>) -> Response {
+fn reply(result: nuono_runtime::error::Result<DatabaseConnectionSettings>) -> Response {
     let mut response = match result {
         Ok(settings) => ApiResponse::ok(DatabaseSettingsResponse::from(settings)).into_response(),
         Err(NuonoError::Conflict(message)) => (

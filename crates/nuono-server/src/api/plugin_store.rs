@@ -62,7 +62,7 @@ async fn settings(State(state): State<AppState>) -> crate::api::ApiReply<StoreSe
         .as_deref()
         .map(str::trim)
         .filter(|url| {
-            !url.is_empty() && *url != nuono_core::config::OFFICIAL_PLUGIN_STORE_INDEX_URL
+            !url.is_empty() && *url != nuono_runtime::config::OFFICIAL_PLUGIN_STORE_INDEX_URL
         })
         .unwrap_or_default()
         .to_string();

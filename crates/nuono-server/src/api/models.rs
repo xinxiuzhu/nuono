@@ -13,9 +13,9 @@ use nuono_app::model_catalog::{
     AiModelRecord, AiProviderRecord, CreateAiModel, CreateAiProvider, ModelCapability, ModelChange,
     ModelProfile, ProviderChange, UpdateAiModel, UpdateAiProvider,
 };
-use nuono_core::db::Database;
-use nuono_core::error::NuonoError;
-use nuono_core::service::ai_models::test_model_connection;
+use nuono_runtime::db::Database;
+use nuono_runtime::error::NuonoError;
+use nuono_runtime::service::ai_models::test_model_connection;
 use serde::{Deserialize, Serialize};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -25,8 +25,8 @@ use crate::api::{ApiReply, ApiResponse};
 
 #[derive(Clone)]
 struct ModelState {
-    db: nuono_core::db::Database,
-    config: Arc<nuono_core::config::ConfigManager>,
+    db: nuono_runtime::db::Database,
+    config: Arc<nuono_runtime::config::ConfigManager>,
 }
 
 impl FromRef<AppState> for ModelState {
@@ -144,8 +144,8 @@ fn provider_to_response(p: &AiProviderRecord) -> AiProviderResponse {
         has_api_key,
         enabled: p.enabled,
         model_count: p.model_count,
-        created_at: p.created_at.map(nuono_core::clock::format_wire_ts),
-        updated_at: p.updated_at.map(nuono_core::clock::format_wire_ts),
+        created_at: p.created_at.map(nuono_runtime::clock::format_wire_ts),
+        updated_at: p.updated_at.map(nuono_runtime::clock::format_wire_ts),
     }
 }
 
@@ -175,8 +175,8 @@ fn model_to_response(m: &AiModelRecord) -> AiModelResponse {
         model_id: m.model_id.clone(),
         capability: m.capability.as_str().to_string(),
         enabled: m.enabled,
-        created_at: m.created_at.map(nuono_core::clock::format_wire_ts),
-        updated_at: m.updated_at.map(nuono_core::clock::format_wire_ts),
+        created_at: m.created_at.map(nuono_runtime::clock::format_wire_ts),
+        updated_at: m.updated_at.map(nuono_runtime::clock::format_wire_ts),
     }
 }
 
@@ -430,8 +430,8 @@ async fn list_models(
 )]
 async fn list_provider_health(
     State(state): State<ModelState>,
-) -> ApiReply<Vec<nuono_core::audit::ProviderHealthRecord>> {
-    match nuono_core::audit::list_provider_health(&state.db, 500).await {
+) -> ApiReply<Vec<nuono_runtime::audit::ProviderHealthRecord>> {
+    match nuono_runtime::audit::list_provider_health(&state.db, 500).await {
         Ok(records) => ApiResponse::ok(records),
         Err(error) => ApiResponse::from_err(&error),
     }

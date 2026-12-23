@@ -7,7 +7,7 @@ use axum::{
         sse::{Event, KeepAlive, Sse},
     },
 };
-use nuono_core::{
+use nuono_runtime::{
     auth::Capability,
     error::{NuonoError, Result},
     service::assistant::AssistantStreamEvent,
@@ -41,7 +41,7 @@ struct HistoryQuery {
     after: u64,
 }
 
-fn owner(caller: &nuono_core::auth::CallerIdentity) -> Result<i64> {
+fn owner(caller: &nuono_runtime::auth::CallerIdentity) -> Result<i64> {
     if caller.has(Capability::ManageOwnAccount) {
         Ok(caller.user_id)
     } else {

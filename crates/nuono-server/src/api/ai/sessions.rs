@@ -262,7 +262,7 @@ fn extract_assistant_reply_to(raw: &str) -> Option<String> {
 }
 
 fn decode_session_message(
-    row: nuono_core::conversation_store::ConversationMessageRow,
+    row: nuono_runtime::conversation_store::ConversationMessageRow,
 ) -> AiSessionMessageResponse {
     use nuono_agent::input::{HistoryMessage, USER_CONTEXT_ROLE};
     let timestamp = row.timestamp.map(|ts| ts.to_rfc3339()).unwrap_or_default();
@@ -355,7 +355,7 @@ async fn load_persona_avatars(state: &AppState) -> HashMap<String, String> {
 )]
 pub(super) async fn list_ai_sessions(
     State(state): State<AppState>,
-    caller: Option<axum::extract::Extension<nuono_core::auth::CallerIdentity>>,
+    caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,
     Query(query): Query<AiSessionListQuery>,
 ) -> crate::api::ApiReply<Vec<AiSessionSummaryResponse>> {
     if let Err(error) = run_operator(&state, caller).await {
@@ -483,7 +483,7 @@ pub(super) async fn list_ai_sessions(
 )]
 pub(super) async fn get_ai_session(
     State(state): State<AppState>,
-    caller: Option<axum::extract::Extension<nuono_core::auth::CallerIdentity>>,
+    caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,
     Path(session_id): Path<String>,
     Query(query): Query<AiSessionDetailQuery>,
 ) -> crate::api::ApiReply<AiSessionDetailResponse> {

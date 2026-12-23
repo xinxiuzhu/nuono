@@ -132,7 +132,7 @@ async fn db_stats_inner(state: AppState) -> crate::api::ApiReply<DbStats> {
     };
     // 数据库统计按实际后端：SQLite 报文件大小，PostgreSQL 由服务端管理。
     let (db_type, db_size, file_size_bytes) = if state.db.backend().as_str() == "Sqlite" {
-        let file_size = nuono_core::db::sqlite_database_path(&cfg.database.url)
+        let file_size = nuono_runtime::db::sqlite_database_path(&cfg.database.url)
             .ok()
             .flatten()
             .and_then(|path| std::fs::metadata(&path).ok())
@@ -338,7 +338,7 @@ async fn restore(
             let _ = std::fs::remove_file(&marker);
             return ApiResponse::internal(e);
         }
-        if let Err(e) = nuono_core::audit::record_event(
+        if let Err(e) = nuono_runtime::audit::record_event(
             &state.db,
             "database.restore_requested",
             None,

@@ -78,7 +78,7 @@ pub struct HealthData {
     responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Stats>))
 )]
 pub async fn get_stats(State(state): State<AppState>) -> crate::api::ApiReply<Stats> {
-    let s = match nuono_core::service::stats::get_dashboard_stats_with_runtime(
+    let s = match nuono_runtime::service::stats::get_dashboard_stats_with_runtime(
         &state.db,
         &state.manager.bot_states,
     )
@@ -96,7 +96,7 @@ pub async fn get_stats(State(state): State<AppState>) -> crate::api::ApiReply<St
         .filter(|instance| instance.enabled && instance.connected)
         .count() as i64;
     let instance_count = instances.len() as i64;
-    let plugins = match nuono_core::service::plugins::get_installed_plugins(
+    let plugins = match nuono_runtime::service::plugins::get_installed_plugins(
         &state.db,
         &state.manager.plugin_host,
     )
@@ -134,7 +134,7 @@ pub struct TrendQuery {
     /// 统计窗口：`today`（今天）、`yesterday`（昨天）、`week`（7 天）、`month`（30 天），默认 `today`。
     #[serde(default)]
     #[param(inline)]
-    pub range: Option<nuono_core::service::messages::MessageTrendRange>,
+    pub range: Option<nuono_runtime::service::messages::MessageTrendRange>,
     /// 客户端相对 UTC 的分钟偏移（如东八区为 `480`），缺省时使用服务器本地时区。
     #[serde(default)]
     pub tz_offset: Option<i32>,
@@ -157,7 +157,7 @@ pub async fn get_trend(
         .tz_offset
         .unwrap_or_else(|| chrono::Local::now().offset().local_minus_utc() / 60)
         .clamp(-720, 840);
-    match nuono_core::service::messages::get_message_trend(&state.db, range, tz_offset).await {
+    match nuono_runtime::service::messages::get_message_trend(&state.db, range, tz_offset).await {
         Ok(rows) => ApiResponse::ok(
             rows.into_iter()
                 .map(|r| TrendItem {
@@ -181,7 +181,7 @@ pub async fn get_trend(
 pub async fn get_command_stats(
     State(state): State<AppState>,
 ) -> crate::api::ApiReply<CommandStats> {
-    match nuono_core::service::stats::get_command_stats(&state.db).await {
+    match nuono_runtime::service::stats::get_command_stats(&state.db).await {
         Ok(s) => ApiResponse::ok(CommandStats {
             receive: s.receive,
             send: s.send,

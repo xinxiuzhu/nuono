@@ -4,8 +4,8 @@ use super::{
     plugin_web_target, route_capability,
 };
 use axum::http::Method;
-use nuono_core::auth::{Capability, Role};
-use nuono_core::plugin::PluginWebAccessPolicy;
+use nuono_runtime::auth::{Capability, Role};
+use nuono_runtime::plugin::PluginWebAccessPolicy;
 
 #[test]
 fn logout_keeps_session_exemption_but_carries_csrf_check() {
@@ -175,7 +175,7 @@ fn plugin_web_target_preserves_exact_plugin_relative_path() {
 
 #[test]
 fn plugin_web_access_policy_maps_to_three_distinct_requirements() {
-    use nuono_core::plugin::PluginWebAccessPolicy;
+    use nuono_runtime::plugin::PluginWebAccessPolicy;
 
     assert_eq!(
         plugin_web_requirement(PluginWebAccessPolicy::Public),
@@ -865,7 +865,7 @@ fn database_routes_are_owner_only() {
 
 #[test]
 fn webhook_media_and_api_rate_limit_buckets_are_isolated_per_ip() {
-    let security = nuono_core::config::SecurityConfig {
+    let security = nuono_runtime::config::SecurityConfig {
         rate_limit_per_minute: 2,
         webhook_rate_limit_per_minute: 3,
         ..Default::default()

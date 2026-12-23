@@ -90,7 +90,7 @@ async fn automatic_pruning_preserves_pending_restore_source() {
     let root = std::env::temp_dir().join(format!("nuono-backup-prune-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(root.join(BACKUP_DIR)).unwrap();
     let now = chrono::Local::now().naive_local();
-    let policy = nuono_core::config::BackupConfig {
+    let policy = nuono_runtime::config::BackupConfig {
         enabled: true,
         interval_days: 1,
         schedule_time: "03:00".into(),
@@ -177,12 +177,13 @@ fn detects_backup_magic() {
 /// 建一个带一张表一行数据的临时 SQLite 库，返回其 `sqlite://` URL。
 async fn seeded_sqlite_db(dir: &Path, name: &str) -> String {
     let url = format!("sqlite://{}?mode=rwc", dir.join(name).to_string_lossy());
-    let framework = nuono_core::db::Database::from_config(&nuono_core::config::DatabaseConfig {
-        url: url.clone(),
-        max_connections: 1,
-    })
-    .await
-    .unwrap();
+    let framework =
+        nuono_runtime::db::Database::from_config(&nuono_runtime::config::DatabaseConfig {
+            url: url.clone(),
+            max_connections: 1,
+        })
+        .await
+        .unwrap();
     framework.shutdown().await.unwrap();
     let pool = Database::connect(&url).await.unwrap();
     pool.execute_unprepared("CREATE TABLE IF NOT EXISTS probe (id INTEGER PRIMARY KEY, note TEXT)")
@@ -393,7 +394,9 @@ async fn restore_is_blocked_while_nuono_instance_holds_shared_lock() {
     let root = std::env::temp_dir().join(format!("nuono-sqlite-lock-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(root.join(BACKUP_DIR)).unwrap();
     let url = seeded_sqlite_db(&root, "nuono.db").await;
-    let target_path = nuono_core::db::sqlite_database_path(&url).unwrap().unwrap();
+    let target_path = nuono_runtime::db::sqlite_database_path(&url)
+        .unwrap()
+        .unwrap();
 
     let dump = root
         .join(BACKUP_DIR)
@@ -401,7 +404,7 @@ async fn restore_is_blocked_while_nuono_instance_holds_shared_lock() {
     dump_database(&url, &dump).await.unwrap();
 
     // 模拟另一个 Nuono 实例打开库（共享 sidecar 锁在持有中）。
-    let live = nuono_core::db::SqliteDatabaseLock::acquire_shared(&target_path).unwrap();
+    let live = nuono_runtime::db::SqliteDatabaseLock::acquire_shared(&target_path).unwrap();
     write_marker(&root, &dump);
     let err = apply_pending_restore(&url, &root).await.unwrap_err();
     assert!(err.contains("仍被 Nuono 实例使用"), "拒绝信息: {err}");

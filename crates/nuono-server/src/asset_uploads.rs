@@ -11,7 +11,7 @@ use std::{
 };
 
 use futures::FutureExt;
-use nuono_core::{NuonoError, error::Result};
+use nuono_runtime::{NuonoError, error::Result};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio_util::{
     sync::CancellationToken,

@@ -1,5 +1,5 @@
 use super::*;
-use nuono_core::{
+use nuono_runtime::{
     core::{RuntimeActionSink, RuntimeBotRoute},
     domain::{ConversationRef, IdentityKind, IdentityRef, IdentityScheme, Platform},
 };
@@ -13,10 +13,12 @@ struct Sink {
 }
 #[async_trait::async_trait]
 impl RuntimeActionSink for Sink {
-    async fn send_action(&self, action: Value) -> nuono_core::Result<()> {
+    async fn send_action(&self, action: Value) -> nuono_runtime::Result<()> {
         self.actions.lock().unwrap().push(action);
         if self.fail {
-            Err(nuono_core::NuonoError::Connection("fixture failure".into()))
+            Err(nuono_runtime::NuonoError::Connection(
+                "fixture failure".into(),
+            ))
         } else {
             Ok(())
         }
@@ -69,7 +71,7 @@ fn target(channel: bool) -> RestartReplyTarget {
 
 #[tokio::test]
 async fn completion_waits_for_ready_and_exact_bot_then_consumes_the_record() {
-    let db = nuono_core::test_support::test_db(2).await;
+    let db = nuono_runtime::test_support::test_db(2).await;
     let reply = target(false);
     record(&db, reply.clone()).await.unwrap();
     let pending = load(&db).await;
@@ -113,7 +115,7 @@ async fn completion_waits_for_ready_and_exact_bot_then_consumes_the_record() {
 
 #[tokio::test]
 async fn channel_parent_is_preserved_and_failed_delivery_is_not_replayed() {
-    let db = nuono_core::test_support::test_db(2).await;
+    let db = nuono_runtime::test_support::test_db(2).await;
     let reply = target(true);
     record(&db, reply.clone()).await.unwrap();
     let router = Arc::new(RuntimeActionRouter::new());
@@ -136,7 +138,7 @@ async fn channel_parent_is_preserved_and_failed_delivery_is_not_replayed() {
 
 #[tokio::test]
 async fn expired_invalid_or_replaced_records_cannot_send_an_old_notice() {
-    let db = nuono_core::test_support::test_db(2).await;
+    let db = nuono_runtime::test_support::test_db(2).await;
     let reply = target(false);
     let mut value = serde_json::to_value(Receipt {
         id: uuid::Uuid::new_v4(),
@@ -165,7 +167,7 @@ async fn expired_invalid_or_replaced_records_cannot_send_an_old_notice() {
 
 #[tokio::test]
 async fn stopping_while_offline_retains_receipt_without_holding_up_shutdown() {
-    let db = nuono_core::test_support::test_db(2).await;
+    let db = nuono_runtime::test_support::test_db(2).await;
     record(&db, target(false)).await.unwrap();
     let stop = CancellationToken::new();
     let task = tokio::spawn(run(

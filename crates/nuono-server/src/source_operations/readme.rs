@@ -2,7 +2,7 @@
 use super::{find_store_plugin, git, store_root};
 use crate::operation_error::{OperationError as OpError, Result as OpResult};
 use crate::plugin_catalog::validate_https_url;
-use nuono_core::config::PluginStoreConfig;
+use nuono_runtime::config::PluginStoreConfig;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{

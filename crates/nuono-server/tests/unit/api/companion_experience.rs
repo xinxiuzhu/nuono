@@ -207,7 +207,7 @@ async fn companion_experience_isolates_cards_and_honors_forgetting_and_clear_rou
     let provider = fixture
         .state
         .db
-        .create_ai_provider(nuono_core::db::CreateAiProvider {
+        .create_ai_provider(nuono_runtime::db::CreateAiProvider {
             name: "fixture",
             vendor: "custom",
             protocol: "openai_compatible",
@@ -219,16 +219,16 @@ async fn companion_experience_isolates_cards_and_honors_forgetting_and_clear_rou
     fixture
         .state
         .db
-        .create_ai_model(nuono_core::db::CreateAiModel {
+        .create_ai_model(nuono_runtime::db::CreateAiModel {
             provider_id: provider.id,
             name: "companion-experience-fixture",
             model_id: "fixture",
-            capability: nuono_core::db::ModelCapability::Chat,
+            capability: nuono_runtime::db::ModelCapability::Chat,
             ..Default::default()
         })
         .await
         .unwrap();
-    fixture.state.config.update_patch(nuono_core::db::RuntimeConfigPatch {
+    fixture.state.config.update_patch(nuono_runtime::db::RuntimeConfigPatch {
         settings: json!({"ai":{"enabled":true,"agent_memory_enabled":true,"agent_memory_auto_extract_enabled":true}}),
         secrets: Vec::new(),
     }).await.unwrap();

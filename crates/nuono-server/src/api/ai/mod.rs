@@ -23,7 +23,7 @@ use memories::{
     delete_memory, get_memory, get_memory_graph, list_memories, list_session_summaries,
 };
 #[cfg(test)]
-use nuono_core::db::AgentMemoryRecord;
+use nuono_runtime::db::AgentMemoryRecord;
 #[cfg(test)]
 use runs::{AgentRunResponse, AgentRunSummaryResponse, authorize_run_operator};
 
@@ -45,7 +45,7 @@ pub(super) fn private_scope(key: &str) -> bool {
 pub(super) async fn public_memory(
     state: &AppState,
     id: i64,
-) -> nuono_core::error::Result<Option<nuono_core::entity::agent_memories::Model>> {
+) -> nuono_runtime::error::Result<Option<nuono_runtime::entity::agent_memories::Model>> {
     Ok(state
         .db
         .get_agent_memory(id)
@@ -120,7 +120,7 @@ mod tests {
 
     #[test]
     fn task_api_requires_runtime_capability_even_for_authenticated_readers() {
-        use nuono_core::auth::{CallerIdentity, Role};
+        use nuono_runtime::auth::{CallerIdentity, Role};
         let reader = CallerIdentity::new(3, "reader", Role::User);
         let admin = CallerIdentity::new(2, "admin", Role::Admin);
         let owner = CallerIdentity::new(1, "owner", Role::Owner);

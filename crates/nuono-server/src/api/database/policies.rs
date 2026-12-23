@@ -1,5 +1,5 @@
 //! 插件数据表归属与列级访问策略解析（仅在表归属唯一且非核心表时放行插件管理声明）。
-use nuono_core::db::{DatabaseTablePolicy, TableInspection, TableOwner};
+use nuono_runtime::db::{DatabaseTablePolicy, TableInspection, TableOwner};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct PluginPolicies {
@@ -78,7 +78,7 @@ impl PluginPolicies {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nuono_core::db::{DatabaseColumnPolicy, DatabaseFieldType};
+    use nuono_runtime::db::{DatabaseColumnPolicy, DatabaseFieldType};
     fn policy(table: &str) -> DatabaseTablePolicy {
         DatabaseTablePolicy::read(
             table,

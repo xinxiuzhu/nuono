@@ -1,6 +1,6 @@
 //! 重启完成回执：在新进程启动就绪且对应机器人连接上线后，向触发重启的聊天会话发送一次「重启完成」通知。
 use chrono::{DateTime, Utc};
-use nuono_core::{
+use nuono_runtime::{
     core::RuntimeActionRouter,
     core_commands::RestartReplyTarget,
     db::Database,

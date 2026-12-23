@@ -27,7 +27,7 @@ pub struct ListCommandLogsQuery {
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 #[schema(as = api::audit::CommandLogsPage)]
 pub struct CommandLogsPage {
-    pub items: Vec<nuono_core::audit::CommandLogRecord>,
+    pub items: Vec<nuono_runtime::audit::CommandLogRecord>,
     pub has_more: bool,
     /// 有更多数据时，下一页应传的 `before_id`。
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
@@ -49,11 +49,11 @@ pub async fn list_command_logs(
     Query(query): Query<ListCommandLogsQuery>,
 ) -> crate::api::ApiReply<CommandLogsPage> {
     let limit = query.limit.unwrap_or(200).clamp(1, 500);
-    let filter = nuono_core::audit::CommandLogFilter {
+    let filter = nuono_runtime::audit::CommandLogFilter {
         keyword: query.q,
         before_id: query.before_id,
     };
-    match nuono_core::audit::get_command_logs_page(&state.db, filter, limit).await {
+    match nuono_runtime::audit::get_command_logs_page(&state.db, filter, limit).await {
         Ok((items, has_more)) => {
             let next_before_id = has_more.then(|| items.last().map(|r| r.id)).flatten();
             ApiResponse::ok(CommandLogsPage {
@@ -78,11 +78,11 @@ pub async fn export_command_logs(
     State(state): State<AppState>,
     Query(query): Query<ListCommandLogsQuery>,
 ) -> Response {
-    let filter = nuono_core::audit::CommandLogFilter {
+    let filter = nuono_runtime::audit::CommandLogFilter {
         keyword: query.q,
         before_id: None,
     };
-    let rows = match nuono_core::audit::get_command_logs_for_export(&state.db, filter).await {
+    let rows = match nuono_runtime::audit::get_command_logs_for_export(&state.db, filter).await {
         Ok(rows) => rows,
         Err(e) => {
             return (
@@ -145,7 +145,7 @@ pub struct ListEventLogsQuery {
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 #[schema(as = api::audit::EventLogsPage)]
 pub struct EventLogsPage {
-    pub items: Vec<nuono_core::audit::EventLogRecord>,
+    pub items: Vec<nuono_runtime::audit::EventLogRecord>,
     pub has_more: bool,
     /// 有更多数据时，下一页应传的 `before_id`。
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
@@ -167,7 +167,7 @@ pub async fn list_event_logs(
     Query(query): Query<ListEventLogsQuery>,
 ) -> crate::api::ApiReply<EventLogsPage> {
     let limit = query.limit.unwrap_or(200).clamp(1, 500);
-    let filter = nuono_core::audit::EventLogFilter {
+    let filter = nuono_runtime::audit::EventLogFilter {
         event_type: query.event_type,
         category: query.category,
         keyword: query.q,
@@ -177,7 +177,7 @@ pub async fn list_event_logs(
         before_id: query.before_id,
     };
 
-    match nuono_core::audit::get_event_logs_page(&state.db, filter, limit).await {
+    match nuono_runtime::audit::get_event_logs_page(&state.db, filter, limit).await {
         Ok((items, has_more)) => {
             let next_before_id = has_more.then(|| items.last().map(|r| r.id)).flatten();
             ApiResponse::ok(EventLogsPage {
@@ -202,7 +202,7 @@ pub async fn export_event_logs(
     State(state): State<AppState>,
     Query(query): Query<ListEventLogsQuery>,
 ) -> Response {
-    let filter = nuono_core::audit::EventLogFilter {
+    let filter = nuono_runtime::audit::EventLogFilter {
         event_type: query.event_type,
         category: query.category,
         keyword: query.q,
@@ -212,7 +212,7 @@ pub async fn export_event_logs(
         before_id: None,
     };
 
-    let rows = match nuono_core::audit::get_event_logs_for_export(&state.db, filter).await {
+    let rows = match nuono_runtime::audit::get_event_logs_for_export(&state.db, filter).await {
         Ok(rows) => rows,
         Err(e) => {
             return (
@@ -250,16 +250,18 @@ pub async fn export_event_logs(
 }
 
 fn safe_command_log(
-    mut row: nuono_core::audit::CommandLogRecord,
-) -> nuono_core::audit::CommandLogRecord {
-    row.command = nuono_core::telemetry::sanitize_file_line(&row.command).0;
+    mut row: nuono_runtime::audit::CommandLogRecord,
+) -> nuono_runtime::audit::CommandLogRecord {
+    row.command = nuono_runtime::telemetry::sanitize_file_line(&row.command).0;
     row
 }
 
-fn safe_event_log(mut row: nuono_core::audit::EventLogRecord) -> nuono_core::audit::EventLogRecord {
+fn safe_event_log(
+    mut row: nuono_runtime::audit::EventLogRecord,
+) -> nuono_runtime::audit::EventLogRecord {
     row.data = row
         .data
-        .map(|data| nuono_core::telemetry::sanitize_file_line(&data).0);
+        .map(|data| nuono_runtime::telemetry::sanitize_file_line(&data).0);
     row
 }
 

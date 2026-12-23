@@ -1,6 +1,6 @@
 //! 宿主进程级周期性后台维护任务（记忆整理、历史压缩、过期会话与令牌清理、自动备份、审计日志留存清理）。
 use crate::{background_tasks::HostBackgroundTasks, backup};
-use nuono_core::{
+use nuono_runtime::{
     config::ConfigManager,
     core::{ConnectionManager, Paths},
     db::Database,
@@ -211,12 +211,12 @@ pub(crate) fn start(
                     if days == 0 || stop.is_cancelled() {
                         return;
                     }
-                    match nuono_core::audit::delete_command_logs_older_than(&db, days).await {
+                    match nuono_runtime::audit::delete_command_logs_older_than(&db, days).await {
                         Ok(n) if n > 0 => info!(removed = n, "🧹 命令日志留存清理完成"),
                         Ok(_) => {}
                         Err(e) => warn!(error = %e, "命令日志留存清理失败"),
                     }
-                    match nuono_core::audit::delete_event_logs_older_than(&db, days).await {
+                    match nuono_runtime::audit::delete_event_logs_older_than(&db, days).await {
                         Ok(n) if n > 0 => info!(removed = n, "🧹 事件日志留存清理完成"),
                         Ok(_) => {}
                         Err(e) => warn!(error = %e, "事件日志留存清理失败"),
@@ -248,12 +248,15 @@ pub(crate) fn start(
                     };
                     let retention_days = cfg.log.retention_days;
                     let max_total_mb = cfg.log.max_total_mb;
-                    nuono_core::telemetry::update_retention_policy(retention_days, max_total_mb);
+                    nuono_runtime::telemetry::update_retention_policy(retention_days, max_total_mb);
                     if (retention_days == 0 && max_total_mb == 0) || stop.is_cancelled() {
                         return;
                     }
-                    match nuono_core::service::log_files::cleanup_now(retention_days, max_total_mb)
-                        .await
+                    match nuono_runtime::service::log_files::cleanup_now(
+                        retention_days,
+                        max_total_mb,
+                    )
+                    .await
                     {
                         Ok(report) if report.removed_files > 0 => info!(
                             removed_files = report.removed_files,

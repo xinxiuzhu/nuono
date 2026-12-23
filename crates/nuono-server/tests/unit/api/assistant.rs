@@ -1,7 +1,7 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use nuono_app::transport::TransportFrame;
-use nuono_core::core::RuntimeBotRoute;
+use nuono_runtime::core::RuntimeBotRoute;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -49,7 +49,7 @@ async fn registered_user(fixture: &Fixture) -> String {
             writer.write_all(reply.as_bytes()).await.unwrap();
         }
     });
-    fixture.state.config.update_patch(nuono_core::db::RuntimeConfigPatch {
+    fixture.state.config.update_patch(nuono_runtime::db::RuntimeConfigPatch {
         settings: json!({"mail": {
             "enabled":true, "registration_enabled":true, "smtp_host":"127.0.0.1", "smtp_port":port,
             "smtp_username":"fixture", "from_address":"fixture@example.test", "encryption":"none",
@@ -97,7 +97,7 @@ async fn registered_user(fixture: &Fixture) -> String {
         .unwrap_or_else(|| body.to_owned());
     let code = text
         .split(|character: char| !character.is_ascii_digit())
-        .find(|part| part.len() == nuono_core::db::REGISTRATION_OTP_LENGTH)
+        .find(|part| part.len() == nuono_runtime::db::REGISTRATION_OTP_LENGTH)
         .expect("SMTP fixture did not receive a verification code");
     let (status, body) = fixture
         .request(
@@ -234,7 +234,10 @@ async fn assistant_shares_context_and_quota_between_web_and_verified_qq() {
     let group = f
         .state
         .db
-        .ensure_group(&nuono_core::db::groups::GroupIdentity::onebot("123452"), "")
+        .ensure_group(
+            &nuono_runtime::db::groups::GroupIdentity::onebot("123452"),
+            "",
+        )
         .await
         .unwrap();
     let account = f
@@ -320,7 +323,7 @@ async fn assistant_shares_context_and_quota_between_web_and_verified_qq() {
     let provider = f
         .state
         .db
-        .create_ai_provider(nuono_core::db::CreateAiProvider {
+        .create_ai_provider(nuono_runtime::db::CreateAiProvider {
             name: "fixture",
             vendor: "custom",
             protocol: "openai_compatible",
@@ -331,11 +334,11 @@ async fn assistant_shares_context_and_quota_between_web_and_verified_qq() {
         .unwrap();
     f.state
         .db
-        .create_ai_model(nuono_core::db::CreateAiModel {
+        .create_ai_model(nuono_runtime::db::CreateAiModel {
             provider_id: provider.id,
             name: "assistant-fixture",
             model_id: "fixture",
-            capability: nuono_core::db::ModelCapability::Chat,
+            capability: nuono_runtime::db::ModelCapability::Chat,
             ..Default::default()
         })
         .await
@@ -562,7 +565,7 @@ async fn fault_model(f: &Fixture) -> (Arc<FaultModel>, tokio::task::JoinHandle<(
     let provider = f
         .state
         .db
-        .create_ai_provider(nuono_core::db::CreateAiProvider {
+        .create_ai_provider(nuono_runtime::db::CreateAiProvider {
             name: "fixture",
             vendor: "custom",
             protocol: "openai_compatible",
@@ -573,11 +576,11 @@ async fn fault_model(f: &Fixture) -> (Arc<FaultModel>, tokio::task::JoinHandle<(
         .unwrap();
     f.state
         .db
-        .create_ai_model(nuono_core::db::CreateAiModel {
+        .create_ai_model(nuono_runtime::db::CreateAiModel {
             provider_id: provider.id,
             name: "fault-model",
             model_id: "fixture",
-            capability: nuono_core::db::ModelCapability::Chat,
+            capability: nuono_runtime::db::ModelCapability::Chat,
             ..Default::default()
         })
         .await
@@ -759,7 +762,7 @@ async fn assistant_timeout_and_shutdown_refund_and_persist_interruptions() {
     let (_, user, route) = fault_accounts(&f).await;
     f.state
         .config
-        .update_patch(nuono_core::db::RuntimeConfigPatch {
+        .update_patch(nuono_runtime::db::RuntimeConfigPatch {
             settings: json!({"ai":{"provider_timeout_secs":1}}),
             secrets: vec![],
         })
@@ -776,7 +779,7 @@ async fn assistant_timeout_and_shutdown_refund_and_persist_interruptions() {
     assert_eq!(timed_out["remaining"], 3);
     f.state
         .config
-        .update_patch(nuono_core::db::RuntimeConfigPatch {
+        .update_patch(nuono_runtime::db::RuntimeConfigPatch {
             settings: json!({"ai":{"provider_timeout_secs":60}}),
             secrets: vec![],
         })
@@ -951,7 +954,7 @@ async fn assistant_unknown_qq_delivery_replays_saved_answer_and_pending_web_repl
 async fn disable_automatic_memory(f: &Fixture) {
     f.state
         .config
-        .update_patch(nuono_core::db::RuntimeConfigPatch {
+        .update_patch(nuono_runtime::db::RuntimeConfigPatch {
             settings: json!({"ai":{"agent_memory_enabled":false}}),
             secrets: vec![],
         })
@@ -1062,7 +1065,7 @@ async fn unified_assistant_account_management_keeps_access_and_persona_scoped() 
     let provider = f
         .state
         .db
-        .create_ai_provider(nuono_core::db::CreateAiProvider {
+        .create_ai_provider(nuono_runtime::db::CreateAiProvider {
             name: "fixture",
             vendor: "custom",
             protocol: "openai_compatible",
@@ -1073,11 +1076,11 @@ async fn unified_assistant_account_management_keeps_access_and_persona_scoped() 
         .unwrap();
     f.state
         .db
-        .create_ai_model(nuono_core::db::CreateAiModel {
+        .create_ai_model(nuono_runtime::db::CreateAiModel {
             provider_id: provider.id,
             name: "assistant-admin-fixture",
             model_id: "fixture",
-            capability: nuono_core::db::ModelCapability::Chat,
+            capability: nuono_runtime::db::ModelCapability::Chat,
             ..Default::default()
         })
         .await
@@ -1192,7 +1195,7 @@ async fn user_ai_access_tools_catalog_and_user_group_authorizations_contract() {
     let provider = f
         .state
         .db
-        .create_ai_provider(nuono_core::db::CreateAiProvider {
+        .create_ai_provider(nuono_runtime::db::CreateAiProvider {
             name: "fixture",
             vendor: "custom",
             protocol: "openai_compatible",
@@ -1203,11 +1206,11 @@ async fn user_ai_access_tools_catalog_and_user_group_authorizations_contract() {
         .unwrap();
     f.state
         .db
-        .create_ai_model(nuono_core::db::CreateAiModel {
+        .create_ai_model(nuono_runtime::db::CreateAiModel {
             provider_id: provider.id,
             name: "entity-fixture",
             model_id: "fixture",
-            capability: nuono_core::db::ModelCapability::Chat,
+            capability: nuono_runtime::db::ModelCapability::Chat,
             ..Default::default()
         })
         .await
@@ -1287,7 +1290,7 @@ async fn user_ai_access_tools_catalog_and_user_group_authorizations_contract() {
         .state
         .db
         .ensure_group(
-            &nuono_core::db::groups::GroupIdentity::onebot("667788"),
+            &nuono_runtime::db::groups::GroupIdentity::onebot("667788"),
             "测试群",
         )
         .await

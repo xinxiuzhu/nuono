@@ -1,6 +1,6 @@
 use super::*;
 use axum::{Router, body::Bytes, routing::post};
-use nuono_core::plugin::PluginWebAccessPolicy;
+use nuono_runtime::plugin::PluginWebAccessPolicy;
 use std::{
     convert::Infallible,
     sync::{

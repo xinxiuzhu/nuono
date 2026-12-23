@@ -265,7 +265,7 @@ pub struct UpdateAiConfigPayload {
 /// 去重与自治等级合法性校验；遇到非法自治等级时返回错误，避免静默降级覆盖原配置。
 pub(super) fn build_ai_config_patch(
     body: UpdateAiConfigPayload,
-) -> Result<nuono_core::db::RuntimeConfigPatch, String> {
+) -> Result<nuono_runtime::db::RuntimeConfigPatch, String> {
     let UpdateAiConfigPayload {
         output,
         provider,
@@ -541,7 +541,7 @@ pub(super) fn build_ai_config_patch(
         );
     }
 
-    Ok(nuono_core::db::RuntimeConfigPatch {
+    Ok(nuono_runtime::db::RuntimeConfigPatch {
         settings: serde_json::json!({ "ai": serde_json::Value::Object(ai) }),
         secrets,
     })
@@ -664,7 +664,7 @@ pub(super) async fn set_default_user_quota(
         Ok(saved) => saved,
         Err(error) => return ApiResponse::from_err(&error),
     };
-    let _ = nuono_core::audit::record_event(
+    let _ = nuono_runtime::audit::record_event(
         &state.db,
         "ai.default_user_quota_changed",
         None,
@@ -736,7 +736,7 @@ pub(super) async fn set_default_group_quota(
         Ok(saved) => saved,
         Err(error) => return ApiResponse::from_err(&error),
     };
-    let _ = nuono_core::audit::record_event(
+    let _ = nuono_runtime::audit::record_event(
         &state.db,
         "ai.default_group_quota_changed",
         None,
@@ -837,7 +837,7 @@ pub(super) async fn test_vector_store(
         return ApiResponse::from_err(&error);
     }
 
-    let store = nuono_core::ai::vector_store::QdrantVectorStore::new();
+    let store = nuono_runtime::ai::vector_store::QdrantVectorStore::new();
     match store.test_connection(&candidate).await {
         Ok(report) => ApiResponse::ok(VectorStoreTestResponse {
             latency_ms: report.latency_ms,

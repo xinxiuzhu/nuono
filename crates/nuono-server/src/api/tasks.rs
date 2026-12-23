@@ -22,12 +22,12 @@ pub fn router() -> OpenApiRouter<AppState> {
     path = "/",
     operation_id = "tasks_list",
     tag = "tasks",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<nuono_core::service::tasks::ScheduledTask>>))
+    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<nuono_runtime::service::tasks::ScheduledTask>>))
 )]
 async fn list(
     State(state): State<AppState>,
-) -> crate::api::ApiReply<Vec<nuono_core::service::tasks::ScheduledTask>> {
-    ApiResponse::from_result(nuono_core::service::tasks::list(&state.db).await)
+) -> crate::api::ApiReply<Vec<nuono_runtime::service::tasks::ScheduledTask>> {
+    ApiResponse::from_result(nuono_runtime::service::tasks::list(&state.db).await)
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -51,17 +51,17 @@ struct CreateBody {
     operation_id = "tasks_create",
     tag = "tasks",
     request_body = CreateBody,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<nuono_core::service::tasks::ScheduledTask>))
+    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<nuono_runtime::service::tasks::ScheduledTask>))
 )]
 async fn create(
     State(state): State<AppState>,
     Json(body): Json<CreateBody>,
-) -> crate::api::ApiReply<nuono_core::service::tasks::ScheduledTask> {
+) -> crate::api::ApiReply<nuono_runtime::service::tasks::ScheduledTask> {
     let (action_type, action_params) = match normalize_task_action(&body) {
         Ok(action) => action,
         Err(e) => return ApiResponse::bad_request(e),
     };
-    match nuono_core::service::tasks::create_definition(
+    match nuono_runtime::service::tasks::create_definition(
         &state.db,
         &nuono_app::scheduled_tasks::TaskDefinition {
             name: body.name,
@@ -103,7 +103,7 @@ async fn toggle(
     Path(id): Path<i64>,
     Json(body): Json<ToggleBody>,
 ) -> crate::api::ApiReply<()> {
-    match nuono_core::service::tasks::toggle(&state.db, id, body.enabled).await {
+    match nuono_runtime::service::tasks::toggle(&state.db, id, body.enabled).await {
         Ok(()) => match state.manager.scheduler.reload().await {
             Ok(()) => ApiResponse::ok(()),
             Err(e) => ApiResponse::from_err(&e)
@@ -122,7 +122,7 @@ async fn toggle(
     responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<super::docs::Empty>))
 )]
 async fn remove(State(state): State<AppState>, Path(id): Path<i64>) -> crate::api::ApiReply<()> {
-    match nuono_core::service::tasks::remove(&state.db, id).await {
+    match nuono_runtime::service::tasks::remove(&state.db, id).await {
         Ok(()) => match state.manager.scheduler.reload().await {
             Ok(()) => ApiResponse::ok(()),
             Err(e) => ApiResponse::from_err(&e)
@@ -176,13 +176,15 @@ struct UpdateBody {
 }
 
 #[utoipa::path(put, path="/{id}", operation_id="tasks_update", tag="tasks", params(("id"=String, Path)), request_body=UpdateBody,
-    responses((status=200, description="保存任务并刷新调度快照", body=ApiResponse<nuono_core::service::tasks::ScheduledTask>)))]
+    responses((status=200, description="保存任务并刷新调度快照", body=ApiResponse<nuono_runtime::service::tasks::ScheduledTask>)))]
 async fn update(
     State(state): State<AppState>,
     Path(id): Path<i64>,
     Json(body): Json<UpdateBody>,
-) -> crate::api::ApiReply<nuono_core::service::tasks::ScheduledTask> {
-    match nuono_core::service::tasks::update(&state.db, id, body.revision, &body.definition).await {
+) -> crate::api::ApiReply<nuono_runtime::service::tasks::ScheduledTask> {
+    match nuono_runtime::service::tasks::update(&state.db, id, body.revision, &body.definition)
+        .await
+    {
         Ok(task) => match state.manager.scheduler.reload().await {
             Ok(()) => ApiResponse::ok(task),
             Err(error) => ApiResponse::from_err(&error)
@@ -225,12 +227,12 @@ async fn preview(Json(body): Json<PreviewBody>) -> crate::api::ApiReply<Vec<Stri
 }
 
 #[utoipa::path(get, path="/{id}/runs", operation_id="tasks_runs", tag="tasks", params(("id"=String, Path)),
-    responses((status=200, description="最近100次执行记录，保留30天", body=ApiResponse<Vec<nuono_core::service::tasks::TaskRun>>)))]
+    responses((status=200, description="最近100次执行记录，保留30天", body=ApiResponse<Vec<nuono_runtime::service::tasks::TaskRun>>)))]
 async fn runs(
     State(state): State<AppState>,
     Path(id): Path<i64>,
-) -> crate::api::ApiReply<Vec<nuono_core::service::tasks::TaskRun>> {
-    ApiResponse::from_result(nuono_core::service::tasks::list_runs(&state.db, id).await)
+) -> crate::api::ApiReply<Vec<nuono_runtime::service::tasks::TaskRun>> {
+    ApiResponse::from_result(nuono_runtime::service::tasks::list_runs(&state.db, id).await)
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -239,12 +241,12 @@ struct RunBody {
 }
 
 #[utoipa::path(post, path="/{id}/run", operation_id="tasks_run_once", tag="tasks", params(("id"=String, Path)), request_body=RunBody,
-    responses((status=200, description="手动执行回执；同一请求编号不重复投递", body=ApiResponse<nuono_core::service::tasks::TaskRun>)))]
+    responses((status=200, description="手动执行回执；同一请求编号不重复投递", body=ApiResponse<nuono_runtime::service::tasks::TaskRun>)))]
 async fn run_once(
     State(state): State<AppState>,
     Path(id): Path<i64>,
     Json(body): Json<RunBody>,
-) -> crate::api::ApiReply<nuono_core::service::tasks::TaskRun> {
+) -> crate::api::ApiReply<nuono_runtime::service::tasks::TaskRun> {
     let scheduler = state.manager.scheduler.clone();
     let paths = state.paths.clone();
     let result = state
@@ -253,7 +255,7 @@ async fn run_once(
             if paths.data.join(crate::backup::RESTORE_MARKER).exists()
                 || crate::backup::transfer::is_pending(&paths.data)
             {
-                return Err(nuono_core::NuonoError::Conflict(
+                return Err(nuono_runtime::NuonoError::Conflict(
                     "已安排数据恢复，不能开始新的任务投递".into(),
                 ));
             }

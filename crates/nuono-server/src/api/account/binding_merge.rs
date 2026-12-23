@@ -14,19 +14,21 @@ pub(super) struct BindingConfirmation {
     data_claim_digest: Option<String>,
 }
 
-fn binding_session(headers: &HeaderMap) -> nuono_core::error::Result<String> {
+fn binding_session(headers: &HeaderMap) -> nuono_runtime::error::Result<String> {
     crate::api::auth::extract_token_from_headers(headers)
         .filter(|token| !token.is_empty())
-        .ok_or_else(|| nuono_core::error::NuonoError::PermissionDenied("绑定需要登录会话".into()))
+        .ok_or_else(|| {
+            nuono_runtime::error::NuonoError::PermissionDenied("绑定需要登录会话".into())
+        })
 }
 
 #[utoipa::path(post, path = "/account/bindings", operation_id = "account_begin_platform_binding", tag = "auth",
-    responses((status = 200, description = "返回一次性绑定指令", body = ApiResponse<nuono_core::db::PlatformBindingIssued>)))]
+    responses((status = 200, description = "返回一次性绑定指令", body = ApiResponse<nuono_runtime::db::PlatformBindingIssued>)))]
 pub(super) async fn begin_platform_binding(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
     headers: HeaderMap,
-) -> ApiReply<nuono_core::db::PlatformBindingIssued> {
+) -> ApiReply<nuono_runtime::db::PlatformBindingIssued> {
     let result = async {
         let prefix = state
             .config
@@ -46,13 +48,13 @@ pub(super) async fn begin_platform_binding(
 }
 
 #[utoipa::path(get, path = "/account/bindings/{id}", operation_id = "account_platform_binding_status", tag = "auth",
-    responses((status = 200, description = "原会话查看候选身份", body = ApiResponse<nuono_core::db::PlatformBindingView>)))]
+    responses((status = 200, description = "原会话查看候选身份", body = ApiResponse<nuono_runtime::db::PlatformBindingView>)))]
 pub(super) async fn platform_binding_status(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
     headers: HeaderMap,
     Path(id): Path<String>,
-) -> ApiReply<nuono_core::db::PlatformBindingView> {
+) -> ApiReply<nuono_runtime::db::PlatformBindingView> {
     let result = async {
         state
             .db
@@ -108,11 +110,11 @@ pub(super) async fn cancel_platform_binding(
 }
 
 #[utoipa::path(get, path = "/account/identities", operation_id = "account_platform_identities", tag = "auth",
-    responses((status = 200, description = "当前账号的平台绑定", body = ApiResponse<Vec<nuono_core::db::PlatformIdentityView>>)))]
+    responses((status = 200, description = "当前账号的平台绑定", body = ApiResponse<Vec<nuono_runtime::db::PlatformIdentityView>>)))]
 pub(super) async fn platform_identities(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
-) -> ApiReply<Vec<nuono_core::db::PlatformIdentityView>> {
+) -> ApiReply<Vec<nuono_runtime::db::PlatformIdentityView>> {
     ApiResponse::from_result(state.db.platform_identities(caller.user_id).await)
 }
 
@@ -142,12 +144,12 @@ pub(super) async fn unbind_platform_identity(
     ApiResponse::from_result(result)
 }
 
-fn positive_decimal(value: &str, message: &str) -> nuono_core::error::Result<i64> {
+fn positive_decimal(value: &str, message: &str) -> nuono_runtime::error::Result<i64> {
     value
         .parse::<i64>()
         .ok()
         .filter(|number| *number > 0 && number.to_string() == value)
-        .ok_or_else(|| nuono_core::error::NuonoError::Validation(message.into()))
+        .ok_or_else(|| nuono_runtime::error::NuonoError::Validation(message.into()))
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -167,19 +169,21 @@ pub(super) struct MergeConfirmation {
 }
 
 #[utoipa::path(post,path="/account/merges",operation_id="account_merge_prepare",tag="auth",request_body=MergeRequest,
-    responses((status=200,description="验证两个账号并生成只读数据预览",body=ApiResponse<nuono_core::db::AccountMergeView>)))]
+    responses((status=200,description="验证两个账号并生成只读数据预览",body=ApiResponse<nuono_runtime::db::AccountMergeView>)))]
 pub(super) async fn prepare_account_merge(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
     headers: HeaderMap,
     Json(body): Json<MergeRequest>,
-) -> ApiReply<nuono_core::db::AccountMergeView> {
+) -> ApiReply<nuono_runtime::db::AccountMergeView> {
     let result = async {
         let source = state
             .db
             .find_user_by_identifier(&body.source_username)
             .await?
-            .ok_or_else(|| nuono_core::NuonoError::PermissionDenied("来源账号凭据不正确".into()))?;
+            .ok_or_else(|| {
+                nuono_runtime::NuonoError::PermissionDenied("来源账号凭据不正确".into())
+            })?;
         let _guard = state
             .manager
             .event_kernel
@@ -190,7 +194,7 @@ pub(super) async fn prepare_account_merge(
             .prepare_account_merge(
                 caller.user_id,
                 &binding_session(&headers)?,
-                nuono_core::db::MergeCredentials {
+                nuono_runtime::db::MergeCredentials {
                     source_username: &body.source_username,
                     source_password: &body.source_password,
                     source_second_factor: body.source_second_factor.as_deref(),
@@ -204,23 +208,23 @@ pub(super) async fn prepare_account_merge(
     ApiResponse::from_result(result)
 }
 #[utoipa::path(get,path="/account/merges/{id}",operation_id="account_merge_status",tag="auth",
-    responses((status=200,description="查看当前账号的合并预览或回执",body=ApiResponse<nuono_core::db::AccountMergeView>)))]
+    responses((status=200,description="查看当前账号的合并预览或回执",body=ApiResponse<nuono_runtime::db::AccountMergeView>)))]
 pub(super) async fn account_merge_status(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
     Path(id): Path<String>,
-) -> ApiReply<nuono_core::db::AccountMergeView> {
+) -> ApiReply<nuono_runtime::db::AccountMergeView> {
     ApiResponse::from_result(state.db.account_merge_status(caller.user_id, &id).await)
 }
 #[utoipa::path(post,path="/account/merges/{id}/confirm",operation_id="account_merge_confirm",tag="auth",request_body=MergeConfirmation,
-    responses((status=200,description="原子合并并返回持久回执；两个账号的旧会话全部失效",body=ApiResponse<nuono_core::db::AccountMergeView>)))]
+    responses((status=200,description="原子合并并返回持久回执；两个账号的旧会话全部失效",body=ApiResponse<nuono_runtime::db::AccountMergeView>)))]
 pub(super) async fn confirm_account_merge(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
     headers: HeaderMap,
     Path(id): Path<String>,
     Json(body): Json<MergeConfirmation>,
-) -> ApiReply<nuono_core::db::AccountMergeView> {
+) -> ApiReply<nuono_runtime::db::AccountMergeView> {
     let result = async {
         let revision = positive_decimal(&body.revision, "合并版本无效")?;
         let operation = state.db.account_merge_status(caller.user_id, &id).await?;
@@ -246,12 +250,12 @@ pub(super) async fn confirm_account_merge(
 }
 
 #[utoipa::path(get,path="/account/sessions",operation_id="account_sessions",tag="auth",
-    responses((status=200,description="当前账号的会话",body=ApiResponse<Vec<nuono_core::db::AccountSessionView>>)))]
+    responses((status=200,description="当前账号的会话",body=ApiResponse<Vec<nuono_runtime::db::AccountSessionView>>)))]
 pub(super) async fn account_sessions(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
     headers: HeaderMap,
-) -> ApiReply<Vec<nuono_core::db::AccountSessionView>> {
+) -> ApiReply<Vec<nuono_runtime::db::AccountSessionView>> {
     let result = async {
         state
             .db
@@ -295,11 +299,11 @@ pub(super) async fn cancel_account_merge(
     ApiResponse::from_result(result)
 }
 
-#[utoipa::path(get,path="/account/merges",operation_id="account_merge_history",tag="auth",responses((status=200,description="最近二十次合并预览和持久回执",body=ApiResponse<Vec<nuono_core::db::AccountMergeView>>)))]
+#[utoipa::path(get,path="/account/merges",operation_id="account_merge_history",tag="auth",responses((status=200,description="最近二十次合并预览和持久回执",body=ApiResponse<Vec<nuono_runtime::db::AccountMergeView>>)))]
 pub(super) async fn account_merge_history(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
-) -> ApiReply<Vec<nuono_core::db::AccountMergeView>> {
+) -> ApiReply<Vec<nuono_runtime::db::AccountMergeView>> {
     ApiResponse::from_result(state.db.account_merge_history(caller.user_id).await)
 }
 
@@ -324,7 +328,7 @@ pub(super) async fn binding_bots(
         .into_iter()
         .map(|route| {
             let bot = nuono_plugin::core::runtime_transport::route_identity(&route)
-                .map_err(|error| nuono_core::error::NuonoError::Validation(error.to_string()))?;
+                .map_err(|error| nuono_runtime::error::NuonoError::Validation(error.to_string()))?;
             Ok(BindingBotOption {
                 bot: serde_json::to_value(bot)?,
                 label: format!("{} · {}", route.platform, route.bot_self_id),
@@ -333,6 +337,6 @@ pub(super) async fn binding_bots(
                 instance_id: route.instance_id,
             })
         })
-        .collect::<nuono_core::error::Result<Vec<_>>>();
+        .collect::<nuono_runtime::error::Result<Vec<_>>>();
     ApiResponse::from_result(result)
 }

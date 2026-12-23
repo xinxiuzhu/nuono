@@ -1,6 +1,6 @@
 //! 统一管理所有已注册平台适配器的机器人实例持久化与运行时生命周期。
 use nuono_app::adapter::AdapterManager;
-use nuono_core::{
+use nuono_runtime::{
     config::QqOfficialConfig,
     core::EventKernel,
     db::Database,
@@ -110,7 +110,7 @@ pub struct BotInstanceTypeInfo {
     pub description: String,
     pub supports_multiple_instances: bool,
     pub defaults: Value,
-    pub fields: Vec<nuono_core::core::config_schema::PluginConfigField>,
+    pub fields: Vec<nuono_runtime::core::config_schema::PluginConfigField>,
     pub qr_login_fields: Vec<String>,
 }
 

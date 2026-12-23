@@ -233,7 +233,7 @@ pub(super) fn generate(root: &Path, selected: &[(String, PathBuf)]) -> Result<(S
 }
 
 /// 不参与外部插件 `[patch]` 重定向的宿主内部 crate。
-const PATCH_EXCLUDED_CRATES: &[&str] = &["nuono-server", "nuono-tooling"];
+const PATCH_EXCLUDED_CRATES: &[&str] = &["nuono-server", "nuono-tooling", "nuono-cli"];
 
 /// 动态扫描 `<root>/crates/*/Cargo.toml`，发现当前工作区中可供插件复用的共享 crate。
 /// 这样即便由旧版运行中进程触发源码预编译或跨版本升级，也能自动为新引入的工作区 crate 生成 `[patch]`，

@@ -22,7 +22,7 @@ target/
 !/logs/README.md
 
 # workspace 子 crate 下产生的运行日志
-crates/nuono-core/logs/
+crates/nuono-runtime/logs/
 crates/nuono-server/logs/
 
 # 本机密钥文件（文档与占位文件可正常提交）

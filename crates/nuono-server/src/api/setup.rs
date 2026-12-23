@@ -14,7 +14,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use nuono_core::db::{NewUser, ROLE_OWNER, STATUS_ACTIVE};
+use nuono_runtime::db::{NewUser, ROLE_OWNER, STATUS_ACTIVE};
 use serde::{Deserialize, Serialize};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -149,7 +149,7 @@ async fn create_first_user(
     match created {
         Ok(Some(user)) => {
             state.business_startup.setup_changed();
-            let _ = nuono_core::audit::record_event(
+            let _ = nuono_runtime::audit::record_event(
                 &state.db,
                 "admin.first_user_created",
                 None,
@@ -177,7 +177,7 @@ async fn create_first_user(
                 "系统已完成初始化，不能重复执行。如需添加账号，请登录后在账号管理中操作。",
             )
         }
-        Err(error @ nuono_core::NuonoError::Overloaded(_)) => {
+        Err(error @ nuono_runtime::NuonoError::Overloaded(_)) => {
             ApiResponse::<CreateFirstUserResponse>::from_err(&error).into_response()
         }
         Err(e) => {

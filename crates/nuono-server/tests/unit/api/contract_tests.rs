@@ -30,7 +30,7 @@ use axum::{
     middleware,
 };
 use nuono_adapter_fixture::FixtureAdapter as OneBotAdapter;
-use nuono_core::{
+use nuono_runtime::{
     config::{ConfigManager, NuonoConfig, PluginConfigManager},
     core::{ConnectionManager, Paths},
     db::NewUser,
@@ -57,7 +57,7 @@ impl Fixture {
         let root = tempfile::tempdir().unwrap();
         let paths = Paths::with_root(root.path());
         std::fs::create_dir_all(&paths.data).unwrap();
-        let db = nuono_core::test_support::test_db(4).await;
+        let db = nuono_runtime::test_support::test_db(4).await;
         let mut cfg = NuonoConfig::default();
         cfg.security.admin_auth_enabled = auth;
         let config_path = root.path().join("nuono.toml");
@@ -136,7 +136,7 @@ impl Fixture {
             app = app.layer(Extension(crate::middleware::CallerIdentity::new(
                 1,
                 "fixture",
-                nuono_core::auth::Role::Owner,
+                nuono_runtime::auth::Role::Owner,
             )));
         }
         Self {
@@ -409,7 +409,7 @@ async fn legacy_routes_distinguish_bad_input_missing_state_and_conflicts() {
         .unwrap();
     assert_eq!(json_response(response).await.0, StatusCode::NOT_FOUND);
     assert!(
-        nuono_core::service::tasks::list(&f.state.db)
+        nuono_runtime::service::tasks::list(&f.state.db)
             .await
             .unwrap()
             .is_empty()
@@ -599,7 +599,7 @@ async fn upstream_failures_are_sanitized_in_json_and_in_committed_sse_streams() 
     let provider = f
         .state
         .db
-        .create_ai_provider(nuono_core::db::CreateAiProvider {
+        .create_ai_provider(nuono_runtime::db::CreateAiProvider {
             name: "fixture",
             vendor: "custom",
             protocol: "openai_compatible",
@@ -611,11 +611,11 @@ async fn upstream_failures_are_sanitized_in_json_and_in_committed_sse_streams() 
     let model = f
         .state
         .db
-        .create_ai_model(nuono_core::db::CreateAiModel {
+        .create_ai_model(nuono_runtime::db::CreateAiModel {
             provider_id: provider.id,
             name: "fixture",
             model_id: "fixture",
-            capability: nuono_core::db::ModelCapability::Chat,
+            capability: nuono_runtime::db::ModelCapability::Chat,
             ..Default::default()
         })
         .await
@@ -817,12 +817,14 @@ async fn admin_platform_identities_enforce_owner_write_and_drive_chat_permission
     assert_eq!(rows[1]["chat_permission"], "BotAdmin");
 
     // 聊天端实时权限裁决立即生效。
-    let perms = nuono_core::core::PermissionManager::new(f.state.db.clone());
+    let perms = nuono_runtime::core::PermissionManager::new(f.state.db.clone());
     assert_eq!(
         perms
             .evaluate(&json!({"platform": "onebot", "user_id": 2609145334_i64}))
             .await,
-        nuono_core::core::ActorPermission::Allowed(nuono_core::core::PermissionLevel::BotOwner)
+        nuono_runtime::core::ActorPermission::Allowed(
+            nuono_runtime::core::PermissionLevel::BotOwner
+        )
     );
     assert_eq!(
         perms
@@ -830,7 +832,9 @@ async fn admin_platform_identities_enforce_owner_write_and_drive_chat_permission
                 &json!({"platform": "feishu", "self_id": "cli_app_1", "user_id": "ou_admin_01"})
             )
             .await,
-        nuono_core::core::ActorPermission::Allowed(nuono_core::core::PermissionLevel::BotAdmin)
+        nuono_runtime::core::ActorPermission::Allowed(
+            nuono_runtime::core::PermissionLevel::BotAdmin
+        )
     );
 
     // 管理员不得代为解绑；所有者解绑后聊天权限立即收回。
@@ -857,7 +861,9 @@ async fn admin_platform_identities_enforce_owner_write_and_drive_chat_permission
         perms
             .evaluate(&json!({"platform": "onebot", "user_id": 2609145334_i64}))
             .await,
-        nuono_core::core::ActorPermission::Allowed(nuono_core::core::PermissionLevel::Everyone)
+        nuono_runtime::core::ActorPermission::Allowed(
+            nuono_runtime::core::PermissionLevel::Everyone
+        )
     );
 
     f.close().await;
@@ -914,7 +920,7 @@ async fn message_trend_splits_received_and_sent_counts() {
 
     let f = Fixture::new(true).await;
     let owner = f.session("trend-owner", "owner").await;
-    let now = nuono_core::clock::db_now();
+    let now = nuono_runtime::clock::db_now();
     let yesterday = now - chrono::Duration::hours(24);
 
     for (direction, role, ts) in [
@@ -928,7 +934,7 @@ async fn message_trend_splits_received_and_sent_counts() {
         ("outbound", "assistant", yesterday),
     ] {
         let ts_ms = ts.timestamp_millis();
-        nuono_core::entity::messages::ActiveModel {
+        nuono_runtime::entity::messages::ActiveModel {
             platform: Set("onebot".into()),
             bot_instance_id: Set(Some("trend-bot".into())),
             native_sender_id: Set(Some("u1".into())),

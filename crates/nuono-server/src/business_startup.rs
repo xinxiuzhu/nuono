@@ -4,7 +4,7 @@
 //! 重复提交不会漏启动或重复启动。停止状态不可恢复，重启必须创建新的控制器。
 
 use crate::{background_tasks::HostBackgroundTasks, bot_instances::BotInstanceRuntimeManager};
-use nuono_core::{config::ConfigManager, core::ConnectionManager, db::Database};
+use nuono_runtime::{config::ConfigManager, core::ConnectionManager, db::Database};
 use serde::Serialize;
 use std::{
     future::{Future, IntoFuture, poll_fn},
@@ -241,7 +241,7 @@ async fn start_adapters(config: &ConfigManager, instances: &BotInstanceRuntimeMa
 
 async fn report_adapter_start(
     adapter: &str,
-    start: impl Future<Output = nuono_core::error::Result<()>>,
+    start: impl Future<Output = nuono_runtime::error::Result<()>>,
 ) {
     if let Err(error) = start.await {
         tracing::warn!(

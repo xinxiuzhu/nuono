@@ -34,7 +34,7 @@ fn event_targets_preserve_opaque_ids_and_reject_incomplete_events() {
 
 #[tokio::test]
 async fn subscriptions_survive_recreation_keep_plugin_and_bot_isolation_and_route_sends() {
-    let db = nuono_core::test_support::test_db(2).await;
+    let db = nuono_runtime::test_support::test_db(2).await;
     for plugin in ["weather", "other"] {
         db.sync_plugin(plugin, "1", &json!({})).await.unwrap();
     }

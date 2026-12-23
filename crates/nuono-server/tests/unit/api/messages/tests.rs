@@ -1,6 +1,6 @@
 use super::*;
 use nuono_app::{managed_messages::MessageType, transport::RuntimeBotRoute};
-use nuono_core::domain::{MessageSegment, OutboundAction};
+use nuono_runtime::domain::{MessageSegment, OutboundAction};
 
 fn route(instance: &str) -> RuntimeBotRoute {
     RuntimeBotRoute {

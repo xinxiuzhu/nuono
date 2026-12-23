@@ -121,7 +121,7 @@ jobs:
           sudo apt-get install -y postgresql-client-18
       - uses: Swatinem/rust-cache@v2
       - name: Run database-backed crate tests
-        run: cargo test -p nuono-storage -p nuono-core -p nuono-server -p nuono-plugin-test --locked
+        run: cargo test -p nuono-storage -p nuono-runtime -p nuono-server -p nuono-plugin-test --locked
       - name: Portable migration and post-transfer business acceptance
         run: cargo test -p nuono-storage portable --locked -- --ignored --test-threads=1
 

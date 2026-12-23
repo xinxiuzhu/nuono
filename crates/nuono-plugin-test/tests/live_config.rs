@@ -50,11 +50,11 @@ async fn already_registered_handler_reads_file_updates_without_rebinding() {
             .unwrap()
             .as_nanos()
     )));
-    let manager = nuono_core::config::PluginConfigManager::new(root.0.clone());
+    let manager = nuono_runtime::config::PluginConfigManager::new(root.0.clone());
     manager
         .register(
             "live-test",
-            nuono_core::config::plugin_config::plugin_fields_to_schema(&Settings::get_schema())
+            nuono_runtime::config::plugin_config::plugin_fields_to_schema(&Settings::get_schema())
                 .unwrap(),
         )
         .await

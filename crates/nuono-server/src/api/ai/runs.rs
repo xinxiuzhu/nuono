@@ -253,7 +253,7 @@ pub struct AgentSteerPayload {
 
 pub(super) async fn run_operator(
     state: &AppState,
-    caller: Option<axum::extract::Extension<nuono_core::auth::CallerIdentity>>,
+    caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,
 ) -> Result<(), String> {
     authorize_run_operator(
         state.config.snapshot().await.security.admin_auth_enabled,
@@ -263,10 +263,10 @@ pub(super) async fn run_operator(
 
 pub(super) fn authorize_run_operator(
     admin_auth_enabled: bool,
-    caller: Option<&nuono_core::auth::CallerIdentity>,
+    caller: Option<&nuono_runtime::auth::CallerIdentity>,
 ) -> Result<(), String> {
     match caller {
-        Some(caller) if caller.has(nuono_core::auth::Capability::ManageRuntime) => Ok(()),
+        Some(caller) if caller.has(nuono_runtime::auth::Capability::ManageRuntime) => Ok(()),
         None if !admin_auth_enabled => Ok(()),
         _ => Err("未授权：需要运行管理权限".into()),
     }
@@ -276,7 +276,7 @@ pub(super) fn authorize_run_operator(
     responses((status=200, body=ApiResponse<Vec<AgentRunSummaryResponse>>)))]
 pub(super) async fn list_agent_runs(
     State(state): State<AppState>,
-    caller: Option<axum::extract::Extension<nuono_core::auth::CallerIdentity>>,
+    caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,
     Query(query): Query<AgentRunListQuery>,
 ) -> crate::api::ApiReply<Vec<AgentRunSummaryResponse>> {
     if let Err(error) = run_operator(&state, caller).await {
@@ -298,7 +298,7 @@ pub(super) async fn list_agent_runs(
     responses((status=200, body=ApiResponse<AgentRunResponse>)))]
 pub(super) async fn get_agent_run(
     State(state): State<AppState>,
-    caller: Option<axum::extract::Extension<nuono_core::auth::CallerIdentity>>,
+    caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,
     Path(id): Path<String>,
 ) -> crate::api::ApiReply<AgentRunResponse> {
     if let Err(error) = run_operator(&state, caller).await {
@@ -315,7 +315,7 @@ pub(super) async fn get_agent_run(
     responses((status=200, body=ApiResponse<serde_json::Value>)))]
 pub(super) async fn steer_agent_run(
     State(state): State<AppState>,
-    caller: Option<axum::extract::Extension<nuono_core::auth::CallerIdentity>>,
+    caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,
     Path(id): Path<String>,
     Json(body): Json<AgentSteerPayload>,
 ) -> crate::api::ApiReply<serde_json::Value> {
@@ -348,7 +348,7 @@ pub(super) async fn steer_agent_run(
     responses((status=200, body=ApiResponse<serde_json::Value>)))]
 pub(super) async fn cancel_agent_run(
     State(state): State<AppState>,
-    caller: Option<axum::extract::Extension<nuono_core::auth::CallerIdentity>>,
+    caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,
     Path(id): Path<String>,
 ) -> crate::api::ApiReply<serde_json::Value> {
     if let Err(error) = run_operator(&state, caller).await {
@@ -370,7 +370,7 @@ pub(super) async fn cancel_agent_run(
     responses((status=200, body=ApiResponse<serde_json::Value>)))]
 pub(super) async fn collect_agent_children(
     State(state): State<AppState>,
-    caller: Option<axum::extract::Extension<nuono_core::auth::CallerIdentity>>,
+    caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,
     Path(id): Path<String>,
 ) -> crate::api::ApiReply<serde_json::Value> {
     if let Err(error) = run_operator(&state, caller).await {
@@ -401,7 +401,7 @@ pub(super) async fn collect_agent_children(
     responses((status=200, body=ApiResponse<serde_json::Value>)))]
 pub(super) async fn resume_agent_approval(
     State(state): State<AppState>,
-    caller: Option<axum::extract::Extension<nuono_core::auth::CallerIdentity>>,
+    caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,
     Path(id): Path<i64>,
 ) -> crate::api::ApiReply<serde_json::Value> {
     if let Err(error) = run_operator(&state, caller).await {

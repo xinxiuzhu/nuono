@@ -2,7 +2,7 @@
 //! 一旦操作开始执行，其生命周期独立于 HTTP 请求连接；注册与停机关闭互斥串行化，
 //! 并持续持有 `restore_lock` 直至整个操作（含 `spawn_blocking` 线程任务）彻底结束。
 use futures::FutureExt;
-use nuono_core::{NuonoError, Result};
+use nuono_runtime::{NuonoError, Result};
 use std::{
     future::Future,
     panic::AssertUnwindSafe,

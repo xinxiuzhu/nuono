@@ -7,8 +7,8 @@ use axum::{
     extract::State,
     http::{HeaderMap, HeaderValue, header},
 };
-use nuono_core::NuonoError;
-use nuono_core::service::stats::{ActivityFilter, ActivityReport};
+use nuono_runtime::NuonoError;
+use nuono_runtime::service::stats::{ActivityFilter, ActivityReport};
 
 #[utoipa::path(get, path = "/api/statistics", operation_id = "statistics_activity", tag = "stats",
     params(("days" = Option<u32>, Query, description = "UTC 日历天数，1–90"),

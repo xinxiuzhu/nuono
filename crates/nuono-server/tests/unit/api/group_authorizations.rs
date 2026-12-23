@@ -9,7 +9,7 @@ async fn independent_group_sources_allow_two_users_without_platform_authority() 
         .state
         .db
         .ensure_group(
-            &nuono_core::db::groups::GroupIdentity::onebot("123456"),
+            &nuono_runtime::db::groups::GroupIdentity::onebot("123456"),
             "shared",
         )
         .await
@@ -88,7 +88,7 @@ async fn groups_list_reports_present_bots_and_surfaces_bound_bot_groups_for_user
         .state
         .db
         .ensure_group(
-            &nuono_core::db::groups::GroupIdentity::onebot("100001"),
+            &nuono_runtime::db::groups::GroupIdentity::onebot("100001"),
             "核心群",
         )
         .await
@@ -98,7 +98,7 @@ async fn groups_list_reports_present_bots_and_surfaces_bound_bot_groups_for_user
         .state
         .db
         .ensure_group(
-            &nuono_core::db::groups::GroupIdentity::onebot("100002"),
+            &nuono_runtime::db::groups::GroupIdentity::onebot("100002"),
             "测试群",
         )
         .await

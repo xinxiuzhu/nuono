@@ -136,7 +136,7 @@ async fn administrative_memory_endpoints_cannot_read_or_modify_private_card_memo
     let owner = fixture
         .state
         .db
-        .create_user(nuono_core::db::NewUser {
+        .create_user(nuono_runtime::db::NewUser {
             username: "private-memory-owner".into(),
             email: None,
             password: "private-memory-password".into(),
@@ -258,7 +258,7 @@ async fn session_summaries_endpoint_excludes_private_account_chat_sessions() {
     let owner = fixture
         .state
         .db
-        .create_user(nuono_core::db::NewUser {
+        .create_user(nuono_runtime::db::NewUser {
             username: "private-summary-owner".into(),
             email: None,
             password: "private-summary-password".into(),
@@ -297,7 +297,8 @@ async fn session_summaries_endpoint_excludes_private_account_chat_sessions() {
         })
         .await
         .unwrap();
-    let admin = nuono_core::auth::CallerIdentity::new(1, "admin", nuono_core::auth::Role::Admin);
+    let admin =
+        nuono_runtime::auth::CallerIdentity::new(1, "admin", nuono_runtime::auth::Role::Admin);
     let response = list_session_summaries(
         State(fixture.state.clone()),
         Some(axum::extract::Extension(admin)),

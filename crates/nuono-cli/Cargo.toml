@@ -1,0 +1,22 @@
+[package]
+name = "nuono-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Nuono 命令行主入口与本地源码启动器"
+
+[[bin]]
+name = "nuono"
+path = "src/main.rs"
+
+[dependencies]
+nuono-tooling = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true }
+
+[lints]
+workspace = true

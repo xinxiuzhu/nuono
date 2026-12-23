@@ -7,7 +7,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use nuono_core::{
+use nuono_runtime::{
     db::{
         BatchMutationRequest, BatchMutationResult, MutationOperation, MutationRequest,
         MutationResult,

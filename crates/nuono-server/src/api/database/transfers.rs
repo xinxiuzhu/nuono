@@ -315,7 +315,7 @@ async fn restore(
             .as_ref()
             .map(|i| i.0.username.as_str())
             .unwrap_or("local-admin");
-        if let Err(e) = nuono_core::audit::record_event(
+        if let Err(e) = nuono_runtime::audit::record_event(
             &state.db,
             "database.transfer_requested",
             None,

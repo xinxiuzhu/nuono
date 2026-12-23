@@ -1,5 +1,5 @@
 use super::*;
-use nuono_core::plugin::{PluginWebAsset, PluginWebPage};
+use nuono_runtime::plugin::{PluginWebAsset, PluginWebPage};
 
 fn view(generation: u64) -> PluginWebPageView {
     PluginWebPageView {
@@ -111,7 +111,7 @@ impl nuono_plugin::Plugin for PageFixture {
 fn http_pages_respect_roles_sessions_and_lifecycle() {
     const CHILD: &str = "NUONO_WEB_PAGE_CONTRACT_CHILD";
     if std::env::var_os(CHILD).is_some() {
-        nuono_core::plugin::source_loader::register_factories(vec![|| Box::new(PageFixture)])
+        nuono_runtime::plugin::source_loader::register_factories(vec![|| Box::new(PageFixture)])
             .unwrap();
         tokio::runtime::Runtime::new().unwrap().block_on(async {
             for admin_auth_enabled in [true, false] {
@@ -148,7 +148,7 @@ async fn http_contract(admin_auth_enabled: bool) {
     let state = fixture.state.clone();
     let user = state
         .db
-        .create_user(nuono_core::db::NewUser {
+        .create_user(nuono_runtime::db::NewUser {
             username: "page-customer".into(),
             password: "fixture-password".into(),
             role: "user".into(),

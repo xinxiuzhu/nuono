@@ -1,6 +1,6 @@
 use super::*;
 use axum::body::to_bytes;
-use nuono_core::NuonoError;
+use nuono_runtime::NuonoError;
 use serde_json::{Value, json};
 
 #[tokio::test]

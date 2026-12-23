@@ -1,5 +1,5 @@
 use super::{AppState, OperationsMonitor};
-use nuono_core::core::system_monitor::{DiskSpace, disk_space};
+use nuono_runtime::core::system_monitor::{DiskSpace, disk_space};
 use serde::Serialize;
 use std::{
     fs,
@@ -131,7 +131,7 @@ fn category(id: &str, label: &str, paths: Vec<PathBuf>) -> DiskCategory {
     result
 }
 
-fn scan(paths: &nuono_core::core::Paths) -> DiskSnapshot {
+fn scan(paths: &nuono_runtime::core::Paths) -> DiskSnapshot {
     let target = nuono_tooling::source_build::target_dir(&paths.root)
         .unwrap_or_else(|_| paths.root.join("target"));
     let mut volumes = Vec::new();

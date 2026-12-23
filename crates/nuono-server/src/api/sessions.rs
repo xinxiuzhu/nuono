@@ -74,7 +74,7 @@ fn session_rows(manager: &WaitManager) -> Vec<SessionInfo> {
             bot_id: wait.scope.bot_id,
             user_id: wait.scope.user_id,
             group_id: wait.scope.group_id,
-            created_at: nuono_core::clock::format_wire_ts(wait.created_at),
+            created_at: nuono_runtime::clock::format_wire_ts(wait.created_at),
         })
         .collect()
 }

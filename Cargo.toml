@@ -11,16 +11,17 @@ members = [
     "crates/nuono-memory",
     "crates/nuono-error",
     "crates/nuono-storage",
-    "crates/nuono-core",
+    "crates/nuono-runtime",
     "crates/nuono-server",
     "crates/nuono-tooling",
+    "crates/nuono-cli",
     "crates/nuono-plugin-macros",
     "crates/nuono-plugin",
     "crates/nuono-canvas",
     "crates/nuono-host-ext",
     "crates/nuono-plugin-test",
 ]
-default-members = ["crates/nuono-tooling"]
+default-members = ["crates/nuono-cli"]
 exclude = ["adapters/*", "xtask/fixtures/adapter-host"]
 
 [workspace.package]
@@ -150,7 +151,7 @@ nuono-rag = { path = "crates/nuono-rag" }
 nuono-memory = { path = "crates/nuono-memory" }
 nuono-plugin = { path = "crates/nuono-plugin" }
 nuono-host-ext = { path = "crates/nuono-host-ext" }
-nuono-core = { path = "crates/nuono-core" }
+nuono-runtime = { path = "crates/nuono-runtime" }
 nuono-error = { path = "crates/nuono-error" }
 nuono-storage = { path = "crates/nuono-storage" }
 nuono-plugin-macros = { path = "crates/nuono-plugin-macros" }

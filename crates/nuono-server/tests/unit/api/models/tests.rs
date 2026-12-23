@@ -5,7 +5,7 @@ use axum::{
     http::{Request, StatusCode},
     routing::{get, post},
 };
-use nuono_core::{
+use nuono_runtime::{
     config::{ConfigManager, NuonoConfig},
     db::RuntimeConfigPatch,
 };
@@ -17,7 +17,7 @@ async fn harness() -> (Router, ModelState, tempfile::TempDir) {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("nuono.toml");
     std::fs::write(&path, toml::to_string(&NuonoConfig::default()).unwrap()).unwrap();
-    let db = nuono_core::test_support::test_db(3).await;
+    let db = nuono_runtime::test_support::test_db(3).await;
     let config = Arc::new(ConfigManager::load(Some(path)).await.unwrap());
     config.attach_database(db.clone()).await.unwrap();
     let state = ModelState { db, config };

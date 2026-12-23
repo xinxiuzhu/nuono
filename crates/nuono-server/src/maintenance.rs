@@ -1,6 +1,6 @@
 //! 聊天命令和管理网页共用的运行时维护。
 use crate::backup;
-use nuono_core::{
+use nuono_runtime::{
     core::{FrameworkControl, Paths, RuntimeActionRouter},
     core_commands::{PreparedRestart, RestartReplyTarget, RestartService},
     db::Database,
@@ -139,7 +139,7 @@ impl ServerRestartService {
         Self {
             data: paths.data.clone(),
             source_root,
-            config_path: nuono_core::config::default_config_path(),
+            config_path: nuono_runtime::config::default_config_path(),
             control,
             operation_lock: source_build::operation_lock(),
             receipt_db: None,
@@ -444,7 +444,7 @@ async fn run_restart_prebuild(
     let capture_sink = captured_lines.clone();
     let output: source_build::BuildOutput = Arc::new(move |line| {
         job_log(line);
-        let (clean, _) = nuono_core::telemetry::sanitize_file_line(line);
+        let (clean, _) = nuono_runtime::telemetry::sanitize_file_line(line);
         let trimmed = clean.trim();
         if trimmed.is_empty() {
             return;
@@ -802,12 +802,12 @@ mod tests {
 
     #[tokio::test]
     async fn receipt_is_durable_before_restart_signal_and_storage_failure_cancels_restart() {
-        use nuono_core::domain::{
+        use nuono_runtime::domain::{
             ConversationRef, IdentityKind, IdentityRef, IdentityScheme, Platform,
         };
         let directory = tempfile::tempdir().unwrap();
-        let db = nuono_core::test_support::test_db(2).await;
-        let route = nuono_core::core::RuntimeBotRoute::new("onebot", "fixture", "42");
+        let db = nuono_runtime::test_support::test_db(2).await;
+        let route = nuono_runtime::core::RuntimeBotRoute::new("onebot", "fixture", "42");
         let reply = RestartReplyTarget {
             bot: nuono_plugin::core::runtime_transport::route_identity(&route).unwrap(),
             route,

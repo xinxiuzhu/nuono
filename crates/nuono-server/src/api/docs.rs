@@ -373,7 +373,7 @@ mod tests {
         assert_eq!(schema["properties"]["slow_threshold_ms"]["minimum"], 0);
         assert_eq!(
             schema["properties"]["slow_threshold_ms"]["maximum"],
-            nuono_core::core::plugin_host::MAX_SLOW_PLUGIN_THRESHOLD_MS
+            nuono_runtime::core::plugin_host::MAX_SLOW_PLUGIN_THRESHOLD_MS
         );
         assert_eq!(
             operation["security"],
@@ -554,7 +554,7 @@ mod tests {
             assert!(!middleware::is_public_api_request(&http_method, concrete));
             assert_eq!(
                 middleware::route_capability(&http_method, concrete),
-                nuono_core::auth::Capability::ManageRuntime
+                nuono_runtime::auth::Capability::ManageRuntime
             );
             assert!(
                 operation["description"]
@@ -685,7 +685,7 @@ mod tests {
                 assert!(!middleware::is_public_api_request(&method, concrete));
                 assert_eq!(
                     middleware::route_capability(&method, concrete),
-                    nuono_core::Capability::ManageRuntime
+                    nuono_runtime::Capability::ManageRuntime
                 );
                 let expected = if verb == "get" {
                     json!([{"sessionCookie": []}, {"bearerSession": []}])
@@ -736,9 +736,9 @@ mod tests {
                 concrete
             ));
             let capability = middleware::route_capability(&axum::http::Method::GET, concrete);
-            assert_eq!(capability, nuono_core::auth::Capability::ManageRuntime);
-            assert!(!nuono_core::auth::Role::User.has(capability));
-            assert!(nuono_core::auth::Role::Admin.has(capability));
+            assert_eq!(capability, nuono_runtime::auth::Capability::ManageRuntime);
+            assert!(!nuono_runtime::auth::Role::User.has(capability));
+            assert!(nuono_runtime::auth::Role::Admin.has(capability));
             for status in ["401", "403"] {
                 assert!(operation["responses"][status].is_object());
             }
@@ -812,7 +812,7 @@ mod tests {
             ));
             assert_eq!(
                 middleware::route_capability(&axum::http::Method::GET, path),
-                nuono_core::auth::Capability::ManageRuntime
+                nuono_runtime::auth::Capability::ManageRuntime
             );
         }
     }

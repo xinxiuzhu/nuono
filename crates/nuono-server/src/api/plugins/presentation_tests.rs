@@ -2,8 +2,8 @@ use super::*;
 
 #[tokio::test]
 async fn service_patch_preserves_omitted_policy_and_supports_explicit_clears() {
-    use nuono_core::config::{ConfigSchema, PluginConfigManager};
-    use nuono_core::core::plugin_service::ServicePolicy;
+    use nuono_runtime::config::{ConfigSchema, PluginConfigManager};
+    use nuono_runtime::core::plugin_service::ServicePolicy;
 
     let root = std::env::temp_dir().join(format!("nuono-service-patch-{}", uuid::Uuid::new_v4()));
     let manager = PluginConfigManager::new(root.clone());
@@ -60,8 +60,8 @@ async fn service_patch_preserves_omitted_policy_and_supports_explicit_clears() {
 
 #[tokio::test]
 async fn service_patch_cannot_enable_automatic_listening_without_a_declared_capability() {
-    use nuono_core::config::{ConfigSchema, PluginConfigManager};
-    use nuono_core::core::plugin_service::ServicePolicy;
+    use nuono_runtime::config::{ConfigSchema, PluginConfigManager};
+    use nuono_runtime::core::plugin_service::ServicePolicy;
 
     let root = std::env::temp_dir().join(format!("nuono-listener-patch-{}", uuid::Uuid::new_v4()));
     let manager = PluginConfigManager::new(root.clone());
@@ -99,7 +99,7 @@ async fn service_patch_cannot_enable_automatic_listening_without_a_declared_capa
 
 #[test]
 fn service_config_ignores_preserved_listener_values_without_capability() {
-    use nuono_core::config::ConfigValue;
+    use nuono_runtime::config::ConfigValue;
     let mut service = PluginServiceConfig::default();
     let values = HashMap::from([("auto_listen_enabled".into(), ConfigValue::Bool(true))]);
     apply_saved_service_values(&mut service, &values, false);
@@ -172,7 +172,7 @@ fn plugin_list_exposes_description_beside_existing_fields() {
             name: "probe".into(),
             display_name: "Probe Display".into(),
             version: "0.1.0".into(),
-            plugin_role: nuono_core::plugin::PluginRole::Feature,
+            plugin_role: nuono_runtime::plugin::PluginRole::Feature,
             required_dependencies: Vec::new(),
             optional_dependencies: Vec::new(),
             enabled: true,
@@ -204,7 +204,7 @@ fn plugin_list_exposes_description_beside_existing_fields() {
 
 #[test]
 fn service_config_has_no_plugin_priority_or_framework_field() {
-    use nuono_core::config::ConfigValue;
+    use nuono_runtime::config::ConfigValue;
 
     let defaults: PluginServiceConfig = serde_json::from_value(serde_json::json!({})).unwrap();
     assert!(defaults.prefix.is_empty());

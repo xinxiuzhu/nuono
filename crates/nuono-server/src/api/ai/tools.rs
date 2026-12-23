@@ -147,7 +147,7 @@ pub(super) async fn list_tool_receipts(
                     output_json: row.output_json,
                     error: row.error,
                     elapsed_ms: row.elapsed_ms,
-                    created_at: nuono_core::clock::format_wire_ts(row.created_at),
+                    created_at: nuono_runtime::clock::format_wire_ts(row.created_at),
                 }
             })
             .collect(),
@@ -239,7 +239,7 @@ pub(super) async fn list_tool_approvals(
 )]
 pub(super) async fn get_tool_approval(
     State(state): State<AppState>,
-    caller: Option<axum::extract::Extension<nuono_core::auth::CallerIdentity>>,
+    caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,
     Path(id): Path<i64>,
 ) -> crate::api::ApiReply<ToolApprovalResponse> {
     if let Err(error) = run_operator(&state, caller).await {
@@ -263,14 +263,18 @@ pub(super) async fn get_tool_approval(
 )]
 pub(super) async fn decide_tool_approval(
     State(state): State<AppState>,
-    caller: Option<axum::extract::Extension<nuono_core::auth::CallerIdentity>>,
+    caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,
     Path(id): Path<i64>,
     Json(body): Json<ToolApprovalDecisionPayload>,
 ) -> crate::api::ApiReply<ToolApprovalResponse> {
     let caller = match caller {
         Some(caller) => caller.0,
         None if !state.config.snapshot().await.security.admin_auth_enabled => {
-            nuono_core::auth::CallerIdentity::new(0, "local_system", nuono_core::auth::Role::Owner)
+            nuono_runtime::auth::CallerIdentity::new(
+                0,
+                "local_system",
+                nuono_runtime::auth::Role::Owner,
+            )
         }
         None => return ApiResponse::forbidden("未授权: 缺少调用者身份"),
     };
@@ -297,7 +301,7 @@ pub(super) async fn decide_tool_approval(
 pub(super) async fn resume_agent_reply(
     state: &AppState,
     id: i64,
-) -> nuono_core::error::Result<Option<nuono_agent::run::AgentRunReply>> {
+) -> nuono_runtime::error::Result<Option<nuono_agent::run::AgentRunReply>> {
     let reply = state
         .manager
         .event_kernel
@@ -334,7 +338,7 @@ pub(super) fn tool_approval_response(
         reason: if private { None } else { row.reason },
         decision_by: row.decision_by,
         decision_reason: if private { None } else { row.decision_reason },
-        decided_at: row.decided_at.map(nuono_core::clock::format_wire_ts),
-        created_at: nuono_core::clock::format_wire_ts(row.created_at),
+        decided_at: row.decided_at.map(nuono_runtime::clock::format_wire_ts),
+        created_at: nuono_runtime::clock::format_wire_ts(row.created_at),
     }
 }

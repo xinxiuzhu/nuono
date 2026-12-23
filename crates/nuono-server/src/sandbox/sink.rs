@@ -1,16 +1,16 @@
 use super::{CapturedMedia, MAX_MEDIA_BYTES, MAX_MEDIA_ITEMS, Session, validation};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use nuono_app::media::{FileSendRequest, FileSendResponse, FileTarget, NativeFileSendRequest};
-use nuono_core::core::RuntimeActionSink;
-use nuono_core::domain::{ConversationRef, DeliveryTarget, IdentityRef};
-use nuono_core::error::{NuonoError, Result};
+use nuono_runtime::core::RuntimeActionSink;
+use nuono_runtime::domain::{ConversationRef, DeliveryTarget, IdentityRef};
+use nuono_runtime::error::{NuonoError, Result};
 use serde_json::{Value, json};
 use std::sync::{Arc, Weak};
 use tokio::io::AsyncReadExt;
 
 pub(super) struct SandboxSink {
     session: Weak<Session>,
-    config: Option<Arc<nuono_core::config::ConfigManager>>,
+    config: Option<Arc<nuono_runtime::config::ConfigManager>>,
 }
 
 impl SandboxSink {
@@ -21,7 +21,7 @@ impl SandboxSink {
         }
     }
 
-    pub(super) fn with_config(mut self, config: Arc<nuono_core::config::ConfigManager>) -> Self {
+    pub(super) fn with_config(mut self, config: Arc<nuono_runtime::config::ConfigManager>) -> Self {
         self.config = Some(config);
         self
     }
@@ -71,17 +71,17 @@ impl SandboxSink {
                 .map(|name| format!("[文件:{name}]"))
                 .unwrap_or_else(|| "[文件]".into()),
             "send_private_forward_msg" | "send_group_forward_msg" => "[转发消息]".into(),
-            _ => nuono_core::core::message_log::web_chat_message_preview(
+            _ => nuono_runtime::core::message_log::web_chat_message_preview(
                 params.get("message").unwrap_or(&Value::Null),
             ),
         };
         let state = if result.is_ok() {
-            nuono_core::core::message_log::SendState::Confirmed
+            nuono_runtime::core::message_log::SendState::Confirmed
         } else {
-            nuono_core::core::message_log::SendState::Failed
+            nuono_runtime::core::message_log::SendState::Failed
         };
         let error = result.as_ref().err().map(ToString::to_string);
-        nuono_core::core::message_log::log_web_chat_send(
+        nuono_runtime::core::message_log::log_web_chat_send(
             &conversation_id,
             scene,
             state,
@@ -133,7 +133,7 @@ impl SandboxSink {
     }
 
     fn identity(session: &Session, id: &IdentityRef) -> Result<()> {
-        use nuono_core::domain::{IdentityKind, IdentityScheme, Platform};
+        use nuono_runtime::domain::{IdentityKind, IdentityScheme, Platform};
         let expected = match id.kind() {
             IdentityKind::User => Some(session.user_id),
             IdentityKind::Group | IdentityKind::Conversation => session.group_id,
@@ -562,12 +562,12 @@ impl RuntimeActionSink for SandboxSink {
                     _ => "private",
                 };
                 let state = if result.is_ok() {
-                    nuono_core::core::message_log::SendState::Confirmed
+                    nuono_runtime::core::message_log::SendState::Confirmed
                 } else {
-                    nuono_core::core::message_log::SendState::Failed
+                    nuono_runtime::core::message_log::SendState::Failed
                 };
                 let error = result.as_ref().err().map(ToString::to_string);
-                nuono_core::core::message_log::log_web_chat_send(
+                nuono_runtime::core::message_log::log_web_chat_send(
                     &conversation_id,
                     scene,
                     state,

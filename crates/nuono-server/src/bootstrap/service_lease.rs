@@ -10,18 +10,20 @@ pub(crate) struct ServiceLease {
 
 impl ServiceLease {
     pub(crate) fn acquire(data: &Path) -> anyhow::Result<Self> {
-        if nuono_core::db::portable::cutover::startup_guard(data).exists() {
+        if nuono_runtime::db::portable::cutover::startup_guard(data).exists() {
             anyhow::bail!(
                 "部署切换尚未恢复完成，请通过 nuono-database-transfer recover 或 rollback 处理持久日志"
             );
         }
         std::fs::create_dir_all(data)?;
-        if nuono_core::db::portable::pending_operation(data)?
+        if nuono_runtime::db::portable::pending_operation(data)?
             || data.join(".portable-transfer-pending").exists()
             || data
-                .join(nuono_core::db::portable::external::PENDING)
+                .join(nuono_runtime::db::portable::external::PENDING)
                 .exists()
-            || data.join(nuono_core::db::portable::purge::PENDING).exists()
+            || data
+                .join(nuono_runtime::db::portable::purge::PENDING)
+                .exists()
         {
             anyhow::bail!(
                 "离线数据库迁移尚未完成；请使用原操作日志运行 resume-import、recover 或 purge-recover，核对数据库和资产后再启动，不能直接删除恢复标记"
@@ -86,7 +88,7 @@ mod tests {
     fn cutover_guard_blocks_startup_even_between_directory_renames() {
         let directory = tempfile::tempdir().unwrap();
         let data = directory.path().join("data");
-        let guard = nuono_core::db::portable::cutover::startup_guard(&data);
+        let guard = nuono_runtime::db::portable::cutover::startup_guard(&data);
         std::fs::write(&guard, b"operation").unwrap();
         assert!(ServiceLease::acquire(&data).is_err());
         assert!(!data.exists());

@@ -122,9 +122,10 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
         "nuono-agent",
         "nuono-storage",
         "nuono-error",
-        "nuono-core",
+        "nuono-runtime",
         "nuono-server",
         "nuono-tooling",
+        "nuono-cli",
         "nuono-plugin",
         "nuono-canvas",
         "nuono-host-ext",
@@ -139,34 +140,40 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
             bail!("missing workspace package: {name}");
         }
     }
-    prohibit_chain(
+    let tooling_forbidden = BTreeSet::from([
+        "nuono-runtime",
+        "nuono-server",
+        "nuono-storage",
+        "nuono-app",
+        "nuono-agent",
+        "nuono-plugin",
+        "nuono-canvas",
+        "nuono-host-ext",
+        "nuono-adapter",
+        "nuono-cli",
+        "sea-orm",
+        "sqlx",
+        "sqlx-core",
+        "sqlx-postgres",
+        "sqlx-sqlite",
+        "axum",
+        "reqwest",
+        "utoipa",
+    ]);
+    prohibit_chain(workspace, "nuono-tooling", &tooling_forbidden, errors);
+    let mut cli_forbidden = tooling_forbidden;
+    cli_forbidden.remove("nuono-cli");
+    prohibit_chain(workspace, "nuono-cli", &cli_forbidden, errors);
+    prohibit(
         workspace,
-        "nuono-tooling",
-        &BTreeSet::from([
-            "nuono-core",
-            "nuono-server",
-            "nuono-storage",
-            "nuono-app",
-            "nuono-agent",
-            "nuono-plugin",
-            "nuono-canvas",
-            "nuono-host-ext",
-            "nuono-adapter",
-            "sea-orm",
-            "sqlx",
-            "sqlx-core",
-            "sqlx-postgres",
-            "sqlx-sqlite",
-            "axum",
-            "reqwest",
-            "utoipa",
-        ]),
+        "nuono-runtime",
+        &BTreeSet::from(["nuono-tooling", "nuono-cli"]),
         errors,
     );
     prohibit(
         workspace,
-        "nuono-core",
-        &BTreeSet::from(["nuono-tooling"]),
+        "nuono-server",
+        &BTreeSet::from(["nuono-cli"]),
         errors,
     );
     let installed_adapters: BTreeSet<_> = workspace
@@ -182,11 +189,11 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
         "nuono-adapter-qq",
         "nuono-qq-sdk",
     ]);
-    for host in ["nuono-core", "nuono-server"] {
+    for host in ["nuono-runtime", "nuono-server"] {
         prohibit_chain(workspace, host, &adapters, errors);
     }
     let mut adapter_sdk_forbidden = BTreeSet::from([
-        "nuono-core",
+        "nuono-runtime",
         "nuono-server",
         "nuono-storage",
         "nuono-agent",
@@ -213,7 +220,7 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
         errors,
     );
     let mut app_forbidden = BTreeSet::from([
-        "nuono-core",
+        "nuono-runtime",
         "nuono-storage",
         "nuono-agent",
         "sqlx",
@@ -247,7 +254,7 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
         errors,
     );
     let mut agent_forbidden = BTreeSet::from([
-        "nuono-core",
+        "nuono-runtime",
         "nuono-server",
         "nuono-storage",
         "nuono-plugin",
@@ -267,7 +274,7 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
     let mut ai_host_forbidden = BTreeSet::from([
         "nuono-app",
         "nuono-agent",
-        "nuono-core",
+        "nuono-runtime",
         "nuono-server",
         "nuono-storage",
         "nuono-plugin",
@@ -368,7 +375,7 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
         workspace,
         "nuono-storage",
         &BTreeSet::from([
-            "nuono-core",
+            "nuono-runtime",
             "nuono-server",
             "nuono-agent",
             "nuono-plugin",
@@ -382,7 +389,7 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
             workspace,
             name,
             &BTreeSet::from([
-                "nuono-core",
+                "nuono-runtime",
                 "nuono-storage",
                 "nuono-server",
                 "nuono-agent",
@@ -440,8 +447,9 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
     );
     let mut plugin_forbidden = BTreeSet::from([
         "nuono-tooling",
+        "nuono-cli",
         "nuono-adapter",
-        "nuono-core",
+        "nuono-runtime",
         "nuono-storage",
         "nuono-server",
         "nuono-agent",
@@ -502,7 +510,7 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
     }
     prohibit(
         workspace,
-        "nuono-core",
+        "nuono-runtime",
         &BTreeSet::from(["axum", "tower", "tower-http", "libloading", "sqlx"]),
         errors,
     );
@@ -519,8 +527,8 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
             .collect(),
         errors,
     );
-    if !dependencies(workspace, "nuono-core").contains("nuono-plugin") {
-        errors.push("nuono-core must use the shared plugin SDK directly".into());
+    if !dependencies(workspace, "nuono-runtime").contains("nuono-plugin") {
+        errors.push("nuono-runtime must use the shared plugin SDK directly".into());
     }
     Ok(())
 }
@@ -610,7 +618,7 @@ pub fn run(root: &Path) -> Result<()> {
             "SDK Agent contracts and legacy paths must be exported explicitly",
         ),
         (
-            &["crates/nuono-core/src/config/plugin_files.rs"][..],
+            &["crates/nuono-runtime/src/config/plugin_files.rs"][..],
             r"\bcrate\s*::\s*service\s*::",
             "configuration files publish snapshots; consumers own derived-cache invalidation",
         ),
@@ -649,19 +657,19 @@ pub fn run(root: &Path) -> Result<()> {
     }
     let query = Regex::new(r"\.orm\s*\(|Entity\s*::")?;
     for path in [
-        "crates/nuono-core/src/core/filter.rs",
-        "crates/nuono-core/src/service/groups.rs",
-        "crates/nuono-core/src/service/bot_instances.rs",
-        "crates/nuono-core/src/service/messages.rs",
-        "crates/nuono-core/src/service/bots.rs",
-        "crates/nuono-core/src/service/plugins.rs",
-        "crates/nuono-core/src/service/plugin_debug.rs",
-        "crates/nuono-core/src/service/security.rs",
-        "crates/nuono-core/src/service/tasks.rs",
-        "crates/nuono-core/src/service/scheduler.rs",
-        "crates/nuono-core/src/service/stats.rs",
-        "crates/nuono-core/src/service/group_plugins.rs",
-        "crates/nuono-core/src/service/pubsub/subscriptions.rs",
+        "crates/nuono-runtime/src/core/filter.rs",
+        "crates/nuono-runtime/src/service/groups.rs",
+        "crates/nuono-runtime/src/service/bot_instances.rs",
+        "crates/nuono-runtime/src/service/messages.rs",
+        "crates/nuono-runtime/src/service/bots.rs",
+        "crates/nuono-runtime/src/service/plugins.rs",
+        "crates/nuono-runtime/src/service/plugin_debug.rs",
+        "crates/nuono-runtime/src/service/security.rs",
+        "crates/nuono-runtime/src/service/tasks.rs",
+        "crates/nuono-runtime/src/service/scheduler.rs",
+        "crates/nuono-runtime/src/service/stats.rs",
+        "crates/nuono-runtime/src/service/group_plugins.rs",
+        "crates/nuono-runtime/src/service/pubsub/subscriptions.rs",
     ] {
         let body = source(root, path)?
             .lines()
@@ -694,7 +702,7 @@ pub fn run(root: &Path) -> Result<()> {
     let concrete_adapter_import = Regex::new(
         r"\b(?:use|extern\s+crate)\s+nuono_(?:adapter_(?:onebot|telegram|discord|feishu|qq)|qq_sdk)\b",
     )?;
-    for path in ["crates/nuono-core/src", "crates/nuono-server/src"] {
+    for path in ["crates/nuono-runtime/src", "crates/nuono-server/src"] {
         check_source_tree(
             root,
             &root.join(path),
@@ -705,7 +713,7 @@ pub fn run(root: &Path) -> Result<()> {
     }
     check_pattern(
         root,
-        "crates/nuono-core/src/domain/normalizer.rs",
+        "crates/nuono-runtime/src/domain/normalizer.rs",
         r"\bfn\s+(?:normalize_(?:onebot|telegram|discord|feishu|qq_official)|feishu_namespace|message_id|event_id|occurred_at)\b",
         "native event rules belong in adapters",
         &mut errors,
@@ -799,9 +807,10 @@ mod tests {
             "nuono-agent",
             "nuono-storage",
             "nuono-error",
-            "nuono-core",
+            "nuono-runtime",
             "nuono-server",
             "nuono-tooling",
+            "nuono-cli",
             "nuono-plugin",
             "nuono-canvas",
             "nuono-host-ext",
@@ -817,7 +826,7 @@ mod tests {
         .collect();
         for (name, dependencies) in [
             (
-                "nuono-core",
+                "nuono-runtime",
                 vec!["nuono-agent", "nuono-plugin", "nuono-ai-provider"],
             ),
             (
@@ -833,6 +842,7 @@ mod tests {
             ("nuono-storage", vec!["nuono-app", "nuono-memory"]),
             ("nuono-memory", vec!["nuono-ai", "nuono-rag", "nuono-error"]),
             ("nuono-ai-provider", vec!["nuono-ai", "reqwest"]),
+            ("nuono-cli", vec!["nuono-tooling"]),
             ("nuono-rag", vec!["nuono-ai"]),
         ] {
             workspace.insert(

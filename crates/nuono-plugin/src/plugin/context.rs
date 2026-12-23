@@ -15,7 +15,7 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// 宿主构造 [`PluginContext`] 使用的内部部件包（供 `nuono-core` 与 `nuono-plugin-test` 装配）。
+/// 宿主构造 [`PluginContext`] 使用的内部部件包（供 `nuono-runtime` 与 `nuono-plugin-test` 装配）。
 #[doc(hidden)]
 pub struct PluginContextParts {
     pub db: Database,

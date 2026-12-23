@@ -86,7 +86,7 @@ pub(crate) fn git_sync_with_network(
     network: &source_build::SourceNetwork,
 ) -> Result<String, String> {
     nuono_tooling::git::run_with_network(target, args, timeout, network).map_err(|error| {
-        let detail = nuono_core::telemetry::sanitize_file_line(error.stderr()).0;
+        let detail = nuono_runtime::telemetry::sanitize_file_line(error.stderr()).0;
         if detail.is_empty() {
             error.to_string()
         } else {
@@ -306,7 +306,7 @@ pub(crate) fn target_policy(
 }
 
 fn text_field(value: &str) -> String {
-    nuono_core::telemetry::sanitize_file_line(value)
+    nuono_runtime::telemetry::sanitize_file_line(value)
         .0
         .chars()
         .filter(|c| !c.is_control())
@@ -659,7 +659,7 @@ pub(crate) async fn history_view(
 async fn local_published_plugin(
     id: &str,
     repo: Option<&str>,
-    cfg: &nuono_core::config::PluginStoreConfig,
+    cfg: &nuono_runtime::config::PluginStoreConfig,
 ) -> Result<Option<StorePlugin>, String> {
     let root = store_root()?;
     let cached = crate::plugin_catalog::cached_plugins(&root, cfg.effective_index_url())
