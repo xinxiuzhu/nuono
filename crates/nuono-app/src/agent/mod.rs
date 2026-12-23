@@ -59,6 +59,12 @@ pub struct AgentContext {
     /// 解析后的宿主群组 ID（`nuono_groups.id`），用于 Token 归属统计与群组配额校验。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_group_id: Option<i64>,
+    /// 发言人可读显示名（群聊优先取群名片 `sender.card`，否则取昵称 `sender.nickname`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker_name: Option<String>,
+    /// 发言人在当前群聊中的身份标签（如 `群主`、`管理员`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker_role: Option<String>,
 }
 
 /// 随入站消息附带或由宿主自动补齐的被引用消息快照。
@@ -256,6 +262,8 @@ impl AgentContext {
             reply_to_snapshot: None,
             quota_account_id: Some(account_id),
             quota_group_id: None,
+            speaker_name: None,
+            speaker_role: None,
         }
     }
 
@@ -283,6 +291,8 @@ impl AgentContext {
             None | Some(serde_json::Value::Null) => None,
             Some(value) => Some(value.as_i64()?),
         };
+
+        let (speaker_name, speaker_role) = extract_sender_profile(event);
 
         Some(Self {
             account_chat: None,
@@ -313,6 +323,8 @@ impl AgentContext {
             reply_to_snapshot: None,
             quota_account_id: None,
             quota_group_id: None,
+            speaker_name,
+            speaker_role,
         })
     }
 
@@ -337,6 +349,10 @@ impl AgentContext {
         let mentioned=message.segments.iter().any(|segment|matches!(segment,nuono_domain::MessageSegment::At {user_id} if user_id==event.bot.account_id.value().as_str()));
         let input = input::MessageInput::from_segments(&message.segments);
         let content = input.content;
+        let (msg_name, msg_role) = extract_sender_profile(&message.raw);
+        let (evt_name, evt_role) = extract_sender_profile(&event.raw);
+        let speaker_name = msg_name.or(evt_name);
+        let speaker_role = msg_role.or(evt_role);
         Some(Self {
             account_chat: None,
             persona: None,
@@ -360,6 +376,8 @@ impl AgentContext {
             reply_to_snapshot: input.reply_to_snapshot,
             quota_account_id: None,
             quota_group_id: None,
+            speaker_name,
+            speaker_role,
         })
     }
 
@@ -394,6 +412,7 @@ impl AgentContext {
                 ),
                 _ => ("private", None, None),
             };
+            let (speaker_name, speaker_role) = extract_sender_profile(&domain.raw);
             return Some(Self {
                 account_chat: None,
                 persona: None,
@@ -417,6 +436,8 @@ impl AgentContext {
                 reply_to_snapshot: None,
                 quota_account_id: None,
                 quota_group_id: None,
+                speaker_name,
+                speaker_role,
             });
         }
 
@@ -456,6 +477,8 @@ impl AgentContext {
             "private"
         };
 
+        let (speaker_name, speaker_role) = extract_sender_profile(event);
+
         Some(Self {
             account_chat: None,
             persona: None,
@@ -478,7 +501,29 @@ impl AgentContext {
             reply_to_snapshot: None,
             quota_account_id: None,
             quota_group_id: None,
+            speaker_name,
+            speaker_role,
         })
+    }
+
+    /// 生成供群聊提示词使用的可读发言人身份锚点（例如 `荧惑（群主，ID: 2609145334）`）。
+    pub fn speaker_display_label(&self) -> String {
+        let uid = self.user_identity();
+        match (
+            self.speaker_name.as_deref().filter(|s| !s.is_empty()),
+            self.speaker_role.as_deref().filter(|s| !s.is_empty()),
+        ) {
+            (Some(name), Some(role)) => format!("{name}（{role}，ID: {uid}）"),
+            (Some(name), None) => format!("{name}（ID: {uid}）"),
+            (None, Some(role)) => format!("{role}（ID: {uid}）"),
+            (None, None) => format!("ID: {uid}"),
+        }
+    }
+
+    /// 群聊或频道会话中附加在当前用户消息末尾的发言人锚点，防止模型把其他群友的外号套到当前发言人头上。
+    pub fn current_speaker_anchor(&self) -> Option<String> {
+        self.is_shared_conversation()
+            .then(|| format!("[当前发言人：{}]", self.speaker_display_label()))
     }
     pub fn user_identity(&self) -> String {
         self.native
@@ -664,6 +709,34 @@ fn value_to_string(value: &serde_json::Value) -> Option<String> {
         .map(str::to_string)
         .or_else(|| value.as_i64().map(|id| id.to_string()))
         .or_else(|| value.as_u64().map(|id| id.to_string()))
+}
+
+/// 从 OneBot / 各平台原始事件 JSON 中提取发言人可读名称（群名片优先于昵称）与群身份标签。
+fn extract_sender_profile(raw: &serde_json::Value) -> (Option<String>, Option<String>) {
+    let Some(sender) = raw.get("sender").and_then(serde_json::Value::as_object) else {
+        return (None, None);
+    };
+    let name = ["card", "nickname"]
+        .into_iter()
+        .find_map(|key| sender.get(key).and_then(serde_json::Value::as_str))
+        .map(|text| {
+            text.chars()
+                .filter(|ch| !ch.is_control())
+                .collect::<String>()
+        })
+        .map(|text| text.trim().chars().take(64).collect::<String>())
+        .filter(|text| !text.is_empty());
+    let role = sender
+        .get("role")
+        .and_then(serde_json::Value::as_str)
+        .and_then(
+            |raw_role| match raw_role.trim().to_ascii_lowercase().as_str() {
+                "owner" => Some("群主".to_owned()),
+                "admin" => Some("管理员".to_owned()),
+                _ => None,
+            },
+        );
+    (name, role)
 }
 
 pub mod store;

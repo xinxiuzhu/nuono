@@ -183,6 +183,10 @@ pub(crate) struct StoreJobSchema {
     pub staged_name: Option<String>,
     pub runtime_name: Option<String>,
     pub previously_enabled: bool,
+    #[serde(default)]
+    pub purge_config: bool,
+    #[serde(default)]
+    pub purge_data: bool,
     #[schema(value_type = Option<SourcePluginSchema>)]
     pub expected: Option<SourcePlugin>,
     /// 本次任务编译产出的可执行文件完整插件清单与二进制 SHA-256 摘要。
@@ -221,6 +225,8 @@ const _: fn(&StoreJob) = |source| {
         staged_name,
         runtime_name,
         previously_enabled,
+        purge_config,
+        purge_data,
         expected,
         artifact,
         failed_extensions,
@@ -246,6 +252,8 @@ const _: fn(&StoreJob) = |source| {
     let _: &Option<String> = staged_name;
     let _: &Option<String> = runtime_name;
     let _: &bool = previously_enabled;
+    let _: &bool = purge_config;
+    let _: &bool = purge_data;
     let _: &Option<SourcePlugin> = expected;
     let _: &Option<BuildArtifact> = artifact;
     let _: &Vec<FailedExtension> = failed_extensions;

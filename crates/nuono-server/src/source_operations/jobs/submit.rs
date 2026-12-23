@@ -116,6 +116,8 @@ pub(crate) async fn submit_framework_checkout_with_isolations(
         staged_name: None,
         runtime_name: None,
         previously_enabled: false,
+        purge_config: false,
+        purge_data: false,
         expected: None,
         artifact: None,
         failed_extensions: Vec::new(),
@@ -270,6 +272,8 @@ pub(crate) async fn submit_enable(state: OperationContext, id: String) -> OpResu
         staged_name: None,
         runtime_name: None,
         previously_enabled: false,
+        purge_config: false,
+        purge_data: false,
         expected: None,
         artifact: None,
         failed_extensions: Vec::new(),
@@ -396,6 +400,29 @@ pub(crate) async fn submit_link_install(
         None,
         None,
         explicit_id,
+        false,
+        false,
+    )
+    .await
+}
+
+/// 提交源码扩展卸载任务，并记录重启生效后是否同步清理配置或业务数据。
+pub(crate) async fn submit_uninstall(
+    state: OperationContext,
+    id: String,
+    purge_config: bool,
+    purge_data: bool,
+) -> OpResult<StoreJob> {
+    submit_with_id_mode(
+        state,
+        id,
+        "uninstall",
+        None,
+        None,
+        None,
+        true,
+        purge_config,
+        purge_data,
     )
     .await
 }
@@ -416,10 +443,16 @@ pub(crate) async fn submit(
         target_commit,
         expected_source_commit,
         true,
+        false,
+        false,
     )
     .await
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "内部统一提交入口透传任务类型、目标提交与卸载清理选项"
+)]
 async fn submit_with_id_mode(
     state: OperationContext,
     id: String,
@@ -428,6 +461,8 @@ async fn submit_with_id_mode(
     target_commit: Option<String>,
     expected_source_commit: Option<String>,
     explicit_id: bool,
+    purge_config: bool,
+    purge_data: bool,
 ) -> OpResult<StoreJob> {
     let (kind, id) = crate::source_operations::parse_source_key(&id).map_err(OpError::invalid)?;
     if !is_valid_plugin_id(&id) {
@@ -546,6 +581,7 @@ async fn submit_with_id_mode(
         validation.map_err(OpError::conflict)?;
     }
     let now = chrono::Utc::now().to_rfc3339();
+    let allow_purge = operation == "uninstall" && kind == SourceKind::Plugin;
     let job = StoreJob {
         kind,
         id: uuid::Uuid::new_v4().to_string(),
@@ -565,6 +601,8 @@ async fn submit_with_id_mode(
         staged_name: None,
         runtime_name: None,
         previously_enabled: false,
+        purge_config: allow_purge && purge_config,
+        purge_data: allow_purge && purge_data,
         expected: None,
         artifact: None,
         failed_extensions: Vec::new(),

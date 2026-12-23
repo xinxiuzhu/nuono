@@ -275,6 +275,8 @@ fn context(query: &str) -> AgentContext {
         reply_to_snapshot: None,
         quota_account_id: None,
         quota_group_id: None,
+        speaker_name: None,
+        speaker_role: None,
     }
 }
 async fn ask(runtime: AgentRuntime, query: &str) {

@@ -55,7 +55,7 @@ pub(super) struct SteeringQueue {
 #[serde(untagged)]
 pub(crate) enum SteeringInput {
     Text(String),
-    Message(HistoryMessage),
+    Message(Box<HistoryMessage>),
 }
 
 impl SteeringInput {

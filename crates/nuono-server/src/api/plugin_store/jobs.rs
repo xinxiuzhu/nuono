@@ -28,6 +28,17 @@ struct JobQuery {
     log_id: Option<String>,
 }
 
+#[derive(Deserialize, Default, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct UninstallQuery {
+    /// 重启生效后是否同步删除该插件的配置与密钥（默认保留）。
+    #[serde(default)]
+    purge_config: bool,
+    /// 重启生效后是否同步删除该插件的键值存储、专属业务表与本地数据目录（默认保留）。
+    #[serde(default)]
+    purge_data: bool,
+}
+
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 #[schema(as = api::plugin_store::IsolateExtensionBody)]
@@ -130,12 +141,13 @@ async fn enable_extension(
         Err(error) => ApiResponse::from_err(&error.0),
     }
 }
-#[utoipa::path(delete, path="/store/uninstall/{id}", operation_id="plugin_store_uninstall", tag="plugin_store", params(("id"=String,Path)), responses((status=200, body=ApiResponse<crate::source_schemas::StoreJobSchema>)))]
+#[utoipa::path(delete, path="/store/uninstall/{id}", operation_id="plugin_store_uninstall", tag="plugin_store", params(("id"=String,Path), UninstallQuery), responses((status=200, body=ApiResponse<crate::source_schemas::StoreJobSchema>)))]
 async fn uninstall(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<UninstallQuery>,
 ) -> crate::api::ApiReply<StoreJob> {
-    match jobs::submit(context(&state), id, "uninstall", None, None, None).await {
+    match jobs::submit_uninstall(context(&state), id, query.purge_config, query.purge_data).await {
         Ok(job) => ApiResponse::ok(job),
         Err(error) => ApiResponse::from_err(&error.0),
     }

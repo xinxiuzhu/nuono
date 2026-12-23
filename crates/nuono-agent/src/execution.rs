@@ -342,6 +342,8 @@ impl ToolExecutionService {
             reply_to_snapshot: None,
             quota_account_id: None,
             quota_group_id: None,
+            speaker_name: None,
+            speaker_role: None,
         };
         let ctx = match claimed.context_json.as_deref() {
             Some(value) => match serde_json::from_str(value) {

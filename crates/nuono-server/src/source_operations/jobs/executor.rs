@@ -424,7 +424,20 @@ pub(super) async fn run_job(
     let publication = source_build::prepare_job_candidate(root, &artifact, &job.id, &build_lock)
         .map_err(|e| format!("{e:#}"))?;
     let restart_message = if job.operation == "uninstall" {
-        "卸载部署已完成，等待重启后生效（可继续调整其他插件后统一重启）；配置文件、密钥及业务数据保留"
+        match (job.purge_config, job.purge_data) {
+            (true, true) => {
+                "卸载部署已完成，等待重启后生效；重启进入新程序后将自动清理该插件的配置、密钥与业务数据"
+            }
+            (true, false) => {
+                "卸载部署已完成，等待重启后生效；重启进入新程序后将自动清理该插件的配置与密钥，业务数据保留"
+            }
+            (false, true) => {
+                "卸载部署已完成，等待重启后生效；重启进入新程序后将自动清理该插件的业务数据，配置与密钥保留"
+            }
+            (false, false) => {
+                "卸载部署已完成，等待重启后生效（可继续调整其他插件后统一重启）；配置文件、密钥及业务数据保留"
+            }
+        }
     } else {
         "部署已完成，等待重启后生效（可继续安装或更新其他插件后统一重启）；配置文件、密钥及业务数据保留"
     };

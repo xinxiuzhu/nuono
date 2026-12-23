@@ -405,6 +405,8 @@ fn create_restart_prebuild_job(
         staged_name: None,
         runtime_name: None,
         previously_enabled: false,
+        purge_config: false,
+        purge_data: false,
         expected: None,
         artifact: None,
         failed_extensions: Vec::new(),

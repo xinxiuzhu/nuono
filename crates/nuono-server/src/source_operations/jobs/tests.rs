@@ -24,6 +24,8 @@ fn job(operation: &str) -> StoreJob {
         staged_name: Some(".nuono-removed-fixture".into()),
         runtime_name: None,
         previously_enabled: false,
+        purge_config: false,
+        purge_data: false,
         expected: None,
         artifact: None,
         failed_extensions: Vec::new(),

@@ -296,4 +296,68 @@ impl Database {
         tx.commit().await?;
         Ok(())
     }
+
+    /// 按平台与原生发言人标识批量查询最近记录的昵称/群名片（同群记录优先于跨群记录）。
+    #[tracing::instrument(skip(self, sender_ids), err(Debug))]
+    pub async fn resolve_sender_nicknames(
+        &self,
+        platform: &str,
+        native_group_id: Option<&str>,
+        sender_ids: &[String],
+    ) -> Result<HashMap<String, String>> {
+        let unique: Vec<String> = sender_ids
+            .iter()
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty())
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect();
+        if unique.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let scan_limit = (unique.len() as u64).saturating_mul(8).clamp(64, 600);
+        let mut names = HashMap::with_capacity(unique.len());
+        if let Some(gid) = native_group_id.filter(|s| !s.trim().is_empty()) {
+            let group_rows = messages::Entity::find()
+                .filter(messages::Column::Platform.eq(platform))
+                .filter(messages::Column::NativeGroupId.eq(gid))
+                .filter(messages::Column::NativeSenderId.is_in(unique.clone()))
+                .filter(messages::Column::SenderNickname.is_not_null())
+                .order_by_desc(messages::Column::Id)
+                .limit(scan_limit)
+                .all(self.orm())
+                .await?;
+            for row in group_rows {
+                if let (Some(uid), Some(nick)) = (row.native_sender_id, row.sender_nickname) {
+                    let clean = nick.trim();
+                    if !clean.is_empty() {
+                        names.entry(uid).or_insert_with(|| clean.to_owned());
+                    }
+                }
+            }
+        }
+        let missing: Vec<String> = unique
+            .into_iter()
+            .filter(|id| !names.contains_key(id))
+            .collect();
+        if !missing.is_empty() {
+            let fallback_rows = messages::Entity::find()
+                .filter(messages::Column::Platform.eq(platform))
+                .filter(messages::Column::NativeSenderId.is_in(missing))
+                .filter(messages::Column::SenderNickname.is_not_null())
+                .order_by_desc(messages::Column::Id)
+                .limit(scan_limit)
+                .all(self.orm())
+                .await?;
+            for row in fallback_rows {
+                if let (Some(uid), Some(nick)) = (row.native_sender_id, row.sender_nickname) {
+                    let clean = nick.trim();
+                    if !clean.is_empty() {
+                        names.entry(uid).or_insert_with(|| clean.to_owned());
+                    }
+                }
+            }
+        }
+        Ok(names)
+    }
 }

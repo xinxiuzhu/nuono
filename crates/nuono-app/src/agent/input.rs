@@ -173,6 +173,10 @@ fn usable_inline_image_data_uri(source: &str) -> bool {
 pub struct HistoryMessage {
     version: u8,
     pub speaker: IdentityRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker_role: Option<String>,
     pub message_id: Option<String>,
     pub content: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -188,6 +192,8 @@ impl HistoryMessage {
         Self {
             version: HISTORY_VERSION,
             speaker: speaker(ctx),
+            speaker_name: ctx.speaker_name.clone(),
+            speaker_role: ctx.speaker_role.clone(),
             message_id: ctx.message_id.clone(),
             content: content.to_string(),
             images: bounded_images(&ctx.images),
@@ -211,7 +217,12 @@ impl HistoryMessage {
 
     pub fn chat_message(&self) -> ChatMessage {
         let content = if self.shared || self.reply_to_message_id.is_some() {
-            format!("[消息信息: {}]\n{}", self.metadata(), self.content)
+            format!(
+                "[消息信息: {} | {}]\n{}",
+                self.speaker_badge(),
+                self.metadata(),
+                self.content
+            )
         } else {
             self.content.clone()
         };
@@ -221,16 +232,42 @@ impl HistoryMessage {
     /// 生成供上下文展示的被引用消息摘要文本（调用方可在需要时单独附加 `images`）。
     pub fn reply_excerpt(&self) -> String {
         let content: String = self.content.chars().take(4096).collect();
-        format!("[引用消息信息: {}]\n{content}", self.metadata())
+        format!(
+            "[引用消息信息: {} | {}]\n{content}",
+            self.speaker_badge(),
+            self.metadata()
+        )
+    }
+
+    /// 生成便于大模型一眼分辨成员身份的可读发言人前缀（包含群名片/昵称、群身份与原生 ID）。
+    fn speaker_badge(&self) -> String {
+        let uid = self.speaker.value().as_str();
+        match (
+            self.speaker_name.as_deref().filter(|s| !s.is_empty()),
+            self.speaker_role.as_deref().filter(|s| !s.is_empty()),
+        ) {
+            (Some(name), Some(role)) => format!("发言人={name}({role}, ID:{uid})"),
+            (Some(name), None) => format!("发言人={name}(ID:{uid})"),
+            (None, Some(role)) => format!("发言人={role}(ID:{uid})"),
+            (None, None) => format!("发言人=ID:{uid}"),
+        }
     }
 
     fn metadata(&self) -> String {
-        serde_json::json!({
-            "speaker": self.speaker,
-            "message_id": self.message_id,
-            "reply_to_message_id": self.reply_to_message_id,
-        })
-        .to_string()
+        let mut obj = serde_json::Map::new();
+        if let Some(name) = self.speaker_name.as_deref().filter(|s| !s.is_empty()) {
+            obj.insert("speaker_name".into(), serde_json::json!(name));
+        }
+        if let Some(role) = self.speaker_role.as_deref().filter(|s| !s.is_empty()) {
+            obj.insert("speaker_role".into(), serde_json::json!(role));
+        }
+        obj.insert("speaker".into(), serde_json::json!(&self.speaker));
+        obj.insert("message_id".into(), serde_json::json!(&self.message_id));
+        obj.insert(
+            "reply_to_message_id".into(),
+            serde_json::json!(&self.reply_to_message_id),
+        );
+        serde_json::Value::Object(obj).to_string()
     }
 }
 
@@ -246,10 +283,19 @@ impl AgentContext {
         if !self.is_shared_conversation() {
             return content.into();
         }
-        let metadata = serde_json::json!({
-            "in_reply_to_speaker": speaker(self),
-            "in_reply_to_message_id": self.message_id,
-        });
+        let mut obj = serde_json::Map::new();
+        if let Some(name) = self.speaker_name.as_deref().filter(|s| !s.is_empty()) {
+            obj.insert("in_reply_to_speaker_name".into(), serde_json::json!(name));
+        }
+        obj.insert(
+            "in_reply_to_speaker".into(),
+            serde_json::json!(speaker(self)),
+        );
+        obj.insert(
+            "in_reply_to_message_id".into(),
+            serde_json::json!(&self.message_id),
+        );
+        let metadata = serde_json::Value::Object(obj);
         format!("[AI 回复信息: {metadata}]\n{content}")
     }
 
@@ -387,7 +433,13 @@ pub fn trim_history_images(messages: &mut [ChatMessage]) {
 /// 按括号深度与 JSON 字符串转义匹配闭合 `]`，既支持单行也支持换行折行后的 JSON，不会误伤正文中的普通方括号（例如 `[表情: 开心]`）。
 #[must_use]
 pub fn strip_leaked_history_metadata(content: &str) -> String {
-    const PREFIXES: &[&str] = &["[AI 回复信息:", "[消息信息:", "[引用消息信息:"];
+    const PREFIXES: &[&str] = &[
+        "[AI 回复信息:",
+        "[消息信息:",
+        "[引用消息信息:",
+        "[当前发言人：",
+        "[当前发言人:",
+    ];
     let mut rest = content;
     let mut stripped_any = false;
     loop {
@@ -875,5 +927,59 @@ mod tests {
 
         let normal = "[表情: 开心] 普通回复 [方括号]";
         assert_eq!(strip_leaked_history_metadata(normal), normal);
+
+        let anchor = "[当前发言人：荧惑（群主，ID: 2609145334）]\n111 怎么啦";
+        assert_eq!(strip_leaked_history_metadata(anchor), "111 怎么啦");
+    }
+
+    #[test]
+    fn group_messages_distinguish_different_speakers_by_name_role_and_id() {
+        let mikoto = AgentContext::from_runtime_event(
+            3292875604,
+            &json!({
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 1075905724_i64,
+                "user_id": 111111111_i64,
+                "message_id": "m-mikoto",
+                "message": "摸摸摸摸",
+                "sender": { "user_id": 111111111_i64, "nickname": "Mikoto", "role": "member" }
+            }),
+        )
+        .unwrap();
+        let owner = AgentContext::from_runtime_event(
+            3292875604,
+            &json!({
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 1075905724_i64,
+                "user_id": 2609145334_i64,
+                "message_id": "m-owner",
+                "message": "111",
+                "sender": { "user_id": 2609145334_i64, "card": "荧惑", "nickname": "旧昵称", "role": "owner" }
+            }),
+        )
+        .unwrap();
+
+        assert_eq!(mikoto.speaker_name.as_deref(), Some("Mikoto"));
+        assert_eq!(mikoto.speaker_role, None);
+        assert_eq!(owner.speaker_name.as_deref(), Some("荧惑"));
+        assert_eq!(owner.speaker_role.as_deref(), Some("群主"));
+
+        let mikoto_hist =
+            HistoryMessage::decode(USER_CONTEXT_ROLE, &mikoto.history_content("摸摸摸摸")).unwrap();
+        let mikoto_chat = mikoto_hist.chat_message();
+        assert!(mikoto_chat.content.contains("发言人=Mikoto(ID:111111111)"));
+
+        let owner_msg = owner.user_message("111");
+        assert!(
+            owner_msg
+                .content
+                .contains("发言人=荧惑(群主, ID:2609145334)")
+        );
+        assert_eq!(
+            owner.current_speaker_anchor().as_deref(),
+            Some("[当前发言人：荧惑（群主，ID: 2609145334）]")
+        );
     }
 }

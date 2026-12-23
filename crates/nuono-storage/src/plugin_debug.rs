@@ -7,7 +7,7 @@ use sea_orm::{
 use serde::{Deserialize, Serialize};
 
 use crate::db::Database;
-use crate::entity::{audit_events, plugin_kv};
+use crate::entity::{audit_events, plugin_kv, plugin_overrides, plugins};
 use crate::error::{NuonoError, Result};
 
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
@@ -262,6 +262,187 @@ pub async fn clear_plugin_kv(
     })
 }
 
+/// 卸载插件重启生效后执行可选存储清理的回执。
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct PurgeUninstalledPluginResult {
+    pub plugin_id: String,
+    pub config_purged: bool,
+    pub overrides_deleted: u64,
+    pub secrets_deleted: u64,
+    pub kv_deleted: u64,
+    pub tables_dropped: Vec<String>,
+}
+
+impl Database {
+    /// 清理已卸载插件的配置/密钥与/或业务数据（仅应在确认新进程已不再加载该插件后调用）。
+    ///
+    /// - `purge_config`: 删除群/个人覆盖与该插件归属密钥；若同时保留业务表，则仅将 `nuono_plugins` 配置列复位为默认，
+    ///   保留 `table_prefix`/`portable_manifest_json` 以维护跨库备份的表归属台账；若未声明业务表或同时清理数据，则移除整行。
+    /// - `purge_data`: 清空 `nuono_plugin_kv`，按外键拓扑顺序删除插件声明的全部专属 SQL 业务表与迁移记录，并同步重置台账。
+    pub async fn purge_uninstalled_plugin(
+        &self,
+        plugin_id: &str,
+        purge_config: bool,
+        purge_data: bool,
+        actor: &str,
+    ) -> Result<PurgeUninstalledPluginResult> {
+        let plugin_id = plugin_id.trim();
+        if plugin_id.is_empty() {
+            return Err(NuonoError::InvalidInput("插件 ID 不能为空".into()));
+        }
+        let mut result = PurgeUninstalledPluginResult {
+            plugin_id: plugin_id.to_owned(),
+            ..Default::default()
+        };
+        if !purge_config && !purge_data {
+            return Ok(result);
+        }
+
+        if purge_data {
+            // 先查该插件在持久化台账中声明的专属 SQL 业务表，仅对当前仍存在的表执行外键安全删表。
+            let declared_tables = if let Some(row) =
+                plugins::Entity::find_by_id(plugin_id.to_owned())
+                    .one(self.orm())
+                    .await?
+                && let Some(raw_manifest) = row.portable_manifest_json.as_deref()
+            {
+                let manifest: nuono_app::plugin_manifest::PortableManifest =
+                    crate::portable::parse_document(raw_manifest.as_bytes())?;
+                crate::portable::manifest_tables(&manifest)?
+            } else {
+                std::collections::BTreeSet::new()
+            };
+            if !declared_tables.is_empty() {
+                let existing: std::collections::HashSet<String> = self
+                    .inspect_tables()
+                    .await?
+                    .into_iter()
+                    .map(|info| info.name)
+                    .collect();
+                let to_drop: Vec<String> = declared_tables
+                    .into_iter()
+                    .filter(|table| existing.contains(table))
+                    .collect();
+                if !to_drop.is_empty() {
+                    let dropped = self
+                        .drop_tables(
+                            &crate::db::DropTablesRequest {
+                                tables: to_drop,
+                                confirm: true,
+                            },
+                            actor,
+                        )
+                        .await?;
+                    result.tables_dropped = dropped.dropped_tables;
+                }
+            }
+
+            let kv_res = clear_plugin_kv(
+                self,
+                &ClearPluginKvRequest {
+                    plugin_id: plugin_id.to_owned(),
+                    confirm: true,
+                },
+                actor,
+            )
+            .await?;
+            result.kv_deleted = kv_res.deleted_count;
+
+            // 清理残留迁移记录并置空存储清单（若插件此前未建表或已手动删过部分表）。
+            let tx = self.begin_write().await?;
+            tx.execute_raw(Statement::from_sql_and_values(
+                tx.get_database_backend(),
+                "DELETE FROM nuono_plugin_migrations WHERE plugin_id = $1",
+                [plugin_id.into()],
+            ))
+            .await?;
+            tx.execute_raw(Statement::from_sql_and_values(
+                tx.get_database_backend(),
+                "UPDATE nuono_plugins SET table_prefix = NULL, schema_version = NULL, portable_manifest_json = NULL, installed = $1 WHERE plugin_id = $2",
+                [
+                    if tx.get_database_backend() == sea_orm::DbBackend::Postgres {
+                        sea_orm::Value::from(false)
+                    } else {
+                        sea_orm::Value::from(0i64)
+                    },
+                    plugin_id.into(),
+                ],
+            ))
+            .await?;
+            tx.commit().await?;
+        }
+
+        if purge_config {
+            let tx = self.begin_write().await?;
+            let overrides_res = plugin_overrides::Entity::delete_many()
+                .filter(plugin_overrides::Column::PluginId.eq(plugin_id))
+                .exec(&tx)
+                .await?;
+            result.overrides_deleted = overrides_res.rows_affected;
+
+            let secrets_res = tx
+                .execute_raw(Statement::from_sql_and_values(
+                    tx.get_database_backend(),
+                    "DELETE FROM nuono_runtime_secrets WHERE owner_plugin_id = $1",
+                    [plugin_id.into()],
+                ))
+                .await?;
+            result.secrets_deleted = secrets_res.rows_affected();
+
+            if let Some(row) = plugins::Entity::find_by_id(plugin_id.to_owned())
+                .one(&tx)
+                .await?
+            {
+                let owns_tables = !purge_data && row.table_prefix.is_some();
+                if owns_tables {
+                    let now_ms = crate::clock::db_now().timestamp_millis();
+                    let next_rev = row.revision.saturating_add(1);
+                    let mut active: plugins::ActiveModel = row.into();
+                    active.enabled = Set(true);
+                    active.allow_user_overrides = Set(false);
+                    active.allow_group_overrides = Set(false);
+                    active.slow_threshold_ms = Set(None);
+                    active.trigger_policy_json = Set(None);
+                    active.service_config_json = Set("{}".to_owned());
+                    active.config_json = Set("{}".to_owned());
+                    active.revision = Set(next_rev);
+                    active.updated_at_ms = Set(now_ms);
+                    sea_orm::ActiveModelTrait::update(active, &tx).await?;
+                } else {
+                    plugins::Entity::delete_by_id(plugin_id.to_owned())
+                        .exec(&tx)
+                        .await?;
+                }
+                result.config_purged = true;
+            }
+
+            let now = crate::clock::db_now();
+            audit_events::Entity::insert(audit_events::ActiveModel {
+                category: Set(crate::audit::CATEGORY_EVENT.to_string()),
+                occurred_at_ms: Set(now.timestamp_millis()),
+                action: Set("plugin.uninstalled_config_purged".to_string()),
+                bot_id: Set(None),
+                details_json: Set(serde_json::json!({
+                    "plugin_id": plugin_id,
+                    "overrides_deleted": result.overrides_deleted,
+                    "secrets_deleted": result.secrets_deleted,
+                    "purge_data": purge_data,
+                })
+                .to_string()),
+                actor_label: Set(Some(actor.into())),
+                result: Set("ok".into()),
+                ..Default::default()
+            })
+            .exec(&tx)
+            .await?;
+
+            tx.commit().await?;
+        }
+
+        Ok(result)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -464,6 +645,73 @@ mod tests {
             )
             .await
             .is_err()
+        );
+
+        db.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn purge_uninstalled_plugin_separates_config_and_data_cleanly() {
+        let db = crate::test_support::test_db(2).await;
+        db.sync_plugin("alpha", "1.0.0", &serde_json::json!({"token": "abc"}))
+            .await
+            .unwrap();
+        upsert_plugin_kv(
+            &db,
+            &UpsertPluginKvRequest {
+                plugin_id: "alpha".into(),
+                collection: "prefs".into(),
+                scope_key: "global".into(),
+                key: "score".into(),
+                value: "42".into(),
+            },
+            "owner",
+        )
+        .await
+        .unwrap();
+        crate::entity::runtime_secrets::Entity::insert(
+            crate::entity::runtime_secrets::ActiveModel {
+                key: Set("plugin.alpha.config.api_key".into()),
+                value: Set(b"secret-val".to_vec()),
+                owner_plugin_id: Set(Some("alpha".into())),
+                revision: Set(1),
+                created_at_ms: Set(1),
+                updated_at: Set(crate::clock::store_time(crate::clock::db_now())),
+            },
+        )
+        .exec(db.orm())
+        .await
+        .unwrap();
+
+        // 仅清理数据：KV 清空，配置与密钥保留。
+        let data_only = db
+            .purge_uninstalled_plugin("alpha", false, true, "system:test")
+            .await
+            .unwrap();
+        assert!(!data_only.config_purged);
+        assert_eq!(data_only.kv_deleted, 1);
+        assert!(get_plugin_kv(&db, 10).await.unwrap().is_empty());
+        assert!(
+            plugins::Entity::find_by_id("alpha".to_owned())
+                .one(db.orm())
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        // 再清理配置：移除 nuono_plugins 行与插件归属密钥。
+        let cfg_only = db
+            .purge_uninstalled_plugin("alpha", true, false, "system:test")
+            .await
+            .unwrap();
+        assert!(cfg_only.config_purged);
+        assert_eq!(cfg_only.secrets_deleted, 1);
+        assert!(
+            plugins::Entity::find_by_id("alpha".to_owned())
+                .one(db.orm())
+                .await
+                .unwrap()
+                .is_none()
         );
 
         db.shutdown().await.unwrap();

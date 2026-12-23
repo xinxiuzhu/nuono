@@ -149,6 +149,8 @@ mod tests {
             reply_to_snapshot: None,
             quota_account_id: None,
             quota_group_id: None,
+            speaker_name: None,
+            speaker_role: None,
             persona: None,
             native: None,
             bot_id: 42,

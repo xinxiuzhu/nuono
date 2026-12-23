@@ -10,7 +10,7 @@ use executor::recover_source;
 use executor::recover_source_locked;
 pub(crate) use submit::{
     submit, submit_checkout, submit_enable, submit_framework_checkout,
-    submit_framework_checkout_with_isolations, submit_link_install,
+    submit_framework_checkout_with_isolations, submit_link_install, submit_uninstall,
 };
 
 use super::{OperationContext, git};
@@ -20,9 +20,7 @@ use nuono_tooling::recovery::persist;
 use nuono_tooling::recovery::{
     job_path, phase, process_alive, publication_authorized, read_jobs, staging,
 };
-#[cfg(test)]
-use nuono_tooling::source_build::SourceKind;
-use nuono_tooling::source_build::{self, SourcePlugin};
+use nuono_tooling::source_build::{self, SourceKind, SourcePlugin};
 use serde::Serialize;
 use std::{
     fs,
@@ -379,7 +377,8 @@ pub(super) async fn reconcile_locked(state: &OperationContext) -> Result<(), Str
                 .filter(|publication| publication_authorized(publication, &records));
             let applied = artifact_is_applied(&job, &running, publication.as_ref());
             if applied {
-                phase(&directory, &mut job, "applied", "当前程序已应用这次变更")?;
+                let applied_message = apply_post_uninstall_cleanup(state, &job).await;
+                phase(&directory, &mut job, "applied", &applied_message)?;
             }
         } else if failed_job_is_obsolete(
             &job,
@@ -686,4 +685,88 @@ pub(crate) fn health_attention(data: &FsPath) -> Result<Vec<(String, String, Str
         }
     }
     Ok(result)
+}
+
+/// 当卸载任务在新进程启动核对中确认已生效时，按用户勾选项清理该插件的配置/密钥和/或业务数据。
+/// 仅在确认插件已不在当前运行宿主中加载后执行，避免误删仍在运行或构建失败的插件数据。
+async fn apply_post_uninstall_cleanup(state: &OperationContext, job: &StoreJob) -> String {
+    if job.operation != "uninstall"
+        || job.kind != SourceKind::Plugin
+        || (!job.purge_config && !job.purge_data)
+    {
+        return "当前程序已应用这次变更".into();
+    }
+    let target_name = job
+        .runtime_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(job.plugin_id.as_str());
+    if state.plugin_host.is_plugin_installed(target_name).await {
+        tracing::warn!(
+            plugin = %target_name,
+            job_id = %job.id,
+            "卸载对账发现插件仍处于已加载状态，跳过数据与配置清理"
+        );
+        return "当前程序已应用这次变更（检测到插件仍在运行，已跳过数据清理）".into();
+    }
+    let db_result = state
+        .db
+        .purge_uninstalled_plugin(
+            target_name,
+            job.purge_config,
+            job.purge_data,
+            "system:plugin_uninstall",
+        )
+        .await;
+    let dir_error = if job.purge_data {
+        remove_plugin_data_dir(&state.data, target_name).err()
+    } else {
+        None
+    };
+    match (db_result, dir_error) {
+        (Ok(_), None) => match (job.purge_config, job.purge_data) {
+            (true, true) => "当前程序已应用此次卸载，并已清理插件配置、密钥与业务数据".into(),
+            (true, false) => {
+                "当前程序已应用此次卸载，并已清理插件配置与密钥（业务数据保留）".into()
+            }
+            (false, true) => {
+                "当前程序已应用此次卸载，并已清理插件业务数据（配置与密钥保留）".into()
+            }
+            (false, false) => "当前程序已应用这次变更".into(),
+        },
+        (Err(error), _) => {
+            tracing::warn!(
+                plugin = %target_name,
+                job_id = %job.id,
+                error = %error,
+                "卸载后清理插件数据库记录失败"
+            );
+            format!("当前程序已应用此次卸载，但清理残留数据时出错：{error}")
+        }
+        (Ok(_), Some(error)) => {
+            tracing::warn!(
+                plugin = %target_name,
+                job_id = %job.id,
+                error = %error,
+                "卸载后清理插件本地数据目录失败"
+            );
+            format!("当前程序已应用此次卸载，数据库已清理，但删除本地数据目录失败：{error}")
+        }
+    }
+}
+
+fn remove_plugin_data_dir(data: &FsPath, plugin_name: &str) -> Result<(), String> {
+    if plugin_name.is_empty()
+        || plugin_name == "."
+        || plugin_name == ".."
+        || plugin_name.contains(['/', '\\', '\0'])
+    {
+        return Err("插件目录名无效".into());
+    }
+    let dir = data.join("plugins").join(plugin_name);
+    if dir.exists() {
+        fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }

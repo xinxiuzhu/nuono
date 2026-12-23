@@ -38,6 +38,12 @@ pub struct StoreJob {
     pub staged_name: Option<String>,
     pub runtime_name: Option<String>,
     pub previously_enabled: bool,
+    /// 卸载插件重启生效后是否同步删除该插件的配置与密钥。
+    #[serde(default)]
+    pub purge_config: bool,
+    /// 卸载插件重启生效后是否同步删除该插件的 KV、专属业务表及本地数据目录。
+    #[serde(default)]
+    pub purge_data: bool,
     pub expected: Option<SourcePlugin>,
     /// 本次任务构建出的不可变候选应用产物信息（含完整的插件组合与二进制校验和）。
     #[serde(default, skip_serializing_if = "Option::is_none")]

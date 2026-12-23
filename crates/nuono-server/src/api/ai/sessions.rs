@@ -1,6 +1,6 @@
 //! 按会话（单个群聊或单个私聊用户）聚合 AI 完整上下文记录与全链路耗时剖析接口。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use axum::extract::State;
 use nuono_app::groups::GroupStore;
@@ -33,6 +33,12 @@ pub struct AiSessionDetailQuery {
 pub struct AiSessionSummaryResponse {
     pub session_id: String,
     pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subtitle_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ai_avatar_url: Option<String>,
     /// `group` 或 `private`。
     pub scope: String,
     pub platform: String,
@@ -79,6 +85,10 @@ pub struct AiSessionMessageResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speaker_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub speaker_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speaker_avatar_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_to_message_id: Option<String>,
@@ -121,6 +131,12 @@ pub struct AiSessionRunResponse {
 pub struct AiSessionDetailResponse {
     pub session_id: String,
     pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subtitle_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ai_avatar_url: Option<String>,
     pub scope: String,
     pub platform: String,
     #[serde(with = "nuono_domain::scalar::i64_string")]
@@ -144,26 +160,79 @@ fn is_group_message_type(message_type: &str) -> bool {
     matches!(message_type, "group" | "channel")
 }
 
-fn resolve_session_title(
+fn is_qq_platform(platform: &str) -> bool {
+    matches!(
+        nuono_app::agent::output::normalize_platform_key(platform).as_str(),
+        "onebot" | "milky"
+    )
+}
+
+fn qq_group_avatar_url(platform: &str, group_id: i64) -> Option<String> {
+    if !is_qq_platform(platform) || group_id <= 0 {
+        return None;
+    }
+    Some(format!("https://p.qlogo.cn/gh/{group_id}/{group_id}/100"))
+}
+
+fn qq_user_avatar_url(platform: &str, uid: &str) -> Option<String> {
+    if !is_qq_platform(platform) {
+        return None;
+    }
+    let clean = uid.trim();
+    let number = clean
+        .parse::<i64>()
+        .ok()
+        .filter(|n| *n > 0 && n.to_string() == clean)?;
+    Some(format!("https://q1.qlogo.cn/g?b=qq&nk={number}&s=100"))
+}
+
+fn resolve_ai_avatar_url(
+    platform: &str,
+    bot_id: i64,
+    persona_name: Option<&str>,
+    persona_avatars: &HashMap<String, String>,
+) -> Option<String> {
+    if let Some(name) = persona_name
+        && let Some(url) = persona_avatars.get(name)
+    {
+        return Some(url.clone());
+    }
+    (bot_id > 0)
+        .then(|| qq_user_avatar_url(platform, &bot_id.to_string()))
+        .flatten()
+}
+
+fn resolve_session_identity(
     is_group: bool,
+    platform: &str,
     group_id: Option<i64>,
     user_id: i64,
-    group_names: &HashMap<i64, String>,
-) -> String {
+    group_names: &HashMap<(String, String), String>,
+    user_nicknames: &HashMap<String, String>,
+) -> (String, Option<String>, Option<String>) {
+    let norm_platform = nuono_app::agent::output::normalize_platform_key(platform);
     if is_group {
         if let Some(gid) = group_id {
-            if let Some(name) = group_names.get(&gid).filter(|n| !n.trim().is_empty()) {
-                return format!("{name} ({gid})");
-            }
-            return format!("群聊 {gid}");
+            let gid_str = gid.to_string();
+            let title = group_names
+                .get(&(norm_platform, gid_str.clone()))
+                .cloned()
+                .unwrap_or_else(|| format!("群聊 {gid}"));
+            let avatar = qq_group_avatar_url(platform, gid);
+            return (title, Some(gid_str), avatar);
         }
-        return "群聊会话".to_owned();
+        return ("群聊会话".to_owned(), None, None);
     }
     if user_id > 0 {
-        format!("私聊用户 {user_id}")
-    } else {
-        "私聊会话".to_owned()
+        let uid_str = user_id.to_string();
+        let title = user_nicknames
+            .get(&uid_str)
+            .cloned()
+            .unwrap_or_else(|| format!("私聊用户 {user_id}"));
+        let avatar = qq_user_avatar_url(platform, &uid_str);
+        return (title, Some(uid_str), avatar);
     }
+    ("私聊会话".to_owned(), None, None)
 }
 
 fn preview_text(text: &str, max_chars: usize) -> String {
@@ -203,6 +272,8 @@ fn decode_session_message(
                 id: row.id,
                 role: "user".into(),
                 speaker_id: Some(decoded.speaker.value().as_str().to_owned()),
+                speaker_name: decoded.speaker_name,
+                speaker_avatar_url: None,
                 message_id: decoded.message_id,
                 reply_to_message_id: decoded.reply_to_message_id,
                 content: decoded.content,
@@ -213,6 +284,8 @@ fn decode_session_message(
             id: row.id,
             role: "user".into(),
             speaker_id: None,
+            speaker_name: None,
+            speaker_avatar_url: None,
             message_id: None,
             reply_to_message_id: None,
             content: nuono_app::agent::input::strip_leaked_history_metadata(&row.content),
@@ -229,6 +302,8 @@ fn decode_session_message(
             "user".into()
         },
         speaker_id: None,
+        speaker_name: None,
+        speaker_avatar_url: None,
         message_id: None,
         reply_to_message_id,
         content: clean,
@@ -236,15 +311,36 @@ fn decode_session_message(
     }
 }
 
-async fn load_group_names(state: &AppState) -> HashMap<i64, String> {
+/// 按 `(规整平台名, 原生群号)` 建立群名映射（注意：`GroupRecord.group_id` 为内部自增 ID，必须用 `native_group_id` 匹配）。
+async fn load_group_names(state: &AppState) -> HashMap<(String, String), String> {
     GroupStore::list_groups(&state.db, None)
         .await
         .unwrap_or_default()
         .into_iter()
         .filter_map(|g| {
-            let gid = g.group_id.trim().parse::<i64>().ok()?;
+            let native_id = g.native_group_id.trim().to_owned();
             let name = g.group_name.filter(|s| !s.trim().is_empty())?;
-            Some((gid, name))
+            if native_id.is_empty() {
+                return None;
+            }
+            let platform = nuono_app::agent::output::normalize_platform_key(&g.platform);
+            Some(((platform, native_id), name))
+        })
+        .collect()
+}
+
+/// 加载公共角色卡名称到头像 URL 的映射，供会话窗口展示 AI 角色头像。
+async fn load_persona_avatars(state: &AppState) -> HashMap<String, String> {
+    state
+        .db
+        .list_ai_personas()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|p| {
+            let filename = p.avatar_filename?;
+            let url = format!("/api/ai/personas/{}/assets/avatar?v={filename}", p.id);
+            Some((p.name, url))
         })
         .collect()
 }
@@ -271,18 +367,44 @@ pub(super) async fn list_ai_sessions(
     }
     let limit = query.limit.unwrap_or(50).clamp(1, 100) as usize;
 
-    let (runs_res, group_names) = tokio::join!(
+    let (runs_res, group_names, persona_avatars) = tokio::join!(
         state
             .manager
             .event_kernel
             .agent_runtime
             .list_session_runs(200),
         load_group_names(&state),
+        load_persona_avatars(&state),
     );
     let runs = match runs_res {
         Ok(runs) => runs,
         Err(error) => return ApiResponse::from_err(&error),
     };
+
+    // 预收集私聊会话所属平台与用户 ID，批量补全真实昵称。
+    let mut private_by_platform: HashMap<String, Vec<String>> = HashMap::new();
+    for run in &runs {
+        if run.platform != nuono_app::agent::ACCOUNT_CHAT_PLATFORM
+            && !private_scope(&run.history_session_id)
+            && !is_group_message_type(&run.message_type)
+            && run.user_id > 0
+        {
+            private_by_platform
+                .entry(run.platform.clone())
+                .or_default()
+                .push(run.user_id.to_string());
+        }
+    }
+    let mut user_nicknames: HashMap<String, String> = HashMap::new();
+    for (platform, ids) in private_by_platform {
+        if let Ok(resolved) = state
+            .db
+            .resolve_sender_nicknames(&platform, None, &ids)
+            .await
+        {
+            user_nicknames.extend(resolved);
+        }
+    }
 
     let mut by_session: HashMap<String, AiSessionSummaryResponse> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
@@ -301,10 +423,26 @@ pub(super) async fn list_ai_sessions(
             existing.run_count = existing.run_count.saturating_add(1);
             continue;
         }
-        let title = resolve_session_title(is_group, run.group_id, run.user_id, &group_names);
+        let (title, subtitle_id, avatar_url) = resolve_session_identity(
+            is_group,
+            &run.platform,
+            run.group_id,
+            run.user_id,
+            &group_names,
+            &user_nicknames,
+        );
+        let ai_avatar_url = resolve_ai_avatar_url(
+            &run.platform,
+            run.bot_id,
+            run.persona_name.as_deref(),
+            &persona_avatars,
+        );
         let summary = AiSessionSummaryResponse {
             session_id: run.history_session_id.clone(),
             title,
+            subtitle_id,
+            avatar_url,
+            ai_avatar_url,
             scope: scope.to_owned(),
             platform: run.platform,
             bot_id: run.bot_id,
@@ -357,7 +495,7 @@ pub(super) async fn get_ai_session(
     }
     let msg_limit = query.limit.unwrap_or(120).clamp(1, 200);
 
-    let (messages_res, summary_res, runs_res, group_names) = tokio::join!(
+    let (messages_res, summary_res, runs_res, group_names, persona_avatars) = tokio::join!(
         state.db.recent_ai_conversations(&session_id, msg_limit),
         state.db.session_summary(&session_id),
         state
@@ -366,6 +504,7 @@ pub(super) async fn get_ai_session(
             .agent_runtime
             .list_session_runs(200),
         load_group_names(&state),
+        load_persona_avatars(&state),
     );
     let raw_messages = match messages_res {
         Ok(list) => list,
@@ -397,7 +536,57 @@ pub(super) async fn get_ai_session(
         .unwrap_or_else(|| "onebot".to_owned());
     let bot_id = latest.map(|run| run.bot_id).unwrap_or(0);
     let persona_name = latest.and_then(|run| run.persona_name.clone());
-    let title = resolve_session_title(is_group, group_id, user_id, &group_names);
+    let ai_avatar_url =
+        resolve_ai_avatar_url(&platform, bot_id, persona_name.as_deref(), &persona_avatars);
+
+    let mut messages: Vec<AiSessionMessageResponse> = raw_messages
+        .into_iter()
+        .map(decode_session_message)
+        .collect();
+
+    // 收集本会话内出现的所有发言人 ID，批量查出真实昵称/群名片并补齐头像地址。
+    let mut speaker_ids: HashSet<String> = HashSet::new();
+    if !is_group && user_id > 0 {
+        speaker_ids.insert(user_id.to_string());
+    }
+    for msg in &mut messages {
+        if msg.role == "user" {
+            if msg.speaker_id.is_none() && !is_group && user_id > 0 {
+                msg.speaker_id = Some(user_id.to_string());
+            }
+            if let Some(sid) = msg.speaker_id.as_ref() {
+                speaker_ids.insert(sid.clone());
+            }
+        }
+    }
+    let sender_id_list: Vec<String> = speaker_ids.into_iter().collect();
+    let native_gid = group_id.map(|g| g.to_string());
+    let user_nicknames = state
+        .db
+        .resolve_sender_nicknames(&platform, native_gid.as_deref(), &sender_id_list)
+        .await
+        .unwrap_or_default();
+
+    for msg in &mut messages {
+        if msg.role == "assistant" {
+            msg.speaker_name = persona_name.clone();
+            msg.speaker_avatar_url = ai_avatar_url.clone();
+        } else if let Some(sid) = msg.speaker_id.as_deref() {
+            if msg.speaker_name.is_none() {
+                msg.speaker_name = user_nicknames.get(sid).cloned();
+            }
+            msg.speaker_avatar_url = qq_user_avatar_url(&platform, sid);
+        }
+    }
+
+    let (title, subtitle_id, avatar_url) = resolve_session_identity(
+        is_group,
+        &platform,
+        group_id,
+        user_id,
+        &group_names,
+        &user_nicknames,
+    );
 
     // 运行列表按时间升序排列，与上下文聊天时间轴保持一致。
     session_runs.reverse();
@@ -451,14 +640,12 @@ pub(super) async fn get_ai_session(
             updated_at: s.updated_at.to_rfc3339(),
         });
 
-    let messages = raw_messages
-        .into_iter()
-        .map(decode_session_message)
-        .collect();
-
     ApiResponse::ok(AiSessionDetailResponse {
         session_id,
         title,
+        subtitle_id,
+        avatar_url,
+        ai_avatar_url,
         scope: if is_group { "group" } else { "private" }.to_owned(),
         platform,
         bot_id,
