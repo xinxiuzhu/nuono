@@ -116,16 +116,28 @@ impl RuntimeEventContext<'_> {
 
     pub(crate) async fn send_reply_text(&self, text: String, stage: &str) -> bool {
         let quote = self.should_quote_reply(stage);
+        self.send_reply_text_with_quote(text, stage, quote).await
+    }
+
+    /// 按显式指定的引用决定发送回复文本（QQ 官机受平台协议限制仍强制关联）。
+    pub(crate) async fn send_reply_text_with_quote(
+        &self,
+        text: String,
+        stage: &str,
+        quote: bool,
+    ) -> bool {
         let is_qq_official = self
             .domain_event
             .as_ref()
             .is_some_and(|event| event.bot.platform() == &crate::domain::Platform::QqOfficial);
+        let effective_quote = quote || is_qq_official;
         if self.markdown_reply
             && stage == "AgentRuntime"
             && is_qq_official
             && !text.trim().is_empty()
         {
-            let mut action = self.build_text_reply_action_with_quote(String::new(), quote);
+            let mut action =
+                self.build_text_reply_action_with_quote(String::new(), effective_quote);
             action["params"]["message"] = serde_json::json!([{
                 "type": "markdown",
                 "data": {"content": text}
@@ -133,7 +145,7 @@ impl RuntimeEventContext<'_> {
             return self.send_text(action.to_string(), stage).await;
         }
         self.send_text(
-            self.build_text_reply_action_with_quote(text, quote)
+            self.build_text_reply_action_with_quote(text, effective_quote)
                 .to_string(),
             stage,
         )

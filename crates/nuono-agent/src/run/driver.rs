@@ -725,6 +725,42 @@ impl AgentRuntime {
                                 continue;
                             }
                         }
+                        if let nuono_app::ai::AiError::LocalQuotaExceeded(reason) = &error {
+                            let reply = if state.context.account_chat.is_some() {
+                                reason.clone()
+                            } else {
+                                tracing::info!(
+                                    reason = %reason,
+                                    persona = ?state.context.persona.as_ref().map(|p| &p.name),
+                                    "任务执行中途触发 AI Token 额度上限，按角色超额回复策略处理"
+                                );
+                                state
+                                    .context
+                                    .persona
+                                    .as_ref()
+                                    .and_then(|p| p.quota_exceeded_reply_text())
+                                    .unwrap_or_default()
+                                    .to_owned()
+                            };
+                            push_trace_step(
+                                &mut state.trace,
+                                RunTraceStep {
+                                    round: state.rounds,
+                                    kind: "error".into(),
+                                    model: state.diagnostics.as_ref().map(|d| d.model.clone()),
+                                    tool_name: None,
+                                    status: Some("budget_exceeded".into()),
+                                    input: None,
+                                    output: Some(truncate_trace_text(reason, 2048)),
+                                    reasoning: None,
+                                    elapsed_ms: Some(round_elapsed_ms),
+                                    tokens: None,
+                                },
+                            );
+                            return self
+                                .finish_run(&mut run, &mut state, "budget_exceeded", reply)
+                                .await;
+                        }
                         let status = if matches!(&error, nuono_app::ai::AiError::Timeout(_)) {
                             "timed_out"
                         } else {
@@ -852,8 +888,11 @@ impl AgentRuntime {
                         }
                     };
                     if !queue_empty {
+                        let cleaned = nuono_app::agent::input::strip_leaked_history_metadata(
+                            &response.content,
+                        );
                         state.messages.push(
-                            ChatMessage::assistant(response.content)
+                            ChatMessage::assistant(cleaned)
                                 .with_continuation(response.continuation),
                         );
                         continue;

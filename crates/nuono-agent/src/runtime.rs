@@ -28,6 +28,7 @@ fn provider_error_kind(error: &nuono_app::ai::AiError) -> &'static str {
         AiError::ResponseParseFailed(_) => "response_parse_failed",
         AiError::Timeout(_) => "timeout",
         AiError::RateLimitExceeded(_) => "rate_limit_exceeded",
+        AiError::LocalQuotaExceeded(_) => "local_quota_exceeded",
         AiError::InvalidApiKey => "invalid_api_key",
         AiError::ModelNotFound(_) => "model_not_found",
         AiError::ContextLengthExceeded(_, _) => "context_length_exceeded",
@@ -604,7 +605,7 @@ impl AgentRuntime {
                 .await
             {
                 Ok(Some(exceeded)) => {
-                    return Err(nuono_app::ai::AiError::RateLimitExceeded(
+                    return Err(nuono_app::ai::AiError::LocalQuotaExceeded(
                         exceeded.user_message(),
                     ));
                 }
@@ -630,7 +631,7 @@ impl AgentRuntime {
                     .await
                 {
                     Ok(Some(exceeded)) => {
-                        return Err(nuono_app::ai::AiError::RateLimitExceeded(
+                        return Err(nuono_app::ai::AiError::LocalQuotaExceeded(
                             exceeded.user_message(),
                         ));
                     }
@@ -884,9 +885,22 @@ impl AgentRuntime {
         AgentPolicy::from_ai_config(ai_cfg)
     }
 
-    pub(super) fn clean_trigger_content(&self, ctx: &AgentContext) -> Option<String> {
-        let mut should_reply = ctx.message_type == "private";
-        if ctx.message_type == "group" || ctx.message_type == "channel" {
+    pub(super) fn clean_trigger_content(
+        &self,
+        ctx: &AgentContext,
+        private_trigger: nuono_app::agent::output::PrivateTriggerMode,
+    ) -> Option<String> {
+        use nuono_app::agent::output::PrivateTriggerMode;
+        let mut should_reply = false;
+        if ctx.message_type == "private" {
+            should_reply = match private_trigger {
+                PrivateTriggerMode::Always => true,
+                PrivateTriggerMode::TriggerOnly => {
+                    ctx.raw_message.starts_with("/ai ") || ctx.content.starts_with("/ai ")
+                }
+                PrivateTriggerMode::Off => false,
+            };
+        } else if ctx.message_type == "group" || ctx.message_type == "channel" {
             let at_pattern = format!("[CQ:at,qq={}]", ctx.bot_id);
             should_reply = ctx.native.as_ref().is_some_and(|n| n.mentioned)
                 || ctx.raw_message.contains(&at_pattern)

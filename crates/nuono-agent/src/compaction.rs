@@ -138,7 +138,9 @@ pub(super) fn decode_conversation_entry(entry: &ConversationEntry) -> Option<Cha
     if let Some(input) = HistoryMessage::decode(&entry.role, &entry.content) {
         Some(input.chat_message())
     } else if entry.role == "assistant" {
-        Some(ChatMessage::assistant(&entry.content))
+        // 历史助手消息在落库时可能带有 `[AI 回复信息: {...}]` 归属头，发给模型前剥离，避免模型模仿输出内部元数据。
+        let cleaned = nuono_app::agent::input::strip_leaked_history_metadata(&entry.content);
+        Some(ChatMessage::assistant(cleaned))
     } else if entry.role == "user" {
         Some(ChatMessage::user(&entry.content))
     } else {

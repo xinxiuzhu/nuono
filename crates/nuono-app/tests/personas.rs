@@ -113,6 +113,7 @@ fn legacy_character_history_is_isolated_by_bot_and_channel() {
         run_max_tokens: None,
         quota_day_tokens: None,
         quota_month_tokens: None,
+        quota_exceeded_reply: None,
         stickers: Vec::new(),
         revision: 1,
         updated_at: String::new(),
@@ -182,6 +183,7 @@ fn persona_keywords_validation_matching_and_delivery_preferences() {
         run_max_tokens: None,
         quota_day_tokens: None,
         quota_month_tokens: None,
+        quota_exceeded_reply: None,
         stickers: Vec::new(),
         revision: 1,
         updated_at: String::new(),
@@ -199,9 +201,23 @@ fn persona_keywords_validation_matching_and_delivery_preferences() {
         PersonaOutputMode::FollowGlobal.resolve(nuono_app::agent::output::OutputMode::Native),
         nuono_app::agent::output::OutputMode::Native
     );
-    assert!(!PersonaQuoteReply::Never.resolve(true));
-    assert!(PersonaQuoteReply::Always.resolve(false));
-    assert!(PersonaQuoteReply::FollowGlobal.resolve(true));
+    use nuono_app::agent::output::QuoteReplyMode;
+    assert_eq!(
+        PersonaQuoteReply::Never.resolve(QuoteReplyMode::Always),
+        QuoteReplyMode::Never
+    );
+    assert_eq!(
+        PersonaQuoteReply::Always.resolve(QuoteReplyMode::Never),
+        QuoteReplyMode::Always
+    );
+    assert_eq!(
+        PersonaQuoteReply::Auto.resolve(QuoteReplyMode::Never),
+        QuoteReplyMode::Auto
+    );
+    assert_eq!(
+        PersonaQuoteReply::FollowGlobal.resolve(QuoteReplyMode::Auto),
+        QuoteReplyMode::Auto
+    );
     assert!((PersonaExpressionStyle::Precise.resolve_temperature(0.7) - 0.3).abs() < f32::EPSILON);
     assert!((PersonaExpressionStyle::Lively.resolve_temperature(0.7) - 1.0).abs() < f32::EPSILON);
     assert!(

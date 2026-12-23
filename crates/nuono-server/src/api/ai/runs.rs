@@ -27,6 +27,10 @@ pub struct AgentRunResponse {
     pub rounds: u32,
     pub tool_calls: u32,
     pub tokens: u64,
+    pub elapsed_ms: u64,
+    pub prep_ms: u64,
+    pub llm_ms: u64,
+    pub tool_ms: u64,
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
     #[schema(value_type = Option<String>)]
     #[serde(default)]
@@ -114,6 +118,12 @@ pub struct AgentRunSummaryResponse {
     pub rounds: u32,
     pub tool_calls: u32,
     pub tokens: u64,
+    pub elapsed_ms: u64,
+    pub prep_ms: u64,
+    pub llm_ms: u64,
+    pub tool_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
     #[schema(value_type = Option<String>)]
     #[serde(default)]
@@ -138,6 +148,11 @@ impl From<nuono_agent::run::AgentRunSummary> for AgentRunSummaryResponse {
             rounds: run.rounds,
             tool_calls: run.tool_calls,
             tokens: run.tokens,
+            elapsed_ms: run.elapsed_ms,
+            prep_ms: run.prep_ms,
+            llm_ms: run.llm_ms,
+            tool_ms: run.tool_ms,
+            model: run.model,
             approval_id: run.approval_id,
             child_count: run.child_count,
             updated_at: run.updated_at,
@@ -178,6 +193,10 @@ impl From<nuono_agent::run::AgentRunView> for AgentRunResponse {
             rounds: run.rounds,
             tool_calls: run.tool_calls,
             tokens: run.tokens,
+            elapsed_ms: run.elapsed_ms,
+            prep_ms: run.prep_ms,
+            llm_ms: run.llm_ms,
+            tool_ms: run.tool_ms,
             approval_id: run.approval_id,
             reply: run.reply,
             budget: AgentRunBudgetResponse {

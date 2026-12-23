@@ -758,21 +758,26 @@ impl RuntimeEventStageHandler for AgentRuntimeStage {
     async fn handle(&self, ctx: &mut RuntimeEventContext<'_>) -> Result<()> {
         let config_snapshot = self.config.snapshot().await;
         let ai_cfg = &config_snapshot.ai;
-        let resolved_account_id = match sender_identity_from_context(ctx) {
-            Some(identity) => self
-                .db
-                .account_for_platform_identity(&identity)
-                .await
-                .ok()
-                .flatten(),
-            None => None,
-        };
+        let sender_identity = sender_identity_from_context(ctx);
+        let (resolved_account_id, resolved_group_id) = tokio::join!(
+            async {
+                match sender_identity.as_ref() {
+                    Some(identity) => self
+                        .db
+                        .account_for_platform_identity(identity)
+                        .await
+                        .ok()
+                        .flatten(),
+                    None => None,
+                }
+            },
+            group_id_from_context(&self.db, ctx),
+        );
         if let Some(account_id) = resolved_account_id
             && ai_cfg.is_account_blocked(account_id)
         {
             return Ok(());
         }
-        let resolved_group_id = group_id_from_context(&self.db, ctx).await;
         if let Some(group_id) = resolved_group_id
             && ai_cfg.is_group_blocked(group_id)
         {
@@ -835,10 +840,23 @@ impl RuntimeEventStageHandler for AgentRuntimeStage {
             };
         }
         let reply_message_type = context.message_type.clone();
+        let session_id = context.session_id();
+        let is_group = matches!(reply_message_type.as_str(), "group" | "channel");
+        let user_replied_to_history = context.reply_to_message_id.is_some();
+        let trigger_seq = crate::agent::output::current_session_activity(&session_id);
+        let triggered_at = tokio::time::Instant::now();
         context.quota_account_id = resolved_account_id;
         context.quota_group_id = resolved_group_id;
         let resolved_delivery = self.agent_runtime.delivery_policy(&context).await;
         let policy = resolved_delivery.policy;
+        let quote_plan = crate::agent::output::QuoteDeliveryPlan {
+            mode: resolved_delivery.quote_reply,
+            session_id,
+            trigger_seq,
+            triggered_at,
+            is_group,
+            user_replied_to_history,
+        };
         let observe = policy.mode == nuono_app::agent::output::OutputMode::Segmented
             || (policy.mode == nuono_app::agent::output::OutputMode::Native
                 && crate::agent::output::supports_native(&context));
@@ -868,7 +886,8 @@ impl RuntimeEventStageHandler for AgentRuntimeStage {
         };
         // 提取并保留原生传输通道或旧版发送端供后台回复任务使用，同时立即释放入站事件循环。
         let mut reply_context = ctx.reply_context();
-        reply_context.quote_reply = resolved_delivery.quote_reply;
+        reply_context.quote_reply =
+            resolved_delivery.quote_reply != nuono_app::agent::output::QuoteReplyMode::Never;
         reply_context.markdown_reply = resolved_delivery.markdown_enabled;
         if ctx.is_notice
             && let Some(obj) = reply_context.event.as_object_mut()
@@ -879,7 +898,8 @@ impl RuntimeEventStageHandler for AgentRuntimeStage {
         let delivery = self
             .agent_runtime
             .spawn_reply(async move {
-                crate::agent::output::deliver(reply_context, task, receiver, policy).await;
+                crate::agent::output::deliver(reply_context, task, receiver, policy, quote_plan)
+                    .await;
             })
             .await;
         if let Err(error) = delivery {

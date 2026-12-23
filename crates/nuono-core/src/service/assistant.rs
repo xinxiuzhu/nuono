@@ -885,6 +885,13 @@ impl Assistant {
         if !config.ai.enabled {
             return false;
         }
+        let private_trigger = config
+            .ai
+            .output
+            .private_trigger_mode(event.bot.platform().as_str());
+        if private_trigger == nuono_app::agent::output::PrivateTriggerMode::Off {
+            return false;
+        }
         let settings = &config.ai.assistant;
         let route = if event.bot.platform() == &Platform::OneBot
             && settings.qq_route().is_some_and(|(bot, instance)| {
@@ -948,11 +955,44 @@ impl Assistant {
                 _ => None,
             })
             .collect();
+        let trimmed_text = text.trim();
+        let stripped_text = if private_trigger
+            == nuono_app::agent::output::PrivateTriggerMode::TriggerOnly
+        {
+            if let Some(rest) = trimmed_text.strip_prefix("/ai ") {
+                rest.trim()
+            } else {
+                let bot_persona =
+                    match nuono_app::persona::PersonaBindingKey::bot_default_from_bot(&event.bot) {
+                        Some(key) => self.db.resolve_ai_persona(&key).await.ok().flatten(),
+                        None => None,
+                    };
+                let effective_persona = match bot_persona {
+                    Some(persona) => Some(persona),
+                    None => self
+                        .db
+                        .resolve_default_ai_persona(false)
+                        .await
+                        .ok()
+                        .flatten(),
+                };
+                let keyword_hit = effective_persona
+                    .is_some_and(|persona| persona.matches_trigger_keyword(trimmed_text));
+                if !keyword_hit {
+                    return false;
+                }
+                trimmed_text
+            }
+        } else {
+            trimmed_text
+                .strip_prefix("/ai ")
+                .map_or(text.as_str(), str::trim)
+        };
         let images = extract_event_images(ctx);
-        let effective_text = if text.trim().is_empty() && !images.is_empty() {
+        let effective_text = if stripped_text.trim().is_empty() && !images.is_empty() {
             "请查看我发送的图片。"
         } else {
-            text.as_str()
+            stripped_text
         };
         let reply = self
             .platform_message(

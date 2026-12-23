@@ -3,7 +3,80 @@ use std::collections::BTreeMap;
 
 use super::AgentContext;
 use nuono_error::{NuonoError, Result};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+/// 外接聊天平台私聊触发 AI 回复的方式。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PrivateTriggerMode {
+    /// 私聊任意消息直接触发 AI 回复。
+    #[default]
+    Always,
+    /// 仅当消息带 `/ai ` 前缀或命中角色触发关键词时才回复（不打扰其他插件指令）。
+    TriggerOnly,
+    /// 关闭该平台的私聊 AI 自动回复（Web 平台与群聊不受影响）。
+    Off,
+}
+
+/// 平台或单次回复的引用原消息策略。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QuoteReplyMode {
+    /// 智能自动：根据发消息瞬间的实时会话活跃度、回复耗时与私聊/群聊语境决定是否引用。
+    #[default]
+    Auto,
+    /// 回复时始终附带原消息引用条。
+    Always,
+    /// 直接发送纯回复（QQ 官机受协议限制仍保留关联）。
+    Never,
+}
+
+impl QuoteReplyMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Always => "always",
+            Self::Never => "never",
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for QuoteReplyMode {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = QuoteReplyMode;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("auto / always / never 或布尔值")
+            }
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                v: bool,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(if v {
+                    QuoteReplyMode::Always
+                } else {
+                    QuoteReplyMode::Never
+                })
+            }
+            fn visit_str<E: serde::de::Error>(
+                self,
+                v: &str,
+            ) -> std::result::Result<Self::Value, E> {
+                match v.trim().to_ascii_lowercase().as_str() {
+                    "auto" | "smart" => Ok(QuoteReplyMode::Auto),
+                    "always" | "true" => Ok(QuoteReplyMode::Always),
+                    "never" | "false" => Ok(QuoteReplyMode::Never),
+                    other => Err(E::custom(format!("无效的引用回复策略：{other}"))),
+                }
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
 
 /// 单次流式模型请求可发布的累计文本上限。
 pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
@@ -29,15 +102,17 @@ fn default_segment_chars() -> usize {
     400
 }
 
-fn default_quote_reply() -> bool {
-    true
+fn default_quote_reply() -> QuoteReplyMode {
+    QuoteReplyMode::Auto
 }
 
 /// 规整平台标识，兼容适配器商店标识与运行时平台名的写法差异。
 pub fn normalize_platform_key(raw: &str) -> String {
     let trimmed = raw.trim().to_ascii_lowercase();
     match trimmed.as_str() {
-        "onebotv11" | "onebot_v11" | "onebot-v11" | "onebot11" => "onebot".to_string(),
+        "one_bot" | "one-bot" | "onebotv11" | "onebot_v11" | "onebot-v11" | "onebot11" => {
+            "onebot".to_string()
+        }
         "qq-official" | "qqofficial" => "qq_official".to_string(),
         _ => trimmed,
     }
@@ -90,9 +165,12 @@ pub struct PlatformDeliveryPolicy {
     /// 私聊回复方式覆盖（留空时沿用 `mode`；QQ 官方私聊可设为 `native` 开启原生流式）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_mode: Option<OutputMode>,
-    /// 该平台默认是否在回复时引用原消息（QQ 官方受协议限制始终关联）。
+    /// 该平台默认回复时的引用策略（智能自动 / 始终引用 / 直接发送；QQ 官方受协议限制始终关联）。
     #[serde(default = "default_quote_reply")]
-    pub quote_reply: bool,
+    pub quote_reply: QuoteReplyMode,
+    /// 外接平台私聊触发 AI 回复的方式（默认直接回复，可设为仅 `/ai` 或唤醒词，或关闭私聊）。
+    #[serde(default)]
+    pub private_trigger: PrivateTriggerMode,
     /// 是否以平台原生 Markdown 发送 AI 回复（当前 QQ 官方支持；不开启时按纯文本发送）。
     #[serde(default)]
     pub markdown_enabled: bool,
@@ -110,6 +188,7 @@ impl Default for PlatformDeliveryPolicy {
             mode: OutputMode::Complete,
             private_mode: None,
             quote_reply: default_quote_reply(),
+            private_trigger: PrivateTriggerMode::default(),
             markdown_enabled: false,
             interval_ms: default_interval_ms(),
             segment_chars: default_segment_chars(),
@@ -133,7 +212,7 @@ impl PlatformDeliveryPolicy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedDelivery {
     pub policy: OutputPolicy,
-    pub quote_reply: bool,
+    pub quote_reply: QuoteReplyMode,
     pub markdown_enabled: bool,
 }
 
@@ -162,13 +241,19 @@ impl OutputSettings {
         })
     }
 
-    /// 查询指定平台的默认引用原消息开关（未单独配置时默认开启；QQ 官方受协议限制始终关联）。
-    pub fn default_quote_reply(&self, platform: &str) -> bool {
+    /// 查询指定平台的默认引用原消息策略（未单独配置时默认智能自动；QQ 官方受协议限制始终关联）。
+    pub fn default_quote_reply(&self, platform: &str) -> QuoteReplyMode {
         if normalize_platform_key(platform) == "qq_official" {
-            return true;
+            return QuoteReplyMode::Always;
         }
         self.find_platform(platform)
-            .is_none_or(|policy| policy.quote_reply)
+            .map_or(QuoteReplyMode::Auto, |policy| policy.quote_reply)
+    }
+
+    /// 查询指定外接平台的私聊触发方式（未单独配置时默认直接回复）。
+    pub fn private_trigger_mode(&self, platform: &str) -> PrivateTriggerMode {
+        self.find_platform(platform)
+            .map_or(PrivateTriggerMode::Always, |policy| policy.private_trigger)
     }
 
     /// 结合当前会话所属平台、私聊/群聊类型以及生效角色卡，解析最终投递方案：
@@ -201,7 +286,7 @@ impl OutputSettings {
                     self.default.mode,
                     self.default.interval_ms,
                     self.default.segment_chars,
-                    true,
+                    QuoteReplyMode::Auto,
                     false,
                 )
             };
@@ -217,7 +302,7 @@ impl OutputSettings {
 
         let is_qq_official = platform == "qq_official";
         let quote_reply = if is_qq_official {
-            true
+            QuoteReplyMode::Always
         } else {
             ctx.persona
                 .as_ref()
@@ -308,6 +393,7 @@ mod tests {
             run_max_tokens: None,
             quota_day_tokens: None,
             quota_month_tokens: None,
+            quota_exceeded_reply: None,
             stickers: Vec::new(),
             revision: 1,
             updated_at: String::new(),
@@ -340,7 +426,8 @@ mod tests {
             PlatformDeliveryPolicy {
                 mode: OutputMode::Complete,
                 private_mode: None,
-                quote_reply: false,
+                quote_reply: QuoteReplyMode::Never,
+                private_trigger: PrivateTriggerMode::TriggerOnly,
                 markdown_enabled: true, // OneBot 不支持原生 MD，解析时必须保持关闭。
                 interval_ms: 800,
                 segment_chars: 260,
@@ -351,7 +438,8 @@ mod tests {
             PlatformDeliveryPolicy {
                 mode: OutputMode::Complete,
                 private_mode: Some(OutputMode::Native),
-                quote_reply: false, // QQ 官方受协议限制始终关联。
+                quote_reply: QuoteReplyMode::Never, // QQ 官方受协议限制始终关联。
+                private_trigger: PrivateTriggerMode::Always,
                 markdown_enabled: true,
                 interval_ms: 600,
                 segment_chars: 400,
@@ -359,7 +447,7 @@ mod tests {
         );
         settings.validate().unwrap();
 
-        // OneBot 群聊：平台默认完整回复、不引用、不发 MD；角色可覆盖为分段连发。
+        // OneBot 群聊：平台默认完整回复、不引用、不发 MD；角色可覆盖为分段连发与智能自动。
         let mut onebot_group = AgentContext::from_runtime_event(
             1,
             &serde_json::json!({"post_type":"message","message_type":"group","group_id":10,"user_id":2,"message":"hi"}),
@@ -369,16 +457,16 @@ mod tests {
         let d1 = settings.resolve_delivery(&onebot_group);
         assert_eq!(d1.policy.mode, OutputMode::Complete);
         assert_eq!(d1.policy.interval_ms, 800);
-        assert!(!d1.quote_reply);
+        assert_eq!(d1.quote_reply, QuoteReplyMode::Never);
         assert!(!d1.markdown_enabled);
 
         onebot_group.persona = Some(sample_persona(
             PersonaOutputMode::Segmented,
-            PersonaQuoteReply::Always,
+            PersonaQuoteReply::Auto,
         ));
         let d2 = settings.resolve_delivery(&onebot_group);
         assert_eq!(d2.policy.mode, OutputMode::Segmented);
-        assert!(d2.quote_reply);
+        assert_eq!(d2.quote_reply, QuoteReplyMode::Auto);
         assert!(!d2.markdown_enabled);
 
         // QQ 官方私聊：角色跟随平台默认时走原生流式 + MD + 始终关联。
@@ -395,7 +483,7 @@ mod tests {
         let d3 = settings.resolve_delivery(&qq_dm);
         assert_eq!(d3.policy.mode, OutputMode::Native);
         assert_eq!(d3.policy.interval_ms, 600);
-        assert!(d3.quote_reply);
+        assert_eq!(d3.quote_reply, QuoteReplyMode::Always);
         assert!(d3.markdown_enabled);
 
         // QQ 官方群聊：不走私聊原生流式，按群聊模式完整发送 + MD。
@@ -407,7 +495,36 @@ mod tests {
         ));
         let d4 = settings.resolve_delivery(&qq_group);
         assert_eq!(d4.policy.mode, OutputMode::Complete);
-        assert!(d4.quote_reply);
+        assert_eq!(d4.quote_reply, QuoteReplyMode::Always);
         assert!(d4.markdown_enabled);
+        assert_eq!(
+            settings.private_trigger_mode("one_bot"),
+            PrivateTriggerMode::TriggerOnly
+        );
+        assert_eq!(
+            settings.private_trigger_mode("qq_official"),
+            PrivateTriggerMode::Always
+        );
+        assert_eq!(
+            settings.private_trigger_mode("telegram"),
+            PrivateTriggerMode::Always
+        );
+    }
+
+    #[test]
+    fn private_trigger_mode_defaults_to_always_and_roundtrips_json() {
+        let parsed: PlatformDeliveryPolicy =
+            serde_json::from_str(r#"{"mode":"complete"}"#).unwrap();
+        assert_eq!(parsed.private_trigger, PrivateTriggerMode::Always);
+
+        for mode in [
+            PrivateTriggerMode::Always,
+            PrivateTriggerMode::TriggerOnly,
+            PrivateTriggerMode::Off,
+        ] {
+            let raw = serde_json::to_string(&mode).unwrap();
+            let decoded: PrivateTriggerMode = serde_json::from_str(&raw).unwrap();
+            assert_eq!(decoded, mode);
+        }
     }
 }

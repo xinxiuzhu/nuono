@@ -29,6 +29,9 @@ pub enum AiError {
     #[error("AI 配额耗尽: {0}")]
     RateLimitExceeded(String),
 
+    #[error("本地配额耗尽: {0}")]
+    LocalQuotaExceeded(String),
+
     #[error("AI API Key 无效")]
     InvalidApiKey,
 

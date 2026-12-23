@@ -96,6 +96,23 @@ pub fn model_concurrency_gate(
     sem
 }
 
+/// 进程级复用的上游模型 HTTP 客户端连接池，避免每次对话重新加载系统根证书和重建 TCP/TLS 握手。
+fn shared_http_client() -> Result<reqwest::Client, AiError> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(300))
+                .pool_idle_timeout(std::time::Duration::from_secs(90))
+                .pool_max_idle_per_host(16)
+                .tcp_keepalive(std::time::Duration::from_secs(60))
+                .build()
+                .map_err(|e| format!("Failed to build HTTP client: {e}"))
+        })
+        .clone()
+        .map_err(AiError::RequestFailed)
+}
+
 impl OpenAiCompatibleProvider {
     pub fn new(
         api_key: impl AsRef<str>,
@@ -108,10 +125,7 @@ impl OpenAiCompatibleProvider {
         }
 
         Ok(Self {
-            client: reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(300))
-                .build()
-                .map_err(|e| AiError::RequestFailed(format!("Failed to build HTTP client: {e}")))?,
+            client: shared_http_client()?,
             provider_type,
             api_key,
             base_url: normalize_base_url(base_url),

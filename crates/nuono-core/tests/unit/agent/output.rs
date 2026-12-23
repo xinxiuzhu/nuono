@@ -4,6 +4,7 @@ use std::sync::Mutex;
 #[derive(Default)]
 struct Output {
     texts: Mutex<Vec<String>>,
+    quotes: Mutex<Vec<bool>>,
     controls: Mutex<Vec<Value>>,
     reject_open: bool,
     fail_update: bool,
@@ -11,8 +12,9 @@ struct Output {
 }
 #[async_trait::async_trait]
 impl ReplyOutput for Output {
-    async fn text(&self, text: String) -> bool {
+    async fn text(&self, text: String, quote: bool) -> bool {
         self.texts.lock().unwrap().push(text);
+        self.quotes.lock().unwrap().push(quote);
         true
     }
     fn native_request(&self) -> Option<Value> {
@@ -73,10 +75,25 @@ fn policy(mode: OutputMode) -> OutputPolicy {
     }
 }
 
+fn quote_plan(mode: QuoteReplyMode) -> QuoteDeliveryPlan {
+    QuoteDeliveryPlan {
+        mode,
+        session_id: "test-session".into(),
+        trigger_seq: 0,
+        triggered_at: Instant::now(),
+        is_group: true,
+        user_replied_to_history: false,
+    }
+}
+
 #[tokio::test]
 async fn whitespace_only_prefix_waits_for_visible_text_before_opening_a_native_stream() {
     let output = Output::default();
-    let mut delivery = Delivery::new(&output, policy(OutputMode::Native));
+    let mut delivery = Delivery::new(
+        &output,
+        policy(OutputMode::Native),
+        quote_plan(QuoteReplyMode::Always),
+    );
     delivery.flush(" \n", false).await.unwrap();
     assert!(output.controls.lock().unwrap().is_empty());
     delivery.flush(" \n答案", false).await.unwrap();
@@ -96,6 +113,7 @@ async fn segmented_output_does_not_send_blank_prefix_or_trailing_whitespace_mess
         task(tx, &text, Duration::from_secs(1), true),
         rx,
         policy(OutputMode::Segmented),
+        quote_plan(QuoteReplyMode::Always),
     )
     .await;
     assert_eq!(*output.texts.lock().unwrap(), ["诺".repeat(80)]);
@@ -113,6 +131,7 @@ async fn unsupported_native_open_buffers_once_and_never_sends_updates() {
         task(tx, "最终答案", Duration::from_secs(1), true),
         rx,
         policy(OutputMode::Native),
+        quote_plan(QuoteReplyMode::Always),
     )
     .await;
     assert_eq!(*output.texts.lock().unwrap(), ["最终答案"]);
@@ -135,6 +154,7 @@ async fn native_completion_uses_one_handle_and_does_not_repeat_the_body_as_text(
         task(tx, "最终答案", Duration::from_secs(1), true),
         rx,
         policy(OutputMode::Native),
+        quote_plan(QuoteReplyMode::Always),
     )
     .await;
     assert!(output.texts.lock().unwrap().is_empty());
@@ -160,6 +180,7 @@ async fn uncertain_stream_send_does_not_fall_back_to_replaying_the_answer() {
         task(tx, "不能重复的答案", Duration::from_secs(1), true),
         rx,
         policy(OutputMode::Native),
+        quote_plan(QuoteReplyMode::Always),
     )
     .await;
     assert_eq!(
@@ -186,12 +207,15 @@ async fn segmented_delivery_preserves_unicode_without_replaying_prefixes() {
         task(tx, &text, Duration::from_secs(1), true),
         rx,
         policy(OutputMode::Segmented),
+        quote_plan(QuoteReplyMode::Always),
     )
     .await;
     let texts = output.texts.lock().unwrap();
     assert_eq!(texts.concat(), text);
     assert_eq!(texts.len(), 3);
     assert!(texts.iter().all(|text| text.chars().count() <= 80));
+    // 分段连发时仅首段附带引用，后续段落不再重复引用。
+    assert_eq!(*output.quotes.lock().unwrap(), [true, false, false]);
     assert!(output.controls.lock().unwrap().is_empty());
 }
 
@@ -204,6 +228,7 @@ async fn truncated_model_output_has_no_successful_done_frame() {
         task(tx, "部分内容", Duration::from_secs(1), false),
         rx,
         policy(OutputMode::Native),
+        quote_plan(QuoteReplyMode::Always),
     )
     .await;
     assert_eq!(*output.texts.lock().unwrap(), ["模型调用中断"]);
@@ -230,6 +255,7 @@ async fn failed_run_interrupts_a_slow_platform_wait_without_completing_its_parti
         task(tx, "部分内容", Duration::from_secs(1), false),
         rx,
         policy(OutputMode::Native),
+        quote_plan(QuoteReplyMode::Always),
     )
     .await;
     assert!(started.elapsed() < Duration::from_secs(2));
@@ -242,4 +268,38 @@ async fn failed_run_interrupts_a_slow_platform_wait_without_completing_its_parti
             .iter()
             .all(|value| value["operation"] != "complete")
     );
+}
+
+#[test]
+fn auto_quote_adapts_to_group_interruption_slow_reply_and_private_chat() {
+    let now = Instant::now();
+    let group_quiet = QuoteDeliveryPlan {
+        mode: QuoteReplyMode::Auto,
+        session_id: "g1".into(),
+        trigger_seq: 10,
+        triggered_at: now,
+        is_group: true,
+        user_replied_to_history: false,
+    };
+    // 群聊安静且快速回复：直接接话，不引用。
+    assert!(!group_quiet.should_quote_at(10, now + Duration::from_secs(2)));
+    // 思考期间群里有人插话：自动引用。
+    assert!(group_quiet.should_quote_at(11, now + Duration::from_secs(2)));
+    // 群聊回复耗时达到阈值：自动引用。
+    assert!(group_quiet.should_quote_at(10, now + Duration::from_secs(9)));
+
+    let private_dm = QuoteDeliveryPlan {
+        is_group: false,
+        ..group_quiet
+    };
+    // 私聊即使耗时较久且无人插话也不机械引用。
+    assert!(!private_dm.should_quote_at(10, now + Duration::from_secs(15)));
+    // 私聊期间对方又发了新消息：自动引用。
+    assert!(private_dm.should_quote_at(11, now + Duration::from_secs(2)));
+
+    let replied_history = QuoteDeliveryPlan {
+        user_replied_to_history: true,
+        ..private_dm
+    };
+    assert!(replied_history.should_quote_at(10, now + Duration::from_secs(1)));
 }

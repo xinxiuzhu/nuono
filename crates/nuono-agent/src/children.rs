@@ -365,6 +365,7 @@ impl AgentRuntime {
                 rounds: 0,
                 tool_calls: 0,
                 tokens: 0,
+                prep_ms: 0,
                 active_ms: 0,
                 reply: None,
                 limits: Some(task.budget.limits(&ceiling)?),

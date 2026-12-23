@@ -169,6 +169,12 @@ impl AgentRuntime {
     ) -> crate::error::Result<Vec<nuono_agent::run::AgentRunSummary>> {
         self.inner.list_runs(status, limit).await
     }
+    pub async fn list_session_runs(
+        &self,
+        limit: u64,
+    ) -> crate::error::Result<Vec<nuono_agent::run::SessionRunSnapshot>> {
+        self.inner.list_session_runs(limit).await
+    }
     pub async fn get_run(
         &self,
         id: &str,

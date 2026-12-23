@@ -1,7 +1,7 @@
 //! 个人专属陪伴角色卡持久化：保存在 `nuono_ai_personas` 表中（通过 `owner_user_id = Some(user_id)` 与公共角色卡区分）。
 use nuono_app::{
     companion::{CompanionCard, CompanionInput, MAX_COMPANION_CARDS},
-    persona::{PersonaAssetKind, validate_asset_filename, validate_persona_id},
+    persona::{PersonaAssetKind, PersonaScope, validate_asset_filename, validate_persona_id},
 };
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DbBackend, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
@@ -180,21 +180,23 @@ impl Database {
         to_companion_card(card)
     }
 
-    /// 读取管理员在「角色库」中启用的默认全局/私聊角色作为新账号初始角色卡的模板（优先 `global_private`，其次 `global_all`）。
+    /// 读取管理员在「角色库」中启用的默认全局/私聊角色作为新账号初始角色卡的模板（优先 `all_private`，其次 `global`）。
     async fn load_public_default_persona_input(
         &self,
         tx: &sea_orm::DatabaseTransaction,
     ) -> Result<Option<CompanionInput>> {
+        let private_scope = PersonaScope::AllPrivate.as_str();
+        let global_scope = PersonaScope::Global.as_str();
         let rows = cards::Entity::find()
             .filter(cards::Column::OwnerUserId.is_null())
             .filter(cards::Column::Enabled.eq(true))
-            .filter(cards::Column::Scope.is_in(["global_private", "global_all"]))
+            .filter(cards::Column::Scope.is_in([private_scope, global_scope]))
             .all(tx)
             .await?;
         let picked = rows
             .iter()
-            .find(|row| row.scope == "global_private")
-            .or_else(|| rows.iter().find(|row| row.scope == "global_all"));
+            .find(|row| row.scope == private_scope)
+            .or_else(|| rows.iter().find(|row| row.scope == global_scope));
         Ok(picked.map(|row| CompanionInput {
             name: row.name.clone(),
             description: row.description.clone(),

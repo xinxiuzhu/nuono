@@ -382,6 +382,60 @@ pub fn trim_history_images(messages: &mut [ChatMessage]) {
     }
 }
 
+/// 剥离回复正文或助手历史开头意外带出的内部历史元数据标签（如 `[AI 回复信息: {...}]`、`[消息信息: {...}]`、`[引用消息信息: {...}]`）。
+///
+/// 按括号深度与 JSON 字符串转义匹配闭合 `]`，既支持单行也支持换行折行后的 JSON，不会误伤正文中的普通方括号（例如 `[表情: 开心]`）。
+#[must_use]
+pub fn strip_leaked_history_metadata(content: &str) -> String {
+    const PREFIXES: &[&str] = &["[AI 回复信息:", "[消息信息:", "[引用消息信息:"];
+    let mut rest = content;
+    let mut stripped_any = false;
+    loop {
+        let trimmed = rest.trim_start();
+        let Some(prefix) = PREFIXES.iter().find(|prefix| trimmed.starts_with(**prefix)) else {
+            break;
+        };
+        let mut depth = 1usize;
+        let mut in_string = false;
+        let mut escaped = false;
+        let mut close_end = None;
+        for (offset, ch) in trimmed[prefix.len()..].char_indices() {
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            match ch {
+                '"' => in_string = true,
+                '[' => depth += 1,
+                ']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close_end = Some(prefix.len() + offset + ch.len_utf8());
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(end) = close_end else {
+            break;
+        };
+        rest = &trimmed[end..];
+        stripped_any = true;
+    }
+    if stripped_any {
+        rest.trim_start().to_owned()
+    } else {
+        content.to_owned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::Utc;
@@ -803,5 +857,23 @@ mod tests {
         let raw_history = ctx.history_content("帮我改一下这张图");
         let restored = HistoryMessage::decode(USER_CONTEXT_ROLE, &raw_history).unwrap();
         assert_eq!(restored.images, vec![remote]);
+    }
+
+    #[test]
+    fn strip_leaked_history_metadata_removes_leading_envelopes_without_touching_body() {
+        let leaked = "[AI 回复信息: {\"in_reply_to_message_id\":\"-1385382019\",\"in_reply_to_speaker\":{\"kind\":\"user\",\"platform\":\"one_bot\",\"scheme\":\"native\",\"value\":\"1291147245\"}}]\n来试试，看看换上你的老婆图会怎么样";
+        assert_eq!(
+            strip_leaked_history_metadata(leaked),
+            "来试试，看看换上你的老婆图会怎么样"
+        );
+
+        let chained = "[消息信息: {\"speaker\":{\"value\":\"a]b\"},\"message_id\":\"1\"}]\n[AI 回复信息: {\"in_reply_to_message_id\":\"1\"}]\n  [表情: 开心] 收到啦";
+        assert_eq!(
+            strip_leaked_history_metadata(chained),
+            "[表情: 开心] 收到啦"
+        );
+
+        let normal = "[表情: 开心] 普通回复 [方括号]";
+        assert_eq!(strip_leaked_history_metadata(normal), normal);
     }
 }

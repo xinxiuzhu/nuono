@@ -4,6 +4,7 @@ mod chat;
 mod config;
 mod memories;
 mod runs;
+mod sessions;
 mod tools;
 
 #[cfg(test)]
@@ -80,6 +81,8 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(runs::cancel_agent_run))
         .routes(routes!(runs::collect_agent_children))
         .routes(routes!(runs::resume_agent_approval))
+        .routes(routes!(sessions::list_ai_sessions))
+        .routes(routes!(sessions::get_ai_session))
         .routes(routes!(memories::list_memories))
         .routes(routes!(memories::list_session_summaries))
         .routes(routes!(memories::get_memory_graph))

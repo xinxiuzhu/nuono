@@ -72,6 +72,7 @@ pub(super) struct PersonaResponse {
     run_max_tokens: Option<u64>,
     quota_day_tokens: Option<u64>,
     quota_month_tokens: Option<u64>,
+    quota_exceeded_reply: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     quota_usage: Option<PersonaQuotaUsage>,
     stickers: Vec<PersonaStickerResponse>,
@@ -124,6 +125,7 @@ impl From<PersonaRecord> for PersonaResponse {
             run_max_tokens: record.run_max_tokens,
             quota_day_tokens: record.quota_day_tokens,
             quota_month_tokens: record.quota_month_tokens,
+            quota_exceeded_reply: record.quota_exceeded_reply,
             quota_usage: None,
             stickers,
             revision: record.revision,
@@ -172,6 +174,8 @@ struct PersonaWrite {
     quota_day_tokens: Option<u64>,
     #[serde(default)]
     quota_month_tokens: Option<u64>,
+    #[serde(default)]
+    quota_exceeded_reply: Option<String>,
     /// 更新必填；创建时忽略。素材单独提交，不接受客户端文件路径。
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
     #[schema(value_type = Option<String>)]
@@ -208,6 +212,7 @@ impl PersonaWrite {
             run_max_tokens: self.run_max_tokens,
             quota_day_tokens: self.quota_day_tokens,
             quota_month_tokens: self.quota_month_tokens,
+            quota_exceeded_reply: self.quota_exceeded_reply,
         }
     }
 }
@@ -227,6 +232,7 @@ struct RevisionRequest {
 struct BindingWire {
     platform: String,
     bot_id: String,
+    #[serde(default)]
     group_id: String,
     #[serde(default)]
     namespace: Option<String>,

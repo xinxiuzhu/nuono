@@ -143,13 +143,15 @@ impl PersonaOutputMode {
     }
 }
 
-/// 单角色回复时是否引用原消息的偏好，优先于全局默认设置。
+/// 单角色回复时是否引用原消息的偏好，优先于平台默认设置。
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PersonaQuoteReply {
-    /// 跟随全局默认引用原消息开关。
+    /// 跟随平台默认引用原消息策略。
     #[default]
     FollowGlobal,
+    /// 智能自动：按实时语境与回复耗时自动决定是否引用。
+    Auto,
     /// 回复时始终附带原消息引用条。
     Always,
     /// 直接发送纯回复（QQ 官机受协议限制仍保留关联）。
@@ -160,6 +162,7 @@ impl PersonaQuoteReply {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::FollowGlobal => "follow_global",
+            Self::Auto => "auto",
             Self::Always => "always",
             Self::Never => "never",
         }
@@ -167,17 +170,23 @@ impl PersonaQuoteReply {
 
     pub fn from_db(value: &str) -> Self {
         match value {
+            "auto" => Self::Auto,
             "always" => Self::Always,
             "never" => Self::Never,
             _ => Self::FollowGlobal,
         }
     }
 
-    pub const fn resolve(self, global: bool) -> bool {
+    pub const fn resolve(
+        self,
+        global: crate::agent::output::QuoteReplyMode,
+    ) -> crate::agent::output::QuoteReplyMode {
+        use crate::agent::output::QuoteReplyMode;
         match self {
             Self::FollowGlobal => global,
-            Self::Always => true,
-            Self::Never => false,
+            Self::Auto => QuoteReplyMode::Auto,
+            Self::Always => QuoteReplyMode::Always,
+            Self::Never => QuoteReplyMode::Never,
         }
     }
 }
@@ -394,6 +403,9 @@ pub struct PersonaRecord {
     /// 角色每月 Token 配额上限（自然月 1 日重置；留空表示不限）。
     #[serde(default)]
     pub quota_month_tokens: Option<u64>,
+    /// 额度用尽时的自定义回复文本（留空或 `None` 表示静默不回复）。
+    #[serde(default)]
+    pub quota_exceeded_reply: Option<String>,
     #[serde(default)]
     pub stickers: Vec<PersonaSticker>,
     #[serde(with = "nuono_domain::scalar::i64_string")]
@@ -441,6 +453,8 @@ pub struct PersonaInput {
     pub quota_day_tokens: Option<u64>,
     #[serde(default)]
     pub quota_month_tokens: Option<u64>,
+    #[serde(default)]
+    pub quota_exceeded_reply: Option<String>,
 }
 fn enabled_default() -> bool {
     true
@@ -470,6 +484,7 @@ impl Default for PersonaInput {
             run_max_tokens: None,
             quota_day_tokens: None,
             quota_month_tokens: None,
+            quota_exceeded_reply: None,
         }
     }
 }
@@ -516,7 +531,37 @@ impl PersonaInput {
                 )));
             }
         }
+        if let Some(reply) = self.quota_exceeded_reply.as_deref() {
+            let trimmed = reply.trim();
+            if trimmed.chars().count() > MAX_QUOTA_EXCEEDED_REPLY_CHARS || reply.contains('\0') {
+                return Err(NuonoError::Validation(format!(
+                    "额度用完回复不能超过 {MAX_QUOTA_EXCEEDED_REPLY_CHARS} 个字符且不能包含空字符"
+                )));
+            }
+        }
         Ok(())
+    }
+}
+
+/// 额度用完自定义回复的最大字符数上限。
+pub const MAX_QUOTA_EXCEEDED_REPLY_CHARS: usize = 512;
+
+/// 规整额度用完自定义回复：去除首尾空白，空串视为 `None`（留空静默）。
+#[must_use]
+pub fn normalize_quota_exceeded_reply(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+impl PersonaRecord {
+    /// 返回配置好的额度用完回复正文；留空时返回 `None`，表示静默不回复。
+    #[must_use]
+    pub fn quota_exceeded_reply_text(&self) -> Option<&str> {
+        self.quota_exceeded_reply
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
     }
 }
 fn bounded(value: &str, label: &str, max: usize, empty: bool) -> Result<()> {
@@ -537,6 +582,12 @@ pub struct PersonaBindingKey {
     pub namespace: Option<String>,
 }
 impl PersonaBindingKey {
+    /// 判断是否为机器人级默认绑定（`group_id` 为空字符串，作用于该机器人的所有未单独绑定群聊与私聊）。
+    #[must_use]
+    pub fn is_bot_default(&self) -> bool {
+        self.group_id.is_empty()
+    }
+
     pub fn validate(&self) -> Result<()> {
         if !matches!(
             self.platform.as_str(),
@@ -545,7 +596,9 @@ impl PersonaBindingKey {
             return Err(NuonoError::Validation("不支持的角色绑定平台".into()));
         }
         bounded(&self.bot_id, "机器人标识", 512, false)?;
-        bounded(&self.group_id, "群或频道标识", 512, false)?;
+        if !self.group_id.is_empty() {
+            bounded(&self.group_id, "群或频道标识", 512, false)?;
+        }
         if let Some(namespace) = &self.namespace {
             bounded(namespace, "平台命名空间", 512, false)?;
         }
@@ -599,6 +652,36 @@ impl PersonaBindingKey {
         };
         // 自定义平台或缺少命名空间的旧上下文直接返回 None 并回退到全局 AI 提示词；
         // 只有管理员显式创建角色绑定时才会将校验错误直接返回给调用方。
+        key.validate().ok()?;
+        Some(key)
+    }
+
+    /// 构造机器人级默认角色绑定键（`group_id = ""`），同时适用于该机器人的群聊与私聊。
+    pub fn bot_default_from_bot(bot: &nuono_domain::BotIdentity) -> Option<Self> {
+        let key = Self {
+            platform: bot.platform().to_string(),
+            bot_id: bot.account_id.value().to_string(),
+            group_id: String::new(),
+            namespace: bot.account_id.namespace().map(ToString::to_string),
+        };
+        key.validate().ok()?;
+        Some(key)
+    }
+
+    /// 从聊天上下文提取当前机器人的默认角色绑定键（`group_id = ""`）。
+    pub fn bot_default_from_context(ctx: &crate::agent::AgentContext) -> Option<Self> {
+        if let Some(native) = &ctx.native {
+            return Self::bot_default_from_bot(&native.bot);
+        }
+        if ctx.bot_id == 0 {
+            return None;
+        }
+        let key = Self {
+            platform: ctx.platform.clone(),
+            bot_id: ctx.bot_id.to_string(),
+            group_id: String::new(),
+            namespace: None,
+        };
         key.validate().ok()?;
         Some(key)
     }
@@ -838,5 +921,47 @@ impl PersonaRecord {
             language: self.language.clone(),
             voice_id: self.voice_id.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bot_default_binding_allows_empty_group_id_and_separates_target_key() {
+        let bot_key = PersonaBindingKey {
+            platform: "onebot".into(),
+            bot_id: "10086".into(),
+            group_id: String::new(),
+            namespace: None,
+        };
+        let group_key = PersonaBindingKey {
+            platform: "onebot".into(),
+            bot_id: "10086".into(),
+            group_id: "999001".into(),
+            namespace: None,
+        };
+        assert!(bot_key.is_bot_default());
+        assert!(!group_key.is_bot_default());
+        bot_key.validate().unwrap();
+        group_key.validate().unwrap();
+        assert_ne!(bot_key.canonical_key(), group_key.canonical_key());
+
+        let whitespace_group = PersonaBindingKey {
+            platform: "onebot".into(),
+            bot_id: "10086".into(),
+            group_id: "   ".into(),
+            namespace: None,
+        };
+        assert!(whitespace_group.validate().is_err());
+
+        let qq_bot = PersonaBindingKey {
+            platform: "qq_official".into(),
+            bot_id: "bot_open_id".into(),
+            group_id: String::new(),
+            namespace: Some("app_123".into()),
+        };
+        qq_bot.validate().unwrap();
     }
 }

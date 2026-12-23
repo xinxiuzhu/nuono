@@ -496,7 +496,7 @@ impl EventKernel {
                 .ai
                 .output
                 .resolve_delivery(&reply.context);
-            let quote = delivery.quote_reply
+            let quote = delivery.quote_reply != nuono_app::agent::output::QuoteReplyMode::Never
                 || native.bot.platform() == &crate::domain::Platform::QqOfficial;
             let segment = if delivery.markdown_enabled && !reply.content.trim().is_empty() {
                 MessageSegment::Markdown {
@@ -878,7 +878,22 @@ impl EventKernel {
             .map(|event| event.bot.platform().as_str())
             .unwrap_or("onebot");
         let config_snapshot = self.config.snapshot().await;
-        ctx.quote_reply = config_snapshot.ai.output.default_quote_reply(platform);
+        ctx.quote_reply = config_snapshot.ai.output.default_quote_reply(platform)
+            != nuono_app::agent::output::QuoteReplyMode::Never;
+        // 统计各会话的入站消息序号，供 AI 智能自动引用判断思考期间群内是否有人插话。
+        if ctx.is_message {
+            let session_key = ctx
+                .domain_event
+                .as_ref()
+                .and_then(nuono_app::agent::AgentContext::from_domain_event)
+                .or_else(|| {
+                    nuono_app::agent::AgentContext::from_runtime_event(ctx.bot_id, &ctx.event)
+                })
+                .map(|agent_ctx| agent_ctx.session_id());
+            if let Some(session_key) = session_key {
+                crate::agent::output::record_session_message(&session_key);
+            }
+        }
         let route_key = ctx
             .event
             .get("route")

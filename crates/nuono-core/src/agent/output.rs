@@ -1,11 +1,14 @@
 //! 宿主侧 Agent 回复投递实现；平台网络 I/O 期间不阻塞模型推理任务。
+use std::sync::OnceLock;
+
 use crate::{
     core::event_kernel::RuntimeEventContext,
     error::{NuonoError, Result},
 };
+use dashmap::DashMap;
 use nuono_agent::{
     AgentContext,
-    output::{OutputMode, OutputPolicy, OutputProgress},
+    output::{OutputMode, OutputPolicy, OutputProgress, QuoteReplyMode},
     run::AgentRunTask,
 };
 use serde_json::{Value, json};
@@ -15,6 +18,69 @@ use tokio::{
 };
 
 const MAX_SEGMENTS: usize = 32;
+/// 群聊智能自动引用阈值：从收到触发消息到实际发出回复超过该时长时，自动附带引用以便群友定位原问题。
+const AUTO_QUOTE_GROUP_SLOW_SECS: u64 = 8;
+
+/// 进程级会话入站活跃序号表：每次收到聊天消息 O(1) 自增，零数据库开销，用于判断 AI 思考期间群内是否有人插话。
+fn session_activity_map() -> &'static DashMap<String, u64> {
+    static MAP: OnceLock<DashMap<String, u64>> = OnceLock::new();
+    MAP.get_or_init(DashMap::new)
+}
+
+/// 记录某会话收到一条新的入站消息，并返回最新递增序号。
+pub(crate) fn record_session_message(session_id: &str) -> u64 {
+    if session_id.is_empty() {
+        return 0;
+    }
+    let map = session_activity_map();
+    let mut entry = map.entry(session_id.to_owned()).or_insert(0);
+    *entry = entry.saturating_add(1);
+    *entry
+}
+
+/// 读取某会话当前的入站消息序号。
+pub(crate) fn current_session_activity(session_id: &str) -> u64 {
+    if session_id.is_empty() {
+        return 0;
+    }
+    session_activity_map()
+        .get(session_id)
+        .map_or(0, |entry| *entry)
+}
+
+/// 单次 AI 回复的实时引用决策计划。
+#[derive(Debug, Clone)]
+pub(crate) struct QuoteDeliveryPlan {
+    pub mode: QuoteReplyMode,
+    pub session_id: String,
+    pub trigger_seq: u64,
+    pub triggered_at: Instant,
+    pub is_group: bool,
+    pub user_replied_to_history: bool,
+}
+
+impl QuoteDeliveryPlan {
+    pub(crate) fn should_quote_at(&self, latest_seq: u64, now: Instant) -> bool {
+        match self.mode {
+            QuoteReplyMode::Always => true,
+            QuoteReplyMode::Never => false,
+            QuoteReplyMode::Auto => {
+                let interrupted = latest_seq > self.trigger_seq;
+                if !self.is_group {
+                    // 私聊默认直接接话，仅当对方回复历史消息或思考期间又发了新消息时附带引用。
+                    return self.user_replied_to_history || interrupted;
+                }
+                let slow_reply = now.saturating_duration_since(self.triggered_at)
+                    >= Duration::from_secs(AUTO_QUOTE_GROUP_SLOW_SECS);
+                interrupted || self.user_replied_to_history || slow_reply
+            }
+        }
+    }
+
+    pub(crate) fn should_quote_now(&self) -> bool {
+        self.should_quote_at(current_session_activity(&self.session_id), Instant::now())
+    }
+}
 
 pub(crate) fn supports_native(ctx: &AgentContext) -> bool {
     ctx.native.as_ref().is_some_and(|native| {
@@ -28,7 +94,7 @@ pub(crate) fn supports_native(ctx: &AgentContext) -> bool {
 
 #[async_trait::async_trait]
 trait ReplyOutput: Sync {
-    async fn text(&self, text: String) -> bool;
+    async fn text(&self, text: String, quote: bool) -> bool;
     async fn image(&self, _bytes: &[u8]) -> bool {
         true
     }
@@ -41,8 +107,9 @@ trait ReplyOutput: Sync {
 
 #[async_trait::async_trait]
 impl ReplyOutput for RuntimeEventContext<'_> {
-    async fn text(&self, text: String) -> bool {
-        self.send_reply_text(text, "AgentRuntime").await
+    async fn text(&self, text: String, quote: bool) -> bool {
+        self.send_reply_text_with_quote(text, "AgentRuntime", quote)
+            .await
     }
     async fn image(&self, bytes: &[u8]) -> bool {
         self.send_reply_image(bytes, "AgentRuntime").await
@@ -81,6 +148,7 @@ impl ReplyOutput for RuntimeEventContext<'_> {
 struct Delivery<'a, T> {
     output: &'a T,
     policy: OutputPolicy,
+    quote_plan: QuoteDeliveryPlan,
     native: Option<Value>,
     opened: bool,
     failed: bool,
@@ -89,7 +157,7 @@ struct Delivery<'a, T> {
     next_send: Instant,
 }
 impl<'a, T: ReplyOutput> Delivery<'a, T> {
-    fn new(output: &'a T, mut policy: OutputPolicy) -> Self {
+    fn new(output: &'a T, mut policy: OutputPolicy, quote_plan: QuoteDeliveryPlan) -> Self {
         let native = output.native_request().map(|mut value| {
             value["stream_id"] = json!(uuid::Uuid::new_v4().simple().to_string());
             value["interval_ms"] = json!(policy.interval_ms);
@@ -102,6 +170,7 @@ impl<'a, T: ReplyOutput> Delivery<'a, T> {
         Self {
             output,
             policy,
+            quote_plan,
             native,
             opened: false,
             failed: false,
@@ -191,7 +260,9 @@ impl<'a, T: ReplyOutput> Delivery<'a, T> {
                     return Err(NuonoError::MessageSend("AI 回复超过 32 段投递上限".into()));
                 }
                 tokio::time::sleep_until(self.next_send).await;
-                if !self.output.text(remaining[..end].into()).await {
+                // 分段连发时仅首段按实时语境策略决定是否引用，后续段落一律直接连发避免重复刷屏引用条。
+                let quote = self.segments == 0 && self.quote_plan.should_quote_now();
+                if !self.output.text(remaining[..end].into(), quote).await {
                     return Err(NuonoError::MessageSend("AI 分段回复投递失败".into()));
                 }
                 self.sent.push_str(&remaining[..end]);
@@ -215,17 +286,22 @@ pub(crate) async fn deliver(
     task: AgentRunTask,
     progress: watch::Receiver<OutputProgress>,
     policy: OutputPolicy,
+    quote_plan: QuoteDeliveryPlan,
 ) {
     if tokio::time::timeout(
         Duration::from_secs(300),
-        deliver_to(&context, task, progress, policy),
+        deliver_to(&context, task, progress, policy, quote_plan.clone()),
     )
     .await
     .is_err()
     {
         tracing::warn!("AI 回复生成与投递总时限已到，不自动重放正文");
         context
-            .send_reply_text("AI 回复超时，正文未自动重发。".into(), "AgentRuntime")
+            .send_reply_text_with_quote(
+                "AI 回复超时，正文未自动重发。".into(),
+                "AgentRuntime",
+                quote_plan.should_quote_now(),
+            )
             .await;
     }
 }
@@ -235,8 +311,9 @@ async fn deliver_to<T: ReplyOutput>(
     task: AgentRunTask,
     progress: watch::Receiver<OutputProgress>,
     policy: OutputPolicy,
+    quote_plan: QuoteDeliveryPlan,
 ) {
-    let mut delivery = Delivery::new(output, policy);
+    let mut delivery = Delivery::new(output, policy, quote_plan);
     let (done, mut finished) = watch::channel(None);
     let compute = async {
         let result = task.await;
@@ -305,8 +382,9 @@ async fn deliver_to<T: ReplyOutput>(
         }
     };
     if delivery.failed {
+        let quote = delivery.segments == 0 && delivery.quote_plan.should_quote_now();
         output
-            .text("AI 回复投递中断，正文未自动重发。".into())
+            .text("AI 回复投递中断，正文未自动重发。".into(), quote)
             .await;
         return;
     }
@@ -322,7 +400,8 @@ async fn deliver_to<T: ReplyOutput>(
                         .await
                         .map(|_| ())
                 } else {
-                    output.text(final_content).await;
+                    let quote = delivery.quote_plan.should_quote_now();
+                    output.text(final_content, quote).await;
                     send_generated_images(output, &generated_images).await;
                     send_generated_audio(output, &generated_audio).await;
                     send_persona_sticker(output, sticker_ref).await;
@@ -342,8 +421,9 @@ async fn deliver_to<T: ReplyOutput>(
         };
         if let Err(error) = result {
             delivery.interrupted(&error).await;
+            let quote = delivery.segments == 0 && delivery.quote_plan.should_quote_now();
             output
-                .text("AI 回复投递中断，正文未自动重发。".into())
+                .text("AI 回复投递中断，正文未自动重发。".into(), quote)
                 .await;
             return;
         }
@@ -359,7 +439,8 @@ async fn deliver_to<T: ReplyOutput>(
                     && generated_images.is_empty()
                     && generated_audio.is_empty()))
         {
-            output.text(final_content).await;
+            let quote = delivery.segments == 0 && delivery.quote_plan.should_quote_now();
+            output.text(final_content, quote).await;
         }
     }
     send_generated_images(output, &generated_images).await;

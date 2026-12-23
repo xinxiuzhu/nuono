@@ -86,6 +86,8 @@ pub(crate) struct Checkpoint {
     pub(crate) rounds: u32,
     pub(crate) tool_calls: u32,
     pub(crate) tokens: u64,
+    #[serde(default)]
+    pub(crate) prep_ms: u64,
     pub(crate) active_ms: u64,
     pub(crate) reply: Option<String>,
     #[serde(default)]
@@ -126,6 +128,10 @@ pub struct AgentRunView {
     pub rounds: u32,
     pub tool_calls: u32,
     pub tokens: u64,
+    pub elapsed_ms: u64,
+    pub prep_ms: u64,
+    pub llm_ms: u64,
+    pub tool_ms: u64,
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
     #[serde(default)]
     pub approval_id: Option<i64>,
@@ -150,6 +156,12 @@ pub struct AgentRunSummary {
     pub rounds: u32,
     pub tool_calls: u32,
     pub tokens: u64,
+    pub elapsed_ms: u64,
+    pub prep_ms: u64,
+    pub llm_ms: u64,
+    pub tool_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
     #[serde(default)]
     pub approval_id: Option<i64>,
@@ -182,6 +194,83 @@ pub struct AgentRunReply {
     pub sticker: Option<nuono_app::persona::PersonaSticker>,
     pub generated_images: Vec<String>,
     pub generated_audio: Vec<String>,
+}
+
+/// 供管理台「按会话查看」窗口聚合与耗时剖析使用的单次运行投影。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionRunSnapshot {
+    pub id: String,
+    pub history_session_id: String,
+    pub platform: String,
+    pub bot_id: i64,
+    pub message_type: String,
+    pub group_id: Option<i64>,
+    pub user_id: i64,
+    pub persona_name: Option<String>,
+    pub status: String,
+    pub title: String,
+    pub task: String,
+    pub reply: Option<String>,
+    pub rounds: u32,
+    pub tool_calls: u32,
+    pub tokens: u64,
+    pub elapsed_ms: u64,
+    pub prep_ms: u64,
+    pub llm_ms: u64,
+    pub tool_ms: u64,
+    pub model: Option<String>,
+    pub approval_id: Option<i64>,
+    pub child_count: u64,
+    pub updated_at: String,
+    pub trigger_message_id: Option<String>,
+    pub trace: Vec<RunTraceStep>,
+}
+
+/// 从检查点记录与轨迹步骤中汇总总耗时、准备阶段耗时、模型推理耗时与工具执行耗时。
+pub(crate) fn trace_latency_breakdown(
+    prep_ms: u64,
+    active_ms: u64,
+    trace: &[RunTraceStep],
+) -> (u64, u64, u64, u64) {
+    let mut trace_prep_ms = 0u64;
+    let mut llm_ms = 0u64;
+    let mut tool_ms = 0u64;
+    for step in trace {
+        let ms = step.elapsed_ms.unwrap_or(0);
+        match step.kind.as_str() {
+            "prepare" | "compaction" => trace_prep_ms = trace_prep_ms.saturating_add(ms),
+            "thinking" | "reply" => llm_ms = llm_ms.saturating_add(ms),
+            "tool_call" => tool_ms = tool_ms.saturating_add(ms),
+            _ => {}
+        }
+    }
+    let effective_prep = prep_ms.max(trace_prep_ms);
+    let total_ms = effective_prep.saturating_add(active_ms).max(
+        effective_prep
+            .saturating_add(llm_ms)
+            .saturating_add(tool_ms),
+    );
+    (total_ms, effective_prep, llm_ms, tool_ms)
+}
+
+pub(crate) fn resolve_run_model(
+    diagnostics: Option<&RunDiagnostics>,
+    trace: &[RunTraceStep],
+) -> Option<String> {
+    trace
+        .iter()
+        .rev()
+        .find_map(|step| {
+            step.model
+                .as_ref()
+                .filter(|m| !m.trim().is_empty())
+                .cloned()
+        })
+        .or_else(|| {
+            diagnostics
+                .map(|d| d.model.trim().to_owned())
+                .filter(|m| !m.is_empty())
+        })
 }
 
 /// 已通过准入的 Agent 运行任务句柄，调用方可直接 `.await` 或交由宿主后台调度，避免阻塞入站事件处理。
