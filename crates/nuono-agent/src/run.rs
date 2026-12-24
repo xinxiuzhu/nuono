@@ -6,8 +6,8 @@ mod model;
 
 pub(crate) use guard::{ActiveRuns, RunControl, RunGuard, SteeringInput};
 pub use model::{
-    AgentRunReply, AgentRunSummary, AgentRunTask, AgentRunView, ChildRunView, RunDiagnostics,
-    RunLimits, RunTraceStep, SessionRunSnapshot,
+    AgentRunErrorInfo, AgentRunReply, AgentRunSummary, AgentRunTask, AgentRunView, ChildRunView,
+    RunDiagnostics, RunLimits, RunTraceStep, SessionRunSnapshot,
 };
 pub(crate) use model::{
     Checkpoint, decode, encode, is_active, resolve_run_model, trace_latency_breakdown,
@@ -516,6 +516,7 @@ impl AgentRuntime {
                     sticker: None,
                     generated_images: Vec::new(),
                     generated_audio: Vec::new(),
+                    error: None,
                 })
             })));
         }
@@ -1008,6 +1009,18 @@ impl AgentRuntime {
         status: &str,
         content: String,
     ) -> Result<AgentRunReply> {
+        self.finish_run_with_error(run, state, status, content, None)
+            .await
+    }
+
+    pub(crate) async fn finish_run_with_error(
+        &self,
+        run: &mut AgentRunRecord,
+        state: &mut Checkpoint,
+        status: &str,
+        content: String,
+        error: Option<AgentRunErrorInfo>,
+    ) -> Result<AgentRunReply> {
         let mut status = status;
         let mut content = content;
         if let Some(control) = self.runs.get(&run.session_id).map(|entry| entry.clone()) {
@@ -1071,7 +1084,11 @@ impl AgentRuntime {
         }
         if !matches!(status, "waiting_approval" | "waiting_children") {
             self.cancel_child_runs(&run.id).await?;
-            if state.context.assistant_turn_id().is_none() && !content.trim().is_empty() {
+            // 仅将正常完成的回复写入 AI 短期上下文；失败、超时、超额或取消的兜底文本绝不污染后续对话记忆。
+            if status == "completed"
+                && state.context.assistant_turn_id().is_none()
+                && !content.trim().is_empty()
+            {
                 self.db
                     .save_ai_conversation(
                         &history_session(run, state),
@@ -1088,6 +1105,7 @@ impl AgentRuntime {
             sticker,
             generated_images,
             generated_audio,
+            error,
         })
     }
 }

@@ -38,6 +38,8 @@ pub struct AiConfigResponse {
     pub enabled: bool,
     /// 机器人自动回复子开关。
     pub reply_enabled: bool,
+    /// AI 异常时是否私聊通知站长。
+    pub notify_owner_on_error: bool,
     pub provider_fallback_chain: Vec<String>,
     pub judge_fallback_chain: Vec<String>,
     pub provider_auto_fallback: bool,
@@ -127,6 +129,7 @@ pub(super) async fn get_ai_config(
         run_timeout_secs: ai.run_timeout_secs.clamp(10, 900),
         enabled: ai.enabled,
         reply_enabled: ai.reply_enabled,
+        notify_owner_on_error: ai.notify_owner_on_error,
         provider_fallback_chain: ai.provider_fallback_chain,
         judge_fallback_chain: ai.judge_fallback_chain,
         provider_auto_fallback: ai.provider_auto_fallback,
@@ -212,6 +215,8 @@ pub struct UpdateAiConfigPayload {
     pub run_timeout_secs: Option<u64>,
     pub enabled: Option<bool>,
     pub reply_enabled: Option<bool>,
+    #[serde(default)]
+    pub notify_owner_on_error: Option<bool>,
     pub provider_fallback_chain: Option<Vec<String>>,
     #[serde(default)]
     pub judge_fallback_chain: Option<Vec<String>>,
@@ -280,6 +285,7 @@ pub(super) fn build_ai_config_patch(
         run_timeout_secs,
         enabled,
         reply_enabled,
+        notify_owner_on_error,
         provider_fallback_chain,
         judge_fallback_chain,
         provider_auto_fallback,
@@ -357,6 +363,9 @@ pub(super) fn build_ai_config_patch(
     }
     if let Some(v) = reply_enabled {
         insert("reply_enabled", serde_json::json!(v));
+    }
+    if let Some(v) = notify_owner_on_error {
+        insert("notify_owner_on_error", serde_json::json!(v));
     }
     if let Some(v) = provider_fallback_chain {
         insert(

@@ -857,6 +857,20 @@ impl RuntimeEventStageHandler for AgentRuntimeStage {
             is_group,
             user_replied_to_history,
         };
+        let alert_meta = crate::agent::output::DeliveryAlertMeta {
+            db: self.db.clone(),
+            config: self.config.clone(),
+            platform: context.platform.clone(),
+            bot_id: context.bot_id,
+            group_id: context.group_id,
+            user_id: context.user_id,
+            persona_name: context.persona.as_ref().map(|p| p.name.clone()),
+            error_reply: context
+                .persona
+                .as_ref()
+                .and_then(|p| p.error_reply_text())
+                .map(ToOwned::to_owned),
+        };
         let observe = policy.mode == nuono_app::agent::output::OutputMode::Segmented
             || (policy.mode == nuono_app::agent::output::OutputMode::Native
                 && crate::agent::output::supports_native(&context));
@@ -878,8 +892,22 @@ impl RuntimeEventStageHandler for AgentRuntimeStage {
                 return Ok(());
             }
             Err(error) => {
-                ctx.send_reply_text(format!("Agent 任务失败：{error}"), "AgentRuntime")
-                    .await;
+                tracing::warn!(%error, "Agent 任务提交失败");
+                if let Some(fallback) = alert_meta
+                    .error_reply
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    ctx.send_reply_text(fallback.to_owned(), "AgentRuntime")
+                        .await;
+                }
+                crate::agent::alerts::notify_owner_ai_error(
+                    &self.db,
+                    &self.config,
+                    ctx,
+                    alert_meta.build_alert("failed", None, format!("Agent 任务提交失败：{error}")),
+                )
+                .await;
                 ctx.blocked = true;
                 return Ok(());
             }
@@ -895,16 +923,38 @@ impl RuntimeEventStageHandler for AgentRuntimeStage {
             obj.entry("message_type".to_owned())
                 .or_insert_with(|| serde_json::json!(reply_message_type));
         }
+        let delivery_alert_meta = alert_meta.clone();
         let delivery = self
             .agent_runtime
             .spawn_reply(async move {
-                crate::agent::output::deliver(reply_context, task, receiver, policy, quote_plan)
-                    .await;
+                crate::agent::output::deliver(
+                    reply_context,
+                    task,
+                    receiver,
+                    policy,
+                    quote_plan,
+                    delivery_alert_meta,
+                )
+                .await;
             })
             .await;
         if let Err(error) = delivery {
-            ctx.send_reply_text(format!("Agent 任务失败：{error}"), "AgentRuntime")
-                .await;
+            tracing::warn!(%error, "Agent 回复后台任务派发失败");
+            if let Some(fallback) = alert_meta
+                .error_reply
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            {
+                ctx.send_reply_text(fallback.to_owned(), "AgentRuntime")
+                    .await;
+            }
+            crate::agent::alerts::notify_owner_ai_error(
+                &self.db,
+                &self.config,
+                ctx,
+                alert_meta.build_alert("failed", None, format!("Agent 回复任务派发失败：{error}")),
+            )
+            .await;
         }
         ctx.blocked = true;
         Ok(())

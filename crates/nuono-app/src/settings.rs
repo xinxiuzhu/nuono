@@ -93,6 +93,9 @@ pub struct AIConfig {
     /// 机器人自动回复子开关（群聊 @机器人 / 私聊触发）；仅在 AI 总开关开启时生效。
     #[serde(default)]
     pub reply_enabled: bool,
+    /// AI 推理失败或超时时，是否自动通过同平台机器人私聊提醒已绑定账号的站长（默认开启，5 分钟同类冷却）。
+    #[serde(default = "default_notify_owner_on_error")]
+    pub notify_owner_on_error: bool,
     pub provider: String,
     pub model: String,
     pub api_key: Option<String>,
@@ -235,6 +238,10 @@ fn default_run_timeout_secs() -> u64 {
     180
 }
 
+fn default_notify_owner_on_error() -> bool {
+    true
+}
+
 impl Default for AIConfig {
     fn default() -> Self {
         Self {
@@ -244,6 +251,7 @@ impl Default for AIConfig {
             vector_store: Default::default(),
             enabled: false,
             reply_enabled: false,
+            notify_owner_on_error: default_notify_owner_on_error(),
             provider: String::new(),
             model: String::new(),
             api_key: None,

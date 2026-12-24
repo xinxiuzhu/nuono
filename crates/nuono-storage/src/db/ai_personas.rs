@@ -46,6 +46,7 @@ impl From<ai_personas::Model> for PersonaRecord {
             quota_day_tokens: row.quota_day_tokens.and_then(|v| u64::try_from(v).ok()),
             quota_month_tokens: row.quota_month_tokens.and_then(|v| u64::try_from(v).ok()),
             quota_exceeded_reply: row.quota_exceeded_reply,
+            error_reply: row.error_reply,
             stickers: serde_json::from_str(&row.stickers).unwrap_or_default(),
             revision: row.revision,
             updated_at: crate::clock::format_wire_ts(row.updated_at),
@@ -240,6 +241,7 @@ impl Database {
                     quota_day_tokens: Set(None),
                     quota_month_tokens: Set(None),
                     quota_exceeded_reply: Set(None),
+                    error_reply: Set(None),
                     stickers: Set("[]".to_owned()),
                     revision: Set(1),
                     updated_at: Set(crate::clock::store_time(now)),
@@ -291,6 +293,9 @@ impl Database {
             quota_month_tokens: Set(input.quota_month_tokens.map(|v| v as i64)),
             quota_exceeded_reply: Set(nuono_app::persona::normalize_quota_exceeded_reply(
                 input.quota_exceeded_reply.as_deref(),
+            )),
+            error_reply: Set(nuono_app::persona::normalize_error_reply(
+                input.error_reply.as_deref(),
             )),
             stickers: Set("[]".to_owned()),
             revision: Set(1),
@@ -345,6 +350,9 @@ impl Database {
             quota_month_tokens: Set(input.quota_month_tokens.map(|v| v as i64)),
             quota_exceeded_reply: Set(nuono_app::persona::normalize_quota_exceeded_reply(
                 input.quota_exceeded_reply.as_deref(),
+            )),
+            error_reply: Set(nuono_app::persona::normalize_error_reply(
+                input.error_reply.as_deref(),
             )),
             revision: Set(revision),
             updated_at: Set(crate::clock::store_time(crate::clock::db_now())),

@@ -192,6 +192,7 @@ impl AgentRuntime {
                             sticker: None,
                             generated_images: Vec::new(),
                             generated_audio: Vec::new(),
+                            error: None,
                         });
                     }
                     tracing::warn!(%error, run_id = %row.id, "子任务执行中断，等待统一收尾");

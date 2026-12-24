@@ -66,6 +66,7 @@ impl CompanionCard {
             quota_day_tokens: None,
             quota_month_tokens: None,
             quota_exceeded_reply: None,
+            error_reply: None,
             stickers: Vec::new(),
             revision: self.revision,
             updated_at: self.updated_at.clone(),

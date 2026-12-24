@@ -681,7 +681,16 @@ async fn model_error_releases_request_and_execution_budget() {
         .unwrap()
         .await
         .unwrap();
-    assert!(failed.content.contains("injected model failure"));
+    assert!(
+        failed.content.is_empty(),
+        "未配置角色异常回复时不得把原始模型报错直接返回给聊天对象"
+    );
+    assert!(
+        failed
+            .error
+            .as_ref()
+            .is_some_and(|err| err.detail.contains("injected model failure"))
+    );
     assert_eq!(runtime.resources.models.available_permits(), 1);
     model.fail.store(false, Ordering::SeqCst);
     model.gate.add_permits(1);

@@ -1,4 +1,5 @@
 //! 应用层 Agent 用例的宿主运行时装配适配器。
+pub(crate) mod alerts;
 pub(crate) mod output;
 mod replies;
 pub mod tool;

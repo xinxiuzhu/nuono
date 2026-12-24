@@ -207,6 +207,7 @@ async fn persona_controls_persist_across_create_update_and_resolve() {
     create.quota_day_tokens = Some(50_000);
     create.quota_month_tokens = Some(500_000);
     create.quota_exceeded_reply = Some("  小菲比累啦，休息一会儿再聊～  ".into());
+    create.error_reply = Some("  唔，小菲比脑子突然卡壳了一下～  ".into());
 
     let created = db.create_ai_persona(FIRST, create).await.unwrap();
     assert_eq!(created.trigger_keywords, vec!["小菲比", "Phoebe"]);
@@ -222,6 +223,10 @@ async fn persona_controls_persist_across_create_update_and_resolve() {
     assert_eq!(
         created.quota_exceeded_reply.as_deref(),
         Some("小菲比累啦，休息一会儿再聊～")
+    );
+    assert_eq!(
+        created.error_reply.as_deref(),
+        Some("唔，小菲比脑子突然卡壳了一下～")
     );
 
     let b = binding(FIRST);
@@ -247,6 +252,7 @@ async fn persona_controls_persist_across_create_update_and_resolve() {
     update.quota_day_tokens = None;
     update.quota_month_tokens = Some(200_000);
     update.quota_exceeded_reply = Some("   ".into());
+    update.error_reply = Some("   ".into());
     let updated = db.update_ai_persona(FIRST, 1, update).await.unwrap();
     assert_eq!(updated.trigger_keywords, vec!["菲比"]);
     assert!(!updated.poke_enabled);
@@ -259,6 +265,7 @@ async fn persona_controls_persist_across_create_update_and_resolve() {
     assert_eq!(updated.quota_day_tokens, None);
     assert_eq!(updated.quota_month_tokens, Some(200_000));
     assert_eq!(updated.quota_exceeded_reply, None);
+    assert_eq!(updated.error_reply, None);
     db.shutdown().await.unwrap();
 }
 

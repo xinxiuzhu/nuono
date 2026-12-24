@@ -192,24 +192,31 @@ impl AgentRuntime {
 
     pub async fn handle_text(&self, ctx: AgentContext) -> Option<AgentResponse> {
         let private = ctx.account_chat.is_some();
+        let error_reply = ctx
+            .persona
+            .as_ref()
+            .and_then(|persona| persona.error_reply_text())
+            .map(ToOwned::to_owned);
         let result = match self.submit_text(ctx).await {
             Ok(Some(task)) => task.await.map(Some),
             Ok(None) => Ok(None),
             Err(error) => Err(error),
         };
         match result {
-            Ok(reply) => reply.map(|reply| AgentResponse {
+            Ok(Some(reply)) if !reply.content.trim().is_empty() => Some(AgentResponse {
                 content: reply.content,
             }),
+            Ok(_) => None,
             Err(error) => {
                 if private {
                     warn!(error_kind = error.kind(), "Personal assistant run failed");
+                    Some(AgentResponse {
+                        content: "模型暂时不可用，请稍后再试。".into(),
+                    })
                 } else {
                     warn!(%error, "Agent run failed");
+                    error_reply.map(|content| AgentResponse { content })
                 }
-                Some(AgentResponse {
-                    content: format!("Agent 任务失败：{error}"),
-                })
             }
         }
     }

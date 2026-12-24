@@ -171,6 +171,34 @@ impl RuntimeEventContext<'_> {
         }]);
         self.send_text(action.to_string(), stage).await
     }
+
+    /// 通过当前机器人向指定平台原生用户 ID 发送主动私聊文本（用于站长异常告警，不复用原群聊引用上下文，也不计入触发回复计数）。
+    pub(crate) async fn send_private_text_to(
+        &self,
+        native_user_id: &str,
+        text: String,
+        stage: &str,
+    ) -> bool {
+        let clean_uid = native_user_id.trim();
+        if clean_uid.is_empty() || text.trim().is_empty() {
+            return false;
+        }
+        let user_id_value = clean_uid
+            .parse::<i64>()
+            .map(serde_json::Value::from)
+            .unwrap_or_else(|_| serde_json::Value::String(clean_uid.to_owned()));
+        let action = serde_json::json!({
+            "action": "send_private_msg",
+            "reply_current": false,
+            "params": {
+                "message_type": "private",
+                "user_id": user_id_value,
+                "message": text,
+            }
+        });
+        self.send_text_inner(action.to_string(), stage).await
+    }
+
     async fn send_text_inner(&self, text: String, stage: &str) -> bool {
         if let (Some(action_transport), Some(domain_event)) =
             (&self.action_transport, &self.domain_event)

@@ -73,6 +73,7 @@ pub(super) struct PersonaResponse {
     quota_day_tokens: Option<u64>,
     quota_month_tokens: Option<u64>,
     quota_exceeded_reply: Option<String>,
+    error_reply: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     quota_usage: Option<PersonaQuotaUsage>,
     stickers: Vec<PersonaStickerResponse>,
@@ -126,6 +127,7 @@ impl From<PersonaRecord> for PersonaResponse {
             quota_day_tokens: record.quota_day_tokens,
             quota_month_tokens: record.quota_month_tokens,
             quota_exceeded_reply: record.quota_exceeded_reply,
+            error_reply: record.error_reply,
             quota_usage: None,
             stickers,
             revision: record.revision,
@@ -176,6 +178,8 @@ struct PersonaWrite {
     quota_month_tokens: Option<u64>,
     #[serde(default)]
     quota_exceeded_reply: Option<String>,
+    #[serde(default)]
+    error_reply: Option<String>,
     /// 更新必填；创建时忽略。素材单独提交，不接受客户端文件路径。
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
     #[schema(value_type = Option<String>)]
@@ -213,6 +217,7 @@ impl PersonaWrite {
             quota_day_tokens: self.quota_day_tokens,
             quota_month_tokens: self.quota_month_tokens,
             quota_exceeded_reply: self.quota_exceeded_reply,
+            error_reply: self.error_reply,
         }
     }
 }

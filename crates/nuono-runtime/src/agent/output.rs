@@ -2,14 +2,17 @@
 use std::sync::OnceLock;
 
 use crate::{
+    agent::alerts::{OwnerErrorAlert, notify_owner_ai_error},
+    config::ConfigManager,
     core::event_kernel::RuntimeEventContext,
+    db::Database,
     error::{NuonoError, Result},
 };
 use dashmap::DashMap;
 use nuono_agent::{
     AgentContext,
     output::{OutputMode, OutputPolicy, OutputProgress, QuoteReplyMode},
-    run::AgentRunTask,
+    run::{AgentRunErrorInfo, AgentRunTask},
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -281,28 +284,97 @@ impl<'a, T: ReplyOutput> Delivery<'a, T> {
     }
 }
 
+/// 后台回复投递与站长异常告警所需的上下文快照。
+#[derive(Clone)]
+pub(crate) struct DeliveryAlertMeta {
+    pub db: Database,
+    pub config: std::sync::Arc<ConfigManager>,
+    pub platform: String,
+    pub bot_id: i64,
+    pub group_id: Option<i64>,
+    pub user_id: i64,
+    pub persona_name: Option<String>,
+    pub error_reply: Option<String>,
+}
+
+impl DeliveryAlertMeta {
+    pub(crate) fn build_alert(
+        &self,
+        status: impl Into<String>,
+        model: Option<String>,
+        detail: impl Into<String>,
+    ) -> OwnerErrorAlert {
+        OwnerErrorAlert {
+            platform: self.platform.clone(),
+            bot_id: self.bot_id,
+            group_id: self.group_id,
+            user_id: self.user_id,
+            persona_name: self.persona_name.clone(),
+            model,
+            status: status.into(),
+            detail: detail.into(),
+        }
+    }
+}
+
 pub(crate) async fn deliver(
     context: RuntimeEventContext<'_>,
     task: AgentRunTask,
     progress: watch::Receiver<OutputProgress>,
     policy: OutputPolicy,
     quote_plan: QuoteDeliveryPlan,
+    alert_meta: DeliveryAlertMeta,
 ) {
-    if tokio::time::timeout(
+    let outcome = tokio::time::timeout(
         Duration::from_secs(300),
-        deliver_to(&context, task, progress, policy, quote_plan.clone()),
+        deliver_to(
+            &context,
+            task,
+            progress,
+            policy,
+            quote_plan.clone(),
+            alert_meta.error_reply.as_deref(),
+        ),
     )
-    .await
-    .is_err()
-    {
-        tracing::warn!("AI 回复生成与投递总时限已到，不自动重放正文");
-        context
-            .send_reply_text_with_quote(
-                "AI 回复超时，正文未自动重发。".into(),
-                "AgentRuntime",
-                quote_plan.should_quote_now(),
+    .await;
+    match outcome {
+        Ok(Some(err)) => {
+            notify_owner_ai_error(
+                &alert_meta.db,
+                &alert_meta.config,
+                &context,
+                alert_meta.build_alert(err.status, err.model, err.detail),
             )
             .await;
+        }
+        Ok(None) => {}
+        Err(_) => {
+            tracing::warn!("AI 回复生成与投递总时限已到，不自动重放正文");
+            if let Some(fallback) = alert_meta
+                .error_reply
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            {
+                context
+                    .send_reply_text_with_quote(
+                        fallback.to_owned(),
+                        "AgentRuntime",
+                        quote_plan.should_quote_now(),
+                    )
+                    .await;
+            }
+            notify_owner_ai_error(
+                &alert_meta.db,
+                &alert_meta.config,
+                &context,
+                alert_meta.build_alert(
+                    "timed_out",
+                    None,
+                    "AI 回复生成与投递总时限（300 秒）已到，任务已中止",
+                ),
+            )
+            .await;
+        }
     }
 }
 
@@ -312,7 +384,8 @@ async fn deliver_to<T: ReplyOutput>(
     progress: watch::Receiver<OutputProgress>,
     policy: OutputPolicy,
     quote_plan: QuoteDeliveryPlan,
-) {
+    error_reply: Option<&str>,
+) -> Option<AgentRunErrorInfo> {
     let mut delivery = Delivery::new(output, policy, quote_plan);
     let (done, mut finished) = watch::channel(None);
     let compute = async {
@@ -355,38 +428,51 @@ async fn deliver_to<T: ReplyOutput>(
     };
     let (result, ()) = tokio::join!(compute, consume);
     let snapshot = progress.borrow().clone();
-    let (final_content, sticker_ref, generated_images, generated_audio) = match result {
-        Ok(reply) => {
-            let sticker_ref = reply.sticker.and_then(|sticker| {
-                reply
-                    .context
-                    .persona
-                    .as_ref()
-                    .map(|persona| (persona.id.clone(), sticker))
-            });
-            (
-                reply.content,
-                sticker_ref,
-                reply.generated_images,
-                reply.generated_audio,
-            )
-        }
-        Err(error) => {
-            tracing::warn!(%error, "Background Agent run failed");
-            (
-                format!("Agent 任务失败：{error}"),
-                None,
-                Vec::new(),
-                Vec::new(),
-            )
-        }
-    };
+    let (final_content, sticker_ref, generated_images, generated_audio, mut run_error) =
+        match result {
+            Ok(reply) => {
+                let sticker_ref = reply.sticker.and_then(|sticker| {
+                    reply
+                        .context
+                        .persona
+                        .as_ref()
+                        .map(|persona| (persona.id.clone(), sticker))
+                });
+                (
+                    reply.content,
+                    sticker_ref,
+                    reply.generated_images,
+                    reply.generated_audio,
+                    reply.error,
+                )
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Background Agent run failed");
+                (
+                    error_reply.unwrap_or_default().to_owned(),
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                    Some(AgentRunErrorInfo {
+                        status: "failed".into(),
+                        model: None,
+                        detail: format!("Agent 后台执行异常：{error}"),
+                    }),
+                )
+            }
+        };
     if delivery.failed {
-        let quote = delivery.segments == 0 && delivery.quote_plan.should_quote_now();
-        output
-            .text("AI 回复投递中断，正文未自动重发。".into(), quote)
-            .await;
-        return;
+        if let Some(fallback) = error_reply.filter(|s| !s.trim().is_empty()) {
+            let quote = delivery.segments == 0 && delivery.quote_plan.should_quote_now();
+            output.text(fallback.to_owned(), quote).await;
+        }
+        return run_error.or_else(|| {
+            Some(AgentRunErrorInfo {
+                status: "delivery_failed".into(),
+                model: None,
+                detail: "AI 流式回复投递中断，平台发送失败".into(),
+            })
+        });
     }
     if snapshot.complete
         && final_content == snapshot.content
@@ -405,7 +491,7 @@ async fn deliver_to<T: ReplyOutput>(
                     send_generated_images(output, &generated_images).await;
                     send_generated_audio(output, &generated_audio).await;
                     send_persona_sticker(output, sticker_ref).await;
-                    return;
+                    return run_error;
                 }
             }
             OutputMode::Segmented => {
@@ -421,24 +507,25 @@ async fn deliver_to<T: ReplyOutput>(
         };
         if let Err(error) = result {
             delivery.interrupted(&error).await;
-            let quote = delivery.segments == 0 && delivery.quote_plan.should_quote_now();
-            output
-                .text("AI 回复投递中断，正文未自动重发。".into(), quote)
-                .await;
-            return;
+            if let Some(fallback) = error_reply.filter(|s| !s.trim().is_empty()) {
+                let quote = delivery.segments == 0 && delivery.quote_plan.should_quote_now();
+                output.text(fallback.to_owned(), quote).await;
+            }
+            return run_error.or_else(|| {
+                Some(AgentRunErrorInfo {
+                    status: "delivery_failed".into(),
+                    model: None,
+                    detail: format!("AI 回复投递失败：{error}"),
+                })
+            });
         }
     } else {
         // 首轮推理被取消、失败或进入后续工具轮次时，
-        // 绝不能重复发送首轮流式输出中已经发出的内容。
+        // 绝不能重复发送首轮流式输出中已经发出的内容；留空兜底时保持静默。
         if delivery.opened {
             let _ = delivery.command("cancel", None).await;
         }
-        if delivery.sent != final_content
-            && (!final_content.trim().is_empty()
-                || (sticker_ref.is_none()
-                    && generated_images.is_empty()
-                    && generated_audio.is_empty()))
-        {
+        if delivery.sent != final_content && !final_content.trim().is_empty() {
             let quote = delivery.segments == 0 && delivery.quote_plan.should_quote_now();
             output.text(final_content, quote).await;
         }
@@ -446,6 +533,7 @@ async fn deliver_to<T: ReplyOutput>(
     send_generated_images(output, &generated_images).await;
     send_generated_audio(output, &generated_audio).await;
     send_persona_sticker(output, sticker_ref).await;
+    run_error.take()
 }
 
 /// 读取并投递本次对话中由内置文生图工具生成的图片（受文件名规范与 10 MiB 上限保护）。

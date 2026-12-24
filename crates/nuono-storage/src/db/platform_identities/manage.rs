@@ -89,6 +89,64 @@ impl Database {
         Ok(views)
     }
 
+    /// 列出所有活跃站点所有者（`role = 'owner'`）的内部账号 ID，以及他们在指定聊天平台上已验证绑定的原生用户 ID。
+    ///
+    /// 用于 AI 异常告警：内部账号列表用于站内通知兜底，同平台原生用户 ID 列表用于通过当前机器人私聊直达站长。
+    /// `milky` 与 `onebot` 同属 QQ 生态，查询 `milky` 时会兼容匹配站长已绑定的 `onebot` QQ 身份。
+    pub async fn active_owner_alert_targets(
+        &self,
+        platform: &str,
+    ) -> Result<(Vec<i64>, Vec<String>)> {
+        let owner_ids: Vec<i64> = users::orm::Entity::find()
+            .select_only()
+            .column(users::orm::Column::Id)
+            .filter(users::orm::Column::Role.eq(crate::db::ROLE_OWNER))
+            .filter(users::orm::Column::Status.eq("active"))
+            .filter(users::orm::Column::AccountKind.eq(users::ACCOUNT_KIND_REGISTERED))
+            .order_by_asc(users::orm::Column::Id)
+            .into_tuple()
+            .all(self.orm())
+            .await?;
+        if owner_ids.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+
+        let canonical = nuono_app::agent::output::normalize_platform_key(platform);
+        let mut platform_candidates: Vec<String> = Vec::new();
+        let trimmed = platform.trim().to_ascii_lowercase();
+        if !trimmed.is_empty() {
+            platform_candidates.push(trimmed);
+        }
+        if !canonical.is_empty() && !platform_candidates.contains(&canonical) {
+            platform_candidates.push(canonical.clone());
+        }
+        if matches!(canonical.as_str(), "milky" | "onebot") {
+            for candidate in ["onebot", "milky"] {
+                if !platform_candidates.iter().any(|p| p == candidate) {
+                    platform_candidates.push(candidate.to_owned());
+                }
+            }
+        }
+
+        let mut native_targets = Vec::new();
+        if !platform_candidates.is_empty() {
+            let rows = identities::Entity::find()
+                .filter(identities::Column::UserId.is_in(owner_ids.clone()))
+                .filter(identities::Column::VerifiedAtMs.is_not_null())
+                .filter(identities::Column::Platform.is_in(platform_candidates))
+                .order_by_asc(identities::Column::Id)
+                .all(self.orm())
+                .await?;
+            for row in rows {
+                let uid = row.native_user_id.trim();
+                if !uid.is_empty() && !native_targets.iter().any(|existing| existing == uid) {
+                    native_targets.push(uid.to_owned());
+                }
+            }
+        }
+        Ok((owner_ids, native_targets))
+    }
+
     /// 由站点所有者直接将外部聊天平台身份绑定到指定活跃正式账号（支持直接新建绑定及自动合并占位账号）。
     pub async fn admin_bind_platform_identity(
         &self,

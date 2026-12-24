@@ -64,6 +64,11 @@ fn task(
             sticker: None,
             generated_images: Vec::new(),
             generated_audio: Vec::new(),
+            error: (!complete).then(|| AgentRunErrorInfo {
+                status: "failed".into(),
+                model: Some("fixture-model".into()),
+                detail: "模型调用中断".into(),
+            }),
         })
     })
 }
@@ -114,6 +119,7 @@ async fn segmented_output_does_not_send_blank_prefix_or_trailing_whitespace_mess
         rx,
         policy(OutputMode::Segmented),
         quote_plan(QuoteReplyMode::Always),
+        None,
     )
     .await;
     assert_eq!(*output.texts.lock().unwrap(), ["诺".repeat(80)]);
@@ -132,6 +138,7 @@ async fn unsupported_native_open_buffers_once_and_never_sends_updates() {
         rx,
         policy(OutputMode::Native),
         quote_plan(QuoteReplyMode::Always),
+        None,
     )
     .await;
     assert_eq!(*output.texts.lock().unwrap(), ["最终答案"]);
@@ -155,6 +162,7 @@ async fn native_completion_uses_one_handle_and_does_not_repeat_the_body_as_text(
         rx,
         policy(OutputMode::Native),
         quote_plan(QuoteReplyMode::Always),
+        None,
     )
     .await;
     assert!(output.texts.lock().unwrap().is_empty());
@@ -175,17 +183,22 @@ async fn uncertain_stream_send_does_not_fall_back_to_replaying_the_answer() {
         ..Default::default()
     };
     let (tx, rx) = watch::channel(Default::default());
-    deliver_to(
+    let err = deliver_to(
         &output,
         task(tx, "不能重复的答案", Duration::from_secs(1), true),
         rx,
         policy(OutputMode::Native),
         quote_plan(QuoteReplyMode::Always),
+        None,
     )
     .await;
-    assert_eq!(
-        *output.texts.lock().unwrap(),
-        ["AI 回复投递中断，正文未自动重发。"]
+    assert!(
+        output.texts.lock().unwrap().is_empty(),
+        "未配置异常回复时投递中断不得向群聊发送技术报错或重放正文"
+    );
+    assert!(
+        err.is_some_and(|e| e.status == "delivery_failed"),
+        "投递中断应返回站长告警错误信息"
     );
     assert!(
         output
@@ -208,6 +221,7 @@ async fn segmented_delivery_preserves_unicode_without_replaying_prefixes() {
         rx,
         policy(OutputMode::Segmented),
         quote_plan(QuoteReplyMode::Always),
+        None,
     )
     .await;
     let texts = output.texts.lock().unwrap();
@@ -229,6 +243,7 @@ async fn truncated_model_output_has_no_successful_done_frame() {
         rx,
         policy(OutputMode::Native),
         quote_plan(QuoteReplyMode::Always),
+        None,
     )
     .await;
     assert_eq!(*output.texts.lock().unwrap(), ["模型调用中断"]);
@@ -256,6 +271,7 @@ async fn failed_run_interrupts_a_slow_platform_wait_without_completing_its_parti
         rx,
         policy(OutputMode::Native),
         quote_plan(QuoteReplyMode::Always),
+        None,
     )
     .await;
     assert!(started.elapsed() < Duration::from_secs(2));

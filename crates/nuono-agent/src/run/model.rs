@@ -186,6 +186,14 @@ pub struct ChildRunView {
     pub reply: Option<String>,
 }
 
+/// Agent 运行失败或超时时的诊断信息（仅用于站长告警与轨迹展示，绝不直接发给普通聊天用户）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentRunErrorInfo {
+    pub status: String,
+    pub model: Option<String>,
+    pub detail: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct AgentRunReply {
     pub run_id: String,
@@ -194,6 +202,7 @@ pub struct AgentRunReply {
     pub sticker: Option<nuono_app::persona::PersonaSticker>,
     pub generated_images: Vec<String>,
     pub generated_audio: Vec<String>,
+    pub error: Option<AgentRunErrorInfo>,
 }
 
 /// 供管理台「按会话查看」窗口聚合与耗时剖析使用的单次运行投影。

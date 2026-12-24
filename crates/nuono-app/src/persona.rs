@@ -406,6 +406,9 @@ pub struct PersonaRecord {
     /// 额度用尽时的自定义回复文本（留空或 `None` 表示静默不回复）。
     #[serde(default)]
     pub quota_exceeded_reply: Option<String>,
+    /// 模型调用失败或超时时的自定义回复文本（留空或 `None` 表示静默不回复，绝不向群聊泄露原始技术报错）。
+    #[serde(default)]
+    pub error_reply: Option<String>,
     #[serde(default)]
     pub stickers: Vec<PersonaSticker>,
     #[serde(with = "nuono_domain::scalar::i64_string")]
@@ -455,6 +458,8 @@ pub struct PersonaInput {
     pub quota_month_tokens: Option<u64>,
     #[serde(default)]
     pub quota_exceeded_reply: Option<String>,
+    #[serde(default)]
+    pub error_reply: Option<String>,
 }
 fn enabled_default() -> bool {
     true
@@ -485,6 +490,7 @@ impl Default for PersonaInput {
             quota_day_tokens: None,
             quota_month_tokens: None,
             quota_exceeded_reply: None,
+            error_reply: None,
         }
     }
 }
@@ -531,22 +537,28 @@ impl PersonaInput {
                 )));
             }
         }
-        if let Some(reply) = self.quota_exceeded_reply.as_deref() {
-            let trimmed = reply.trim();
-            if trimmed.chars().count() > MAX_QUOTA_EXCEEDED_REPLY_CHARS || reply.contains('\0') {
-                return Err(NuonoError::Validation(format!(
-                    "额度用完回复不能超过 {MAX_QUOTA_EXCEEDED_REPLY_CHARS} 个字符且不能包含空字符"
-                )));
+        for (label, value) in [
+            ("额度用完回复", self.quota_exceeded_reply.as_deref()),
+            ("异常时回复", self.error_reply.as_deref()),
+        ] {
+            if let Some(reply) = value {
+                let trimmed = reply.trim();
+                if trimmed.chars().count() > MAX_QUOTA_EXCEEDED_REPLY_CHARS || reply.contains('\0')
+                {
+                    return Err(NuonoError::Validation(format!(
+                        "{label}不能超过 {MAX_QUOTA_EXCEEDED_REPLY_CHARS} 个字符且不能包含空字符"
+                    )));
+                }
             }
         }
         Ok(())
     }
 }
 
-/// 额度用完自定义回复的最大字符数上限。
+/// 额度用完与异常兜底自定义回复的最大字符数上限。
 pub const MAX_QUOTA_EXCEEDED_REPLY_CHARS: usize = 512;
 
-/// 规整额度用完自定义回复：去除首尾空白，空串视为 `None`（留空静默）。
+/// 规整角色自定义兜底回复：去除首尾空白，空串视为 `None`（留空静默）。
 #[must_use]
 pub fn normalize_quota_exceeded_reply(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)
@@ -554,11 +566,26 @@ pub fn normalize_quota_exceeded_reply(raw: Option<&str>) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
+/// 规整角色异常时自定义回复：去除首尾空白，空串视为 `None`（留空静默）。
+#[must_use]
+pub fn normalize_error_reply(raw: Option<&str>) -> Option<String> {
+    normalize_quota_exceeded_reply(raw)
+}
+
 impl PersonaRecord {
     /// 返回配置好的额度用完回复正文；留空时返回 `None`，表示静默不回复。
     #[must_use]
     pub fn quota_exceeded_reply_text(&self) -> Option<&str> {
         self.quota_exceeded_reply
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+    }
+
+    /// 返回配置好的异常兜底回复正文；留空时返回 `None`，表示静默不回复。
+    #[must_use]
+    pub fn error_reply_text(&self) -> Option<&str> {
+        self.error_reply
             .as_deref()
             .map(str::trim)
             .filter(|text| !text.is_empty())

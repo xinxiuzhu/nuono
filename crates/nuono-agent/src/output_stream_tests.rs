@@ -195,7 +195,16 @@ async fn truncated_and_oversized_model_streams_never_claim_completion() {
             .unwrap()
             .await
             .unwrap();
-        assert!(reply.content.contains("模型调用失败"));
+        assert!(
+            reply.content.is_empty(),
+            "未配置角色异常回复时应对聊天用户静默，避免泄露技术报错"
+        );
+        assert!(
+            reply
+                .error
+                .as_ref()
+                .is_some_and(|err| err.detail.contains("模型调用失败"))
+        );
         assert!(!rx.borrow().complete);
         assert!(rx.borrow().content.len() <= crate::output::MAX_OUTPUT_BYTES);
     }

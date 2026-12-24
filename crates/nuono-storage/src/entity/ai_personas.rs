@@ -31,6 +31,7 @@ pub struct Model {
     pub quota_day_tokens: Option<i64>,
     pub quota_month_tokens: Option<i64>,
     pub quota_exceeded_reply: Option<String>,
+    pub error_reply: Option<String>,
     pub stickers: String,
     pub revision: i64,
     pub updated_at: crate::clock::UtcMillis,

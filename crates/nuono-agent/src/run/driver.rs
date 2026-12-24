@@ -30,11 +30,24 @@ use crate::{
 use super::{
     guard::{RunGuard, SteeringInput},
     model::{
-        AgentRunReply, Checkpoint, RunDiagnostics, RunTraceStep, assistant_readonly_subset,
-        autonomy_code, checkpoint_used_memory, effective_run_autonomy, history_session, is_active,
-        push_trace_step, tool_status_code, truncate_trace_text,
+        AgentRunErrorInfo, AgentRunReply, Checkpoint, RunDiagnostics, RunTraceStep,
+        assistant_readonly_subset, autonomy_code, checkpoint_used_memory, effective_run_autonomy,
+        history_session, is_active, push_trace_step, tool_status_code, truncate_trace_text,
     },
 };
+
+/// 根据会话来源生成面向前台聊天对象的异常兜底文本：
+/// Web 个人助手保留温和提示；外接聊天平台严格按角色卡 `error_reply` 回复，留空则静默，绝不暴露底层技术报错。
+fn user_facing_error_reply(ctx: &AgentContext) -> String {
+    if ctx.account_chat.is_some() {
+        return "模型暂时不可用，请稍后再试。".into();
+    }
+    ctx.persona
+        .as_ref()
+        .and_then(|persona| persona.error_reply_text())
+        .unwrap_or_default()
+        .to_owned()
+}
 
 /// 从待执行工具队列头部提取一批可并行且资源无冲突的连续调用前缀，保持模型原始调用顺序。
 fn plan_tool_wave(
@@ -789,46 +802,69 @@ impl AgentRuntime {
                         } else {
                             "failed"
                         };
-                        let message = if state.context.account_chat.is_some() {
-                            "模型暂时不可用，请稍后再试。".into()
-                        } else {
-                            format!("模型调用失败：{error}")
-                        };
+                        let detail = format!("模型调用失败：{error}");
+                        let model = state.diagnostics.as_ref().map(|d| d.model.clone());
+                        let user_reply = user_facing_error_reply(&state.context);
                         push_trace_step(
                             &mut state.trace,
                             RunTraceStep {
                                 round: state.rounds,
                                 kind: "error".into(),
-                                model: state.diagnostics.as_ref().map(|d| d.model.clone()),
+                                model: model.clone(),
                                 tool_name: None,
                                 status: Some(status.into()),
                                 input: None,
-                                output: Some(truncate_trace_text(&message, 2048)),
-                                reasoning: None,
-                                elapsed_ms: Some(round_elapsed_ms),
-                                tokens: None,
-                            },
-                        );
-                        return self.finish_run(&mut run, &mut state, status, message).await;
-                    }
-                    Err(_) => {
-                        push_trace_step(
-                            &mut state.trace,
-                            RunTraceStep {
-                                round: state.rounds,
-                                kind: "error".into(),
-                                model: state.diagnostics.as_ref().map(|d| d.model.clone()),
-                                tool_name: None,
-                                status: Some("timed_out".into()),
-                                input: None,
-                                output: Some("任务推理超时".into()),
+                                output: Some(truncate_trace_text(&detail, 2048)),
                                 reasoning: None,
                                 elapsed_ms: Some(round_elapsed_ms),
                                 tokens: None,
                             },
                         );
                         return self
-                            .finish_run(&mut run, &mut state, "timed_out", "任务推理超时".into())
+                            .finish_run_with_error(
+                                &mut run,
+                                &mut state,
+                                status,
+                                user_reply,
+                                Some(AgentRunErrorInfo {
+                                    status: status.to_owned(),
+                                    model,
+                                    detail,
+                                }),
+                            )
+                            .await;
+                    }
+                    Err(_) => {
+                        let model = state.diagnostics.as_ref().map(|d| d.model.clone());
+                        let detail = "任务推理超时".to_owned();
+                        let user_reply = user_facing_error_reply(&state.context);
+                        push_trace_step(
+                            &mut state.trace,
+                            RunTraceStep {
+                                round: state.rounds,
+                                kind: "error".into(),
+                                model: model.clone(),
+                                tool_name: None,
+                                status: Some("timed_out".into()),
+                                input: None,
+                                output: Some(detail.clone()),
+                                reasoning: None,
+                                elapsed_ms: Some(round_elapsed_ms),
+                                tokens: None,
+                            },
+                        );
+                        return self
+                            .finish_run_with_error(
+                                &mut run,
+                                &mut state,
+                                "timed_out",
+                                user_reply,
+                                Some(AgentRunErrorInfo {
+                                    status: "timed_out".to_owned(),
+                                    model,
+                                    detail,
+                                }),
+                            )
                             .await;
                     }
                 };
