@@ -10,7 +10,7 @@ use crate::db::Database;
 use crate::entity::{audit_events, plugin_kv, plugin_overrides, plugins};
 use crate::error::{NuonoError, Result};
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize)]
 pub struct PluginKvRecord {
     pub plugin_id: String,
     pub collection: String,
@@ -22,7 +22,7 @@ pub struct PluginKvRecord {
 }
 
 /// 新增或更新单条插件键值记录的请求载荷。
-#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpsertPluginKvRequest {
     pub plugin_id: String,
@@ -34,7 +34,7 @@ pub struct UpsertPluginKvRequest {
 }
 
 /// 删除单条插件键值记录的请求载荷。
-#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeletePluginKvRequest {
     pub plugin_id: String,
@@ -44,7 +44,7 @@ pub struct DeletePluginKvRequest {
 }
 
 /// 按插件清空全部键值记录的请求载荷。
-#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClearPluginKvRequest {
     pub plugin_id: String,
@@ -52,7 +52,7 @@ pub struct ClearPluginKvRequest {
 }
 
 /// 按插件清空键值记录的执行回执。
-#[derive(Debug, Clone, Serialize, PartialEq, Eq, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ClearPluginKvResult {
     pub plugin_id: String,
     pub deleted_count: u64,

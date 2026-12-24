@@ -274,7 +274,7 @@ pub fn build(
     dashboard(&dashboard_source)?;
     let default = PathBuf::from("nuono.toml");
     let config = config.unwrap_or(&default);
-    let candidate = source_build::build_candidate_prepared_locked(
+    let candidate = source_build::build_release_candidate_locked(
         &root,
         profile,
         None,
@@ -337,6 +337,7 @@ pub fn build(
                     | "CARGO_PROFILE_RELEASE_OPT_LEVEL"
                     | "CARGO_PROFILE_RELEASE_LTO"
                     | "CARGO_PROFILE_RELEASE_DEBUG"
+                    | "CARGO_PROFILE_RELEASE_CODEGEN_UNITS"
             )
         ) && let Some(value) = value
         {

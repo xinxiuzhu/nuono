@@ -329,6 +329,7 @@ async fn assistant_shares_context_and_quota_between_web_and_verified_qq() {
             protocol: "openai_compatible",
             base_url: &format!("http://{address}/v1"),
             api_key: Some("fixture-key"),
+            extra_headers: None,
         })
         .await
         .unwrap();
@@ -571,6 +572,7 @@ async fn fault_model(f: &Fixture) -> (Arc<FaultModel>, tokio::task::JoinHandle<(
             protocol: "openai_compatible",
             base_url: &format!("http://{address}/v1"),
             api_key: Some("fixture-key"),
+            extra_headers: None,
         })
         .await
         .unwrap();
@@ -1071,6 +1073,7 @@ async fn unified_assistant_account_management_keeps_access_and_persona_scoped() 
             protocol: "openai_compatible",
             base_url: "http://127.0.0.1:9/v1",
             api_key: Some("fixture-key"),
+            extra_headers: None,
         })
         .await
         .unwrap();
@@ -1201,6 +1204,7 @@ async fn user_ai_access_tools_catalog_and_user_group_authorizations_contract() {
             protocol: "openai_compatible",
             base_url: "http://127.0.0.1:9/v1",
             api_key: Some("fixture-key"),
+            extra_headers: None,
         })
         .await
         .unwrap();

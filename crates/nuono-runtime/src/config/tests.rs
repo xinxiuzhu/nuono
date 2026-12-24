@@ -94,9 +94,10 @@ fn build_config_load_reads_only_build_and_never_rewrites_user_file() {
     assert_eq!(load_build_config(&path).unwrap(), BuildConfig::default());
     assert!(!path.exists());
 
-    let content = "# user configuration\n[database]\nurl = 123\n[telegram]\nenabled = true\n[build]\nincremental = false\nobscura = true\ntimeout_mins = 90\njobs = 2\nopt_level = 2\nlto = \"off\"\ndebug = 0\n";
+    let content = "# user configuration\n[database]\nurl = 123\n[telegram]\nenabled = true\n[build]\ndatabase = \"sqlite\"\nincremental = false\nobscura = true\ntimeout_mins = 90\njobs = 2\nopt_level = 2\nlto = \"off\"\ndebug = 0\ncodegen_units = 16\n";
     std::fs::write(&path, content).unwrap();
     let parsed = load_build_config(&path).unwrap();
+    assert_eq!(parsed.database.as_deref(), Some("sqlite"));
     assert!(!parsed.incremental);
     assert!(parsed.obscura);
     assert_eq!(parsed.timeout_mins, Some(90));
@@ -108,6 +109,7 @@ fn build_config_load_reads_only_build_and_never_rewrites_user_file() {
     assert_eq!(parsed.opt_level.as_deref(), Some("2"));
     assert_eq!(parsed.lto.as_deref(), Some("off"));
     assert_eq!(parsed.debug.as_deref(), Some("0"));
+    assert_eq!(parsed.codegen_units, Some(16));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
 
     std::fs::write(&path, "[build]\nincremental = \"yes\"\n").unwrap();
@@ -123,6 +125,13 @@ fn build_config_load_reads_only_build_and_never_rewrites_user_file() {
             .unwrap_err()
             .to_string()
             .contains("build.jobs")
+    );
+    std::fs::write(&path, "[build]\ncodegen-units = 0\n").unwrap();
+    assert!(
+        load_build_config(&path)
+            .unwrap_err()
+            .to_string()
+            .contains("build.codegen_units")
     );
     std::fs::write(&path, " \n").unwrap();
     assert_eq!(load_build_config(&path).unwrap(), BuildConfig::default());

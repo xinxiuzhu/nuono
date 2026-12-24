@@ -12,10 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use sea_orm::{
-    ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DbBackend, DbErr, Statement,
-    TryGetable,
-};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TryGetable};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -272,12 +269,15 @@ pub async fn restore_database(database_url: &str, source: &Path) -> Result<(), S
 
 /// 独立的单连接校验池，不运行宿主迁移，也不改变现有 journal mode。
 /// SeaORM 的连接选项钩子会作用于每条新连接，保证池重连后仍保留只读、外键和超时设置。
+#[cfg(feature = "sqlite")]
 async fn open_sqlite_snapshot(
     path: &Path,
     read_only: bool,
     busy_timeout: Duration,
     acquire_timeout: Duration,
 ) -> Result<DatabaseConnection, DbErr> {
+    use sea_orm::{ConnectOptions, Database};
+
     let path = path.to_path_buf();
     // 只用 scheme 选择 SQLite 驱动；文件名通过选项传递，避免路径中的 ?/# 被当成 URL。
     let mut options = ConnectOptions::new("sqlite://nuono-backup");
@@ -294,6 +294,18 @@ async fn open_sqlite_snapshot(
                 .busy_timeout(busy_timeout)
         });
     Database::connect(options).await
+}
+
+#[cfg(not(feature = "sqlite"))]
+async fn open_sqlite_snapshot(
+    _path: &Path,
+    _read_only: bool,
+    _busy_timeout: Duration,
+    _acquire_timeout: Duration,
+) -> Result<DatabaseConnection, DbErr> {
+    Err(DbErr::Custom(
+        "当前构建未启用 SQLite 驱动，无法打开 SQLite 备份快照".into(),
+    ))
 }
 
 async fn query_scalar<T: TryGetable>(

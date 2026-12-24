@@ -12,29 +12,13 @@ use nuono_runtime::{
     db::{DropTablesRequest, DropTablesResult, TruncateTablesRequest, TruncateTablesResult},
     error::NuonoError,
 };
-use utoipa_axum::{router::OpenApiRouter, routes};
 
-pub(super) fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(drop_tables))
-        .routes(routes!(truncate_tables))
+pub(super) fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/tables/drop", axum::routing::post(drop_tables))
+        .route("/tables/truncate", axum::routing::post(truncate_tables))
 }
 
-#[utoipa::path(
-    post,
-    path = "/tables/drop",
-    operation_id = "database_drop_tables",
-    tag = "database",
-    request_body = DropTablesRequest,
-    responses(
-        (status = 200, body = ApiResponse<DropTablesResult>),
-        (status = 400, description = "参数无效或缺少风险确认"),
-        (status = 403, description = "核心框架表受保护或权限不足"),
-        (status = 404, description = "数据表不存在"),
-        (status = 409, description = "存在外键依赖或数据库正在恢复中"),
-        (status = 503, description = "数据库操作超时或连接不可用")
-    )
-)]
 async fn drop_tables(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,
@@ -65,21 +49,6 @@ async fn drop_tables(
     }
 }
 
-#[utoipa::path(
-    post,
-    path = "/tables/truncate",
-    operation_id = "database_truncate_tables",
-    tag = "database",
-    request_body = TruncateTablesRequest,
-    responses(
-        (status = 200, body = ApiResponse<TruncateTablesResult>),
-        (status = 400, description = "参数无效或缺少风险确认"),
-        (status = 403, description = "核心框架表受保护或权限不足"),
-        (status = 404, description = "数据表不存在"),
-        (status = 409, description = "存在外键依赖或数据库正在恢复中"),
-        (status = 503, description = "数据库操作超时或连接不可用")
-    )
-)]
 async fn truncate_tables(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,
@@ -129,14 +98,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn table_mutation_openapi_and_error_statuses_are_declared() {
-        let document = serde_json::to_value(router().into_openapi()).unwrap();
-        assert!(document["paths"]["/tables/drop"]["post"]["requestBody"].is_object());
-        assert!(document["paths"]["/tables/drop"]["post"]["responses"]["403"].is_object());
-        assert!(document["paths"]["/tables/drop"]["post"]["responses"]["409"].is_object());
-        assert!(document["paths"]["/tables/truncate"]["post"]["requestBody"].is_object());
-        assert!(document["paths"]["/tables/truncate"]["post"]["responses"]["403"].is_object());
-        assert!(document["paths"]["/tables/truncate"]["post"]["responses"]["409"].is_object());
+    fn table_mutation_error_statuses_are_mapped() {
         assert_eq!(
             error_response::<DropTablesResult>(NuonoError::PermissionDenied("core".into()))
                 .status(),

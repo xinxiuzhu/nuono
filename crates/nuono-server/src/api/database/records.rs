@@ -14,17 +14,16 @@ use nuono_runtime::{
     },
     error::NuonoError,
 };
-use utoipa_axum::{router::OpenApiRouter, routes};
 
-pub(super) fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(create, update, delete))
-        .routes(routes!(batch))
+pub(super) fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route(
+            "/tables/{table}/records",
+            axum::routing::post(create).patch(update).delete(delete),
+        )
+        .route("/tables/{table}/batch", axum::routing::post(batch))
 }
 
-#[utoipa::path(post, path = "/tables/{table}/records", operation_id = "database_create_record", tag = "database",
-    params(("table" = String, Path)), request_body = MutationRequest,
-    responses((status = 200, body = ApiResponse<MutationResult>), (status = 400, description = "字段无效"), (status = 409, description = "操作 UUID 冲突"), (status = 403, description = "受保护表或权限不足"), (status = 404, description = "表不存在"), (status = 503, description = "操作结果未确认；请使用同一 UUID 重试")))]
 async fn create(
     State(state): State<AppState>,
     Path(table): Path<String>,
@@ -34,9 +33,6 @@ async fn create(
     mutate(state, table, caller, request, MutationOperation::Create).await
 }
 
-#[utoipa::path(patch, path = "/tables/{table}/records", operation_id = "database_update_record", tag = "database",
-    params(("table" = String, Path)), request_body = MutationRequest,
-    responses((status = 200, body = ApiResponse<MutationResult>), (status = 400, description = "字段无效"), (status = 409, description = "记录已变更或已删除"), (status = 403, description = "受保护表或权限不足"), (status = 404, description = "表不存在"), (status = 503, description = "操作结果未确认；请使用同一 UUID 重试")))]
 async fn update(
     State(state): State<AppState>,
     Path(table): Path<String>,
@@ -46,9 +42,6 @@ async fn update(
     mutate(state, table, caller, request, MutationOperation::Update).await
 }
 
-#[utoipa::path(delete, path = "/tables/{table}/records", operation_id = "database_delete_record", tag = "database",
-    params(("table" = String, Path)), request_body = MutationRequest,
-    responses((status = 200, body = ApiResponse<MutationResult>), (status = 400, description = "缺少确认"), (status = 409, description = "记录已变更或已删除"), (status = 403, description = "受保护表或权限不足"), (status = 404, description = "表不存在"), (status = 503, description = "操作结果未确认；请使用同一 UUID 重试")))]
 async fn delete(
     State(state): State<AppState>,
     Path(table): Path<String>,
@@ -58,9 +51,6 @@ async fn delete(
     mutate(state, table, caller, request, MutationOperation::Delete).await
 }
 
-#[utoipa::path(post, path = "/tables/{table}/batch", operation_id = "database_batch_mutate_records", tag = "database",
-    params(("table" = String, Path)), request_body = BatchMutationRequest,
-    responses((status = 200, body = ApiResponse<BatchMutationResult>), (status = 400, description = "字段无效"), (status = 409, description = "记录已变更或已删除"), (status = 403, description = "受保护表或权限不足"), (status = 404, description = "表不存在"), (status = 503, description = "批量操作结果未确认")))]
 async fn batch(
     State(state): State<AppState>,
     Path(table): Path<String>,
@@ -156,18 +146,7 @@ fn error_response_for<T: serde::Serialize>(error: NuonoError) -> Response {
 mod tests {
     use super::*;
     #[test]
-    fn mutation_paths_and_conflicts_are_machine_readable() {
-        let document = serde_json::to_value(router().into_openapi()).unwrap();
-        for method in ["post", "patch", "delete"] {
-            assert!(
-                document["paths"]["/tables/{table}/records"][method]["requestBody"].is_object()
-            );
-            assert!(
-                document["paths"]["/tables/{table}/records"][method]["responses"]["409"]
-                    .is_object()
-            );
-        }
-        assert!(document["paths"]["/tables/{table}/batch"]["post"]["requestBody"].is_object());
+    fn mutation_error_statuses_are_mapped() {
         assert_eq!(
             error_response(NuonoError::Conflict("changed".into())).status(),
             StatusCode::CONFLICT

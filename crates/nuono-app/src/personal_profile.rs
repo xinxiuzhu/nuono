@@ -3,7 +3,7 @@ use chrono::{NaiveDate, Utc};
 use nuono_error::{NuonoError, Result};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PersonalProfile {
     pub display_name: String,

@@ -14,13 +14,11 @@ use nuono_runtime::{config::web_settings_revision, db::RuntimeConfigPatch};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
-pub(super) fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(get_web, update_web))
+pub(super) fn router() -> axum::Router<AppState> {
+    axum::Router::new().route("/web/config", axum::routing::get(get_web).post(update_web))
 }
-#[derive(Serialize, utoipa::ToSchema)]
-#[schema(as = api::ai_web::WebConfigResponse)]
+#[derive(Serialize)]
 struct WebConfigResponse {
     revision: String,
     search: Value,
@@ -29,8 +27,7 @@ struct WebConfigResponse {
     cite_sources: bool,
     providers: Vec<ProviderStatus>,
 }
-#[derive(Serialize, utoipa::ToSchema)]
-#[schema(as = api::ai_web::ProviderStatus)]
+#[derive(Serialize)]
 struct ProviderStatus {
     id: String,
     name: String,
@@ -70,7 +67,6 @@ fn no_cache(response: impl IntoResponse) -> Response {
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
-#[utoipa::path(get, path="/web/config", operation_id="ai_web_get_config", tag="ai", responses((status=200, body=ApiResponse<WebConfigResponse>)))]
 async fn get_web(State(state): State<AppState>) -> Response {
     let settings = &state.config.snapshot().await.ai.web;
     match response(settings) {
@@ -79,64 +75,52 @@ async fn get_web(State(state): State<AppState>) -> Response {
     }
 }
 
-#[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-#[schema(as = api::ai_web::SearchPatch)]
 struct SearchPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(value_type=Option<String>)]
     primary: Option<WebProvider>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(value_type=Option<String>)]
     strategy: Option<WebStrategy>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(value_type=Option<Vec<String>>)]
     fallbacks: Option<Vec<WebProvider>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     timeout_secs: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_results: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(value_type=Option<String>)]
     search_depth: Option<SearchDepth>,
     #[serde(skip_serializing_if = "Option::is_none")]
     searxng_url: Option<String>,
 }
-#[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-#[schema(as = api::ai_web::FetchPatch)]
 struct FetchPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(value_type=Option<String>)]
     primary: Option<WebProvider>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(value_type=Option<String>)]
     strategy: Option<WebStrategy>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(value_type=Option<Vec<String>>)]
     fallbacks: Option<Vec<WebProvider>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     timeout_secs: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_content_chars: Option<usize>,
 }
-#[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-#[schema(as = api::ai_web::ProxyPatch)]
 struct ProxyPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(value_type=Option<String>)]
     mode: Option<WebProxyMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     url: Option<String>,
 }
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schema(as = api::ai_web::WebConfigPatch)]
 struct WebConfigPatch {
     search: Option<SearchPatch>,
     fetch: Option<FetchPatch>,
@@ -144,7 +128,6 @@ struct WebConfigPatch {
     cite_sources: Option<bool>,
     /// 未提供的键或空字符串表示保持原密钥不变；显式传 `null` 表示清除对应密钥。
     #[serde(default)]
-    #[schema(write_only, value_type=Object)]
     api_keys: BTreeMap<String, Option<String>>,
 }
 impl WebConfigPatch {
@@ -196,7 +179,6 @@ fn expected_revision(headers: &HeaderMap) -> Option<&str> {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
     .then_some(value)
 }
-#[utoipa::path(post, path="/web/config", operation_id="ai_web_update_config", tag="ai", request_body=WebConfigPatch, responses((status=200, body=ApiResponse<WebConfigResponse>),(status=409,description="配置或密钥版本冲突"),(status=428,description="需要强 If-Match 版本号")))]
 async fn update_web(
     State(state): State<AppState>,
     headers: HeaderMap,

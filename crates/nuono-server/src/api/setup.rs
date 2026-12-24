@@ -16,16 +16,14 @@ use axum::{
 };
 use nuono_runtime::db::{NewUser, ROLE_OWNER, STATUS_ACTIVE};
 use serde::{Deserialize, Serialize};
-use utoipa_axum::{router::OpenApiRouter, routes};
 
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(setup_status))
-        .routes(routes!(create_first_user))
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/setup/status", axum::routing::get(setup_status))
+        .route("/setup", axum::routing::post(create_first_user))
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::setup::SetupStatus)]
+#[derive(Debug, Serialize)]
 pub struct SetupStatus {
     /// 是否仍需初始化。false 表示已有账号，向导已关闭。
     pub needs_setup: bool,
@@ -33,18 +31,15 @@ pub struct SetupStatus {
     pub business_state: crate::business_startup::BusinessPhase,
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::setup::CreateFirstUserRequest)]
+#[derive(Debug, Deserialize)]
 pub struct CreateFirstUserRequest {
     pub username: String,
     #[serde(default)]
     pub email: Option<String>,
-    #[schema(write_only, format = Password)]
     pub password: String,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::setup::CreateFirstUserResponse)]
+#[derive(Debug, Serialize)]
 pub struct CreateFirstUserResponse {
     pub username: String,
     pub role: String,
@@ -53,13 +48,6 @@ pub struct CreateFirstUserResponse {
 /// GET /api/setup/status
 ///
 /// 前端据此决定是显示初始化向导还是登录页。
-#[utoipa::path(
-    get,
-    path = "/setup/status",
-    operation_id = "setup_setup_status",
-    tag = "setup",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<SetupStatus>))
-)]
 async fn setup_status(State(state): State<AppState>) -> crate::api::ApiReply<SetupStatus> {
     match state.db.user_count().await {
         Ok(count) => ApiResponse::ok(SetupStatus {
@@ -76,14 +64,6 @@ async fn setup_status(State(state): State<AppState>) -> crate::api::ApiReply<Set
 /// POST /api/setup
 ///
 /// 创建第一个 owner 账号。已存在任何用户时返回 409，保证只能成功一次。
-#[utoipa::path(
-    post,
-    path = "/setup",
-    operation_id = "setup_create_first_user",
-    tag = "setup",
-    request_body = CreateFirstUserRequest,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<CreateFirstUserResponse>), (status = 409, description = "已存在账号，初始化向导永久关闭", body = ApiResponse<super::docs::Empty>))
-)]
 async fn create_first_user(
     State(state): State<AppState>,
     Json(body): Json<CreateFirstUserRequest>,

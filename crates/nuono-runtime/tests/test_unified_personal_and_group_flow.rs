@@ -168,6 +168,7 @@ async fn setup_runtime(
                 protocol: "openai_compatible",
                 base_url: "https://fixture.local/v1",
                 api_key: Some("fixture-key"),
+                extra_headers: None,
             })
             .await
             .unwrap();

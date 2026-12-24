@@ -18,7 +18,6 @@ use sha2::{Digest, Sha256};
 use std::net::IpAddr;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 static LOGIN_ATTEMPTS: LazyLock<dashmap::DashMap<IpAddr, LoginAttempt>> =
     LazyLock::new(dashmap::DashMap::new);
@@ -41,20 +40,18 @@ struct LoginAttempt {
     banned_until: Option<Instant>,
 }
 
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(login))
-        .routes(routes!(status))
-        .routes(routes!(logout))
-        .routes(routes!(change_password))
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/auth/login", axum::routing::post(login))
+        .route("/auth/status", axum::routing::get(status))
+        .route("/auth/logout", axum::routing::post(logout))
+        .route("/auth/password", axum::routing::post(change_password))
 }
 
-#[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::auth::LoginRequest)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct LoginRequest {
     /// 用户名或邮箱。字段名保留 `username` 以兼容既有客户端。
     pub username: String,
-    #[schema(write_only, format = Password)]
     pub password: String,
     /// 勾选「记住我」时会话保持 30 天，否则 7 天。旧客户端不带此字段视为未勾选。
     #[serde(default)]
@@ -64,8 +61,7 @@ pub struct LoginRequest {
     pub totp_code: Option<String>,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::auth::LoginResponse)]
+#[derive(Debug, Serialize)]
 pub struct LoginResponse {
     /// 会话失效时间（RFC3339）。两步验证未通过时为空串。
     ///
@@ -91,8 +87,7 @@ pub fn session_ttl(remember_me: bool) -> chrono::Duration {
     }
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::auth::AuthStatus)]
+#[derive(Debug, Serialize)]
 pub struct AuthStatus {
     pub authenticated: bool,
     pub username: Option<String>,
@@ -127,12 +122,9 @@ impl AuthStatus {
     }
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::auth::ChangePasswordRequest)]
+#[derive(Debug, Deserialize)]
 pub struct ChangePasswordRequest {
-    #[schema(write_only, format = Password)]
     pub current_password: String,
-    #[schema(write_only, format = Password)]
     pub new_password: String,
 }
 
@@ -377,14 +369,6 @@ fn audit_username(username: &str) -> String {
 }
 
 /// POST /auth/login
-#[utoipa::path(
-    post,
-    path = "/auth/login",
-    operation_id = "auth_login",
-    tag = "auth",
-    request_body = LoginRequest,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<LoginResponse>))
-)]
 async fn login(
     State(state): State<AppState>,
     axum::Extension(connection): axum::Extension<crate::middleware::ClientConnection>,
@@ -652,13 +636,6 @@ fn totp_invalid_response() -> Response {
 }
 
 /// GET /auth/status
-#[utoipa::path(
-    get,
-    path = "/auth/status",
-    operation_id = "auth_status",
-    tag = "auth",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<AuthStatus>))
-)]
 async fn status(
     State(state): State<AppState>,
     req: axum::extract::Request,
@@ -706,13 +683,6 @@ fn capabilities_for(role: nuono_runtime::auth::Role) -> Vec<String> {
 }
 
 /// POST /auth/logout
-#[utoipa::path(
-    post,
-    path = "/auth/logout",
-    operation_id = "auth_logout",
-    tag = "auth",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<super::docs::Empty>))
-)]
 async fn logout(State(state): State<AppState>, req: axum::extract::Request) -> Response {
     // 从 Cookie 或 Header 读取 token，删除对应的 session
     if let Some(token) = extract_token_from_request(&req)
@@ -742,14 +712,6 @@ async fn logout(State(state): State<AppState>, req: axum::extract::Request) -> R
 }
 
 /// POST /auth/password
-#[utoipa::path(
-    post,
-    path = "/auth/password",
-    operation_id = "auth_change_password",
-    tag = "auth",
-    request_body = ChangePasswordRequest,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<super::docs::Empty>))
-)]
 async fn change_password(
     State(state): State<AppState>,
     headers: HeaderMap,

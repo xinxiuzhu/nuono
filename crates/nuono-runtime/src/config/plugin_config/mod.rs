@@ -28,14 +28,14 @@ pub struct PluginConfigManagementSnapshot {
     pub status: PluginConfigStatus,
 }
 
-#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[derive(Debug, serde::Serialize)]
 pub struct PluginImportPreview {
     pub plugin_id: String,
     pub source_revision: String,
     pub database_revision: String,
     pub fields: Vec<PluginImportField>,
 }
-#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[derive(Debug, serde::Serialize)]
 pub struct PluginImportField {
     pub key: String,
     pub value: Option<serde_json::Value>,
@@ -44,7 +44,7 @@ pub struct PluginImportField {
     pub conflict: bool,
     pub error: Option<String>,
 }
-#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+#[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginImportChoice {
     Import,
@@ -52,7 +52,7 @@ pub enum PluginImportChoice {
     KeepDatabase,
     Discard,
 }
-#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+#[derive(Debug, serde::Deserialize)]
 pub struct PluginImportRequest {
     pub source_revision: String,
     pub database_revision: String,

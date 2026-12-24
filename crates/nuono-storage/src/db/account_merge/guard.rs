@@ -47,7 +47,7 @@ pub struct MergeCredentials<'a> {
     pub target_password: &'a str,
     pub target_second_factor: Option<&'a str>,
 }
-#[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
+#[derive(Clone, Debug, Serialize)]
 pub struct AccountMergeView {
     pub id: String,
     pub source_user_id: String,

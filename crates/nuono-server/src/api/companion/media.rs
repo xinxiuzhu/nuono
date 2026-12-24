@@ -9,7 +9,6 @@ use axum::{
 use nuono_app::persona::{PersonaAssetKind, validate_asset_filename, validate_persona_id};
 use serde::Deserialize;
 use std::path::PathBuf;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::{CardEditor, CardOwner, CardView, HttpError, RevisionRequest};
 use crate::{AppState, api::ApiResponse};
@@ -21,14 +20,18 @@ use crate::api::role_media::{
     MAX_AUDIO_BYTES, audio_extension, content_type, normalize_image, read_upload, write_file,
 };
 
-#[derive(Deserialize, utoipa::IntoParams)]
-#[into_params(parameter_in = Query)]
+#[derive(Deserialize)]
 struct AssetQuery {
     v: Option<String>,
 }
 
-pub(super) fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(get_asset, upload_asset, remove_asset))
+pub(super) fn router() -> axum::Router<AppState> {
+    axum::Router::new().route(
+        "/assistant/cards/{id}/assets/{kind}",
+        axum::routing::get(get_asset)
+            .post(upload_asset)
+            .delete(remove_asset),
+    )
 }
 
 fn kind(value: &str) -> Result<PersonaAssetKind, HttpError> {
@@ -43,7 +46,6 @@ fn kind(value: &str) -> Result<PersonaAssetKind, HttpError> {
     }
 }
 
-#[utoipa::path(get, operation_id = "get_companion_card_asset", path = "/assistant/cards/{id}/assets/{kind}", tag = "ai", params(("id" = String, Path), ("kind" = String, Path), AssetQuery), responses((status = 200, description = "经认证读取的图片或参考音频", body = Vec<u8>)))]
 async fn get_asset(
     State(state): State<AppState>,
     CardOwner { account_id, .. }: CardOwner,
@@ -88,7 +90,6 @@ async fn get_asset(
         .map_err(|_| HttpError(StatusCode::INTERNAL_SERVER_ERROR, "读取角色素材失败".into()))
 }
 
-#[utoipa::path(post, operation_id = "upload_companion_card_asset", path = "/assistant/cards/{id}/assets/{kind}", tag = "ai", params(("id" = String, Path), ("kind" = String, Path)), request_body(content = crate::api::docs::PersonaAssetUpload, content_type = "multipart/form-data"), responses((status = 200, body = ApiResponse<CardView>)))]
 async fn upload_asset(
     State(state): State<AppState>,
     CardEditor(account_id): CardEditor,
@@ -164,7 +165,6 @@ async fn upload_asset(
         .await?
 }
 
-#[utoipa::path(delete, operation_id = "remove_companion_card_asset", path = "/assistant/cards/{id}/assets/{kind}", tag = "ai", params(("id" = String, Path), ("kind" = String, Path)), request_body = RevisionRequest, responses((status = 200, body = ApiResponse<CardView>)))]
 async fn remove_asset(
     State(state): State<AppState>,
     CardEditor(account_id): CardEditor,

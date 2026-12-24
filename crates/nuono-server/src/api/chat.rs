@@ -13,7 +13,6 @@ use nuono_runtime::{
     service::assistant::AssistantStreamEvent,
 };
 use serde::Deserialize;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::{
     ApiReply, ApiResponse,
@@ -31,7 +30,7 @@ use crate::{
 const MAX_UPLOAD_REQUEST_BYTES: usize = 6 * 1024 * 1024;
 
 /// 会话身份完全由当前已认证的登录账号派生，不接受客户端自报身份。
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OpenConversation {}
 
@@ -52,8 +51,6 @@ fn owner(caller: &nuono_runtime::auth::CallerIdentity) -> Result<i64> {
 }
 
 /// 打开当前登录账号的网页对话会话（走完整插件指令 + AI 管线，支持在网页端直接调用业务插件）。
-#[utoipa::path(post, path="/sessions", operation_id="chat_open_session", tag="chat",
-    request_body=OpenConversation, responses((status=200, body=ApiResponse<SessionSnapshot>)))]
 async fn open(
     State(state): State<AppState>,
     ApiCaller(caller): ApiCaller,
@@ -99,9 +96,6 @@ async fn load_conversation_seed(state: &AppState, account_id: i64) -> Vec<(Strin
     seed
 }
 
-#[utoipa::path(get, path="/sessions/{id}", operation_id="chat_read_session", tag="chat",
-    params(("id"=String,Path),("after"=Option<u64>,Query)),
-    responses((status=200, body=ApiResponse<SessionSnapshot>)))]
 async fn read(
     State(state): State<AppState>,
     ApiCaller(caller): ApiCaller,
@@ -114,9 +108,6 @@ async fn read(
     }))
 }
 
-#[utoipa::path(post, path="/sessions/{id}/messages", operation_id="chat_send_message", tag="chat",
-    params(("id"=String,Path)), request_body=SendMessage,
-    responses((status=200, body=ApiResponse<MessageReceipt>)))]
 async fn send(
     State(state): State<AppState>,
     ApiCaller(caller): ApiCaller,
@@ -129,8 +120,6 @@ async fn send(
     }))
 }
 
-#[utoipa::path(delete, path="/sessions/{id}", operation_id="chat_close_session", tag="chat",
-    params(("id"=String,Path)), responses((status=200, body=ApiResponse<bool>)))]
 async fn close(
     State(state): State<AppState>,
     ApiCaller(caller): ApiCaller,
@@ -141,10 +130,6 @@ async fn close(
     )
 }
 
-#[utoipa::path(post, path="/sessions/{id}/media", operation_id="chat_upload_media", tag="chat",
-    params(("id"=String,Path)),
-    request_body(content = crate::api::docs::ImageUpload, content_type = "multipart/form-data"),
-    responses((status=200, body=ApiResponse<UploadedChatMedia>)))]
 async fn upload_media(
     State(state): State<AppState>,
     ApiCaller(caller): ApiCaller,
@@ -204,8 +189,6 @@ async fn upload_media(
     )
 }
 
-#[utoipa::path(get, path="/sessions/{id}/media/{media_id}", operation_id="chat_read_media", tag="chat",
-    params(("id"=String,Path),("media_id"=String,Path)), responses((status=200, content_type="application/octet-stream")))]
 async fn media(
     State(state): State<AppState>,
     ApiCaller(caller): ApiCaller,
@@ -217,9 +200,6 @@ async fn media(
     }))
 }
 
-#[utoipa::path(get, path="/sessions/{id}/events", operation_id="chat_stream_session", tag="chat",
-    params(("id"=String,Path),("after"=Option<u64>,Query)),
-    responses((status=200, content_type="text/event-stream", description="网页对话实时 SSE 流，推送会话消息、流式草稿与工具进度")))]
 async fn events(
     State(state): State<AppState>,
     ApiCaller(caller): ApiCaller,
@@ -325,8 +305,6 @@ async fn events(
         .into_response()
 }
 
-#[utoipa::path(post, path="/sessions/{id}/stop", operation_id="chat_stop_generation", tag="chat",
-    params(("id"=String,Path)), responses((status=200, body=ApiResponse<bool>)))]
 async fn stop(
     State(state): State<AppState>,
     ApiCaller(caller): ApiCaller,
@@ -349,19 +327,19 @@ async fn stop(
     )
 }
 
-pub(super) fn router() -> OpenApiRouter<AppState> {
-    let upload_router = OpenApiRouter::new()
-        .routes(routes!(upload_media))
+pub(super) fn router() -> axum::Router<AppState> {
+    let upload_router = axum::Router::new()
+        .route("/sessions/{id}/media", axum::routing::post(upload_media))
         .layer(DefaultBodyLimit::max(MAX_UPLOAD_REQUEST_BYTES));
-    OpenApiRouter::new()
-        .routes(routes!(open))
-        .routes(routes!(read))
-        .routes(routes!(send))
-        .routes(routes!(close))
+    axum::Router::new()
+        .route("/sessions", axum::routing::post(open))
+        .route("/sessions/{id}", axum::routing::get(read))
+        .route("/sessions/{id}/messages", axum::routing::post(send))
+        .route("/sessions/{id}", axum::routing::delete(close))
         .merge(upload_router)
-        .routes(routes!(media))
-        .routes(routes!(events))
-        .routes(routes!(stop))
+        .route("/sessions/{id}/media/{media_id}", axum::routing::get(media))
+        .route("/sessions/{id}/events", axum::routing::get(events))
+        .route("/sessions/{id}/stop", axum::routing::post(stop))
 }
 
 #[cfg(test)]
@@ -385,8 +363,7 @@ mod tests {
 
     #[test]
     fn only_registered_chat_operations_are_account_accessible() {
-        let (_, spec) = router().split_for_parts();
-        assert_eq!(spec.paths.paths.len(), 7);
+        let _ = router();
         for (method, path) in [
             (Method::POST, "/api/chat/sessions"),
             (Method::GET, "/api/chat/sessions/a"),

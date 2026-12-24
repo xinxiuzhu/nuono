@@ -6,15 +6,13 @@ use axum::{
     http::{HeaderMap, HeaderValue, header},
 };
 use serde::{Deserialize, Serialize};
-use utoipa_axum::{router::OpenApiRouter, routes};
 
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(get_usage))
-        .routes(routes!(get_usage_trend))
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/usage", axum::routing::get(get_usage))
+        .route("/usage/trend", axum::routing::get(get_usage_trend))
 }
-#[derive(Deserialize, utoipa::IntoParams)]
-#[into_params(parameter_in = Query)]
+#[derive(Deserialize)]
 struct UsageQuery {
     #[serde(default = "default_days")]
     days: u32,
@@ -23,74 +21,59 @@ fn default_days() -> u32 {
     30
 }
 
-#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
-#[into_params(parameter_in = Query)]
+#[derive(Debug, Default, Deserialize)]
 struct UsageTrendQuery {
     /// 统计窗口：`today`（今天）、`yesterday`（昨天）、`week`（7 天）、`month`（30 天），默认 `today`。
     #[serde(default)]
-    #[param(inline)]
     range: Option<nuono_runtime::service::messages::MessageTrendRange>,
     /// 客户端相对 UTC 的分钟偏移（如东八区为 `480`），缺省时使用服务器本地时区。
     #[serde(default)]
     tz_offset: Option<i32>,
 }
 
-#[derive(Serialize, utoipa::ToSchema)]
+#[derive(Serialize)]
 struct TokenTrendItem {
     date: String,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     input_tokens: i64,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     output_tokens: i64,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     total_tokens: i64,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     requests: i64,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     cached_input_eligible_tokens: i64,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     cached_input_matched_tokens: i64,
 }
 
-#[derive(Serialize, utoipa::ToSchema)]
+#[derive(Serialize)]
 struct TokenTrendModelItem {
     model: String,
     name: String,
     provider: String,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     input_tokens: i64,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     output_tokens: i64,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     total_tokens: i64,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     requests: i64,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     cached_input_eligible_tokens: i64,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     cached_input_matched_tokens: i64,
 }
 
-#[derive(Serialize, utoipa::ToSchema)]
+#[derive(Serialize)]
 struct TokenTrendResponse {
     ai_enabled: bool,
     items: Vec<TokenTrendItem>,
     models: Vec<TokenTrendModelItem>,
 }
 
-#[utoipa::path(get,path="/usage",operation_id="ai_usage",tag="ai",params(UsageQuery),responses((status=200,body=ApiResponse<serde_json::Value>)))]
 async fn get_usage(
     State(state): State<AppState>,
     Query(query): Query<UsageQuery>,
@@ -122,14 +105,6 @@ async fn get_usage(
     (headers, response)
 }
 
-#[utoipa::path(
-    get,
-    path = "/usage/trend",
-    operation_id = "ai_usage_trend",
-    tag = "ai",
-    params(UsageTrendQuery),
-    responses((status = 200, body = ApiResponse<TokenTrendResponse>))
-)]
 async fn get_usage_trend(
     State(state): State<AppState>,
     Query(query): Query<UsageTrendQuery>,

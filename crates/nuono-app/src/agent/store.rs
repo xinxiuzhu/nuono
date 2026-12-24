@@ -104,6 +104,8 @@ pub struct ProviderModel {
     pub context_window: Option<u32>,
     pub base_url: String,
     pub api_key: Option<String>,
+    #[serde(default)]
+    pub extra_headers: std::collections::BTreeMap<String, String>,
     pub provider_enabled: bool,
     pub name: String,
     pub model_id: String,
@@ -144,6 +146,7 @@ impl From<crate::model_catalog::AiModelRecord> for ProviderModel {
             context_window: row.context_window,
             base_url: row.base_url,
             api_key: row.api_key,
+            extra_headers: row.extra_headers,
             provider_enabled: row.provider_enabled,
             name: row.name,
             model_id: row.model_id,

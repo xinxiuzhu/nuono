@@ -670,6 +670,7 @@ impl AgentRuntime {
                 if let Some(prompt) = self.tool_compat_prompt(autonomy, &tools) {
                     messages.insert(0, ChatMessage::system(prompt));
                 }
+                let history_session = history_session(&run, &state);
                 let request = ChatRequest::new(messages)
                     .with_model(ai_cfg.model.clone())
                     .with_temperature(temperature)
@@ -681,7 +682,10 @@ impl AgentRuntime {
                                 .min(u32::MAX as u64) as u32,
                         ),
                     )
-                    .with_tools(tools);
+                    .with_tools(tools)
+                    .with_session_id(nuono_app::model_catalog::stable_session_uuid(
+                        &history_session,
+                    ));
                 if let Some(diag) = state.diagnostics.as_mut()
                     && diag.model.trim().is_empty()
                     && let Some(first_model) = candidates
@@ -695,7 +699,6 @@ impl AgentRuntime {
                 if !self.checkpoint(&mut run, &state).await? {
                     return Err(NuonoError::Conflict("任务状态已变化".into()));
                 }
-                let history_session = history_session(&run, &state);
                 let result = tokio::select! {
                     biased;
                     _ = cancel.changed() => { continue; }

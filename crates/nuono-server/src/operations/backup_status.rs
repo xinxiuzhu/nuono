@@ -11,7 +11,7 @@ use std::{io, path::Path};
 /// 超过预定执行时间 2 小时仍未产出新自动备份，才判定为超期。
 const OVERDUE_GRACE_HOURS: i64 = 2;
 
-#[derive(Debug, Clone, Default, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct BackupHealth {
     pub auto_enabled: Option<bool>,
     pub last_success_at: Option<String>,

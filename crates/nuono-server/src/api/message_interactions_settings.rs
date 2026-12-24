@@ -6,25 +6,19 @@ use nuono_app::message_interactions::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{AppState, api::ApiResponse};
 
-pub(super) fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(message_routes))
+pub(super) fn router() -> axum::Router<AppState> {
+    axum::Router::new().route("/message-routes", axum::routing::get(message_routes))
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schema(as = api::system_config::MessagePolicyPatch)]
 pub(super) struct MessagePolicyPatch {
-    #[schema(value_type = Option<String>)]
     markdown: Option<MarkdownMode>,
-    #[schema(value_type = Option<String>)]
     buttons: Option<ButtonMode>,
-    #[schema(value_type = Option<String>)]
     fallback: Option<FallbackMode>,
-    #[schema(minimum = 1, maximum = 5)]
     button_columns: Option<u8>,
     markdown_template_id: Option<String>,
     markdown_template_key: Option<String>,
@@ -61,14 +55,11 @@ impl MessagePolicyPatch {
     }
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schema(as = api::system_config::MessageInteractionPatch)]
 pub(super) struct MessageInteractionPatch {
     default: Option<MessagePolicyPatch>,
-    #[schema(value_type = Option<Vec<Object>>)]
     platforms: Option<Vec<PlatformMessagePolicy>>,
-    #[schema(value_type = Option<Vec<Object>>)]
     routes: Option<Vec<MessageRoutePolicy>>,
 }
 
@@ -94,25 +85,16 @@ impl MessageInteractionPatch {
     }
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::system_config::MessageRoute)]
+#[derive(Debug, Serialize)]
 struct MessageRoute {
     platform: String,
     instance_id: String,
     bot_self_id: String,
     connected: bool,
     configured: bool,
-    #[schema(value_type = Object)]
     capabilities: nuono_app::rich_message::RichCapabilities,
 }
 
-#[utoipa::path(
-    get,
-    path = "/message-routes",
-    operation_id = "system_config_message_routes",
-    tag = "system_config",
-    responses((status = 200, description = "精确运行路由及已配置离线路由。能力表示实现支持，不证明账号获准使用。", body = ApiResponse<Vec<MessageRoute>>))
-)]
 async fn message_routes(State(state): State<AppState>) -> crate::api::ApiReply<Vec<MessageRoute>> {
     let snapshot = state.config.snapshot().await;
     let connected = state

@@ -7,22 +7,20 @@ use axum::{
 };
 use nuono_app::image_output::{ImageOutputFormat, ImageOutputSettings};
 use serde::{Deserialize, Serialize};
-use utoipa_axum::{router::OpenApiRouter, routes};
 
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new()
         .merge(super::database_settings::router())
         .merge(super::message_interactions_settings::router())
-        .routes(routes!(get_config))
-        .routes(routes!(update_config))
-        .routes(routes!(list_secrets))
-        .routes(routes!(set_secret))
-        .routes(routes!(delete_secret))
-        .routes(routes!(send_test_mail))
+        .route("/", axum::routing::get(get_config))
+        .route("/", axum::routing::post(update_config).patch(update_config))
+        .route("/secrets", axum::routing::get(list_secrets))
+        .route("/secrets", axum::routing::post(set_secret))
+        .route("/secrets/{key}", axum::routing::delete(delete_secret))
+        .route("/mail/test", axum::routing::post(send_test_mail))
 }
 
-#[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::system_config::ConfigResponse)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ConfigResponse {
     pub server_host: String,
     pub server_port: u16,
@@ -36,20 +34,16 @@ pub struct ConfigResponse {
     /// 聊天语言系统默认值：zh-CN、en、ja、ko。与浏览器界面语言独立。
     pub default_locale: String,
     pub image_output: ImageOutputConfigResponse,
-    #[schema(value_type = Object)]
     pub message_interactions: nuono_app::message_interactions::MessageInteractionSettings,
     pub message_interactions_revision: String,
     pub mail: MailConfigResponse,
 }
 
 /// 生成图片的编码设置；不影响原作品、头像或其他上传素材。
-#[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::system_config::ImageOutputConfigResponse)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ImageOutputConfigResponse {
     /// png 或 jpeg。
-    #[schema(value_type = String, example = "png")]
     pub format: ImageOutputFormat,
-    #[schema(minimum = 1, maximum = 100, example = 80)]
     pub jpeg_quality: u8,
 }
 
@@ -66,8 +60,7 @@ impl From<ImageOutputSettings> for ImageOutputConfigResponse {
 ///
 /// `smtp_password` 是 secret，只回显 `smtp_password_configured` 表示当前是否有非空凭据，
 /// 与 `ws_token_configured` 同一处理方式——管理面不应成为读取 secret 的旁路。
-#[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::system_config::MailConfigResponse)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct MailConfigResponse {
     pub enabled: bool,
     pub registration_enabled: bool,
@@ -79,10 +72,8 @@ pub struct MailConfigResponse {
     pub from_name: String,
     pub encryption: String,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub verify_token_ttl_minutes: i64,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub reset_token_ttl_minutes: i64,
 }
 
@@ -113,13 +104,6 @@ fn mask_db_url(url: &str) -> String {
     format!("{scheme}://{user}:****@{host}{}", &rest[authority_end..])
 }
 
-#[utoipa::path(
-    get,
-    path = "/",
-    operation_id = "system_config_get_config",
-    tag = "system_config",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<ConfigResponse>))
-)]
 async fn get_config(State(state): State<AppState>) -> crate::api::ApiReply<ConfigResponse> {
     let cfg = state.config.get().await;
 
@@ -163,9 +147,8 @@ async fn get_config(State(state): State<AppState>) -> crate::api::ApiReply<Confi
     })
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schema(as = api::system_config::UpdateConfigPayload)]
 pub struct UpdateConfigPayload {
     pub server_host: Option<String>,
     pub server_port: Option<u16>,
@@ -181,14 +164,11 @@ pub struct UpdateConfigPayload {
 }
 
 /// 生成图片设置的显式补丁，省略的子字段保持原值。
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schema(as = api::system_config::ImageOutputPatch)]
 pub struct ImageOutputPatch {
     /// png 或 jpeg。
-    #[schema(value_type = Option<String>, example = "jpeg")]
     pub format: Option<ImageOutputFormat>,
-    #[schema(minimum = 1, maximum = 100, example = 80)]
     pub jpeg_quality: Option<u8>,
 }
 
@@ -213,8 +193,7 @@ impl ImageOutputPatch {
 }
 
 /// 邮件配置的可写字段。全部可选，未提供的字段保持原值。
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::system_config::UpdateMailPayload)]
+#[derive(Debug, Deserialize)]
 pub struct UpdateMailPayload {
     pub enabled: Option<bool>,
     pub registration_enabled: Option<bool>,
@@ -222,16 +201,13 @@ pub struct UpdateMailPayload {
     pub smtp_port: Option<u16>,
     pub smtp_username: Option<String>,
     /// 明文 SMTP 密码。走 `runtime_secrets`，不落盘 TOML。空串表示清除。
-    #[schema(write_only, format = Password)]
     pub smtp_password: Option<String>,
     pub from_address: Option<String>,
     pub from_name: Option<String>,
     pub encryption: Option<String>,
     #[serde(default, with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     pub verify_token_ttl_minutes: Option<i64>,
     #[serde(default, with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     pub reset_token_ttl_minutes: Option<i64>,
 }
 
@@ -288,18 +264,6 @@ fn message_revision_header(headers: &HeaderMap) -> Result<String, String> {
     }
 }
 
-#[utoipa::path(
-    method(post, patch),
-    path = "/",
-    operation_id = "system_config_update_config",
-    tag = "system_config",
-    request_body = UpdateConfigPayload,
-    params(("If-Match" = Option<String>, Header, description = "提交 message_interactions 时必填，值为 GET 返回的子树版本，使用双引号包围。普通运行设置不要求此版本。")),
-    responses(
-        (status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<super::docs::Empty>),
-        (status = 409, description = "消息与交互版本已变化，未覆盖服务器；重新读取后确认修改", body = ApiResponse<super::docs::Empty>)
-    )
-)]
 async fn update_config(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -549,8 +513,7 @@ async fn update_config(
 ///
 /// 插件声明的 secret 额外携带 `title`/`description`/`required`（固定框架 secret 无这些字段，
 /// `skip_serializing_if` 使旧客户端感知不到新增字段，保持向后兼容）。
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::system_config::SecretStatus)]
+#[derive(Debug, Serialize)]
 pub struct SecretStatus {
     pub key: String,
     pub configured: bool,
@@ -585,8 +548,7 @@ fn classify_secret_key(key: &str) -> SecretWriteTarget {
     }
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::system_config::SetSecretPayload)]
+#[derive(Debug, Deserialize)]
 pub struct SetSecretPayload {
     pub key: String,
     pub value: String,
@@ -595,13 +557,6 @@ pub struct SetSecretPayload {
 /// GET /api/config/secrets
 ///
 /// 列出所有受管 secret 及其配置状态。响应里没有 secret 值，避免通过管理面泄露。
-#[utoipa::path(
-    get,
-    path = "/secrets",
-    operation_id = "system_config_list_secrets",
-    tag = "system_config",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<SecretStatus>>))
-)]
 async fn list_secrets(
     State(state): State<AppState>,
     super::input::ApiCaller(caller): super::input::ApiCaller,
@@ -656,14 +611,6 @@ async fn list_secrets(
 /// 写入 secret 到数据库并立即同步到内存配置，无需重启。空值等价于删除。
 /// 走 `ConfigManager::update_secret`：提交前先校验候选配置，若删除/清空会让启用中
 /// 的模块失去必填密钥则拒绝，数据库保持原状。
-#[utoipa::path(
-    post,
-    path = "/secrets",
-    operation_id = "system_config_set_secret",
-    tag = "system_config",
-    request_body = SetSecretPayload,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<super::docs::Empty>))
-)]
 async fn set_secret(
     State(state): State<AppState>,
     super::input::ApiCaller(caller): super::input::ApiCaller,
@@ -715,14 +662,6 @@ async fn set_secret(
 /// DELETE /api/config/secrets/{key}
 ///
 /// 删除前先校验候选配置：会让启用中的模块失去必填密钥时拒绝请求，数据库不变。
-#[utoipa::path(
-    delete,
-    path = "/secrets/{key}",
-    operation_id = "system_config_delete_secret",
-    tag = "system_config",
-    params(("key" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<super::docs::Empty>))
-)]
 async fn delete_secret(
     State(state): State<AppState>,
     super::input::ApiCaller(caller): super::input::ApiCaller,
@@ -761,8 +700,7 @@ async fn delete_secret(
     }
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::system_config::TestMailPayload)]
+#[derive(Debug, Deserialize)]
 pub struct TestMailPayload {
     /// 测试邮件的收件地址。
     pub to: String,
@@ -772,14 +710,6 @@ pub struct TestMailPayload {
 ///
 /// 用当前生效的邮件配置发一封测试邮件。SMTP 配错通常要等到真有用户注册才暴露，
 /// 这里提供一条即时反馈路径。用的是运行期配置快照，因此需要先保存再测试。
-#[utoipa::path(
-    post,
-    path = "/mail/test",
-    operation_id = "system_config_send_test_mail",
-    tag = "system_config",
-    request_body = TestMailPayload,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<super::docs::Empty>))
-)]
 async fn send_test_mail(
     State(state): State<AppState>,
     caller: Option<axum::Extension<crate::middleware::CallerIdentity>>,

@@ -13,7 +13,6 @@ use nuono_app::persona::{
 };
 use serde::Deserialize;
 use std::path::PathBuf;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::{HttpError, PersonaResponse, RevisionRequest, authorize_request, load_persona};
 use crate::{AppState, api::ApiResponse, middleware::CallerIdentity};
@@ -24,17 +23,27 @@ use crate::api::role_media::{
     read_sticker_upload, read_upload, write_file,
 };
 
-#[derive(Deserialize, utoipa::IntoParams)]
-#[into_params(parameter_in = Query)]
+#[derive(Deserialize)]
 struct AssetQuery {
     v: Option<String>,
 }
 
-pub(super) fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(get_asset, upload_asset, remove_asset))
-        .routes(routes!(upload_sticker))
-        .routes(routes!(get_sticker, remove_sticker))
+pub(super) fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route(
+            "/personas/{id}/assets/{kind}",
+            axum::routing::get(get_asset)
+                .post(upload_asset)
+                .delete(remove_asset),
+        )
+        .route(
+            "/personas/{id}/stickers",
+            axum::routing::post(upload_sticker),
+        )
+        .route(
+            "/personas/{id}/stickers/{sticker_id}",
+            axum::routing::get(get_sticker).delete(remove_sticker),
+        )
 }
 
 fn kind(value: &str) -> Result<PersonaAssetKind, HttpError> {
@@ -49,7 +58,6 @@ fn kind(value: &str) -> Result<PersonaAssetKind, HttpError> {
     }
 }
 
-#[utoipa::path(get, operation_id = "get_persona_asset", path = "/personas/{id}/assets/{kind}", tag = "personas", params(("id" = String, Path), ("kind" = String, Path), AssetQuery), responses((status = 200, description = "经认证读取的图片或参考音频", body = Vec<u8>)))]
 async fn get_asset(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,
@@ -102,7 +110,6 @@ async fn get_asset(
         .map_err(|_| HttpError(StatusCode::INTERNAL_SERVER_ERROR, "读取角色素材失败".into()))
 }
 
-#[utoipa::path(post, operation_id = "upload_persona_asset", path = "/personas/{id}/assets/{kind}", tag = "personas", params(("id" = String, Path), ("kind" = String, Path)), request_body(content = crate::api::docs::PersonaAssetUpload, content_type = "multipart/form-data"), responses((status = 200, body = ApiResponse<PersonaResponse>)))]
 async fn upload_asset(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,
@@ -175,7 +182,6 @@ async fn upload_asset(
         .await?
 }
 
-#[utoipa::path(delete, operation_id = "remove_persona_asset", path = "/personas/{id}/assets/{kind}", tag = "personas", params(("id" = String, Path), ("kind" = String, Path)), request_body = RevisionRequest, responses((status = 200, body = ApiResponse<PersonaResponse>)))]
 async fn remove_asset(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,
@@ -195,7 +201,6 @@ async fn remove_asset(
     ))
 }
 
-#[utoipa::path(get, operation_id = "get_persona_sticker", path = "/personas/{id}/stickers/{sticker_id}", tag = "personas", params(("id" = String, Path), ("sticker_id" = String, Path), AssetQuery), responses((status = 200, description = "经认证读取的角色专属表情包图片", body = Vec<u8>)))]
 async fn get_sticker(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,
@@ -246,7 +251,6 @@ async fn get_sticker(
         .map_err(|_| HttpError(StatusCode::INTERNAL_SERVER_ERROR, "读取表情包失败".into()))
 }
 
-#[utoipa::path(post, operation_id = "upload_persona_sticker", path = "/personas/{id}/stickers", tag = "personas", params(("id" = String, Path)), request_body(content = crate::api::docs::PersonaStickerUpload, content_type = "multipart/form-data"), responses((status = 200, body = ApiResponse<PersonaResponse>)))]
 async fn upload_sticker(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,
@@ -321,7 +325,6 @@ async fn upload_sticker(
         .await?
 }
 
-#[utoipa::path(delete, operation_id = "remove_persona_sticker", path = "/personas/{id}/stickers/{sticker_id}", tag = "personas", params(("id" = String, Path), ("sticker_id" = String, Path)), request_body = RevisionRequest, responses((status = 200, body = ApiResponse<PersonaResponse>)))]
 async fn remove_sticker(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,

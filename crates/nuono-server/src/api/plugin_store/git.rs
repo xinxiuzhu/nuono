@@ -1,29 +1,40 @@
 //! 已安装源码插件的 Git 提交历史分页查询与版本切换 HTTP 接口。
-use super::{ApiResponse, AppState, Json, OpenApiRouter, Path, State, context, routes};
+use super::{ApiResponse, AppState, Json, Path, State, context};
 use crate::api::input::ApiQuery as Query;
 use crate::source_operations::{git, jobs};
 use git::{GitHistory, HistoryQuery};
 use serde::Deserialize;
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CheckoutBody {
     commit: String,
     expected_commit: String,
 }
 
-pub(super) fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(history))
-        .routes(routes!(history_by_name))
-        .routes(routes!(refresh_git))
-        .routes(routes!(checkout))
-        .routes(routes!(framework_history))
-        .routes(routes!(framework_refresh_git))
-        .routes(routes!(framework_checkout))
+pub(super) fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/store/git/{id}", axum::routing::get(history))
+        .route(
+            "/store/git/by-name/{name}",
+            axum::routing::get(history_by_name),
+        )
+        .route("/store/git/{id}/refresh", axum::routing::post(refresh_git))
+        .route("/store/git/{id}/checkout", axum::routing::post(checkout))
+        .route(
+            "/store/framework/git",
+            axum::routing::get(framework_history),
+        )
+        .route(
+            "/store/framework/git/refresh",
+            axum::routing::post(framework_refresh_git),
+        )
+        .route(
+            "/store/framework/git/checkout",
+            axum::routing::post(framework_checkout),
+        )
 }
 
-#[utoipa::path(get, path="/store/git/{id}", operation_id="plugin_git_history", tag="plugin_store", params(("id"=String,Path),("reference"=Option<String>,Query),("offset"=Option<usize>,Query)), responses((status=200,body=ApiResponse<GitHistory>)))]
 async fn history(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -34,7 +45,6 @@ async fn history(
         Err(error) => ApiResponse::from_err(&error.0),
     }
 }
-#[utoipa::path(get, path="/store/git/by-name/{name}", operation_id="plugin_git_history_by_name", tag="plugin_store", params(("name"=String,Path),("reference"=Option<String>,Query),("offset"=Option<usize>,Query)), responses((status=200,body=ApiResponse<GitHistory>)))]
 async fn history_by_name(
     State(state): State<AppState>,
     Path(name): Path<String>,
@@ -45,7 +55,6 @@ async fn history_by_name(
         Err(error) => ApiResponse::from_err(&error.0),
     }
 }
-#[utoipa::path(post,path="/store/git/{id}/refresh",operation_id="plugin_git_refresh",tag="plugin_store",params(("id"=String,Path)),responses((status=200,body=ApiResponse<String>)))]
 async fn refresh_git(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -56,7 +65,6 @@ async fn refresh_git(
         Err(error) => ApiResponse::from_err(&error.0),
     }
 }
-#[utoipa::path(post,path="/store/git/{id}/checkout",operation_id="plugin_git_checkout",tag="plugin_store",request_body=CheckoutBody,params(("id"=String,Path)),responses((status=200,body=ApiResponse<crate::source_schemas::StoreJobSchema>)))]
 async fn checkout(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -69,7 +77,6 @@ async fn checkout(
 }
 
 /// 查询 Nuono 框架源码仓库的分支、标签与分页提交历史。
-#[utoipa::path(get, path="/store/framework/git", operation_id="framework_git_history", tag="plugin_store", params(("reference"=Option<String>,Query),("offset"=Option<usize>,Query)), responses((status=200,body=ApiResponse<GitHistory>)))]
 async fn framework_history(
     State(state): State<AppState>,
     Query(query): Query<HistoryQuery>,
@@ -81,7 +88,6 @@ async fn framework_history(
 }
 
 /// 刷新 Nuono 框架源码仓库的远程分支与标签引用，不改动当前工作区提交。
-#[utoipa::path(post, path="/store/framework/git/refresh", operation_id="framework_git_refresh", tag="plugin_store", responses((status=200,body=ApiResponse<String>)))]
 async fn framework_refresh_git(State(state): State<AppState>) -> crate::api::ApiReply<String> {
     match git::refresh_framework_git(&context(&state)).await {
         Ok(message) => ApiResponse::ok(message),
@@ -90,7 +96,6 @@ async fn framework_refresh_git(State(state): State<AppState>) -> crate::api::Api
 }
 
 /// 切换 Nuono 框架源码到指定 Git 提交并触发统一构建，重启后生效。
-#[utoipa::path(post, path="/store/framework/git/checkout", operation_id="framework_git_checkout", tag="plugin_store", request_body=CheckoutBody, responses((status=200,body=ApiResponse<crate::source_schemas::StoreJobSchema>)))]
 async fn framework_checkout(
     State(state): State<AppState>,
     Json(body): Json<CheckoutBody>,

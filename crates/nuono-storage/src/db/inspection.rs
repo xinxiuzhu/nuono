@@ -28,7 +28,7 @@ const MAX_CELL_BYTES: i64 = 1024 * 1024;
 const MAX_PAGE_BYTES: i64 = 16 * 1024 * 1024;
 
 /// 表归属分类（仅用于管理界面展示，不影响巡检器的列读取白名单策略）。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TableOwner {
     Core,
@@ -112,7 +112,7 @@ pub fn is_droppable_table(name: &str) -> bool {
     table_owner(name) != TableOwner::Core && !name.starts_with("nuono_")
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TableInspection {
     pub name: String,
     #[serde(default)]
@@ -128,7 +128,7 @@ pub struct TableInspection {
     pub restriction: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ColumnInspection {
     pub name: String,
     pub data_type: String,
@@ -146,13 +146,13 @@ pub struct ColumnInspection {
     pub max_length: Option<u64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TableSchema {
     pub table: TableInspection,
     pub columns: Vec<ColumnInspection>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BrowseRequest {
     pub offset: u64,
@@ -180,7 +180,7 @@ impl Default for BrowseRequest {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrowsePage {
     pub table: String,
     pub columns: Vec<String>,

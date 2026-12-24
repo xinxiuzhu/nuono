@@ -4,46 +4,34 @@ use serde::{Deserialize, Serialize};
 use crate::AppState;
 use crate::api::ApiResponse;
 
-#[derive(Serialize, utoipa::ToSchema)]
-#[schema(as = api::stats::Stats)]
+#[derive(Serialize)]
 pub struct Stats {
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub online_bots: i64,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub total_messages: i64,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub active_connections: i64,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub total_plugins: i64,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub user_count: i64,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub group_count: i64,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub bot_count: i64,
 }
 
-#[derive(Serialize, utoipa::ToSchema)]
-#[schema(as = api::stats::TrendItem)]
+#[derive(Serialize)]
 pub struct TrendItem {
     pub date: String,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub received: i64,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub sent: i64,
 }
 
-#[derive(Serialize, utoipa::ToSchema)]
-#[schema(as = api::stats::CommandStats)]
+#[derive(Serialize)]
 pub struct CommandStats {
     pub receive: u64,
     pub send: u64,
@@ -56,8 +44,7 @@ pub struct CommandStats {
     pub uptime_secs: u64,
 }
 
-#[derive(Serialize, utoipa::ToSchema)]
-#[schema(as = api::stats::HealthData)]
+#[derive(Serialize)]
 pub struct HealthData {
     pub status: String,
     pub uptime_secs: u64,
@@ -70,13 +57,6 @@ pub struct HealthData {
     pub sample_age_secs: Option<u64>,
 }
 
-#[utoipa::path(
-    get,
-    path = "/api/stats",
-    operation_id = "stats_get_stats",
-    tag = "stats",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Stats>))
-)]
 pub async fn get_stats(State(state): State<AppState>) -> crate::api::ApiReply<Stats> {
     let s = match nuono_runtime::service::stats::get_dashboard_stats_with_runtime(
         &state.db,
@@ -128,26 +108,16 @@ pub async fn get_stats(State(state): State<AppState>) -> crate::api::ApiReply<St
     })
 }
 
-#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
-#[into_params(parameter_in = Query)]
+#[derive(Debug, Default, Deserialize)]
 pub struct TrendQuery {
     /// 统计窗口：`today`（今天）、`yesterday`（昨天）、`week`（7 天）、`month`（30 天），默认 `today`。
     #[serde(default)]
-    #[param(inline)]
     pub range: Option<nuono_runtime::service::messages::MessageTrendRange>,
     /// 客户端相对 UTC 的分钟偏移（如东八区为 `480`），缺省时使用服务器本地时区。
     #[serde(default)]
     pub tz_offset: Option<i32>,
 }
 
-#[utoipa::path(
-    get,
-    path = "/api/trend",
-    operation_id = "stats_get_trend",
-    tag = "stats",
-    params(TrendQuery),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<TrendItem>>))
-)]
 pub async fn get_trend(
     State(state): State<AppState>,
     Query(query): Query<TrendQuery>,
@@ -171,13 +141,6 @@ pub async fn get_trend(
     }
 }
 
-#[utoipa::path(
-    get,
-    path = "/api/command-stats",
-    operation_id = "stats_get_command_stats",
-    tag = "stats",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<CommandStats>))
-)]
 pub async fn get_command_stats(
     State(state): State<AppState>,
 ) -> crate::api::ApiReply<CommandStats> {
@@ -197,13 +160,6 @@ pub async fn get_command_stats(
     }
 }
 
-#[utoipa::path(
-    get,
-    path = "/api/health",
-    operation_id = "stats_get_health",
-    tag = "stats",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<HealthData>))
-)]
 pub async fn get_health(State(state): State<AppState>) -> crate::api::ApiReply<HealthData> {
     let health = state.operations.snapshot().await;
     let sample_age_secs = health

@@ -44,11 +44,10 @@ pub(crate) async fn save_configuration_on(
     Ok(())
 }
 
-#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct PluginInfo {
     pub id: String,
     pub name: String,
-    #[schema(value_type = String, example = "feature")]
     pub plugin_role: nuono_app::plugin_role::PluginRole,
     pub enabled: bool,
     pub group_scope: nuono_app::plugin_scope::PluginScopeMode,

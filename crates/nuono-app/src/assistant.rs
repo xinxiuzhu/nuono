@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 pub const MAX_MESSAGE_BYTES: usize = 4096;
 pub const MAX_DAILY_LIMIT: u32 = 500;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AssistantSettings {
     pub enabled: bool,
@@ -98,7 +98,7 @@ pub enum AssistantAdmission {
 }
 
 /// 持久化对话状态；失败及中断均已返还本次预扣额度。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TurnStatus {
     Running,
@@ -108,7 +108,7 @@ pub enum TurnStatus {
 }
 
 /// 面向用户的有限失败原因，不包含模型供应商或凭据细节。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TurnFailure {
     ModelFailed,
@@ -133,7 +133,7 @@ impl TurnFailure {
 }
 
 /// QQ 投递结果与模型执行结果分别记录；未知投递不自动重放。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TurnDelivery {
     None,
@@ -143,14 +143,13 @@ pub enum TurnDelivery {
 }
 
 /// 当前账号可见的对话回执，刷新或重启后仍可查询和显式重试。
-#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AssistantTurn {
     pub control: bool,
     pub compacted: bool,
     pub card_id: String,
     pub scope_key: String,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub context_epoch: i64,
     #[serde(skip)]
     pub prompt_snapshot: String,
@@ -163,7 +162,6 @@ pub struct AssistantTurn {
     pub retryable: bool,
     pub retry_of: Option<String>,
     #[serde(with = "nuono_domain::scalar::utc_millis")]
-    #[schema(value_type = String)]
     pub created_at: DateTime<Utc>,
 }
 
@@ -174,10 +172,9 @@ pub fn assistant_run_id(account_id: i64, turn_id: &str) -> String {
 }
 
 /// 一个账号的个人助手访问期限与每日额度。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssistantGrant {
     #[serde(with = "nuono_domain::scalar::utc_millis")]
-    #[schema(value_type = String)]
     pub expires_at: DateTime<Utc>,
     pub daily_limit: u32,
 }

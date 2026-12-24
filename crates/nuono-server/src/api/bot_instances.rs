@@ -1,6 +1,5 @@
 use crate::api::input::{ApiJson as Json, ApiPath as Path};
 use axum::extract::State;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
     AppState,
@@ -10,34 +9,37 @@ use crate::{
     },
 };
 
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(list_types))
-        .routes(routes!(list_instances, create_instance))
-        .routes(routes!(get_instance, update_instance, delete_instance))
-        .routes(routes!(start_instance))
-        .routes(routes!(stop_instance))
-        .routes(routes!(restart_instance))
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/bot-instance-types", axum::routing::get(list_types))
+        .route(
+            "/bot-instances",
+            axum::routing::get(list_instances).post(create_instance),
+        )
+        .route(
+            "/bot-instances/{id}",
+            axum::routing::get(get_instance)
+                .patch(update_instance)
+                .delete(delete_instance),
+        )
+        .route(
+            "/bot-instances/{id}/start",
+            axum::routing::post(start_instance),
+        )
+        .route(
+            "/bot-instances/{id}/stop",
+            axum::routing::post(stop_instance),
+        )
+        .route(
+            "/bot-instances/{id}/restart",
+            axum::routing::post(restart_instance),
+        )
 }
 
-#[utoipa::path(
-    get,
-    path = "/bot-instance-types",
-    operation_id = "bot_instances_list_types",
-    tag = "bot_instances",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<BotInstanceTypeInfo>>))
-)]
 async fn list_types() -> crate::api::ApiReply<Vec<BotInstanceTypeInfo>> {
     ApiResponse::ok(crate::bot_instances::BotInstanceRuntimeManager::instance_types())
 }
 
-#[utoipa::path(
-    get,
-    path = "/bot-instances",
-    operation_id = "bot_instances_list_instances",
-    tag = "bot_instances",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<BotInstanceView>>))
-)]
 async fn list_instances(
     State(state): State<AppState>,
 ) -> crate::api::ApiReply<Vec<BotInstanceView>> {
@@ -47,14 +49,6 @@ async fn list_instances(
     }
 }
 
-#[utoipa::path(
-    get,
-    path = "/bot-instances/{id}",
-    operation_id = "bot_instances_get_instance",
-    tag = "bot_instances",
-    params(("id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<BotInstanceView>))
-)]
 async fn get_instance(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -66,14 +60,6 @@ async fn get_instance(
     }
 }
 
-#[utoipa::path(
-    post,
-    path = "/bot-instances",
-    operation_id = "bot_instances_create_instance",
-    tag = "bot_instances",
-    request_body = CreateBotInstanceRequest,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<BotInstanceView>))
-)]
 async fn create_instance(
     State(state): State<AppState>,
     Json(request): Json<CreateBotInstanceRequest>,
@@ -84,15 +70,6 @@ async fn create_instance(
     }
 }
 
-#[utoipa::path(
-    patch,
-    path = "/bot-instances/{id}",
-    operation_id = "bot_instances_update_instance",
-    tag = "bot_instances",
-    request_body = UpdateBotInstanceRequest,
-    params(("id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<BotInstanceView>))
-)]
 async fn update_instance(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -104,14 +81,6 @@ async fn update_instance(
     }
 }
 
-#[utoipa::path(
-    post,
-    path = "/bot-instances/{id}/start",
-    operation_id = "bot_instances_start_instance",
-    tag = "bot_instances",
-    params(("id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<BotInstanceView>))
-)]
 async fn start_instance(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -122,14 +91,6 @@ async fn start_instance(
     }
 }
 
-#[utoipa::path(
-    post,
-    path = "/bot-instances/{id}/stop",
-    operation_id = "bot_instances_stop_instance",
-    tag = "bot_instances",
-    params(("id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<BotInstanceView>))
-)]
 async fn stop_instance(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -140,14 +101,6 @@ async fn stop_instance(
     }
 }
 
-#[utoipa::path(
-    post,
-    path = "/bot-instances/{id}/restart",
-    operation_id = "bot_instances_restart_instance",
-    tag = "bot_instances",
-    params(("id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<BotInstanceView>))
-)]
 async fn restart_instance(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -158,14 +111,6 @@ async fn restart_instance(
     }
 }
 
-#[utoipa::path(
-    delete,
-    path = "/bot-instances/{id}",
-    operation_id = "bot_instances_delete_instance",
-    tag = "bot_instances",
-    params(("id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<String>))
-)]
 async fn delete_instance(
     State(state): State<AppState>,
     Path(id): Path<String>,

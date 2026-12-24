@@ -10,19 +10,16 @@ use nuono_runtime::config::{ConfigValue, CoreCommandPolicy, CoreCommandsConfig};
 use nuono_runtime::core::TriggerRegistry;
 use nuono_runtime::core_commands::{CoreCommandPermission, ResolvedCoreCommand, resolve_commands};
 use serde::{Deserialize, Serialize};
-use utoipa_axum::{router::OpenApiRouter, routes};
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-#[schema(as = api::commands::CommandOrigin)]
 pub enum CommandOrigin {
     Core,
     #[default]
     Plugin,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::commands::CommandView)]
+#[derive(Debug, Serialize)]
 pub struct CommandView {
     pub origin: CommandOrigin,
     pub name: String,
@@ -48,8 +45,7 @@ pub struct CommandView {
     pub strip_prefix: bool,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::commands::CoreCommandItemView)]
+#[derive(Debug, Serialize)]
 pub struct CoreCommandItemView {
     pub id: String,
     pub name: String,
@@ -65,15 +61,13 @@ pub struct CoreCommandItemView {
     pub builtin_triggers: Vec<String>,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::commands::CoreCommandsConfigView)]
+#[derive(Debug, Serialize)]
 pub struct CoreCommandsConfigView {
     pub prefix: String,
     pub commands: Vec<CoreCommandItemView>,
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::commands::UpdateCoreCommandPolicy)]
+#[derive(Debug, Deserialize)]
 pub struct UpdateCoreCommandPolicy {
     pub id: String,
     pub enabled: bool,
@@ -82,8 +76,7 @@ pub struct UpdateCoreCommandPolicy {
     pub aliases: Vec<String>,
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::commands::UpdateCoreCommandsPayload)]
+#[derive(Debug, Deserialize)]
 pub struct UpdateCoreCommandsPayload {
     pub prefix: String,
     pub commands: Vec<UpdateCoreCommandPolicy>,
@@ -110,13 +103,6 @@ fn core_config_view(prefix: String, resolved: Vec<ResolvedCoreCommand>) -> CoreC
     CoreCommandsConfigView { prefix, commands }
 }
 
-#[utoipa::path(
-    get,
-    path = "/",
-    operation_id = "commands_list_commands",
-    tag = "commands",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<CommandView>>))
-)]
 pub async fn list_commands(
     State(state): State<AppState>,
 ) -> crate::api::ApiReply<Vec<CommandView>> {
@@ -213,13 +199,6 @@ fn append_core_commands(result: &mut Vec<CommandView>, config: &CoreCommandsConf
     );
 }
 
-#[utoipa::path(
-    get,
-    path = "/core/config",
-    operation_id = "commands_get_core_config",
-    tag = "commands",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<CoreCommandsConfigView>))
-)]
 pub async fn get_core_config(
     State(state): State<AppState>,
 ) -> crate::api::ApiReply<CoreCommandsConfigView> {
@@ -227,14 +206,6 @@ pub async fn get_core_config(
     ApiResponse::ok(core_config_view(prefix, resolved))
 }
 
-#[utoipa::path(
-    put,
-    path = "/core/config",
-    operation_id = "commands_update_core_config",
-    tag = "commands",
-    request_body = UpdateCoreCommandsPayload,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<CoreCommandsConfigView>))
-)]
 pub async fn update_core_config(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,
@@ -279,15 +250,17 @@ pub async fn update_core_config(
     ApiResponse::ok(core_config_view(prefix, resolved))
 }
 
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(list_commands))
-        .routes(routes!(get_core_config, update_core_config))
-        .routes(routes!(toggle_command))
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/", axum::routing::get(list_commands))
+        .route(
+            "/core/config",
+            axum::routing::get(get_core_config).put(update_core_config),
+        )
+        .route("/{name}/toggle", axum::routing::post(toggle_command))
 }
 
-#[derive(serde::Deserialize, utoipa::ToSchema)]
-#[schema(as = api::commands::TogglePayload)]
+#[derive(serde::Deserialize)]
 pub struct TogglePayload {
     pub enabled: bool,
     #[serde(default)]
@@ -309,15 +282,6 @@ impl TogglePayload {
     }
 }
 
-#[utoipa::path(
-    post,
-    path = "/{name}/toggle",
-    operation_id = "commands_toggle_command",
-    tag = "commands",
-    request_body = TogglePayload,
-    params(("name" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = crate::api::ApiResponse<super::docs::Empty>))
-)]
 pub async fn toggle_command(
     State(state): State<AppState>,
     crate::api::input::ApiPath(name): crate::api::input::ApiPath<String>,

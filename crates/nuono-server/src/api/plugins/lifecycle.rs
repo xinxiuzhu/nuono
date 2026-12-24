@@ -8,33 +8,21 @@ use crate::api::input::{ApiJson as Json, ApiPath as Path};
 
 use super::ensure_plugin_accessible;
 
-#[derive(Deserialize, utoipa::ToSchema)]
-#[schema(as = api::plugins::ToggleBody)]
+#[derive(Deserialize)]
 pub struct ToggleBody {
     enabled: bool,
     expected_revision: String,
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
-#[schema(as = api::plugins::DiagnosticsBody)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiagnosticsBody {
     /// 当前插件的慢调用阈值，单位毫秒。0 关闭慢调用提示，调用统计仍保留。
-    #[schema(minimum = 0, maximum = 3600000, example = 30000)]
     pub(super) slow_threshold_ms: u64,
 }
 
 /// 保存当前插件的宿主诊断策略；数据库提交成功后立即生效，无需重建插件。
 /// 修改阈值清除旧慢调用记录，调用次数、耗时和失败累计保持不变。
-#[utoipa::path(
-    post,
-    path = "/{name}/diagnostics",
-    operation_id = "plugins_diagnostics",
-    tag = "plugins",
-    request_body = DiagnosticsBody,
-    params(("name" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<PluginDiagnostics>))
-)]
 pub async fn save_diagnostics(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -56,14 +44,6 @@ pub async fn save_diagnostics(
 }
 
 /// 读取已安装插件当前的宿主触发准入与限流策略。
-#[utoipa::path(
-    get,
-    path = "/{name}/trigger-policy",
-    operation_id = "plugins_trigger_policy",
-    tag = "plugins",
-    params(("name" = String, Path)),
-    responses((status = 200, description = "当前插件准入策略", body = ApiResponse<PluginTriggerPolicy>))
-)]
 pub async fn trigger_policy(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -76,15 +56,6 @@ pub async fn trigger_policy(
 }
 
 /// 整体更新插件的四项触发准入限流参数；宿主会在数据库落盘成功后立即在内存中生效新策略。
-#[utoipa::path(
-    patch,
-    path = "/{name}/trigger-policy",
-    operation_id = "plugins_save_trigger_policy",
-    tag = "plugins",
-    request_body = PluginTriggerPolicy,
-    params(("name" = String, Path)),
-    responses((status = 200, description = "已保存的插件准入策略；请检查 success 与 error", body = ApiResponse<PluginTriggerPolicy>))
-)]
 pub async fn save_trigger_policy(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -108,15 +79,6 @@ pub async fn save_trigger_policy(
     }
 }
 
-#[utoipa::path(
-    post,
-    path = "/{name}/toggle",
-    operation_id = "plugins_toggle",
-    tag = "plugins",
-    request_body = ToggleBody,
-    params(("name" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<String>))
-)]
 pub async fn toggle(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -155,14 +117,6 @@ pub async fn toggle(
 
 /// 重建已编译插件实例并恢复启用状态；不读取或编译新源码。
 /// 更新插件代码后须重新构建应用并重启程序。
-#[utoipa::path(
-    post,
-    path = "/{name}/reload",
-    operation_id = "plugins_reload",
-    tag = "plugins",
-    params(("name" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<String>))
-)]
 pub async fn reload(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,

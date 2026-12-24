@@ -1357,6 +1357,13 @@ fn push_model_candidate(
             .extra
             .insert("nuono.model.max_concurrency".into(), limit.to_string());
     }
+    if !model.extra_headers.is_empty()
+        && let Ok(serialized) = serde_json::to_string(&model.extra_headers)
+    {
+        config
+            .extra
+            .insert("nuono.provider.extra_headers".into(), serialized);
+    }
     let provider = match factory.create(&config) {
         Ok(provider) => provider,
         Err(e) => {

@@ -18,8 +18,7 @@ const PINNED_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const FLOATING_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 const README_CANDIDATES: &[&str] = &["README.md", "readme.md", "README.MD", "Readme.md"];
 
-#[derive(Debug, Serialize, Deserialize, Clone, utoipa::ToSchema)]
-#[schema(as = api::plugin_store::StorePluginReadme)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct StorePluginReadme {
     pub content: String,
     /// Markdown 相对图片路径的解析基准地址（如 GitHub raw 根目录）。
@@ -32,7 +31,6 @@ pub struct StorePluginReadme {
     pub source: String,
     /// 扩展使用的官方 SDK 层级、依赖 crate 与触达能力画像。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schema(value_type = Option<crate::source_schemas::ExtensionSdkProfileSchema>)]
     pub sdk_profile: Option<nuono_tooling::sdk_profile::ExtensionSdkProfile>,
 }
 

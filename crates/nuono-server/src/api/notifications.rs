@@ -6,17 +6,14 @@
 use crate::api::input::{ApiPath as Path, ApiQuery as Query};
 use axum::{extract::State, http::HeaderMap};
 use serde::{Deserialize, Serialize};
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::AppState;
 use crate::api::ApiResponse;
 use nuono_runtime::entity::notifications;
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::notifications::NotificationItem)]
+#[derive(Debug, Serialize)]
 pub struct NotificationItem {
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub id: i64,
     pub kind: String,
     pub title: String,
@@ -53,21 +50,11 @@ async fn own_account(
         .ok_or_else(|| ApiResponse::unauthenticated("登录状态已过期"))
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema, utoipa::IntoParams)]
-#[schema(as = api::notifications::ListQuery)]
-#[into_params(parameter_in = Query)]
+#[derive(Debug, Deserialize)]
 pub struct ListQuery {
     pub limit: Option<u64>,
 }
 
-#[utoipa::path(
-    get,
-    path = "/",
-    operation_id = "notifications_list",
-    tag = "notifications",
-    params(ListQuery),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<NotificationItem>>))
-)]
 pub async fn list(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -84,14 +71,6 @@ pub async fn list(
     }
 }
 
-#[utoipa::path(
-    post,
-    path = "/{id}/read",
-    operation_id = "notifications_mark_read",
-    tag = "notifications",
-    params(("id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<bool>))
-)]
 pub async fn mark_read(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -107,13 +86,6 @@ pub async fn mark_read(
     }
 }
 
-#[utoipa::path(
-    post,
-    path = "/read-all",
-    operation_id = "notifications_mark_all_read",
-    tag = "notifications",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<u64>))
-)]
 pub async fn mark_all_read(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -128,14 +100,6 @@ pub async fn mark_all_read(
     }
 }
 
-#[utoipa::path(
-    delete,
-    path = "/{id}",
-    operation_id = "notifications_delete",
-    tag = "notifications",
-    params(("id" = String, Path)),
-    responses((status = 200, description = "删除当前账号的一条通知", body = ApiResponse<bool>))
-)]
 pub async fn delete(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -151,13 +115,6 @@ pub async fn delete(
     }
 }
 
-#[utoipa::path(
-    delete,
-    path = "/",
-    operation_id = "notifications_delete_all",
-    tag = "notifications",
-    responses((status = 200, description = "清空当前账号的通知", body = ApiResponse<u64>))
-)]
 pub async fn delete_all(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -172,13 +129,6 @@ pub async fn delete_all(
     }
 }
 
-#[utoipa::path(
-    get,
-    path = "/unread-count",
-    operation_id = "notifications_unread_count",
-    tag = "notifications",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<super::docs::AnyJson>))
-)]
 pub async fn unread_count(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -193,12 +143,12 @@ pub async fn unread_count(
     }
 }
 
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(list))
-        .routes(routes!(mark_all_read))
-        .routes(routes!(unread_count))
-        .routes(routes!(mark_read))
-        .routes(routes!(delete))
-        .routes(routes!(delete_all))
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/", axum::routing::get(list))
+        .route("/read-all", axum::routing::post(mark_all_read))
+        .route("/unread-count", axum::routing::get(unread_count))
+        .route("/{id}/read", axum::routing::post(mark_read))
+        .route("/{id}", axum::routing::delete(delete))
+        .route("/", axum::routing::delete(delete_all))
 }

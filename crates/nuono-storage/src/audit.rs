@@ -68,10 +68,9 @@ pub async fn record_event(
 /// 适用于调度任务、到期扫描、运行时统计 —— 这些是程序自己按时间触发的，没有操作者。
 pub const SYSTEM_ACTOR: Option<&str> = None;
 
-#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct CommandLogRecord {
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub id: i64,
     pub bot_id: String,
     pub user_id: String,
@@ -180,10 +179,9 @@ pub async fn get_command_logs_for_export(
     Ok(rows.into_iter().map(command_log_record).collect())
 }
 
-#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct EventLogRecord {
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub id: i64,
     pub event_type: String,
     pub bot_id: Option<String>,

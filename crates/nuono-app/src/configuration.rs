@@ -223,18 +223,15 @@ mod tests {
     }
 }
 
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct OverridePatch {
     /// 期望的覆盖记录主键 ID；与 `expected_revision` 配合使用，防止旧的编辑请求误匹配到被删除后又重建的记录。
     #[serde(default, with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     pub expected_id: Option<i64>,
     /// 期望的乐观锁版本号（`0` 表示调用方读取时不存在覆盖记录；更新已有记录时必须传入精确的当前版本号）。
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub expected_revision: i64,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub config_version: i64,
     #[serde(default)]
     pub set_config: serde_json::Map<String, serde_json::Value>,

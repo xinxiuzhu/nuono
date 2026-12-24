@@ -6,7 +6,6 @@ use crate::api::input::ApiJson as Json;
 use axum::extract::State;
 use nuono_runtime::auth::Capability;
 use serde::Deserialize;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::AppState;
 use crate::api::{ApiReply, ApiResponse};
@@ -283,13 +282,6 @@ async fn discover_user_bot_groups(
     Ok(matched)
 }
 
-#[utoipa::path(
-    get,
-    path = "/",
-    operation_id = "groups_list",
-    tag = "groups",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<nuono_runtime::service::groups::GroupRecord>>))
-)]
 pub async fn list(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -386,21 +378,11 @@ pub async fn list(
     }
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
-#[schema(as = api::groups::RenameBody)]
+#[derive(Deserialize)]
 pub struct RenameBody {
     display_name: String,
 }
 
-#[utoipa::path(
-    patch,
-    path = "/{group_id}",
-    operation_id = "groups_rename",
-    tag = "groups",
-    request_body = RenameBody,
-    params(("group_id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<String>))
-)]
 pub async fn rename(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -421,33 +403,22 @@ pub async fn rename(
     }
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
-#[schema(as = api::groups::ToggleBody)]
+#[derive(Deserialize)]
 pub struct ToggleBody {
     enabled: bool,
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
-#[schema(as = api::groups::BatchToggleBody)]
+#[derive(Deserialize)]
 pub struct BatchToggleBody {
     group_ids: Vec<String>,
     enabled: bool,
 }
 
-#[derive(serde::Serialize, utoipa::ToSchema)]
-#[schema(as = api::groups::BatchToggleResult)]
+#[derive(serde::Serialize)]
 pub struct BatchToggleResult {
     pub updated: usize,
 }
 
-#[utoipa::path(
-    post,
-    path = "/batch-toggle",
-    operation_id = "groups_batch_toggle",
-    tag = "groups",
-    request_body = BatchToggleBody,
-    responses((status = 200, description = "批量更新群内功能开关结果；请同时检查 success 与 error", body = ApiResponse<BatchToggleResult>))
-)]
 pub async fn batch_toggle(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -490,15 +461,6 @@ pub async fn batch_toggle(
     ApiResponse::ok(BatchToggleResult { updated })
 }
 
-#[utoipa::path(
-    post,
-    path = "/{group_id}/toggle",
-    operation_id = "groups_toggle",
-    tag = "groups",
-    request_body = ToggleBody,
-    params(("group_id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<String>))
-)]
 pub async fn toggle(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -592,14 +554,6 @@ async fn resolve_qq_official_route(
     None
 }
 
-#[utoipa::path(
-    post,
-    path = "/sync/{bot_id}",
-    operation_id = "groups_sync_groups",
-    tag = "groups",
-    params(("bot_id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<nuono_runtime::service::groups::GroupSyncSummary>))
-)]
 pub async fn sync_groups(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -655,14 +609,6 @@ pub async fn sync_groups(
     ApiResponse::conflict(format!("Bot {} 未在线或未连接", bot_id))
 }
 
-#[utoipa::path(
-    post,
-    path = "/{group_id}/sync-info/{bot_id}",
-    operation_id = "groups_sync_group_info",
-    tag = "groups",
-    params(("group_id" = String, Path), ("bot_id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<nuono_runtime::service::groups::GroupPlatformInfo>))
-)]
 pub async fn sync_group_info(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -794,14 +740,6 @@ fn get_bot_tx<T: serde::Serialize>(
     }
 }
 
-#[utoipa::path(
-    get,
-    path = "/{group_id}/members/{bot_id}",
-    operation_id = "groups_get_members",
-    tag = "groups",
-    params(("group_id" = String, Path), ("bot_id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<super::docs::AnyJson>>))
-)]
 pub async fn get_members(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -864,21 +802,11 @@ pub async fn get_members(
     }
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
-#[schema(as = api::groups::SendMessageBody)]
+#[derive(Deserialize)]
 pub struct SendMessageBody {
     content: String,
 }
 
-#[utoipa::path(
-    post,
-    path = "/{group_id}/send/{bot_id}",
-    operation_id = "groups_send_message",
-    tag = "groups",
-    request_body = SendMessageBody,
-    params(("group_id" = String, Path), ("bot_id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<String>))
-)]
 pub async fn send_message(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -945,22 +873,12 @@ pub async fn send_message(
     }
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
-#[schema(as = api::groups::BanBody)]
+#[derive(Deserialize)]
 pub struct BanBody {
     user_id: String,
     duration_secs: u64,
 }
 
-#[utoipa::path(
-    post,
-    path = "/{group_id}/ban/{bot_id}",
-    operation_id = "groups_ban_member",
-    tag = "groups",
-    request_body = BanBody,
-    params(("group_id" = String, Path), ("bot_id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<String>))
-)]
 pub async fn ban_member(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -1030,14 +948,6 @@ pub async fn ban_member(
     }
 }
 
-#[utoipa::path(
-    get,
-    path = "/users/{user_id}",
-    operation_id = "groups_list_by_user",
-    tag = "groups",
-    params(("user_id" = i64, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<nuono_runtime::service::groups::GroupRecord>>))
-)]
 pub async fn list_by_user(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -1062,21 +972,11 @@ pub async fn list_by_user(
     }
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
-#[schema(as = api::groups::KickBody)]
+#[derive(Deserialize)]
 pub struct KickBody {
     user_id: String,
 }
 
-#[utoipa::path(
-    post,
-    path = "/{group_id}/kick/{bot_id}",
-    operation_id = "groups_kick_member",
-    tag = "groups",
-    request_body = KickBody,
-    params(("group_id" = String, Path), ("bot_id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<String>))
-)]
 pub async fn kick_member(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -1147,14 +1047,6 @@ pub async fn kick_member(
 /// DELETE /api/groups/{group_id}
 ///
 /// 移除后台群记录及其附属插件/配额/授权配置（仅管理员可操作，不会让机器人主动退群）。
-#[utoipa::path(
-    delete,
-    path = "/{group_id}",
-    operation_id = "groups_delete",
-    tag = "groups",
-    params(("group_id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<super::docs::AnyJson>))
-)]
 pub async fn delete_group(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -1206,26 +1098,44 @@ pub async fn delete_group(
     }))
 }
 
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(list))
-        .routes(routes!(
-            ai_settings::get_settings,
-            ai_settings::update_settings
-        ))
-        .routes(routes!(rename, delete_group))
-        .routes(routes!(toggle))
-        .routes(routes!(batch_toggle))
-        .routes(routes!(ai_settings::set_ai_access))
-        .routes(routes!(
-            ai_settings::get_ai_quota,
-            ai_settings::set_ai_quota
-        ))
-        .routes(routes!(list_by_user))
-        .routes(routes!(sync_groups))
-        .routes(routes!(sync_group_info))
-        .routes(routes!(get_members))
-        .routes(routes!(send_message))
-        .routes(routes!(ban_member))
-        .routes(routes!(kick_member))
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/", axum::routing::get(list))
+        .route(
+            "/settings",
+            axum::routing::get(ai_settings::get_settings).put(ai_settings::update_settings),
+        )
+        .route(
+            "/{group_id}",
+            axum::routing::patch(rename).delete(delete_group),
+        )
+        .route("/{group_id}/toggle", axum::routing::post(toggle))
+        .route("/batch-toggle", axum::routing::post(batch_toggle))
+        .route(
+            "/{group_id}/ai-access",
+            axum::routing::patch(ai_settings::set_ai_access),
+        )
+        .route(
+            "/{group_id}/ai-quota",
+            axum::routing::get(ai_settings::get_ai_quota).put(ai_settings::set_ai_quota),
+        )
+        .route("/users/{user_id}", axum::routing::get(list_by_user))
+        .route("/sync/{bot_id}", axum::routing::post(sync_groups))
+        .route(
+            "/{group_id}/sync-info/{bot_id}",
+            axum::routing::post(sync_group_info),
+        )
+        .route(
+            "/{group_id}/members/{bot_id}",
+            axum::routing::get(get_members),
+        )
+        .route(
+            "/{group_id}/send/{bot_id}",
+            axum::routing::post(send_message),
+        )
+        .route("/{group_id}/ban/{bot_id}", axum::routing::post(ban_member))
+        .route(
+            "/{group_id}/kick/{bot_id}",
+            axum::routing::post(kick_member),
+        )
 }

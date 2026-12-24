@@ -415,6 +415,7 @@ async fn disabling_memory_after_primary_failure_prevents_forwarding_to_a_backup(
             protocol: "openai_compatible",
             base_url: "https://example.invalid/v1",
             api_key: Some("fixture"),
+            extra_headers: None,
         })
         .await
         .unwrap();
@@ -425,6 +426,7 @@ async fn disabling_memory_after_primary_failure_prevents_forwarding_to_a_backup(
             protocol: "responses",
             base_url: "https://example.invalid/v1",
             api_key: Some("fixture"),
+            extra_headers: None,
         })
         .await
         .unwrap();

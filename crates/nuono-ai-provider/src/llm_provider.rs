@@ -15,7 +15,7 @@ mod usage_tests;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use nuono_ai::{
@@ -71,6 +71,7 @@ pub struct OpenAiCompatibleProvider {
     supports_vision: bool,
     supports_tools: bool,
     concurrency_gate: Option<Arc<tokio::sync::Semaphore>>,
+    extra_headers: BTreeMap<String, String>,
 }
 
 type ConcurrencyGateMap = HashMap<String, (u32, Arc<tokio::sync::Semaphore>)>;
@@ -138,6 +139,7 @@ impl OpenAiCompatibleProvider {
             supports_vision: true,
             supports_tools: true,
             concurrency_gate: None,
+            extra_headers: BTreeMap::new(),
         })
     }
 
@@ -175,6 +177,11 @@ impl OpenAiCompatibleProvider {
                 .unwrap_or_else(|| format!("raw:{}:{}", config.base_url, config.model));
             provider.concurrency_gate = Some(model_concurrency_gate(&gate_key, limit));
         }
+        if let Some(raw_headers) = config.extra.get("nuono.provider.extra_headers")
+            && let Ok(headers) = serde_json::from_str::<BTreeMap<String, String>>(raw_headers)
+        {
+            provider.extra_headers = headers;
+        }
         Ok(provider)
     }
 
@@ -200,6 +207,46 @@ impl OpenAiCompatibleProvider {
             .filter(|n| *n > 0)
             .map(|limit| model_concurrency_gate(gate_key, limit));
         self
+    }
+
+    pub fn with_extra_headers(mut self, headers: BTreeMap<String, String>) -> Self {
+        self.extra_headers = headers;
+        self
+    }
+
+    /// 注入渠道级自定义请求头；若值包含 `{{session_id}}` 模板变量，则替换为当前会话的稳定 UUID
+    /// （测试连接等无会话场景自动生成一次性 UUID v4）。
+    pub(super) fn apply_extra_headers(
+        &self,
+        mut builder: reqwest::RequestBuilder,
+        session_id: Option<&str>,
+    ) -> reqwest::RequestBuilder {
+        if self.extra_headers.is_empty() {
+            return builder;
+        }
+        let mut fallback_uuid: Option<String> = None;
+        for (name, raw_value) in &self.extra_headers {
+            let trimmed_name = name.trim();
+            if trimmed_name.is_empty() {
+                continue;
+            }
+            let resolved = if raw_value.contains("{{session_id}}") {
+                let sid = session_id
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| {
+                        fallback_uuid
+                            .get_or_insert_with(|| uuid::Uuid::new_v4().to_string())
+                            .clone()
+                    });
+                raw_value.replace("{{session_id}}", &sid)
+            } else {
+                raw_value.clone()
+            };
+            builder = builder.header(trimmed_name, resolved);
+        }
+        builder
     }
 
     /// 依据模型声明的多模态与工具能力裁剪请求，避免把图片或工具定义硬发给不支持的模型触发上游报错。
@@ -453,9 +500,12 @@ impl AiService for OpenAiCompatibleProvider {
         );
         let result = async {
             let response = self
-                .client
-                .post(self.chat_completions_url())
-                .bearer_auth(&self.api_key)
+                .apply_extra_headers(
+                    self.client
+                        .post(self.chat_completions_url())
+                        .bearer_auth(&self.api_key),
+                    request.session_id.as_deref(),
+                )
                 .json(&body)
                 .send()
                 .await
@@ -572,9 +622,12 @@ impl OpenAiCompatibleProvider {
         let response = async {
             loop {
                 let response = self
-                    .client
-                    .post(self.chat_completions_url())
-                    .bearer_auth(&self.api_key)
+                    .apply_extra_headers(
+                        self.client
+                            .post(self.chat_completions_url())
+                            .bearer_auth(&self.api_key),
+                        request.session_id.as_deref(),
+                    )
                     .json(&body)
                     .send()
                     .await

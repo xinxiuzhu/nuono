@@ -179,7 +179,7 @@ pub fn validate_cron(cron_expr: &str) -> Result<()> {
     validate_schedule(cron_expr, DEFAULT_TIMEZONE)
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TaskDefinition {
     pub name: String,
     pub cron_expr: String,

@@ -105,9 +105,12 @@ impl OpenAiCompatibleProvider {
         );
         let result = async {
             let response = self
-                .client
-                .post(self.responses_url())
-                .bearer_auth(&self.api_key)
+                .apply_extra_headers(
+                    self.client
+                        .post(self.responses_url())
+                        .bearer_auth(&self.api_key),
+                    request.session_id.as_deref(),
+                )
                 .json(&body)
                 .send()
                 .await
@@ -151,9 +154,12 @@ impl OpenAiCompatibleProvider {
         );
         let response = async {
             let response = self
-                .client
-                .post(self.responses_url())
-                .bearer_auth(&self.api_key)
+                .apply_extra_headers(
+                    self.client
+                        .post(self.responses_url())
+                        .bearer_auth(&self.api_key),
+                    request.session_id.as_deref(),
+                )
                 .json(&body)
                 .send()
                 .await

@@ -67,7 +67,7 @@ static URL_CREDENTIAL_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"(?i)(https?://)[^\s/@:]+:[^\s/@]+@").expect("URL credential 正则应有效")
 });
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RuntimeLogEvent {
     pub id: u64,
     pub level: String,
@@ -82,7 +82,6 @@ pub struct RuntimeLogEvent {
     pub summary: String,
     pub fields: BTreeMap<String, serde_json::Value>,
     #[serde(with = "nuono_domain::scalar::utc_millis")]
-    #[schema(value_type = String)]
     pub timestamp: chrono::DateTime<chrono::Utc>,
     pub truncated: bool,
 }

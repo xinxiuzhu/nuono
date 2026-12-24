@@ -341,11 +341,18 @@ fn build_environment_fingerprint_ignores_proxy_and_parent_package_vars_but_track
         opt_level: Some("2".into()),
         lto: Some("off".into()),
         debug: Some("0".into()),
+        codegen_units: Some(4),
         ..BuildConfig::default()
     };
+    let low_mem_fp = build_environment_fingerprint_entries_from(&low_mem_cfg, &base);
+    assert_ne!(low_mem_fp, baseline);
+    let more_cgu_cfg = BuildConfig {
+        codegen_units: Some(16),
+        ..low_mem_cfg
+    };
     assert_ne!(
-        build_environment_fingerprint_entries_from(&low_mem_cfg, &base),
-        baseline
+        build_environment_fingerprint_entries_from(&more_cgu_cfg, &base),
+        low_mem_fp
     );
     base.insert(
         OsString::from("RUSTFLAGS"),
@@ -366,7 +373,7 @@ fn build_profile_overrides_apply_from_nuono_toml_and_yield_to_explicit_env() {
     let path = dir.path().join("nuono.toml");
     std::fs::write(
         &path,
-        "[build]\nincremental = false\ntimeout-mins = 0\njobs = 2\nopt-level = 2\nlto = false\ndebug = 0\n",
+        "[build]\nincremental = false\ntimeout-mins = 0\njobs = 2\nopt-level = 2\nlto = false\ndebug = 0\ncodegen-units = 4\n",
     )
     .unwrap();
     let config = load_build_config(&path).unwrap();
@@ -376,6 +383,7 @@ fn build_profile_overrides_apply_from_nuono_toml_and_yield_to_explicit_env() {
     assert_eq!(config.opt_level.as_deref(), Some("2"));
     assert_eq!(config.lto.as_deref(), Some("off"));
     assert_eq!(config.debug.as_deref(), Some("0"));
+    assert_eq!(config.codegen_units, Some(4));
 
     // 外部环境变量未设置时，从 nuono.toml 注入全部构建参数。
     let mut cmd = Command::new("cargo");
@@ -397,17 +405,23 @@ fn build_profile_overrides_apply_from_nuono_toml_and_yield_to_explicit_env() {
         envs.get(OsStr::new("CARGO_PROFILE_RELEASE_DEBUG")),
         Some(&Some(OsStr::new("0")))
     );
+    assert_eq!(
+        envs.get(OsStr::new("CARGO_PROFILE_RELEASE_CODEGEN_UNITS")),
+        Some(&Some(OsStr::new("4")))
+    );
 
     // 显式外部环境变量优先于 nuono.toml。
     let mut cmd_override = Command::new("cargo");
     apply_build_profile_overrides(&mut cmd_override, &config, |key| match key {
         "CARGO_BUILD_JOBS" => Some(OsString::from("4")),
         "CARGO_PROFILE_RELEASE_OPT_LEVEL" => Some(OsString::from("3")),
+        "CARGO_PROFILE_RELEASE_CODEGEN_UNITS" => Some(OsString::from("1")),
         _ => None,
     });
     let envs_override: std::collections::BTreeMap<_, _> = cmd_override.get_envs().collect();
     assert!(!envs_override.contains_key(OsStr::new("CARGO_BUILD_JOBS")));
     assert!(!envs_override.contains_key(OsStr::new("CARGO_PROFILE_RELEASE_OPT_LEVEL")));
+    assert!(!envs_override.contains_key(OsStr::new("CARGO_PROFILE_RELEASE_CODEGEN_UNITS")));
     assert_eq!(
         envs_override.get(OsStr::new("CARGO_PROFILE_RELEASE_LTO")),
         Some(&Some(OsStr::new("off")))
@@ -416,14 +430,55 @@ fn build_profile_overrides_apply_from_nuono_toml_and_yield_to_explicit_env() {
     // 非法取值必须拒绝加载。
     for bad in [
         "[build]\ntool = \"rustc\"\n",
+        "[build]\ndatabase = \"mysql\"\n",
         "[build]\njobs = 0\n",
         "[build]\nopt_level = 9\n",
         "[build]\nlto = \"invalid\"\n",
         "[build]\ndebug = \"ultra\"\n",
+        "[build]\ncodegen_units = 0\n",
     ] {
         std::fs::write(&path, bad).unwrap();
         assert!(load_build_config(&path).is_err(), "应拒绝非法配置: {bad}");
     }
+
+    // 数据库驱动按需解析：auto 本地按 database.url 选单驱动，导出默认双驱动，显式配置优先。
+    let auto = BuildConfig::default();
+    assert_eq!(
+        resolve_database_features(&auto, None, false),
+        vec!["sqlite"]
+    );
+    assert_eq!(
+        resolve_database_features(&auto, Some("sqlite://data/db/nuono.db?mode=rwc"), false),
+        vec!["sqlite"]
+    );
+    assert_eq!(
+        resolve_database_features(&auto, Some("postgres://u:p@127.0.0.1/nuono"), false),
+        vec!["postgres"]
+    );
+    assert_eq!(
+        resolve_database_features(&auto, Some("postgresql://u:p@127.0.0.1/nuono"), false),
+        vec!["postgres"]
+    );
+    assert_eq!(
+        resolve_database_features(&auto, Some("sqlite://data/db/nuono.db?mode=rwc"), true),
+        vec!["postgres", "sqlite"]
+    );
+    let sqlite_only = BuildConfig {
+        database: Some("sqlite".into()),
+        ..BuildConfig::default()
+    };
+    assert_eq!(
+        resolve_database_features(&sqlite_only, Some("postgres://u:p@127.0.0.1/nuono"), true),
+        vec!["sqlite"]
+    );
+    let all_drivers = BuildConfig {
+        database: Some("all".into()),
+        ..BuildConfig::default()
+    };
+    assert_eq!(
+        resolve_database_features(&all_drivers, None, false),
+        vec!["postgres", "sqlite"]
+    );
 }
 
 #[test]

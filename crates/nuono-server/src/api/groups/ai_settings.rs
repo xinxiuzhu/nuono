@@ -8,8 +8,7 @@ use crate::AppState;
 use crate::api::input::ApiJson as Json;
 use crate::api::{ApiReply, ApiResponse};
 
-#[derive(Deserialize, utoipa::ToSchema)]
-#[schema(as = api::groups::SetGroupAiAccessBody)]
+#[derive(Deserialize)]
 pub struct SetGroupAiAccessBody {
     pub blocked: bool,
 }
@@ -17,15 +16,6 @@ pub struct SetGroupAiAccessBody {
 /// PATCH /api/groups/{group_id}/ai-access
 ///
 /// 暂停或恢复指定群组的 AI 自动回复能力（按内部群 ID 记录在 `ai.blocked_groups` 中）。
-#[utoipa::path(
-    patch,
-    path = "/{group_id}/ai-access",
-    operation_id = "groups_set_ai_access",
-    tag = "groups",
-    request_body = SetGroupAiAccessBody,
-    params(("group_id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<crate::api::docs::AnyJson>))
-)]
 pub async fn set_ai_access(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -79,14 +69,13 @@ pub async fn set_ai_access(
     }))
 }
 
-#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
-#[into_params(parameter_in = Query)]
+#[derive(Debug, Default, Deserialize)]
 pub struct GroupQuotaQuery {
     #[serde(default)]
     pub tz_offset: Option<i32>,
 }
 
-#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Default, Deserialize)]
 pub struct SetGroupAiQuotaBody {
     #[serde(default)]
     pub minute_tokens: Option<u64>,
@@ -115,14 +104,6 @@ pub struct SetGroupAiQuotaBody {
 /// GET /api/groups/{group_id}/ai-quota
 ///
 /// 查询指定群组的 AI Token 周期配额与当前各周期消耗。
-#[utoipa::path(
-    get,
-    path = "/{group_id}/ai-quota",
-    operation_id = "groups_get_ai_quota",
-    tag = "groups",
-    params(("group_id" = String, Path), GroupQuotaQuery),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<crate::api::docs::AnyJson>))
-)]
 pub async fn get_ai_quota(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -162,15 +143,6 @@ pub async fn get_ai_quota(
 /// PUT /api/groups/{group_id}/ai-quota
 ///
 /// 更新或清空指定群组的 AI Token 周期配额（分钟 / 小时 / 日 / 月）。
-#[utoipa::path(
-    put,
-    path = "/{group_id}/ai-quota",
-    operation_id = "groups_set_ai_quota",
-    tag = "groups",
-    request_body = SetGroupAiQuotaBody,
-    params(("group_id" = String, Path), GroupQuotaQuery),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<crate::api::docs::AnyJson>))
-)]
 pub async fn set_ai_quota(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -239,18 +211,16 @@ pub async fn set_ai_quota(
     }))
 }
 
-#[derive(serde::Serialize, utoipa::ToSchema)]
+#[derive(serde::Serialize)]
 pub struct GroupDefaultsView {
     pub default_enabled: bool,
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize)]
 pub struct UpdateGroupDefaultsBody {
     pub default_enabled: bool,
 }
 
-#[utoipa::path(get, path = "/settings", operation_id = "groups_get_settings", tag = "groups",
-    responses((status = 200, description = "获取新发现群组的默认群内功能开关状态", body = ApiResponse<GroupDefaultsView>)))]
 pub async fn get_settings(State(state): State<AppState>) -> ApiReply<GroupDefaultsView> {
     match state.db.new_group_default_enabled().await {
         Ok(default_enabled) => ApiResponse::ok(GroupDefaultsView { default_enabled }),
@@ -258,9 +228,6 @@ pub async fn get_settings(State(state): State<AppState>) -> ApiReply<GroupDefaul
     }
 }
 
-#[utoipa::path(put, path = "/settings", operation_id = "groups_update_settings", tag = "groups",
-    request_body = UpdateGroupDefaultsBody,
-    responses((status = 200, description = "更新新发现群组的默认群内功能开关状态", body = ApiResponse<GroupDefaultsView>)))]
 pub async fn update_settings(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,

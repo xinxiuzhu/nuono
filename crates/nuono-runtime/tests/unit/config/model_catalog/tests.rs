@@ -28,6 +28,7 @@ async fn default_provider(db: &Database) -> i64 {
         protocol: "openai_compatible",
         base_url: "https://example.invalid/v1",
         api_key: Some("fixture-secret"),
+        extra_headers: None,
     })
     .await
     .unwrap()

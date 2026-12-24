@@ -125,12 +125,6 @@ impl TryGetable for UtcMillis {
         })
     }
 }
-impl utoipa::PartialSchema for UtcMillis {
-    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
-        <String as utoipa::PartialSchema>::schema()
-    }
-}
-impl utoipa::ToSchema for UtcMillis {}
 pub fn db_now() -> UtcMillis {
     Utc::now().into()
 }

@@ -4,11 +4,11 @@ use crate::api::{ApiReply, ApiResponse};
 use axum::{extract::State, http::HeaderMap};
 use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize)]
 pub(super) struct IdentityRevision {
     revision: String,
 }
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize)]
 pub(super) struct BindingConfirmation {
     revision: String,
     data_claim_digest: Option<String>,
@@ -22,8 +22,6 @@ fn binding_session(headers: &HeaderMap) -> nuono_runtime::error::Result<String> 
         })
 }
 
-#[utoipa::path(post, path = "/account/bindings", operation_id = "account_begin_platform_binding", tag = "auth",
-    responses((status = 200, description = "返回一次性绑定指令", body = ApiResponse<nuono_runtime::db::PlatformBindingIssued>)))]
 pub(super) async fn begin_platform_binding(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -47,8 +45,6 @@ pub(super) async fn begin_platform_binding(
     ApiResponse::from_result(result)
 }
 
-#[utoipa::path(get, path = "/account/bindings/{id}", operation_id = "account_platform_binding_status", tag = "auth",
-    responses((status = 200, description = "原会话查看候选身份", body = ApiResponse<nuono_runtime::db::PlatformBindingView>)))]
 pub(super) async fn platform_binding_status(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -65,8 +61,6 @@ pub(super) async fn platform_binding_status(
     ApiResponse::from_result(result)
 }
 
-#[utoipa::path(post, path = "/account/bindings/{id}", operation_id = "account_confirm_platform_binding", tag = "auth",
-    request_body = BindingConfirmation, responses((status = 200, description = "确认绑定身份")))]
 pub(super) async fn confirm_platform_binding(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -91,8 +85,6 @@ pub(super) async fn confirm_platform_binding(
     ApiResponse::from_result(result)
 }
 
-#[utoipa::path(delete, path = "/account/bindings/{id}", operation_id = "account_cancel_platform_binding", tag = "auth",
-    responses((status = 200, description = "作废绑定请求")))]
 pub(super) async fn cancel_platform_binding(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -109,8 +101,6 @@ pub(super) async fn cancel_platform_binding(
     ApiResponse::from_result(result)
 }
 
-#[utoipa::path(get, path = "/account/identities", operation_id = "account_platform_identities", tag = "auth",
-    responses((status = 200, description = "当前账号的平台绑定", body = ApiResponse<Vec<nuono_runtime::db::PlatformIdentityView>>)))]
 pub(super) async fn platform_identities(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -118,8 +108,6 @@ pub(super) async fn platform_identities(
     ApiResponse::from_result(state.db.platform_identities(caller.user_id).await)
 }
 
-#[utoipa::path(delete, path = "/account/identities/{id}", operation_id = "account_unbind_platform_identity", tag = "auth",
-    request_body = IdentityRevision, responses((status = 200, description = "解除一个平台绑定，保留账号配置")))]
 pub(super) async fn unbind_platform_identity(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -152,7 +140,7 @@ fn positive_decimal(value: &str, message: &str) -> nuono_runtime::error::Result<
         .ok_or_else(|| nuono_runtime::error::NuonoError::Validation(message.into()))
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct MergeRequest {
     source_username: String,
@@ -161,15 +149,13 @@ pub(super) struct MergeRequest {
     target_password: String,
     target_second_factor: Option<String>,
 }
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct MergeConfirmation {
     revision: String,
     plan_digest: String,
 }
 
-#[utoipa::path(post,path="/account/merges",operation_id="account_merge_prepare",tag="auth",request_body=MergeRequest,
-    responses((status=200,description="验证两个账号并生成只读数据预览",body=ApiResponse<nuono_runtime::db::AccountMergeView>)))]
 pub(super) async fn prepare_account_merge(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -207,8 +193,6 @@ pub(super) async fn prepare_account_merge(
     .await;
     ApiResponse::from_result(result)
 }
-#[utoipa::path(get,path="/account/merges/{id}",operation_id="account_merge_status",tag="auth",
-    responses((status=200,description="查看当前账号的合并预览或回执",body=ApiResponse<nuono_runtime::db::AccountMergeView>)))]
 pub(super) async fn account_merge_status(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -216,8 +200,6 @@ pub(super) async fn account_merge_status(
 ) -> ApiReply<nuono_runtime::db::AccountMergeView> {
     ApiResponse::from_result(state.db.account_merge_status(caller.user_id, &id).await)
 }
-#[utoipa::path(post,path="/account/merges/{id}/confirm",operation_id="account_merge_confirm",tag="auth",request_body=MergeConfirmation,
-    responses((status=200,description="原子合并并返回持久回执；两个账号的旧会话全部失效",body=ApiResponse<nuono_runtime::db::AccountMergeView>)))]
 pub(super) async fn confirm_account_merge(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -249,8 +231,6 @@ pub(super) async fn confirm_account_merge(
     ApiResponse::from_result(result)
 }
 
-#[utoipa::path(get,path="/account/sessions",operation_id="account_sessions",tag="auth",
-    responses((status=200,description="当前账号的会话",body=ApiResponse<Vec<nuono_runtime::db::AccountSessionView>>)))]
 pub(super) async fn account_sessions(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -265,7 +245,6 @@ pub(super) async fn account_sessions(
     .await;
     ApiResponse::from_result(result)
 }
-#[utoipa::path(delete,path="/account/sessions/{id}",operation_id="account_session_revoke",tag="auth",responses((status=200,description="撤销自己的一条会话")))]
 pub(super) async fn revoke_account_session(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -282,7 +261,6 @@ pub(super) async fn revoke_account_session(
     ApiResponse::from_result(result)
 }
 
-#[utoipa::path(delete,path="/account/merges/{id}",operation_id="account_merge_cancel",tag="auth",responses((status=200,description="取消未完成合并并作废证明")))]
 pub(super) async fn cancel_account_merge(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -299,7 +277,6 @@ pub(super) async fn cancel_account_merge(
     ApiResponse::from_result(result)
 }
 
-#[utoipa::path(get,path="/account/merges",operation_id="account_merge_history",tag="auth",responses((status=200,description="最近二十次合并预览和持久回执",body=ApiResponse<Vec<nuono_runtime::db::AccountMergeView>>)))]
 pub(super) async fn account_merge_history(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -307,7 +284,7 @@ pub(super) async fn account_merge_history(
     ApiResponse::from_result(state.db.account_merge_history(caller.user_id).await)
 }
 
-#[derive(Serialize, utoipa::ToSchema)]
+#[derive(Serialize)]
 pub(super) struct BindingBotOption {
     bot: serde_json::Value,
     label: String,
@@ -315,7 +292,6 @@ pub(super) struct BindingBotOption {
     bot_self_id: String,
     instance_id: String,
 }
-#[utoipa::path(get,path="/account/binding-bots",operation_id="account_binding_bots",tag="auth",responses((status=200,description="可以接收身份绑定指令的已连接机器人",body=ApiResponse<Vec<BindingBotOption>>)))]
 pub(super) async fn binding_bots(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(_caller): crate::api::input::ApiCaller,

@@ -37,7 +37,7 @@ mod plugin_tests;
 #[path = "../../tests/unit/db/management/tests.rs"]
 mod tests;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableManagement {
     pub create: bool,
     pub update: bool,
@@ -147,7 +147,7 @@ pub(super) fn field_max_length(table: &str, column: &str) -> Option<u64> {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MutationOperation {
     Create,
@@ -165,7 +165,7 @@ impl MutationOperation {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MutationRequest {
     /// 每次编辑操作对应的唯一幂等请求 UUID；仅在网络超时重试同一请求内容时复用。
@@ -180,7 +180,7 @@ pub struct MutationRequest {
     pub confirmation: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MutationResult {
     pub table: String,
     pub operation: String,
@@ -189,7 +189,7 @@ pub struct MutationResult {
 }
 
 /// 批量行级变更中的单条操作项。
-#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BatchMutationItem {
     pub operation: MutationOperation,
@@ -200,7 +200,7 @@ pub struct BatchMutationItem {
 }
 
 /// 在同一事务内原子提交多条记录增删改的请求载荷。
-#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BatchMutationRequest {
     pub request_id: String,
@@ -208,7 +208,7 @@ pub struct BatchMutationRequest {
 }
 
 /// 批量行级变更的执行回执。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BatchMutationResult {
     pub table: String,
     pub created: u64,

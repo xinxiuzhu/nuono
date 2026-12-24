@@ -1,7 +1,7 @@
 //! 框架级群配置管理授权记录（与商业订单或聊天平台原生群管理员角色相互独立）。
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupAuthorization {
     #[serde(with = "nuono_domain::scalar::i64_string")]
     pub id: i64,

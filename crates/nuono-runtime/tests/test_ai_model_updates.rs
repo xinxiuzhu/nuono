@@ -14,6 +14,7 @@ async fn provider_and_model_patches_preserve_omitted_fields_and_support_explicit
             protocol: "openai_compatible",
             base_url: "https://example.invalid/v1",
             api_key: Some("fixture-key"),
+            extra_headers: None,
         })
         .await
         .unwrap();
@@ -24,6 +25,7 @@ async fn provider_and_model_patches_preserve_omitted_fields_and_support_explicit
             protocol: "responses",
             base_url: "https://example.invalid/v1",
             api_key: None,
+            extra_headers: None,
         })
         .await
         .unwrap();

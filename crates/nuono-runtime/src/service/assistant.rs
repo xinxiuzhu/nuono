@@ -55,7 +55,7 @@ pub enum AssistantStreamEvent {
     },
 }
 
-#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[derive(Debug, serde::Serialize)]
 pub struct AssistantView {
     pub active_card: nuono_app::companion::CompanionCard,
     pub enabled: bool,
@@ -65,11 +65,9 @@ pub struct AssistantView {
     pub remaining: u32,
     pub daily_limit: u32,
     #[serde(with = "nuono_domain::scalar::optional_utc_millis")]
-    #[schema(value_type = Option<String>)]
     #[serde(default)]
     pub grant_expires_at: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(with = "nuono_domain::scalar::utc_millis")]
-    #[schema(value_type = String)]
     pub quota_resets_at: chrono::DateTime<chrono::Utc>,
     pub access_state: &'static str,
     pub busy: bool,
@@ -79,10 +77,9 @@ pub struct AssistantView {
     pub turns: Vec<AssistantTurn>,
 }
 
-#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[derive(Debug, serde::Serialize)]
 pub struct AssistantMessage {
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub id: i64,
     pub role: String,
     pub content: String,

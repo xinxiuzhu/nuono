@@ -10,7 +10,7 @@ use nuono_app::plugin_scope::{PluginAccessScope, PluginScopeMode};
 use nuono_storage::plugin_overrides::{OverridePatch, OverrideTarget};
 use serde_json::Value;
 
-#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct ResolvedPluginConfig {
     pub plugin_name: String,
     pub enabled: bool,
@@ -19,7 +19,7 @@ pub struct ResolvedPluginConfig {
     pub group_scope: PluginScopeMode,
     pub values: Value,
 }
-#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct GroupPluginFieldState {
     pub key: String,
     pub title: String,
@@ -30,7 +30,7 @@ pub struct GroupPluginFieldState {
     pub value: Value,
     pub overridden: bool,
 }
-#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct GroupPluginState {
     pub plugin_name: String,
     pub display_name: String,

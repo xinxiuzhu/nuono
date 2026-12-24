@@ -2,22 +2,16 @@
 use crate::error::{NuonoError, Result};
 
 /// 插件触发限流策略。更新时须提交完整结构体，防止省略字段意外重置已保存的配置值。
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PluginTriggerPolicy {
     /// 单个用户两次获准触发插件调用之间的最小冷却间隔（毫秒）；0 表示不限制。
-    #[schema(minimum = 0, maximum = 3600000, default = 1000)]
     pub user_cooldown_ms: u64,
     /// 单个用户允许同时执行的最大并发调用数；0 表示关闭并发防重限制。
-    #[schema(minimum = 0, maximum = 32, default = 1)]
     pub max_in_flight_per_user: u32,
     /// 每个群组每分钟补充的令牌配额；设为 0 表示关闭群组限流。
-    #[schema(minimum = 0, maximum = 60000, default = 30)]
     pub group_requests_per_minute: u32,
     /// 每个群组令牌桶允许累积的最大突发令牌数（含初始容量）。
-    #[schema(minimum = 1, maximum = 1000, default = 3)]
     pub group_burst: u32,
 }
 

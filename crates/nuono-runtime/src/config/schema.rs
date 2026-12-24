@@ -17,7 +17,7 @@ pub use nuono_plugin::ConfigFieldUi;
 /// 表单声明变更不会迁移用户值。原因是授权判据必须跟着插件
 /// 当前的声明走：落盘之后，插件把某个字段收回员工专用，磁盘上那份陈旧的 `true` 还会继续
 /// 放行客户写入，权限收回就成了假的。附带好处是存量配置文件一个字节都不用动。
-#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ConfigField {
     String {
@@ -194,7 +194,7 @@ impl ConfigField {
 pub type ConfigSchema = HashMap<String, ConfigField>;
 
 /// 配置值
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ConfigValue {
     String(String),
@@ -208,7 +208,7 @@ pub enum ConfigValue {
 ///
 /// 与 ConfigField 的区别：用 `data` 存当前值，而非 `default`。
 /// 保留历史文件格式；完整表单描述来自插件当前声明的活 schema。
-#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StructuredConfigField {
     String {
@@ -508,7 +508,7 @@ impl StructuredConfigField {
 pub use nuono_app::preferences::ThemeConfig;
 
 /// 兼容旧结构的 Entry，但我们现在尽量简化
-#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfigEntry {
     #[serde(rename = "type")]
     pub type_name: String,

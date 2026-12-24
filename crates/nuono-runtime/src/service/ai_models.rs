@@ -408,6 +408,7 @@ fn provider_from_record(
         .with_supports_vision(model.supports_vision)
         .with_supports_tools(model.supports_tools)
         .with_concurrency_limit(&format!("model:{}", model.id), model.max_concurrency)
+        .with_extra_headers(model.extra_headers.clone())
         .with_usage_observer(crate::ai::usage_tracking::tracking(db, context));
     let model_name = model_override.unwrap_or(&model.model_id).to_string();
     Ok((provider, model_name))
@@ -491,6 +492,7 @@ mod tests {
             protocol,
             base_url: "https://example.invalid/v1",
             api_key: key,
+            extra_headers: None,
         })
         .await
         .unwrap()
@@ -658,6 +660,7 @@ mod tests {
                 protocol: "openai_compatible",
                 base_url: &format!("http://{addr}/v1"),
                 api_key: Some("mock-key"),
+                extra_headers: None,
             })
             .await
             .unwrap()

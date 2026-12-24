@@ -213,6 +213,7 @@ async fn companion_experience_isolates_cards_and_honors_forgetting_and_clear_rou
             protocol: "openai_compatible",
             base_url: &format!("http://{address}/v1"),
             api_key: Some("fixture-key"),
+            extra_headers: None,
         })
         .await
         .unwrap();

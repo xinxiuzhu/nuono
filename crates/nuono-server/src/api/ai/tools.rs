@@ -9,8 +9,7 @@ use crate::AppState;
 use crate::api::ApiResponse;
 use crate::api::input::{ApiJson as Json, ApiPath as Path, ApiQuery as Query};
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::ai::RegisteredToolSummary)]
+#[derive(Debug, Serialize)]
 pub struct RegisteredToolSummary {
     pub name: String,
     pub description: String,
@@ -34,13 +33,6 @@ fn plugin_name_from_tool_name(name: &str) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-#[utoipa::path(
-    get,
-    path = "/tools/catalog",
-    operation_id = "ai_list_tool_catalog",
-    tag = "ai",
-    responses((status = 200, description = "当前宿主已注册的内置与插件工具清单", body = ApiResponse<Vec<RegisteredToolSummary>>))
-)]
 pub(super) async fn list_tool_catalog(
     State(state): State<AppState>,
 ) -> crate::api::ApiReply<Vec<RegisteredToolSummary>> {
@@ -64,30 +56,23 @@ pub(super) async fn list_tool_catalog(
     ApiResponse::ok(tools)
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema, utoipa::IntoParams)]
-#[schema(as = api::ai::ToolReceiptQuery)]
-#[into_params(parameter_in = Query)]
+#[derive(Debug, Deserialize)]
 pub struct ToolReceiptQuery {
     pub limit: Option<u64>,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::ai::ToolReceiptResponse)]
+#[derive(Debug, Serialize)]
 pub struct ToolReceiptResponse {
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub id: i64,
     pub session_id: String,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub bot_id: i64,
     pub platform: String,
     pub message_type: String,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub user_id: i64,
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     #[serde(default)]
     pub group_id: Option<i64>,
     pub channel_id: Option<String>,
@@ -102,14 +87,6 @@ pub struct ToolReceiptResponse {
     pub created_at: String,
 }
 
-#[utoipa::path(
-    get,
-    path = "/tool-receipts",
-    operation_id = "ai_list_tool_receipts",
-    tag = "ai",
-    params(ToolReceiptQuery),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<ToolReceiptResponse>>))
-)]
 pub(super) async fn list_tool_receipts(
     State(state): State<AppState>,
     Query(query): Query<ToolReceiptQuery>,
@@ -154,31 +131,24 @@ pub(super) async fn list_tool_receipts(
     )
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema, utoipa::IntoParams)]
-#[schema(as = api::ai::ToolApprovalQuery)]
-#[into_params(parameter_in = Query)]
+#[derive(Debug, Deserialize)]
 pub struct ToolApprovalQuery {
     pub status: Option<String>,
     pub limit: Option<u64>,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::ai::ToolApprovalResponse)]
+#[derive(Debug, Serialize)]
 pub struct ToolApprovalResponse {
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub id: i64,
     pub session_id: String,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub bot_id: i64,
     pub platform: String,
     pub message_type: String,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub user_id: i64,
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     #[serde(default)]
     pub group_id: Option<i64>,
     pub channel_id: Option<String>,
@@ -194,8 +164,7 @@ pub struct ToolApprovalResponse {
     pub created_at: String,
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::ai::ToolApprovalDecisionPayload)]
+#[derive(Debug, Deserialize)]
 pub struct ToolApprovalDecisionPayload {
     pub approved: bool,
     #[serde(rename = "decision_by")]
@@ -203,14 +172,6 @@ pub struct ToolApprovalDecisionPayload {
     pub reason: Option<String>,
 }
 
-#[utoipa::path(
-    get,
-    path = "/tool-approvals",
-    operation_id = "ai_list_tool_approvals",
-    tag = "ai",
-    params(ToolApprovalQuery),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<ToolApprovalResponse>>))
-)]
 pub(super) async fn list_tool_approvals(
     State(state): State<AppState>,
     Query(query): Query<ToolApprovalQuery>,
@@ -229,14 +190,6 @@ pub(super) async fn list_tool_approvals(
     )
 }
 
-#[utoipa::path(
-    get,
-    path = "/tool-approvals/{id}",
-    operation_id = "ai_get_tool_approval",
-    tag = "ai",
-    params(("id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<ToolApprovalResponse>))
-)]
 pub(super) async fn get_tool_approval(
     State(state): State<AppState>,
     caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,
@@ -252,15 +205,6 @@ pub(super) async fn get_tool_approval(
     }
 }
 
-#[utoipa::path(
-    post,
-    path = "/tool-approvals/{id}/decision",
-    operation_id = "ai_decide_tool_approval",
-    tag = "ai",
-    request_body = ToolApprovalDecisionPayload,
-    params(("id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<ToolApprovalResponse>))
-)]
 pub(super) async fn decide_tool_approval(
     State(state): State<AppState>,
     caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,

@@ -6,8 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::AppState;
 use crate::api::ApiResponse;
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::ai::VectorStoreConfigResponse)]
+#[derive(Debug, Serialize)]
 pub struct VectorStoreConfigResponse {
     pub provider: String,
     pub endpoint: String,
@@ -18,8 +17,7 @@ pub struct VectorStoreConfigResponse {
     pub api_key: String,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::ai::AiConfigResponse)]
+#[derive(Debug, Serialize)]
 pub struct AiConfigResponse {
     /// 全局默认 AI 回复呈现策略；角色卡显式指定回复方式时优先于此默认值。
     pub output: serde_json::Value,
@@ -52,22 +50,16 @@ pub struct AiConfigResponse {
     pub chat_model_alias: String,
     pub judge_model_alias: String,
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     pub embedding_model_id: Option<i64>,
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     pub rerank_model_id: Option<i64>,
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     pub decision_model_id: Option<i64>,
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     pub image_gen_model_id: Option<i64>,
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     pub video_gen_model_id: Option<i64>,
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     pub tts_model_id: Option<i64>,
     pub agent_memory_enabled: bool,
     pub agent_memory_policy: serde_json::Value,
@@ -99,13 +91,6 @@ pub(super) fn mask_api_key(key: &str) -> String {
     }
 }
 
-#[utoipa::path(
-    get,
-    path = "/config",
-    operation_id = "ai_get_ai_config",
-    tag = "ai",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<AiConfigResponse>))
-)]
 pub(super) async fn get_ai_config(
     State(state): State<AppState>,
 ) -> crate::api::ApiReply<AiConfigResponse> {
@@ -183,28 +168,24 @@ pub(super) async fn get_ai_config(
     })
 }
 
-#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::ai::UpdateVectorStorePayload)]
+#[derive(Debug, Default, Deserialize)]
 pub struct UpdateVectorStorePayload {
     pub provider: Option<String>,
     pub endpoint: Option<String>,
     pub collection: Option<String>,
     pub timeout_secs: Option<u64>,
-    #[schema(write_only, format = Password)]
     pub api_key: Option<String>,
     /// 显式清空已保存的向量库 API Key。
     #[serde(default)]
     pub clear_api_key: bool,
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::ai::UpdateAiConfigPayload)]
+#[derive(Debug, Deserialize)]
 pub struct UpdateAiConfigPayload {
     /// 显式更新输出策略；mode 为 complete/native/segmented，省略字段保留存储值。
     pub output: Option<serde_json::Value>,
     pub provider: Option<String>,
     pub model: Option<String>,
-    #[schema(write_only, format = Password)]
     pub api_key: Option<String>,
     pub endpoint: Option<String>,
     pub temperature: Option<f32>,
@@ -556,14 +537,6 @@ pub(super) fn build_ai_config_patch(
     })
 }
 
-#[utoipa::path(
-    post,
-    path = "/config",
-    operation_id = "ai_update_ai_config",
-    tag = "ai",
-    request_body = UpdateAiConfigPayload,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<crate::api::docs::Empty>))
-)]
 pub(super) async fn update_ai_config(
     State(state): State<AppState>,
     crate::api::input::ApiJson(body): crate::api::input::ApiJson<UpdateAiConfigPayload>,
@@ -591,8 +564,7 @@ pub(super) fn normalize_policy_list(values: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::ai::SetDefaultUserQuotaPayload)]
+#[derive(Debug, Default, Deserialize)]
 pub(super) struct SetDefaultUserQuotaPayload {
     #[serde(default)]
     pub minute_tokens: Option<u64>,
@@ -621,13 +593,6 @@ pub(super) struct SetDefaultUserQuotaPayload {
 /// GET /api/ai/default-user-quota
 ///
 /// 读取全站默认用户 AI 周期配额（未单独配置个人限额的账号自动继承）。
-#[utoipa::path(
-    get,
-    path = "/default-user-quota",
-    operation_id = "ai_get_default_user_quota",
-    tag = "ai",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<crate::api::docs::AnyJson>))
-)]
 pub(super) async fn get_default_user_quota(
     State(state): State<AppState>,
 ) -> crate::api::ApiReply<serde_json::Value> {
@@ -643,14 +608,6 @@ pub(super) async fn get_default_user_quota(
 /// PUT /api/ai/default-user-quota
 ///
 /// 更新或清空全站默认用户 AI 周期配额（支持按次数或按 Token 预算控额）。
-#[utoipa::path(
-    put,
-    path = "/default-user-quota",
-    operation_id = "ai_set_default_user_quota",
-    tag = "ai",
-    request_body = SetDefaultUserQuotaPayload,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<crate::api::docs::AnyJson>))
-)]
 pub(super) async fn set_default_user_quota(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -693,13 +650,6 @@ pub(super) async fn set_default_user_quota(
 /// GET /api/ai/default-group-quota
 ///
 /// 读取全站默认群组 AI 周期配额（未单独配置单群配额的群组自动继承）。
-#[utoipa::path(
-    get,
-    path = "/default-group-quota",
-    operation_id = "ai_get_default_group_quota",
-    tag = "ai",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<crate::api::docs::AnyJson>))
-)]
 pub(super) async fn get_default_group_quota(
     State(state): State<AppState>,
 ) -> crate::api::ApiReply<serde_json::Value> {
@@ -715,14 +665,6 @@ pub(super) async fn get_default_group_quota(
 /// PUT /api/ai/default-group-quota
 ///
 /// 更新或清空全站默认群组 AI 周期配额（支持自然周期与自定义滚动窗口）。
-#[utoipa::path(
-    put,
-    path = "/default-group-quota",
-    operation_id = "ai_set_default_group_quota",
-    tag = "ai",
-    request_body = SetDefaultUserQuotaPayload,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<crate::api::docs::AnyJson>))
-)]
 pub(super) async fn set_default_group_quota(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -762,15 +704,13 @@ pub(super) async fn set_default_group_quota(
     }))
 }
 
-#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::ai::TestVectorStorePayload)]
+#[derive(Debug, Default, Deserialize)]
 pub struct TestVectorStorePayload {
     #[serde(default)]
     pub endpoint: Option<String>,
     #[serde(default)]
     pub collection: Option<String>,
     #[serde(default)]
-    #[schema(write_only, format = Password)]
     pub api_key: Option<String>,
     #[serde(default)]
     pub clear_api_key: bool,
@@ -778,8 +718,7 @@ pub struct TestVectorStorePayload {
     pub timeout_secs: Option<u64>,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::ai::VectorStoreTestResponse)]
+#[derive(Debug, Serialize)]
 pub struct VectorStoreTestResponse {
     pub latency_ms: u64,
     pub collection_exists: bool,
@@ -791,14 +730,6 @@ pub struct VectorStoreTestResponse {
 /// POST /api/ai/vector-store/test
 ///
 /// 使用草稿或已保存的 Qdrant 接入参数测试连通性与集合状态（支持 Qdrant Cloud 与自部署实例）。
-#[utoipa::path(
-    post,
-    path = "/vector-store/test",
-    operation_id = "ai_test_vector_store",
-    tag = "ai",
-    request_body = TestVectorStorePayload,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<VectorStoreTestResponse>))
-)]
 pub(super) async fn test_vector_store(
     State(state): State<AppState>,
     crate::api::input::ApiJson(body): crate::api::input::ApiJson<TestVectorStorePayload>,

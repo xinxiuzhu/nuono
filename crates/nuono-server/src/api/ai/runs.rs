@@ -9,15 +9,13 @@ use crate::AppState;
 use crate::api::ApiResponse;
 use crate::api::input::{ApiJson as Json, ApiPath as Path, ApiQuery as Query};
 
-#[derive(Serialize, utoipa::ToSchema)]
-#[schema(as = api::ai::AgentRunResponse)]
+#[derive(Serialize)]
 pub struct AgentRunResponse {
     pub id: String,
     pub title: String,
     pub task: String,
     pub platform: String,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub bot_id: i64,
     pub parent_id: Option<String>,
     pub node_id: Option<String>,
@@ -32,7 +30,6 @@ pub struct AgentRunResponse {
     pub llm_ms: u64,
     pub tool_ms: u64,
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     #[serde(default)]
     pub approval_id: Option<i64>,
     pub reply: Option<String>,
@@ -43,15 +40,13 @@ pub struct AgentRunResponse {
     pub trace: Vec<AgentRunTraceStepResponse>,
     pub children: Vec<AgentChildResponse>,
 }
-#[derive(Serialize, utoipa::ToSchema)]
-#[schema(as = api::ai::AgentRunDiagnosticsResponse)]
+#[derive(Serialize)]
 pub struct AgentRunDiagnosticsResponse {
     pub model: String,
     pub autonomy: String,
     pub available_tools: Vec<String>,
 }
-#[derive(Serialize, utoipa::ToSchema)]
-#[schema(as = api::ai::AgentRunTraceStepResponse)]
+#[derive(Serialize)]
 pub struct AgentRunTraceStepResponse {
     pub round: u32,
     pub kind: String,
@@ -72,16 +67,14 @@ pub struct AgentRunTraceStepResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens: Option<u64>,
 }
-#[derive(Serialize, utoipa::ToSchema)]
-#[schema(as = api::ai::AgentRunBudgetResponse)]
+#[derive(Serialize)]
 pub struct AgentRunBudgetResponse {
     pub max_rounds: u32,
     pub max_tool_calls: u32,
     pub max_tokens: u64,
     pub timeout_ms: u64,
 }
-#[derive(Serialize, utoipa::ToSchema)]
-#[schema(as = api::ai::AgentChildResponse)]
+#[derive(Serialize)]
 pub struct AgentChildResponse {
     pub id: String,
     pub node_id: Option<String>,
@@ -92,28 +85,24 @@ pub struct AgentChildResponse {
     pub tool_calls: u32,
     pub tokens: u64,
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     #[serde(default)]
     pub approval_id: Option<i64>,
     pub reply: Option<String>,
 }
-#[derive(Deserialize, utoipa::IntoParams)]
-#[into_params(parameter_in = Query)]
+#[derive(Deserialize)]
 pub struct AgentRunListQuery {
     pub status: Option<String>,
     /// 返回最近根任务的数量上限（1..=100，默认 50）。
     pub limit: Option<u64>,
 }
 
-#[derive(Serialize, utoipa::ToSchema)]
-#[schema(as = api::ai::AgentRunSummaryResponse)]
+#[derive(Serialize)]
 pub struct AgentRunSummaryResponse {
     pub id: String,
     pub title: String,
     pub status: String,
     pub platform: String,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub bot_id: i64,
     pub rounds: u32,
     pub tool_calls: u32,
@@ -125,7 +114,6 @@ pub struct AgentRunSummaryResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     #[serde(default)]
     pub approval_id: Option<i64>,
     pub child_count: u64,
@@ -245,8 +233,7 @@ impl From<nuono_agent::run::AgentRunView> for AgentRunResponse {
         }
     }
 }
-#[derive(Deserialize, utoipa::ToSchema)]
-#[schema(as = api::ai::AgentSteerPayload)]
+#[derive(Deserialize)]
 pub struct AgentSteerPayload {
     pub text: String,
 }
@@ -272,8 +259,6 @@ pub(super) fn authorize_run_operator(
     }
 }
 
-#[utoipa::path(get, path="/runs", operation_id="ai_list_agent_runs", tag="ai", params(AgentRunListQuery),
-    responses((status=200, body=ApiResponse<Vec<AgentRunSummaryResponse>>)))]
 pub(super) async fn list_agent_runs(
     State(state): State<AppState>,
     caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,
@@ -294,8 +279,6 @@ pub(super) async fn list_agent_runs(
     }
 }
 
-#[utoipa::path(get, path="/runs/{id}", operation_id="ai_get_agent_run", tag="ai", params(("id"=String, Path)),
-    responses((status=200, body=ApiResponse<AgentRunResponse>)))]
 pub(super) async fn get_agent_run(
     State(state): State<AppState>,
     caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,
@@ -311,8 +294,6 @@ pub(super) async fn get_agent_run(
     }
 }
 
-#[utoipa::path(post, path="/runs/{id}/steer", operation_id="ai_steer_agent_run", tag="ai", params(("id"=String, Path)), request_body=AgentSteerPayload,
-    responses((status=200, body=ApiResponse<serde_json::Value>)))]
 pub(super) async fn steer_agent_run(
     State(state): State<AppState>,
     caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,
@@ -344,8 +325,6 @@ pub(super) async fn steer_agent_run(
     }
 }
 
-#[utoipa::path(post, path="/runs/{id}/cancel", operation_id="ai_cancel_agent_run", tag="ai", params(("id"=String, Path)),
-    responses((status=200, body=ApiResponse<serde_json::Value>)))]
 pub(super) async fn cancel_agent_run(
     State(state): State<AppState>,
     caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,
@@ -366,8 +345,6 @@ pub(super) async fn cancel_agent_run(
     }
 }
 
-#[utoipa::path(post, path="/runs/{id}/collect", operation_id="ai_collect_agent_children", tag="ai", params(("id"=String, Path)),
-    responses((status=200, body=ApiResponse<serde_json::Value>)))]
 pub(super) async fn collect_agent_children(
     State(state): State<AppState>,
     caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,
@@ -397,8 +374,6 @@ pub(super) async fn collect_agent_children(
     }
 }
 
-#[utoipa::path(post, path="/tool-approvals/{id}/resume", operation_id="ai_resume_agent_approval", tag="ai", params(("id"=String, Path)),
-    responses((status=200, body=ApiResponse<serde_json::Value>)))]
 pub(super) async fn resume_agent_approval(
     State(state): State<AppState>,
     caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,

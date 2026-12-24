@@ -177,6 +177,7 @@ async fn organization_uses_utility_and_isolates_scopes_without_rewriting_sources
             protocol: "responses",
             base_url: "https://example.invalid/v1",
             api_key: Some("fixture"),
+            extra_headers: None,
         })
         .await
         .unwrap();

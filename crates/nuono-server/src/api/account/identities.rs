@@ -18,9 +18,8 @@ use serde::Deserialize;
 
 use super::{require_role_assignment, require_user_management};
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schema(as = api::account::AdminBindPlatformIdentityRequest)]
 pub(super) struct AdminBindPlatformIdentityRequest {
     /// 平台标识：onebot / qq_official / telegram / discord / feishu
     pub platform: String,
@@ -31,9 +30,8 @@ pub(super) struct AdminBindPlatformIdentityRequest {
     pub namespace: Option<String>,
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schema(as = api::account::AdminUnbindIdentityRequest)]
 pub(super) struct AdminUnbindIdentityRequest {
     pub revision: String,
 }
@@ -119,13 +117,6 @@ fn positive_decimal(value: &str, message: &str) -> nuono_runtime::error::Result<
 /// GET /api/users/identities
 ///
 /// 列出全站已绑定并验证的平台身份与生效聊天权限（管理员及以上可读）。
-#[utoipa::path(
-    get,
-    path = "/users/identities",
-    operation_id = "account_list_user_identities",
-    tag = "account",
-    responses((status = 200, description = "全站已绑定平台身份列表", body = ApiResponse<Vec<nuono_runtime::db::AccountPlatformIdentityView>>))
-)]
 pub(super) async fn list_user_identities(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -139,15 +130,6 @@ pub(super) async fn list_user_identities(
 /// POST /api/users/{id}/identities
 ///
 /// 由站点所有者直接将平台身份绑定到指定活跃账号。
-#[utoipa::path(
-    post,
-    path = "/users/{id}/identities",
-    operation_id = "account_admin_bind_user_identity",
-    tag = "account",
-    params(("id" = i64, Path)),
-    request_body = AdminBindPlatformIdentityRequest,
-    responses((status = 200, description = "绑定成功的平台身份", body = ApiResponse<nuono_runtime::db::PlatformIdentityView>))
-)]
 pub(super) async fn admin_bind_user_identity(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -172,15 +154,6 @@ pub(super) async fn admin_bind_user_identity(
 /// DELETE /api/users/{id}/identities/{identity_id}
 ///
 /// 由站点所有者解除指定账号的某个外部平台身份绑定。
-#[utoipa::path(
-    delete,
-    path = "/users/{id}/identities/{identity_id}",
-    operation_id = "account_admin_unbind_user_identity",
-    tag = "account",
-    params(("id" = i64, Path), ("identity_id" = String, Path)),
-    request_body = AdminUnbindIdentityRequest,
-    responses((status = 200, description = "解绑成功"))
-)]
 pub(super) async fn admin_unbind_user_identity(
     State(state): State<AppState>,
     headers: HeaderMap,

@@ -60,7 +60,7 @@ struct BindingContext {
 }
 
 /// 已验证的外部平台身份视图（整型 ID 与版本号均以无损十进制字符串序列化）。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PlatformIdentityView {
     pub id: String,
     pub platform: String,
@@ -83,7 +83,7 @@ impl From<identities::Model> for PlatformIdentityView {
 }
 
 /// 面向站长与管理员的全局平台身份视图，汇总每个已验证身份所属站点账号及生效聊天权限。
-#[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
+#[derive(Clone, Debug, Serialize)]
 pub struct AccountPlatformIdentityView {
     pub id: String,
     pub user_id: String,
@@ -100,7 +100,7 @@ pub struct AccountPlatformIdentityView {
 }
 
 /// 平台身份绑定或注册认领请求视图（收到候选平台身份后，仍须在发起操作的原端确认）。
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Serialize)]
 pub struct PlatformBindingView {
     pub id: String,
     pub state: String,
@@ -111,7 +111,7 @@ pub struct PlatformBindingView {
 }
 
 /// 发起平台身份绑定或注册认领后的响应（一次性验证口令 `command` 仅在签发时返回一次）。
-#[derive(Serialize, utoipa::ToSchema)]
+#[derive(Serialize)]
 pub struct PlatformBindingIssued {
     pub request: PlatformBindingView,
     pub command: String,

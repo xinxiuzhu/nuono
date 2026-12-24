@@ -6,10 +6,9 @@ use crate::entity::messages;
 use crate::error::Result;
 pub use crate::statistics::{MessageTrend, MessageTrendRange};
 
-#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct MessageRecord {
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub id: i64,
     pub platform: String,
     pub bot_id: String,

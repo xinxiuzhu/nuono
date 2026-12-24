@@ -369,3 +369,46 @@ async fn oversized_error_response_is_capped_and_preserves_http_status() {
         fixture.finish().await;
     }
 }
+
+#[tokio::test]
+async fn custom_headers_inject_static_values_and_expand_session_id_template() {
+    let fixture = HttpFixture::spawn(|mut socket, req| async move {
+        assert_eq!(req.header("x-title"), Some("Nuono"));
+        assert_eq!(
+            req.header("commandcode-session-id"),
+            Some("550e8400-e29b-41d4-a716-446655440000")
+        );
+        let body = r#"{"id":"cmpl-1","model":"local-mock","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
+        write_response(&mut socket, 200, "application/json", body).await;
+    })
+    .await;
+
+    let mut headers = std::collections::BTreeMap::new();
+    headers.insert("X-Title".into(), "Nuono".into());
+    headers.insert("CommandCode-Session-Id".into(), "{{session_id}}".into());
+    let prov = provider(&fixture, ProviderType::OpenAiCompatible).with_extra_headers(headers);
+    let req = request().with_session_id("550e8400-e29b-41d4-a716-446655440000");
+    let resp = prov.chat(req).await.unwrap();
+    assert_eq!(resp.content, "ok");
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn custom_header_session_id_falls_back_to_valid_uuid_when_request_has_no_session() {
+    let fixture = HttpFixture::spawn(|mut socket, req| async move {
+        let sid = req
+            .header("commandcode-session-id")
+            .expect("missing session header");
+        assert!(uuid::Uuid::parse_str(sid).is_ok(), "invalid uuid: {sid}");
+        let body = r#"{"id":"cmpl-2","model":"local-mock","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
+        write_response(&mut socket, 200, "application/json", body).await;
+    })
+    .await;
+
+    let mut headers = std::collections::BTreeMap::new();
+    headers.insert("CommandCode-Session-Id".into(), "{{session_id}}".into());
+    let prov = provider(&fixture, ProviderType::OpenAiCompatible).with_extra_headers(headers);
+    let resp = prov.chat(request()).await.unwrap();
+    assert_eq!(resp.content, "ok");
+    fixture.finish().await;
+}

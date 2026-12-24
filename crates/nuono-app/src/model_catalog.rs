@@ -1,5 +1,6 @@
 //! AI 模型渠道与模型目录变更指令，以及配置引用完整性校验（与数据库及 HTTP 层解耦）。
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
@@ -71,6 +72,7 @@ pub struct CreateAiProvider<'a> {
     pub protocol: &'a str,
     pub base_url: &'a str,
     pub api_key: Option<&'a str>,
+    pub extra_headers: Option<&'a BTreeMap<String, String>>,
 }
 
 #[derive(Default)]
@@ -81,6 +83,7 @@ pub struct UpdateAiProvider<'a> {
     pub base_url: Option<&'a str>,
     pub api_key: Option<&'a str>,
     pub enabled: Option<bool>,
+    pub extra_headers: Option<&'a BTreeMap<String, String>>,
 }
 
 pub enum ProviderChange<'a> {
@@ -105,6 +108,7 @@ pub struct AiProviderRecord {
     pub protocol: String,
     pub base_url: String,
     pub api_key: Option<String>,
+    pub extra_headers: BTreeMap<String, String>,
     pub enabled: bool,
     pub model_count: i64,
     pub created_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -227,6 +231,150 @@ pub fn validate_context_window(value: Option<u32>) -> Result<Option<u32>> {
     Ok(value)
 }
 
+const MAX_PROVIDER_EXTRA_HEADERS: usize = 20;
+const MAX_PROVIDER_HEADER_NAME_LEN: usize = 128;
+const MAX_PROVIDER_HEADER_VALUE_LEN: usize = 512;
+
+/// 校验并规范化服务商自定义 HTTP 请求头映射；拒绝保留传输头/鉴权头与控制字符。
+pub fn validate_provider_headers(
+    headers: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>> {
+    if headers.len() > MAX_PROVIDER_EXTRA_HEADERS {
+        return Err(NuonoError::Validation(format!(
+            "自定义请求头最多配置 {MAX_PROVIDER_EXTRA_HEADERS} 项"
+        )));
+    }
+    let mut normalized = BTreeMap::new();
+    let mut seen_lower = std::collections::HashSet::new();
+    for (raw_name, raw_value) in headers {
+        let name = raw_name.trim();
+        let value = raw_value.trim();
+        if name.is_empty() {
+            return Err(NuonoError::Validation("自定义请求头名称不能为空".into()));
+        }
+        if name.len() > MAX_PROVIDER_HEADER_NAME_LEN {
+            return Err(NuonoError::Validation(format!(
+                "请求头名称「{name}」超过 {MAX_PROVIDER_HEADER_NAME_LEN} 字符上限"
+            )));
+        }
+        if !name.bytes().all(is_http_token_byte) {
+            return Err(NuonoError::Validation(format!(
+                "请求头名称「{name}」包含非法字符，仅允许标准 HTTP Header 字符"
+            )));
+        }
+        let lower = name.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "authorization"
+                | "host"
+                | "content-length"
+                | "content-type"
+                | "transfer-encoding"
+                | "connection"
+                | "x-api-key"
+                | "x-goog-api-key"
+                | "anthropic-version"
+        ) {
+            return Err(NuonoError::Validation(format!(
+                "请求头「{name}」属于协议保留或鉴权头，不可在自定义请求头中覆盖"
+            )));
+        }
+        if !seen_lower.insert(lower) {
+            return Err(NuonoError::Validation(format!(
+                "自定义请求头存在重复项（不区分大小写）：{name}"
+            )));
+        }
+        if value.is_empty() {
+            return Err(NuonoError::Validation(format!(
+                "请求头「{name}」的值不能为空"
+            )));
+        }
+        if value.len() > MAX_PROVIDER_HEADER_VALUE_LEN {
+            return Err(NuonoError::Validation(format!(
+                "请求头「{name}」的值超过 {MAX_PROVIDER_HEADER_VALUE_LEN} 字符上限"
+            )));
+        }
+        if !value
+            .bytes()
+            .all(|b| b == b'\t' || (0x20..=0x7e).contains(&b))
+        {
+            return Err(NuonoError::Validation(format!(
+                "请求头「{name}」的值仅允许可打印 ASCII 字符，不可包含换行符"
+            )));
+        }
+        normalized.insert(name.to_owned(), value.to_owned());
+    }
+    Ok(normalized)
+}
+
+fn is_http_token_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
+}
+
+/// 从数据库 JSON 文本反序列化服务商自定义请求头，空值或损坏数据安全回退为空映射。
+pub fn parse_provider_headers_json(raw: &str) -> BTreeMap<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "{}" {
+        return BTreeMap::new();
+    }
+    serde_json::from_str::<BTreeMap<String, String>>(trimmed).unwrap_or_default()
+}
+
+/// 按会话键生成确定性的 RFC 4122 UUID v5，确保同一群聊/私聊跨请求稳定复用缓存且不泄露原始群号或账号。
+pub fn stable_session_uuid(session_key: &str) -> String {
+    use sha1::{Digest, Sha1};
+    // Nuono 固定命名空间（由 DNS 命名空间派生的 16 字节常量）
+    const NAMESPACE: [u8; 16] = [
+        0x6b, 0xa7, 0xb8, 0x10, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30,
+        0xc8,
+    ];
+    let mut hasher = Sha1::new();
+    hasher.update(NAMESPACE);
+    hasher.update(b"nuono:session:");
+    hasher.update(session_key.trim().as_bytes());
+    let digest = hasher.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x50; // UUID version 5
+    bytes[8] = (bytes[8] & 0x3f) | 0x80; // RFC 4122 variant
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0],
+        bytes[1],
+        bytes[2],
+        bytes[3],
+        bytes[4],
+        bytes[5],
+        bytes[6],
+        bytes[7],
+        bytes[8],
+        bytes[9],
+        bytes[10],
+        bytes[11],
+        bytes[12],
+        bytes[13],
+        bytes[14],
+        bytes[15],
+    )
+}
+
 #[derive(Default)]
 pub struct CreateAiModel<'a> {
     pub provider_id: i64,
@@ -288,6 +436,7 @@ pub struct AiModelRecord {
     pub context_window: Option<u32>,
     pub base_url: String,
     pub api_key: Option<String>,
+    pub extra_headers: BTreeMap<String, String>,
     pub provider_enabled: bool,
     pub name: String,
     pub model_id: String,
@@ -455,4 +604,56 @@ fn require_ready(models: &[AiModelRecord], id: i64, capability: ModelCapability)
     Err(NuonoError::ConfigValidation(format!(
         "模型 #{id} 不存在、未启用、所属渠道不可用、缺少密钥或不属于{label}用途；请先更换或移除相关绑定"
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_headers_validation_accepts_templates_and_rejects_reserved_or_crlf() {
+        let mut ok = BTreeMap::new();
+        ok.insert("CommandCode-Session-Id".into(), "{{session_id}}".into());
+        ok.insert("X-Title".into(), "Nuono".into());
+        let normalized = validate_provider_headers(&ok).unwrap();
+        assert_eq!(normalized.len(), 2);
+        assert_eq!(
+            normalized.get("CommandCode-Session-Id").map(String::as_str),
+            Some("{{session_id}}")
+        );
+
+        for (k, v) in [
+            ("Authorization", "Bearer bad"),
+            ("x-api-key", "bad"),
+            ("Host", "evil.com"),
+            ("X-Bad", "line1\r\nInjected: 1"),
+            ("Bad Header", "value"),
+            ("", "value"),
+            ("X-Empty", "   "),
+        ] {
+            let mut bad = BTreeMap::new();
+            bad.insert(k.into(), v.into());
+            assert!(
+                validate_provider_headers(&bad).is_err(),
+                "应拒绝非法请求头: {k}={v:?}"
+            );
+        }
+
+        let mut dup = BTreeMap::new();
+        dup.insert("X-Custom".into(), "a".into());
+        dup.insert("x-custom".into(), "b".into());
+        assert!(validate_provider_headers(&dup).is_err());
+    }
+
+    #[test]
+    fn stable_session_uuid_is_deterministic_rfc4122_v5_and_isolated_by_session() {
+        let g1_a = stable_session_uuid("group:onebot:746981893");
+        let g1_b = stable_session_uuid("group:onebot:746981893");
+        let g2 = stable_session_uuid("group:onebot:999999999");
+        assert_eq!(g1_a, g1_b);
+        assert_ne!(g1_a, g2);
+        let parsed = uuid::Uuid::parse_str(&g1_a).unwrap();
+        assert_eq!(parsed.get_version_num(), 5);
+        assert!(!g1_a.contains("746981893"));
+    }
 }

@@ -8,7 +8,6 @@ use axum::{
 };
 use nuono_runtime::config::{MAX_LOG_RETENTION_DAYS, MAX_LOG_TOTAL_MB};
 use serde::{Deserialize, Serialize};
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::AppState;
 use crate::api::ApiResponse;
@@ -16,19 +15,20 @@ use crate::middleware::CallerIdentity;
 
 const LOG_LEVEL_PRESETS: &[&str] = &["error", "warn", "info", "debug", "trace"];
 
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(list))
-        .routes(routes!(files))
-        .routes(routes!(file_content))
-        .routes(routes!(download_file))
-        .routes(routes!(delete_file))
-        .routes(routes!(get_settings, update_settings))
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/", axum::routing::get(list))
+        .route("/files", axum::routing::get(files))
+        .route("/files/content", axum::routing::get(file_content))
+        .route("/files/{name}/download", axum::routing::get(download_file))
+        .route("/files/{name}", axum::routing::delete(delete_file))
+        .route(
+            "/settings",
+            axum::routing::get(get_settings).patch(update_settings),
+        )
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema, utoipa::IntoParams)]
-#[schema(as = api::logs::LogFileQuery)]
-#[into_params(parameter_in = Query)]
+#[derive(Debug, Deserialize)]
 pub struct LogFileQuery {
     /// 仅接受 YYYY-MM-DD.log，不接受路径。
     name: String,
@@ -44,10 +44,6 @@ pub struct LogFileQuery {
     around: Option<u64>,
 }
 
-#[utoipa::path(
-    get, path = "/files", operation_id = "logs_files", tag = "logs",
-    responses((status = 200, description = "文件输出状态、留存策略、总占用及可读历史文件；即使关闭文件输出也可查看历史", body = ApiResponse<nuono_runtime::service::log_files::LogFileList>))
-)]
 async fn files(
     State(state): State<AppState>,
 ) -> crate::api::ApiReply<nuono_runtime::service::log_files::LogFileList> {
@@ -59,11 +55,6 @@ async fn files(
     }
 }
 
-#[utoipa::path(
-    get, path = "/files/content", operation_id = "logs_file_content", tag = "logs",
-    params(LogFileQuery),
-    responses((status = 200, description = "有界分页，内容已脱敏；搜索最多扫描约 1 MiB，上下文定位每侧最多约 1 MiB；空命中页仍需根据 next_before 继续搜索", body = ApiResponse<nuono_runtime::service::log_files::LogFilePage>))
-)]
 async fn file_content(
     crate::api::input::ApiQuery(query): crate::api::input::ApiQuery<LogFileQuery>,
 ) -> crate::api::ApiReply<nuono_runtime::service::log_files::LogFilePage> {
@@ -98,19 +89,6 @@ fn download_status_error(status: StatusCode, message: impl Into<String>) -> Resp
     response
 }
 
-#[utoipa::path(
-    get,
-    path = "/files/{name}/download",
-    operation_id = "logs_download_file",
-    tag = "logs",
-    params(("name" = String, Path, description = "日志文件名（YYYY-MM-DD.log）")),
-    responses(
-        (status = 200, description = "逐行脱敏后的日志文件流式附件", content_type = "text/plain; charset=utf-8", body = String),
-        (status = 400, description = "日志文件名无效", body = ApiResponse<crate::api::docs::Empty>),
-        (status = 404, description = "日志文件不存在", body = ApiResponse<crate::api::docs::Empty>),
-        (status = 500, description = "下载或审计失败", body = ApiResponse<crate::api::docs::Empty>)
-    )
-)]
 async fn download_file(
     State(state): State<AppState>,
     UrlPath(name): UrlPath<String>,
@@ -173,14 +151,6 @@ async fn download_file(
     response
 }
 
-#[utoipa::path(
-    delete,
-    path = "/files/{name}",
-    operation_id = "logs_delete_file",
-    tag = "logs",
-    params(("name" = String, Path, description = "历史日志文件名（YYYY-MM-DD.log），不允许删除当天活跃文件")),
-    responses((status = 200, description = "删除结果；请同时检查 success 与 error", body = ApiResponse<String>))
-)]
 async fn delete_file(
     State(state): State<AppState>,
     UrlPath(name): UrlPath<String>,
@@ -220,21 +190,11 @@ async fn delete_file(
     ApiResponse::ok(format!("已删除日志文件 {name}"))
 }
 
-#[derive(Deserialize, utoipa::ToSchema, utoipa::IntoParams)]
-#[schema(as = api::logs::LogQuery)]
-#[into_params(parameter_in = Query)]
+#[derive(Deserialize)]
 pub struct LogQuery {
     limit: Option<u64>,
 }
 
-#[utoipa::path(
-    get,
-    path = "/",
-    operation_id = "logs_list",
-    tag = "logs",
-    params(LogQuery),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<nuono_runtime::service::logs::LogRecord>>))
-)]
 pub async fn list(
     State(state): State<AppState>,
     crate::api::input::ApiQuery(query): crate::api::input::ApiQuery<LogQuery>,
@@ -246,8 +206,7 @@ pub async fn list(
     }
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::logs::LogSettings)]
+#[derive(Debug, Serialize)]
 pub struct LogSettings {
     filter: String,
     preset: Option<String>,
@@ -256,8 +215,7 @@ pub struct LogSettings {
     max_total_mb: u64,
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::logs::UpdateLogSettings)]
+#[derive(Debug, Deserialize)]
 pub struct UpdateLogSettings {
     filter: Option<String>,
     retention_days: Option<u64>,
@@ -272,13 +230,6 @@ fn preset_for(filter: &str) -> Option<String> {
         .map(|level| (*level).to_string())
 }
 
-#[utoipa::path(
-    get,
-    path = "/settings",
-    operation_id = "logs_get_settings",
-    tag = "logs",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<LogSettings>))
-)]
 async fn get_settings(State(state): State<AppState>) -> crate::api::ApiReply<LogSettings> {
     let filter = nuono_runtime::telemetry::current_filter();
     let log_cfg = &state.config.snapshot().await.log;
@@ -291,14 +242,6 @@ async fn get_settings(State(state): State<AppState>) -> crate::api::ApiReply<Log
     })
 }
 
-#[utoipa::path(
-    patch,
-    path = "/settings",
-    operation_id = "logs_update_settings",
-    tag = "logs",
-    request_body = UpdateLogSettings,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<LogSettings>))
-)]
 async fn update_settings(
     State(state): State<AppState>,
     Json(body): Json<UpdateLogSettings>,

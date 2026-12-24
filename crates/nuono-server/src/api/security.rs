@@ -1,40 +1,23 @@
 use crate::api::input::ApiJson as Json;
 use axum::extract::State;
 use serde::Deserialize;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::AppState;
 use crate::api::ApiResponse;
 
-#[utoipa::path(
-    get,
-    path = "/blacklists",
-    operation_id = "security_list_blacklists",
-    tag = "security",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<nuono_runtime::service::security::BlacklistRecord>>))
-)]
 pub async fn list_blacklists(
     State(state): State<AppState>,
 ) -> crate::api::ApiReply<Vec<nuono_runtime::service::security::BlacklistRecord>> {
     ApiResponse::from_result(nuono_runtime::service::security::get_blacklists(&state.db).await)
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
-#[schema(as = api::security::AddBlacklistBody)]
+#[derive(Deserialize)]
 pub struct AddBlacklistBody {
     target_type: String,
     target_id: String,
     reason: Option<String>,
 }
 
-#[utoipa::path(
-    post,
-    path = "/blacklists",
-    operation_id = "security_add_blacklist",
-    tag = "security",
-    request_body = AddBlacklistBody,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<String>))
-)]
 pub async fn add_blacklist(
     State(state): State<AppState>,
     Json(body): Json<AddBlacklistBody>,
@@ -60,14 +43,6 @@ pub async fn add_blacklist(
     }
 }
 
-#[utoipa::path(
-    delete,
-    path = "/blacklists/{id}",
-    operation_id = "security_delete_blacklist",
-    tag = "security",
-    params(("id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<super::docs::Empty>))
-)]
 pub async fn delete_blacklist(
     State(state): State<AppState>,
     crate::api::input::ApiPath(id): crate::api::input::ApiPath<i64>,
@@ -78,13 +53,6 @@ pub async fn delete_blacklist(
     }
 }
 
-#[utoipa::path(
-    get,
-    path = "/filter-rules",
-    operation_id = "security_list_filter_rules",
-    tag = "security",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<nuono_runtime::service::security::FilterRuleRecord>>))
-)]
 pub async fn list_filter_rules(
     State(state): State<AppState>,
 ) -> crate::api::ApiReply<Vec<nuono_runtime::service::security::FilterRuleRecord>> {
@@ -95,8 +63,7 @@ fn default_filter_type() -> String {
     "receive".to_string()
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
-#[schema(as = api::security::AddFilterRuleBody)]
+#[derive(Deserialize)]
 pub struct AddFilterRuleBody {
     #[serde(default = "default_filter_type")]
     filter_type: String,
@@ -105,14 +72,6 @@ pub struct AddFilterRuleBody {
     target_id: Option<String>,
 }
 
-#[utoipa::path(
-    post,
-    path = "/filter-rules",
-    operation_id = "security_add_filter_rule",
-    tag = "security",
-    request_body = AddFilterRuleBody,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<String>))
-)]
 pub async fn add_filter_rule(
     State(state): State<AppState>,
     Json(body): Json<AddFilterRuleBody>,
@@ -147,21 +106,11 @@ pub async fn add_filter_rule(
     }
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
-#[schema(as = api::security::ToggleFilterBody)]
+#[derive(Deserialize)]
 pub struct ToggleFilterBody {
     enabled: bool,
 }
 
-#[utoipa::path(
-    post,
-    path = "/filter-rules/{id}/toggle",
-    operation_id = "security_toggle_filter_rule",
-    tag = "security",
-    request_body = ToggleFilterBody,
-    params(("id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<super::docs::Empty>))
-)]
 pub async fn toggle_filter_rule(
     State(state): State<AppState>,
     crate::api::input::ApiPath(id): crate::api::input::ApiPath<i64>,
@@ -173,14 +122,6 @@ pub async fn toggle_filter_rule(
     }
 }
 
-#[utoipa::path(
-    delete,
-    path = "/filter-rules/{id}",
-    operation_id = "security_delete_filter_rule",
-    tag = "security",
-    params(("id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<super::docs::Empty>))
-)]
 pub async fn delete_filter_rule(
     State(state): State<AppState>,
     crate::api::input::ApiPath(id): crate::api::input::ApiPath<i64>,
@@ -191,11 +132,23 @@ pub async fn delete_filter_rule(
     }
 }
 
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(list_blacklists, add_blacklist))
-        .routes(routes!(delete_blacklist))
-        .routes(routes!(list_filter_rules, add_filter_rule))
-        .routes(routes!(delete_filter_rule))
-        .routes(routes!(toggle_filter_rule))
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route(
+            "/blacklists",
+            axum::routing::get(list_blacklists).post(add_blacklist),
+        )
+        .route("/blacklists/{id}", axum::routing::delete(delete_blacklist))
+        .route(
+            "/filter-rules",
+            axum::routing::get(list_filter_rules).post(add_filter_rule),
+        )
+        .route(
+            "/filter-rules/{id}",
+            axum::routing::delete(delete_filter_rule),
+        )
+        .route(
+            "/filter-rules/{id}/toggle",
+            axum::routing::post(toggle_filter_rule),
+        )
 }

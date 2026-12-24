@@ -136,6 +136,7 @@ mod tests {
             context_window: None,
             base_url: "https://example.com/v1".into(),
             api_key: Some("private-key".into()),
+            extra_headers: Default::default(),
             provider_enabled: true,
             name: "Embedding".into(),
             model_id: "test-embedding".into(),

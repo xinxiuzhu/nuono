@@ -21,8 +21,6 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::Mutex;
-use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 const GRANT_TTL: Duration = Duration::from_secs(3600);
 const MAX_GRANTS: usize = 4096;
@@ -101,7 +99,7 @@ impl PageSessions {
     }
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize)]
 pub(crate) struct PageInfo {
     plugin: String,
     id: String,
@@ -137,7 +135,7 @@ impl PageInfo {
     }
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize)]
 pub(crate) struct PageCatalog {
     version: u16,
     pages: Vec<PageInfo>,
@@ -148,22 +146,24 @@ fn page_revision(generation: u64) -> String {
     format!("{}-{generation}", BOOT.get_or_init(uuid::Uuid::new_v4))
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize)]
 pub(crate) struct PageEntry {
     version: u16,
     page: PageInfo,
     content_path: String,
 }
 
-pub(crate) fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(list))
-        .routes(routes!(entry))
+pub(crate) fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/api/plugin-pages", axum::routing::get(list))
+        .route(
+            "/api/plugin-pages/{plugin}/{page}",
+            axum::routing::get(entry),
+        )
         .route("/api/plugin-pages/bridge.js", get(bridge))
         .route("/api/plugin-pages/assets/{ticket}/{*path}", get(asset))
 }
 
-#[utoipa::path(get, path = "/api/plugin-pages", tag = "Plugin pages", responses((status = 200, body = ApiResponse<PageCatalog>)))]
 async fn list(
     State(state): State<AppState>,
     Extension(caller): Extension<CallerIdentity>,
@@ -182,7 +182,6 @@ async fn list(
     })
 }
 
-#[utoipa::path(get, path = "/api/plugin-pages/{plugin}/{page}", tag = "Plugin pages", params(("plugin" = String, Path), ("page" = String, Path)), responses((status = 200, body = ApiResponse<PageEntry>), (status = 404, description = "页面不可用")))]
 async fn entry(
     State(state): State<AppState>,
     Extension(caller): Extension<CallerIdentity>,

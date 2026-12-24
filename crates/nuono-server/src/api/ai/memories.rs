@@ -18,14 +18,12 @@ fn normalize_optional_string(value: Option<String>) -> Option<String> {
         .filter(|item| !item.is_empty())
 }
 
-#[derive(Debug, Deserialize, utoipa::IntoParams)]
-#[into_params(parameter_in = Query)]
+#[derive(Debug, Deserialize)]
 pub struct MemoryGraphQuery {
     pub scope_type: String,
     pub scope_key: String,
 }
 
-#[utoipa::path(get, path = "/memories/graph", operation_id = "ai_memory_graph", tag = "ai", params(MemoryGraphQuery), responses((status = 200, body = ApiResponse<serde_json::Value>)))]
 pub(super) async fn get_memory_graph(
     State(state): State<AppState>,
     Query(query): Query<MemoryGraphQuery>,
@@ -65,7 +63,6 @@ pub(super) async fn get_memory_graph(
     }
 }
 
-#[utoipa::path(post, path = "/memories/maintain", operation_id = "ai_memory_maintain", tag = "ai", responses((status = 200, body = ApiResponse<serde_json::Value>)))]
 pub(super) async fn maintain_memories(
     State(state): State<AppState>,
     caller: Option<axum::extract::Extension<nuono_app::auth::CallerIdentity>>,
@@ -87,7 +84,6 @@ pub(super) async fn maintain_memories(
     }
 }
 
-#[utoipa::path(post, path = "/memories/sleep", operation_id = "ai_memory_sleep_consolidate", tag = "ai", responses((status = 200, body = ApiResponse<serde_json::Value>)))]
 pub(super) async fn sleep_consolidate_memories(
     State(state): State<AppState>,
     caller: Option<axum::extract::Extension<nuono_app::auth::CallerIdentity>>,
@@ -109,31 +105,21 @@ pub(super) async fn sleep_consolidate_memories(
     }
 }
 
-#[derive(Debug, Deserialize, utoipa::IntoParams)]
-#[into_params(parameter_in = Query)]
+#[derive(Debug, Deserialize)]
 pub struct SessionSummaryQuery {
     pub limit: Option<u64>,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Serialize)]
 pub struct SessionSummaryResponse {
     pub session_id: String,
     pub summary: String,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub compacted_through_message_id: i64,
     pub compacted_message_count: i64,
     pub updated_at: String,
 }
 
-#[utoipa::path(
-    get,
-    path = "/summaries",
-    operation_id = "ai_list_session_summaries",
-    tag = "ai",
-    params(SessionSummaryQuery),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<SessionSummaryResponse>>))
-)]
 pub(super) async fn list_session_summaries(
     State(state): State<AppState>,
     caller: Option<axum::extract::Extension<nuono_app::auth::CallerIdentity>>,
@@ -164,8 +150,7 @@ pub(super) async fn list_session_summaries(
     }
 }
 
-#[derive(Debug, Deserialize, utoipa::IntoParams)]
-#[into_params(parameter_in = Query)]
+#[derive(Debug, Deserialize)]
 pub struct PersonaEvolutionQuery {
     pub persona_id: Option<String>,
     pub scope_type: Option<String>,
@@ -173,7 +158,7 @@ pub struct PersonaEvolutionQuery {
     pub limit: Option<u64>,
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Deserialize)]
 pub struct PersonaEvolutionLockPayload {
     pub persona_id: String,
     pub scope_type: String,
@@ -181,7 +166,7 @@ pub struct PersonaEvolutionLockPayload {
     pub locked: bool,
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Deserialize)]
 pub struct PersonaEvolutionRollbackPayload {
     pub persona_id: String,
     pub scope_type: String,
@@ -190,7 +175,6 @@ pub struct PersonaEvolutionRollbackPayload {
     pub reason: Option<String>,
 }
 
-#[utoipa::path(get, path = "/personas/evolutions", operation_id = "ai_list_persona_evolutions", tag = "ai", params(PersonaEvolutionQuery), responses((status = 200, body = ApiResponse<serde_json::Value>)))]
 pub(super) async fn list_persona_evolutions(
     State(state): State<AppState>,
     caller: Option<axum::extract::Extension<nuono_app::auth::CallerIdentity>>,
@@ -243,7 +227,6 @@ pub(super) async fn list_persona_evolutions(
     }
 }
 
-#[utoipa::path(patch, path = "/personas/evolutions/lock", operation_id = "ai_lock_persona_evolution", tag = "ai", request_body = PersonaEvolutionLockPayload, responses((status = 200, body = ApiResponse<serde_json::Value>)))]
 pub(super) async fn lock_persona_evolution(
     State(state): State<AppState>,
     caller: Option<axum::extract::Extension<nuono_app::auth::CallerIdentity>>,
@@ -277,7 +260,6 @@ pub(super) async fn lock_persona_evolution(
     }
 }
 
-#[utoipa::path(post, path = "/personas/evolutions/rollback", operation_id = "ai_rollback_persona_evolution", tag = "ai", request_body = PersonaEvolutionRollbackPayload, responses((status = 200, body = ApiResponse<serde_json::Value>)))]
 pub(super) async fn rollback_persona_evolution(
     State(state): State<AppState>,
     caller: Option<axum::extract::Extension<nuono_app::auth::CallerIdentity>>,
@@ -317,11 +299,10 @@ pub(super) async fn rollback_persona_evolution(
     }
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Deserialize)]
 pub struct PinMemoryPayload {
     pub pinned: bool,
 }
-#[utoipa::path(patch, path = "/memories/{id}/pin", operation_id = "ai_memory_pin", tag = "ai", params(("id"=String, Path)), request_body = PinMemoryPayload, responses((status = 200, body = ApiResponse<serde_json::Value>)))]
 pub(super) async fn pin_memory(
     State(state): State<AppState>,
     caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,
@@ -345,9 +326,7 @@ pub(super) async fn pin_memory(
     }
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema, utoipa::IntoParams)]
-#[schema(as = api::ai::MemoryQuery)]
-#[into_params(parameter_in = Query)]
+#[derive(Debug, Deserialize)]
 pub struct MemoryQuery {
     pub scope_type: Option<String>,
     pub scope_key: Option<String>,
@@ -355,11 +334,9 @@ pub struct MemoryQuery {
     pub limit: Option<u64>,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::ai::MemoryResponse)]
+#[derive(Debug, Serialize)]
 pub struct MemoryResponse {
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub id: i64,
     pub scope_type: String,
     pub scope_key: String,
@@ -370,7 +347,6 @@ pub struct MemoryResponse {
     pub pinned: bool,
     pub strength: f64,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub recall_count: i64,
     pub enabled: bool,
     pub expires_at: Option<String>,
@@ -380,8 +356,7 @@ pub struct MemoryResponse {
     pub updated_at: String,
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::ai::CreateMemoryPayload)]
+#[derive(Debug, Deserialize)]
 pub struct CreateMemoryPayload {
     pub scope_type: String,
     pub scope_key: String,
@@ -394,8 +369,7 @@ pub struct CreateMemoryPayload {
     pub actor: Option<String>,
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::ai::UpdateMemoryPayload)]
+#[derive(Debug, Deserialize)]
 pub struct UpdateMemoryPayload {
     pub scope_type: Option<String>,
     pub scope_key: Option<String>,
@@ -408,14 +382,6 @@ pub struct UpdateMemoryPayload {
     pub actor: Option<String>,
 }
 
-#[utoipa::path(
-    get,
-    path = "/memories",
-    operation_id = "ai_list_memories",
-    tag = "ai",
-    params(MemoryQuery),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<MemoryResponse>>))
-)]
 pub(super) async fn list_memories(
     State(state): State<AppState>,
     Query(query): Query<MemoryQuery>,
@@ -482,14 +448,6 @@ pub(super) async fn list_memories(
     )
 }
 
-#[utoipa::path(
-    get,
-    path = "/memories/{id}",
-    operation_id = "ai_get_memory",
-    tag = "ai",
-    params(("id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<MemoryResponse>))
-)]
 pub(super) async fn get_memory(
     State(state): State<AppState>,
     Path(id): Path<i64>,
@@ -504,14 +462,6 @@ pub(super) async fn get_memory(
     }
 }
 
-#[utoipa::path(
-    post,
-    path = "/memories",
-    operation_id = "ai_create_memory",
-    tag = "ai",
-    request_body = CreateMemoryPayload,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<MemoryResponse>))
-)]
 pub(super) async fn create_memory(
     State(state): State<AppState>,
     Json(body): Json<CreateMemoryPayload>,
@@ -571,15 +521,6 @@ pub(super) async fn create_memory(
     }
 }
 
-#[utoipa::path(
-    put,
-    path = "/memories/{id}",
-    operation_id = "ai_update_memory",
-    tag = "ai",
-    request_body = UpdateMemoryPayload,
-    params(("id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<MemoryResponse>))
-)]
 pub(super) async fn update_memory(
     State(state): State<AppState>,
     Path(id): Path<i64>,
@@ -664,14 +605,6 @@ pub(super) async fn update_memory(
     }
 }
 
-#[utoipa::path(
-    delete,
-    path = "/memories/{id}",
-    operation_id = "ai_delete_memory",
-    tag = "ai",
-    params(("id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<crate::api::docs::Empty>))
-)]
 pub(super) async fn delete_memory(
     State(state): State<AppState>,
     Path(id): Path<i64>,
@@ -697,19 +630,11 @@ pub(super) async fn delete_memory(
     }
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::ai::PurgeExpiredMemoriesResponse)]
+#[derive(Debug, Serialize)]
 pub struct PurgeExpiredMemoriesResponse {
     pub deleted: u64,
 }
 
-#[utoipa::path(
-    post,
-    path = "/memories/expired/purge",
-    operation_id = "ai_purge_expired_memories",
-    tag = "ai",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<PurgeExpiredMemoriesResponse>))
-)]
 pub(super) async fn purge_expired_memories(
     State(state): State<AppState>,
 ) -> crate::api::ApiReply<PurgeExpiredMemoriesResponse> {

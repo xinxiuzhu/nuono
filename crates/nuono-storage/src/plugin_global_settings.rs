@@ -10,10 +10,9 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PluginPolicyPatch {
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type=String)]
     pub expected_revision: i64,
     pub enabled: Option<bool>,
     pub allow_user_overrides: Option<bool>,

@@ -395,7 +395,9 @@ pub(super) fn generate_with_sources(
             .map(|feature| quote(feature))
             .collect::<std::result::Result<Vec<_>, _>>()?
             .join(",");
-        format!("nuono-server={{path={server_path},features=[{features}]}}\n")
+        format!(
+            "nuono-server={{path={server_path},default-features=false,features=[{features}]}}\n"
+        )
     };
     let mut manifest = format!(
         "[package]\nname=\"nuono-application\"\nversion=\"0.0.1\"\nedition=\"2024\"\npublish=false\n[workspace]\nresolver=\"3\"\n[dependencies]\n{server_dependency}",

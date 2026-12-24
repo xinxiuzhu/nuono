@@ -13,7 +13,6 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use tokio::io::AsyncWriteExt;
 use tracing::{error, warn};
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
 use crate::AppState;
@@ -30,27 +29,23 @@ const MAX_SOURCE_PIXELS: u64 = 25_000_000;
 const MAX_LOGO_SIDE: u32 = 1024;
 const AVATAR_SIDE: u32 = 512;
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize, utoipa::ToSchema)]
-#[schema(as = api::identity_assets::DashboardBrandingConfig)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct DashboardBrandingConfig {
     #[serde(default)]
     logo_filename: Option<String>,
     #[serde(default)]
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     updated_at: Option<i64>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize, utoipa::ToSchema)]
-#[schema(as = api::identity_assets::AdminProfileConfig)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct AdminProfileConfig {
     #[serde(default)]
     avatar_filename: Option<String>,
     #[serde(default)]
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     updated_at: Option<i64>,
 }
 
@@ -127,24 +122,20 @@ impl AssetKind {
     }
 }
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-#[schema(as = api::identity_assets::BrandingResponse)]
+#[derive(Debug, Clone, Serialize)]
 pub struct BrandingResponse {
     pub logo_url: Option<String>,
     #[serde(default, with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     pub updated_at: Option<i64>,
 }
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-#[schema(as = api::identity_assets::ProfileResponse)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ProfileResponse {
     pub personal: nuono_app::personal_profile::PersonalProfile,
     pub username: String,
     /// 调用者自己的角色，Dashboard 据此决定导航和页面可见性。
     ///
     /// 序列化仍是 `"owner"`/`"admin"`/`"user"` 三个小写文本，与前端现有判断兼容。
-    #[schema(value_type = String)]
     pub role: Role,
     /// 当前绑定邮箱。注册时邮箱必填，管理员直接建号可能没有邮箱。
     pub email: Option<String>,
@@ -152,16 +143,12 @@ pub struct ProfileResponse {
     pub email_verified: bool,
     pub avatar_url: Option<String>,
     #[serde(default, with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     pub updated_at: Option<i64>,
 }
 
-#[derive(Debug, Default, Deserialize, utoipa::ToSchema, utoipa::IntoParams)]
-#[schema(as = api::identity_assets::AssetVersionQuery)]
-#[into_params(parameter_in = Query)]
+#[derive(Debug, Default, Deserialize)]
 struct AssetVersionQuery {
     #[serde(default, with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     v: Option<i64>,
 }
 
@@ -231,23 +218,27 @@ impl From<nuono_runtime::NuonoError> for ApiError {
     }
 }
 
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(get_branding))
-        .routes(routes!(get_logo))
-        .routes(routes!(upload_logo, delete_logo))
-        .routes(routes!(get_profile, save_profile))
-        .routes(routes!(get_avatar, upload_avatar, delete_avatar))
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/public/branding", axum::routing::get(get_branding))
+        .route("/public/branding/logo", axum::routing::get(get_logo))
+        .route(
+            "/branding/logo",
+            axum::routing::post(upload_logo).delete(delete_logo),
+        )
+        .route(
+            "/account/profile",
+            axum::routing::get(get_profile).put(save_profile),
+        )
+        .route(
+            "/account/avatar",
+            axum::routing::get(get_avatar)
+                .post(upload_avatar)
+                .delete(delete_avatar),
+        )
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
 }
 
-#[utoipa::path(
-    get,
-    path = "/public/branding",
-    operation_id = "identity_assets_get_branding",
-    tag = "identity_assets",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<BrandingResponse>))
-)]
 async fn get_branding(
     State(state): State<AppState>,
 ) -> Result<crate::api::ApiReply<BrandingResponse>, ApiError> {
@@ -255,14 +246,6 @@ async fn get_branding(
     Ok(ApiResponse::ok(branding_response(&record)))
 }
 
-#[utoipa::path(
-    get,
-    path = "/public/branding/logo",
-    operation_id = "identity_assets_get_logo",
-    tag = "identity_assets",
-    params(AssetVersionQuery),
-    responses((status = 200, description = "图片内容", body = Vec<u8>, content_type = "image/png"))
-)]
 async fn get_logo(
     State(state): State<AppState>,
     Query(query): Query<AssetVersionQuery>,
@@ -270,14 +253,6 @@ async fn get_logo(
     serve_asset(&state, AssetSlot::logo(), query.v).await
 }
 
-#[utoipa::path(
-    post,
-    path = "/branding/logo",
-    operation_id = "identity_assets_upload_logo",
-    tag = "identity_assets",
-    request_body(content = super::docs::ImageUpload, content_type = "multipart/form-data"),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<BrandingResponse>))
-)]
 async fn upload_logo(
     State(state): State<AppState>,
     multipart: Result<Multipart, MultipartRejection>,
@@ -296,13 +271,6 @@ async fn upload_logo(
     Ok(ApiResponse::ok(branding_response(&record)))
 }
 
-#[utoipa::path(
-    delete,
-    path = "/branding/logo",
-    operation_id = "identity_assets_delete_logo",
-    tag = "identity_assets",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<BrandingResponse>))
-)]
 async fn delete_logo(
     State(state): State<AppState>,
 ) -> Result<crate::api::ApiReply<BrandingResponse>, ApiError> {
@@ -310,13 +278,6 @@ async fn delete_logo(
     Ok(ApiResponse::ok(branding_response(&record)))
 }
 
-#[utoipa::path(
-    get,
-    path = "/account/profile",
-    operation_id = "identity_assets_get_profile",
-    tag = "identity_assets",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<ProfileResponse>))
-)]
 async fn get_profile(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -334,11 +295,6 @@ async fn get_profile(
     )))
 }
 
-#[utoipa::path(
-    put, path = "/account/profile", operation_id = "save_personal_profile", tag = "identity_assets",
-    request_body = nuono_app::personal_profile::PersonalProfile,
-    responses((status = 200, body = ApiResponse<ProfileResponse>))
-)]
 async fn save_profile(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -359,14 +315,6 @@ async fn save_profile(
     Ok(ApiResponse::ok(profile_response(&user, &record, personal)))
 }
 
-#[utoipa::path(
-    get,
-    path = "/account/avatar",
-    operation_id = "identity_assets_get_avatar",
-    tag = "identity_assets",
-    params(AssetVersionQuery),
-    responses((status = 200, description = "图片内容", body = Vec<u8>, content_type = "image/png"))
-)]
 async fn get_avatar(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -375,14 +323,6 @@ async fn get_avatar(
     serve_asset(&state, AssetSlot::avatar_of(caller.user_id), query.v).await
 }
 
-#[utoipa::path(
-    post,
-    path = "/account/avatar",
-    operation_id = "identity_assets_upload_avatar",
-    tag = "identity_assets",
-    request_body(content = super::docs::ImageUpload, content_type = "multipart/form-data"),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<ProfileResponse>))
-)]
 async fn upload_avatar(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -412,13 +352,6 @@ async fn upload_avatar(
     )))
 }
 
-#[utoipa::path(
-    delete,
-    path = "/account/avatar",
-    operation_id = "identity_assets_delete_avatar",
-    tag = "identity_assets",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<ProfileResponse>))
-)]
 async fn delete_avatar(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,

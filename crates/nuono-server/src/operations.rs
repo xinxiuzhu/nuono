@@ -22,7 +22,7 @@ pub use disk::{CleanResult, DiskSnapshot};
 const ROBOTS_LINK: &str = "/bots";
 const ONEBOT_CONNECTIONS_LINK: &str = "/bots?tab=connections";
 
-#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HealthIssue {
     pub id: String,
     pub area: String,
@@ -34,7 +34,7 @@ pub struct HealthIssue {
     pub first_observed_at: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize)]
 pub struct OperationsSnapshot {
     pub status: String,
     pub checked_at: Option<String>,

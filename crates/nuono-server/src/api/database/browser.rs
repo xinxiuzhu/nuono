@@ -8,23 +8,21 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use nuono_runtime::db::{
-    BrowseFilter, BrowsePage, BrowseRequest, MAX_EXPORT_LIMIT, TableInspection, TableSchema,
+    BrowseFilter, BrowsePage, BrowseRequest, MAX_EXPORT_LIMIT, TableInspection,
 };
 use nuono_runtime::error::NuonoError;
 use serde::Deserialize;
 use std::{future::Future, time::Duration};
-use utoipa_axum::{router::OpenApiRouter, routes};
 
-pub(super) fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(catalog))
-        .routes(routes!(schema))
-        .routes(routes!(rows))
-        .routes(routes!(export))
+pub(super) fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/catalog", axum::routing::get(catalog))
+        .route("/tables/{table}/schema", axum::routing::get(schema))
+        .route("/tables/{table}/rows", axum::routing::get(rows))
+        .route("/tables/{table}/export", axum::routing::get(export))
 }
 
-#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
-#[into_params(parameter_in = Query)]
+#[derive(Debug, Default, Deserialize)]
 struct BrowseQuery {
     /// 从 0 开始的分页偏移量（上限 1,000,000）。
     offset: Option<u64>,
@@ -94,8 +92,6 @@ async fn assign_persisted_plugin_owners(state: &AppState, tables: &mut [TableIns
     }
 }
 
-#[utoipa::path(get, path = "/catalog", operation_id = "database_catalog", tag = "database",
-    responses((status = 200, description = "实际表与浏览策略", body = ApiResponse<Vec<TableInspection>>), (status = 504, description = "查询超时")))]
 async fn catalog(State(state): State<AppState>) -> Response {
     match bounded(async {
         let policies = load_policies(&state).await?;
@@ -118,9 +114,6 @@ async fn catalog(State(state): State<AppState>) -> Response {
     }
 }
 
-#[utoipa::path(get, path = "/tables/{table}/schema", operation_id = "database_schema", tag = "database",
-    params(("table" = String, Path, description = "精确的目录表名")),
-    responses((status = 200, description = "列信息；readable=false 的列不会出现在记录或导出中", body = ApiResponse<TableSchema>), (status = 504, description = "查询超时")))]
 async fn schema(State(state): State<AppState>, Path(table): Path<String>) -> Response {
     match bounded(async {
         let policies = load_policies(&state).await?;
@@ -143,9 +136,6 @@ async fn schema(State(state): State<AppState>, Path(table): Path<String>) -> Res
     }
 }
 
-#[utoipa::path(get, path = "/tables/{table}/rows", operation_id = "database_rows", tag = "database",
-    params(("table" = String, Path, description = "精确的目录表名"), BrowseQuery),
-    responses((status = 200, description = "有界分页；单元格值为字符串或 null，保留整数精度", body = ApiResponse<BrowsePage>), (status = 504, description = "查询超时")))]
 async fn rows(
     State(state): State<AppState>,
     Path(table): Path<String>,
@@ -169,13 +159,6 @@ async fn rows(
     }
 }
 
-#[utoipa::path(get, path = "/tables/{table}/export", operation_id = "database_export", tag = "database",
-    params(("table" = String, Path, description = "精确的目录表名"), BrowseQuery),
-    responses(
-        (status = 200, description = "全部过滤后的记录，最多 5,000 条；JSON 含 columns、rows 与 total；CSV 会防护电子表格公式单元格", content((String = "text/csv"), (BrowsePage = "application/json"))),
-        (status = 400, description = "不支持的格式或导出过大", body = ApiResponse<String>),
-        (status = 504, description = "查询超时")
-    ))]
 async fn export(
     State(state): State<AppState>,
     Path(table): Path<String>,
@@ -396,38 +379,6 @@ mod tests {
             render_csv(&page),
             "\u{feff}\"username\",\"id\"\r\n\"\",\"9007199254740993\"\r\n"
         );
-    }
-
-    #[test]
-    fn openapi_registers_browser_paths_and_filter_parameters() {
-        let doc = serde_json::to_value(router().into_openapi()).unwrap();
-        for path in [
-            "/catalog",
-            "/tables/{table}/schema",
-            "/tables/{table}/rows",
-            "/tables/{table}/export",
-        ] {
-            assert!(doc["paths"][path]["get"].is_object(), "{path}");
-        }
-        let parameters = doc["paths"]["/tables/{table}/rows"]["get"]["parameters"]
-            .as_array()
-            .unwrap();
-        for name in [
-            "table",
-            "offset",
-            "limit",
-            "sort",
-            "descending",
-            "filters",
-            "filter_column",
-            "filter_value",
-        ] {
-            assert!(
-                parameters.iter().any(|parameter| parameter["name"] == name),
-                "{name}"
-            );
-        }
-        assert!(doc["components"]["schemas"]["BrowsePage"].is_object());
     }
 
     #[test]

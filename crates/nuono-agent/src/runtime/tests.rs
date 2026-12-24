@@ -156,6 +156,7 @@ fn provider_router_alias_matches_name_model_or_provider() {
         context_window: None,
         base_url: "https://api.openai.com/v1".to_string(),
         api_key: Some("secret".to_string()),
+        extra_headers: Default::default(),
         provider_enabled: true,
         name: "Fast Lane".to_string(),
         model_id: "gpt-4o-mini".to_string(),

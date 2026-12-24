@@ -2,8 +2,6 @@
 use axum::extract::State;
 use nuono_runtime::core_commands::RestartService;
 use serde::Deserialize;
-use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
     AppState,
@@ -11,21 +9,17 @@ use crate::{
     maintenance::ServerRestartService,
 };
 
-pub(super) fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(shutdown))
-        .routes(routes!(restart))
+pub(super) fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/shutdown", axum::routing::post(shutdown))
+        .route("/restart", axum::routing::post(restart))
 }
 
-#[derive(Deserialize, ToSchema)]
+#[derive(Deserialize)]
 struct ServiceControlRequest {
     confirmation: String,
 }
 
-#[utoipa::path(post, path = "/shutdown", operation_id = "system_shutdown", tag = "system",
-    request_body = ServiceControlRequest,
-    responses((status = 200, description = "已提交 Nuono 优雅停止请求", body = ApiResponse<String>),
-        (status = 400, description = "确认内容无效"), (status = 409, description = "正在执行维护操作")))]
 async fn shutdown(
     State(state): State<AppState>,
     ApiJson(body): ApiJson<ServiceControlRequest>,
@@ -43,10 +37,6 @@ async fn shutdown(
     }
 }
 
-#[utoipa::path(post, path = "/restart", operation_id = "system_restart", tag = "system",
-    request_body = ServiceControlRequest,
-    responses((status = 200, description = "已提交 Nuono 重启请求", body = ApiResponse<String>),
-        (status = 400, description = "确认内容无效"), (status = 409, description = "无法自动重启或正在维护")))]
 async fn restart(
     State(state): State<AppState>,
     ApiJson(body): ApiJson<ServiceControlRequest>,

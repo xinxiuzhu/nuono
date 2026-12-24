@@ -18,7 +18,6 @@ use nuono_app::account_security::{AccountSecurityService, TokenOperation};
 use nuono_runtime::auth::{CallerIdentity, Capability};
 use nuono_runtime::entity::users as user_entity;
 use tracing::warn;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 #[cfg(test)]
 use public::{RegisterRequest, VerifyRegistrationOtpRequest};
@@ -27,38 +26,20 @@ use users::UserSummary;
 use users::{ChangeEmailRequest, CreateUserRequest};
 
 use binding_merge::{
-    __path_account_merge_history, __path_account_merge_status, __path_account_sessions,
-    __path_begin_platform_binding, __path_binding_bots, __path_cancel_account_merge,
-    __path_cancel_platform_binding, __path_confirm_account_merge, __path_confirm_platform_binding,
-    __path_platform_binding_status, __path_platform_identities, __path_prepare_account_merge,
-    __path_revoke_account_session, __path_unbind_platform_identity, account_merge_history,
-    account_merge_status, account_sessions, begin_platform_binding, binding_bots,
-    cancel_account_merge, cancel_platform_binding, confirm_account_merge, confirm_platform_binding,
-    platform_binding_status, platform_identities, prepare_account_merge, revoke_account_session,
-    unbind_platform_identity,
+    account_merge_history, account_merge_status, account_sessions, begin_platform_binding,
+    binding_bots, cancel_account_merge, cancel_platform_binding, confirm_account_merge,
+    confirm_platform_binding, platform_binding_status, platform_identities, prepare_account_merge,
+    revoke_account_session, unbind_platform_identity,
 };
-use identities::{
-    __path_admin_bind_user_identity, __path_admin_unbind_user_identity,
-    __path_list_user_identities, admin_bind_user_identity, admin_unbind_user_identity,
-    list_user_identities,
-};
+use identities::{admin_bind_user_identity, admin_unbind_user_identity, list_user_identities};
 #[cfg(test)]
 use public::duplicate_email_response;
 use public::{
-    __path_confirm_email_change, __path_forgot_password, __path_register,
-    __path_registration_status, __path_resend_verification, __path_reset_password,
-    __path_verify_email, __path_verify_registration_otp, confirm_email_change, forgot_password,
-    register, registration_status, resend_verification, reset_password, verify_email,
-    verify_registration_otp,
+    confirm_email_change, forgot_password, register, registration_status, resend_verification,
+    reset_password, verify_email, verify_registration_otp,
 };
-use totp::{
-    __path_totp_confirm, __path_totp_disable, __path_totp_enroll, __path_totp_regenerate_recovery,
-    totp_confirm, totp_disable, totp_enroll, totp_regenerate_recovery,
-};
+use totp::{totp_confirm, totp_disable, totp_enroll, totp_regenerate_recovery};
 use users::{
-    __path_create_user, __path_delete_user_handler, __path_get_user_ai_quota_handler,
-    __path_list_users, __path_request_email_change, __path_set_user_ai_access_handler,
-    __path_set_user_ai_quota_handler, __path_set_user_role_handler, __path_set_user_status_handler,
     create_user, delete_user_handler, get_user_ai_quota_handler, list_users, request_email_change,
     set_user_ai_access_handler, set_user_ai_quota_handler, set_user_role_handler,
     set_user_status_handler,
@@ -70,47 +51,44 @@ use users::{
 /// 拿接口当发信机的滥用。
 const MAIL_SENDS_PER_MINUTE: u32 = 2;
 
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new()
         // 公开：无认证可访问，靠令牌或配置开关自身约束。
-        .routes(routes!(register))
-        .routes(routes!(registration_status))
-        .routes(routes!(verify_email))
-        .routes(routes!(verify_registration_otp))
-        .routes(routes!(resend_verification))
-        .routes(routes!(forgot_password))
-        .routes(routes!(reset_password))
-        .routes(routes!(confirm_email_change))
+        .route("/auth/register", axum::routing::post(register))
+        .route("/auth/registration-status", axum::routing::get(registration_status))
+        .route("/auth/verify-email", axum::routing::post(verify_email))
+        .route("/auth/verify-registration-otp", axum::routing::post(verify_registration_otp))
+        .route("/auth/resend-verification", axum::routing::post(resend_verification))
+        .route("/auth/forgot-password", axum::routing::post(forgot_password))
+        .route("/auth/reset-password", axum::routing::post(reset_password))
+        .route("/account/email/confirm", axum::routing::post(confirm_email_change))
         // 需认证：由 security_middleware 统一拦截。
-        .routes(routes!(request_email_change))
-        .routes(routes!(prepare_account_merge, account_merge_history))
-        .routes(routes!(account_merge_status, cancel_account_merge))
-        .routes(routes!(confirm_account_merge))
-        .routes(routes!(account_sessions))
-        .routes(routes!(revoke_account_session))
-        .routes(routes!(binding_bots))
-        .routes(routes!(begin_platform_binding))
-        .routes(routes!(platform_binding_status, confirm_platform_binding, cancel_platform_binding))
-        .routes(routes!(platform_identities))
-        .routes(routes!(unbind_platform_identity))
-        .routes(routes!(list_users, create_user))
-        .routes(routes!(list_user_identities))
-        .routes(routes!(admin_bind_user_identity))
-        .routes(routes!(admin_unbind_user_identity))
-        .routes(routes!(delete_user_handler))
+        .route("/account/email", axum::routing::post(request_email_change))
+        .route("/account/merges", axum::routing::post(prepare_account_merge).get(account_merge_history))
+        .route("/account/merges/{id}", axum::routing::get(account_merge_status).delete(cancel_account_merge))
+        .route("/account/merges/{id}/confirm", axum::routing::post(confirm_account_merge))
+        .route("/account/sessions", axum::routing::get(account_sessions))
+        .route("/account/sessions/{id}", axum::routing::delete(revoke_account_session))
+        .route("/account/binding-bots", axum::routing::get(binding_bots))
+        .route("/account/bindings", axum::routing::post(begin_platform_binding))
+        .route("/account/bindings/{id}", axum::routing::get(platform_binding_status).post(confirm_platform_binding).delete(cancel_platform_binding))
+        .route("/account/identities", axum::routing::get(platform_identities))
+        .route("/account/identities/{id}", axum::routing::delete(unbind_platform_identity))
+        .route("/users", axum::routing::get(list_users).post(create_user))
+        .route("/users/identities", axum::routing::get(list_user_identities))
+        .route("/users/{id}/identities", axum::routing::post(admin_bind_user_identity))
+        .route("/users/{id}/identities/{identity_id}", axum::routing::delete(admin_unbind_user_identity))
+        .route("/users/{id}", axum::routing::delete(delete_user_handler))
         // 用 PATCH 而不是 PUT：只改单个状态字段，PUT 语义上要求整体替换。
-        .routes(routes!(set_user_role_handler))
-        .routes(routes!(set_user_status_handler))
-        .routes(routes!(set_user_ai_access_handler))
-        .routes(routes!(
-            get_user_ai_quota_handler,
-            set_user_ai_quota_handler
-        ))
+        .route("/users/{id}/role", axum::routing::patch(set_user_role_handler))
+        .route("/users/{id}/status", axum::routing::patch(set_user_status_handler))
+        .route("/users/{id}/ai-access", axum::routing::patch(set_user_ai_access_handler))
+        .route("/users/{id}/ai-quota", axum::routing::get(get_user_ai_quota_handler).put(set_user_ai_quota_handler))
         // 两步验证：只碰自己的账号（能力门槛见 middleware）。
-        .routes(routes!(totp_enroll))
-        .routes(routes!(totp_confirm))
-        .routes(routes!(totp_disable))
-        .routes(routes!(totp_regenerate_recovery))
+        .route("/account/totp/enroll", axum::routing::post(totp_enroll))
+        .route("/account/totp/confirm", axum::routing::post(totp_confirm))
+        .route("/account/totp/disable", axum::routing::post(totp_disable))
+        .route("/account/totp/recovery", axum::routing::post(totp_regenerate_recovery))
 }
 
 /// 按邮箱构造限流键。

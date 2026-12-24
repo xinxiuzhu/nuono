@@ -3,35 +3,26 @@ use crate::api::ApiResponse;
 use crate::api::input::{ApiJson as Json, ApiPath as Path};
 use axum::extract::State;
 use serde::Deserialize;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(list))
-        .routes(routes!(create))
-        .routes(routes!(toggle))
-        .routes(routes!(remove))
-        .routes(routes!(update))
-        .routes(routes!(preview))
-        .routes(routes!(runs))
-        .routes(routes!(run_once))
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/", axum::routing::get(list))
+        .route("/", axum::routing::post(create))
+        .route("/{id}/toggle", axum::routing::post(toggle))
+        .route("/{id}", axum::routing::delete(remove))
+        .route("/{id}", axum::routing::put(update))
+        .route("/preview", axum::routing::post(preview))
+        .route("/{id}/runs", axum::routing::get(runs))
+        .route("/{id}/run", axum::routing::post(run_once))
 }
 
-#[utoipa::path(
-    get,
-    path = "/",
-    operation_id = "tasks_list",
-    tag = "tasks",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<nuono_runtime::service::tasks::ScheduledTask>>))
-)]
 async fn list(
     State(state): State<AppState>,
 ) -> crate::api::ApiReply<Vec<nuono_runtime::service::tasks::ScheduledTask>> {
     ApiResponse::from_result(nuono_runtime::service::tasks::list(&state.db).await)
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
-#[schema(as = api::tasks::CreateBody)]
+#[derive(Deserialize)]
 struct CreateBody {
     name: String,
     cron_expr: String,
@@ -45,14 +36,6 @@ struct CreateBody {
     bot_id: Option<String>,
 }
 
-#[utoipa::path(
-    post,
-    path = "/",
-    operation_id = "tasks_create",
-    tag = "tasks",
-    request_body = CreateBody,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<nuono_runtime::service::tasks::ScheduledTask>))
-)]
 async fn create(
     State(state): State<AppState>,
     Json(body): Json<CreateBody>,
@@ -83,21 +66,11 @@ async fn create(
     }
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
-#[schema(as = api::tasks::ToggleBody)]
+#[derive(Deserialize)]
 struct ToggleBody {
     enabled: bool,
 }
 
-#[utoipa::path(
-    post,
-    path = "/{id}/toggle",
-    operation_id = "tasks_toggle",
-    tag = "tasks",
-    request_body = ToggleBody,
-    params(("id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<super::docs::Empty>))
-)]
 async fn toggle(
     State(state): State<AppState>,
     Path(id): Path<i64>,
@@ -113,14 +86,6 @@ async fn toggle(
     }
 }
 
-#[utoipa::path(
-    delete,
-    path = "/{id}",
-    operation_id = "tasks_remove",
-    tag = "tasks",
-    params(("id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<super::docs::Empty>))
-)]
 async fn remove(State(state): State<AppState>, Path(id): Path<i64>) -> crate::api::ApiReply<()> {
     match nuono_runtime::service::tasks::remove(&state.db, id).await {
         Ok(()) => match state.manager.scheduler.reload().await {
@@ -166,17 +131,14 @@ fn normalize_task_action(body: &CreateBody) -> Result<(String, Option<String>), 
     }
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize)]
 struct UpdateBody {
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     revision: i64,
     #[serde(flatten)]
     definition: nuono_app::scheduled_tasks::TaskDefinition,
 }
 
-#[utoipa::path(put, path="/{id}", operation_id="tasks_update", tag="tasks", params(("id"=String, Path)), request_body=UpdateBody,
-    responses((status=200, description="保存任务并刷新调度快照", body=ApiResponse<nuono_runtime::service::tasks::ScheduledTask>)))]
 async fn update(
     State(state): State<AppState>,
     Path(id): Path<i64>,
@@ -194,14 +156,12 @@ async fn update(
     }
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize)]
 struct PreviewBody {
     cron_expr: String,
     timezone: String,
 }
 
-#[utoipa::path(post, path="/preview", operation_id="tasks_preview", tag="tasks", request_body=PreviewBody,
-    responses((status=200, description="未来五次执行时间（RFC3339，含所选时区偏移）", body=ApiResponse<Vec<String>>)))]
 async fn preview(Json(body): Json<PreviewBody>) -> crate::api::ApiReply<Vec<String>> {
     if body.cron_expr.len() > nuono_app::scheduled_tasks::MAX_CRON_BYTES {
         return ApiResponse::bad_request("Cron 表达式过长");
@@ -226,8 +186,6 @@ async fn preview(Json(body): Json<PreviewBody>) -> crate::api::ApiReply<Vec<Stri
     )
 }
 
-#[utoipa::path(get, path="/{id}/runs", operation_id="tasks_runs", tag="tasks", params(("id"=String, Path)),
-    responses((status=200, description="最近100次执行记录，保留30天", body=ApiResponse<Vec<nuono_runtime::service::tasks::TaskRun>>)))]
 async fn runs(
     State(state): State<AppState>,
     Path(id): Path<i64>,
@@ -235,13 +193,11 @@ async fn runs(
     ApiResponse::from_result(nuono_runtime::service::tasks::list_runs(&state.db, id).await)
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize)]
 struct RunBody {
     request_id: String,
 }
 
-#[utoipa::path(post, path="/{id}/run", operation_id="tasks_run_once", tag="tasks", params(("id"=String, Path)), request_body=RunBody,
-    responses((status=200, description="手动执行回执；同一请求编号不重复投递", body=ApiResponse<nuono_runtime::service::tasks::TaskRun>)))]
 async fn run_once(
     State(state): State<AppState>,
     Path(id): Path<i64>,

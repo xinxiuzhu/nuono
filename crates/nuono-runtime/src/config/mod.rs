@@ -606,6 +606,8 @@ max_connections = 5
 [build]
 # 构建工具：auto 自动识别（默认，兼容 Forge 与 Cargo），也可显式固定为 cargo 或 forge
 # tool = "auto"
+# 数据库驱动：auto 按 database.url 仅编当前单驱动（导出发行包默认双驱动），也可固定为 sqlite / postgres / all
+# database = "auto"
 # 增量编译缓存，true 加速重复构建，false 省磁盘且降低内存峰值
 incremental = true
 # 内置 Obscura 无头浏览器引擎（依赖 V8），需 AI 本机浏览器抓取时改为 true
@@ -620,6 +622,8 @@ incremental = true
 # lto = "off"
 # 调试信息：0/none 关闭最省内存，1 仅行号，2/full 完整符号（默认 0）
 # debug = 0
+# 代码生成单元数：留空自动决定（增量开启默认 256，关闭默认 16），设小可增强优化并降低部分场景内存峰值
+# codegen_units = 16
 "#;
 
 /// 源码启动器在构建或初始化运行时前生成缺失的 bootstrap 文件。

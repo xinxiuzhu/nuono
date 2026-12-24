@@ -74,6 +74,11 @@ const AI_MODULE_MIGRATIONS: &[(&str, &str, &str)] = &[
         include_str!("../../migrations/ai_m0009_persona_error_reply.sql"),
         include_str!("../../migrations_sqlite/ai_m0009_persona_error_reply.sql"),
     ),
+    (
+        "ai_m0010_provider_extra_headers",
+        include_str!("../../migrations/ai_m0010_provider_extra_headers.sql"),
+        include_str!("../../migrations_sqlite/ai_m0010_provider_extra_headers.sql"),
+    ),
 ];
 
 /// 供数据库初始化与跨数据库可移植迁移使用的框架核心双端不可变建表 SQL 定义。

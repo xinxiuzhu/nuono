@@ -10,7 +10,7 @@ use nuono_runtime::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
-#[derive(Debug, Clone, Default, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct CreateBotInstanceRequest {
     pub name: String,
     pub adapter_type: String,
@@ -24,7 +24,7 @@ pub struct CreateBotInstanceRequest {
     pub config: Value,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct UpdateBotInstanceRequest {
     pub name: Option<String>,
     pub namespace: Option<String>,
@@ -32,18 +32,17 @@ pub struct UpdateBotInstanceRequest {
     pub enabled: Option<bool>,
     pub config: Option<Value>,
     #[serde(default, with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     pub expected_revision: Option<i64>,
 }
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize)]
 pub struct BotInstanceIngressView {
     pub state: String,
     pub callback_path: Option<String>,
     pub last_event_at: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize)]
 pub struct BotInstanceView {
     pub id: String,
     pub name: String,
@@ -68,10 +67,8 @@ pub struct BotInstanceView {
         skip_serializing_if = "Option::is_none",
         with = "nuono_domain::scalar::optional_i64_string"
     )]
-    #[schema(value_type = Option<String>)]
     pub last_connected_at_ms: Option<i64>,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub revision: i64,
     pub source: String,
     pub deletable: bool,
@@ -103,7 +100,7 @@ fn valid_https_avatar_url(value: &str) -> bool {
         && url.as_str().len() <= 2048
 }
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize)]
 pub struct BotInstanceTypeInfo {
     pub adapter_type: String,
     pub display_name: String,

@@ -17,13 +17,6 @@ use super::{
     summarize_triggers, trigger_type_to_string,
 };
 
-#[utoipa::path(
-    get,
-    path = "/",
-    operation_id = "plugins_list",
-    tag = "plugins",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<PluginListItem>>))
-)]
 pub async fn list(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -68,18 +61,6 @@ pub async fn list(
     }
 }
 
-#[utoipa::path(
-    get,
-    path = "/{name}/icon",
-    operation_id = "plugins_icon",
-    tag = "plugins",
-    params(("name" = String, Path)),
-    responses(
-        (status = 200, description = "构建时嵌入的插件图标", body = Vec<u8>, content_type = "image/svg+xml"),
-        (status = 304, description = "图标未改变"),
-        (status = 404, description = "插件没有自定义图标")
-    )
-)]
 pub async fn icon(Path(name): Path<String>, headers: HeaderMap) -> Response {
     match crate::plugin_icons::get(&name) {
         Some(icon) => icon.response(&headers),
@@ -87,13 +68,6 @@ pub async fn icon(Path(name): Path<String>, headers: HeaderMap) -> Response {
     }
 }
 
-#[utoipa::path(
-    get,
-    path = "/api/services",
-    operation_id = "plugins_list_services",
-    tag = "plugins",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<ServiceListItem>>))
-)]
 pub async fn list_services(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -133,13 +107,6 @@ pub async fn list_services(
     ApiResponse::ok(items)
 }
 
-#[utoipa::path(
-    get,
-    path = "/api/triggers",
-    operation_id = "plugins_list_triggers",
-    tag = "plugins",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<TriggerListItem>>))
-)]
 pub async fn list_triggers(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -181,14 +148,6 @@ pub async fn list_triggers(
     ApiResponse::ok(items)
 }
 
-#[utoipa::path(
-    get,
-    path = "/{name}",
-    operation_id = "plugins_detail",
-    tag = "plugins",
-    params(("name" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<PluginDetail>))
-)]
 pub async fn detail(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -369,14 +328,6 @@ pub async fn detail(
 }
 
 /// 聚合读取单个插件的运行时服务配置、全局覆盖策略、触发准入策略与诊断统计。
-#[utoipa::path(
-    get,
-    path = "/{name}/runtime",
-    operation_id = "plugins_runtime_overview",
-    tag = "plugins",
-    params(("name" = String, Path)),
-    responses((status = 200, description = "插件运行时服务配置、策略、准入与诊断聚合视图", body = ApiResponse<PluginRuntimeOverview>))
-)]
 pub async fn runtime_overview(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,

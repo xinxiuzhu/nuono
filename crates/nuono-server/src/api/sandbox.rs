@@ -8,7 +8,6 @@ use axum::{
 use nuono_runtime::auth::{CallerIdentity, Capability};
 use nuono_runtime::error::{NuonoError, Result};
 use serde::Deserialize;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::{ApiReply, ApiResponse};
 use crate::{
@@ -42,11 +41,6 @@ struct HistoryQuery {
 }
 
 /// 管理员消息模拟沙盒：创建虚拟群聊/私聊会话以调试插件指令、按钮交互与事件管线。
-#[utoipa::path(
-    post, path = "/sessions", operation_id = "sandbox_create_session", tag = "sandbox",
-    request_body = CreateSession,
-    responses((status = 200, description = "创建独立虚拟会话", body = ApiResponse<SessionSnapshot>), (status = 403, description = "仅管理员"))
-)]
 async fn create_session(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,
@@ -62,11 +56,6 @@ async fn create_session(
     }
 }
 
-#[utoipa::path(
-    get, path = "/sessions/{session_id}", operation_id = "sandbox_get_session", tag = "sandbox",
-    params(("session_id" = String, Path), ("after" = Option<u64>, Query, description = "仅返回 seq 大于该游标的消息")),
-    responses((status = 200, description = "会话状态与新增消息", body = ApiResponse<SessionSnapshot>), (status = 403, description = "没有权限"))
-)]
 async fn get_session(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,
@@ -83,11 +72,6 @@ async fn get_session(
     }
 }
 
-#[utoipa::path(
-    post, path = "/sessions/{session_id}/messages", operation_id = "sandbox_send_message", tag = "sandbox",
-    params(("session_id" = String, Path)), request_body = SendMessage,
-    responses((status = 200, description = "立即返回入站回执；处理和回复通过会话查询获取", body = ApiResponse<MessageReceipt>), (status = 403, description = "没有权限"))
-)]
 async fn send_message(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,
@@ -104,11 +88,6 @@ async fn send_message(
     }
 }
 
-#[utoipa::path(
-    delete, path = "/sessions/{session_id}", operation_id = "sandbox_close_session", tag = "sandbox",
-    params(("session_id" = String, Path)),
-    responses((status = 200, description = "关闭会话、取消处理中任务及虚拟发送路由；重复关闭也成功", body = ApiResponse<bool>), (status = 403, description = "没有权限"))
-)]
 async fn close_session(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,
@@ -124,11 +103,6 @@ async fn close_session(
     }
 }
 
-#[utoipa::path(
-    get, path = "/sessions/{session_id}/media/{media_id}", operation_id = "sandbox_get_media", tag = "sandbox",
-    params(("session_id" = String, Path), ("media_id" = String, Path)),
-    responses((status = 200, description = "本会话已捕获的媒体字节", content_type = "application/octet-stream"), (status = 403, description = "没有权限"), (status = 404, description = "媒体已清理"))
-)]
 async fn get_media(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,
@@ -167,15 +141,24 @@ pub(super) fn media_response(result: Result<crate::sandbox::CapturedMedia>) -> R
     }
 }
 
-pub(super) fn router() -> OpenApiRouter<AppState> {
+pub(super) fn router() -> axum::Router<AppState> {
     // 每次 `routes!` 调用都会把一组方法合并到同一个 MethodRouter，
     // 因此不同路径的 handler 必须分开调用 `.routes(...)` 注册。
-    OpenApiRouter::new()
-        .routes(routes!(create_session))
-        .routes(routes!(get_session))
-        .routes(routes!(send_message))
-        .routes(routes!(close_session))
-        .routes(routes!(get_media))
+    axum::Router::new()
+        .route("/sessions", axum::routing::post(create_session))
+        .route("/sessions/{session_id}", axum::routing::get(get_session))
+        .route(
+            "/sessions/{session_id}/messages",
+            axum::routing::post(send_message),
+        )
+        .route(
+            "/sessions/{session_id}",
+            axum::routing::delete(close_session),
+        )
+        .route(
+            "/sessions/{session_id}/media/{media_id}",
+            axum::routing::get(get_media),
+        )
 }
 
 #[cfg(test)]
@@ -187,24 +170,7 @@ mod tests {
     fn sandbox_http_routes_construct_without_method_conflicts() {
         // 构造与生产启动完全一致的 API 路由树（无需初始化宿主状态、数据库连接或插件）。
         let _ = crate::api::router();
-
-        let (_, document) = router().split_for_parts();
-        let document = serde_json::to_value(document).unwrap();
-        for (path, expected_methods) in [
-            ("/sessions", vec!["post"]),
-            ("/sessions/{session_id}", vec!["delete", "get"]),
-            ("/sessions/{session_id}/messages", vec!["post"]),
-            ("/sessions/{session_id}/media/{media_id}", vec!["get"]),
-        ] {
-            let mut methods: Vec<_> = document["paths"][path]
-                .as_object()
-                .unwrap_or_else(|| panic!("missing sandbox path: {path}"))
-                .keys()
-                .map(String::as_str)
-                .collect();
-            methods.sort_unstable();
-            assert_eq!(methods, expected_methods, "unexpected methods at {path}");
-        }
+        let _ = router();
     }
 
     #[test]

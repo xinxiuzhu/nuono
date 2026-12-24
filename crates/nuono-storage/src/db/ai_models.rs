@@ -16,8 +16,9 @@ pub use nuono_app::model_catalog::{
     ModelProfile, ProviderChange, UpdateAiModel, UpdateAiProvider,
 };
 use nuono_app::model_catalog::{
-    validate_context_window, validate_max_concurrency, validate_model_protocol,
-    validate_reasoning_effort, validate_references,
+    parse_provider_headers_json, validate_context_window, validate_max_concurrency,
+    validate_model_protocol, validate_provider_headers, validate_reasoning_effort,
+    validate_references,
 };
 
 fn provider_record(row: ai_providers::Model, model_count: i64) -> AiProviderRecord {
@@ -28,6 +29,7 @@ fn provider_record(row: ai_providers::Model, model_count: i64) -> AiProviderReco
         protocol: row.protocol,
         base_url: row.base_url,
         api_key: row.api_key,
+        extra_headers: parse_provider_headers_json(&row.extra_headers),
         enabled: row.enabled,
         model_count,
         created_at: crate::clock::load_time(row.created_at),
@@ -63,6 +65,7 @@ fn resolve_model(row: ai_models::Model, provider: &ai_providers::Model) -> Resul
         context_window: row.context_window.and_then(|v| u32::try_from(v).ok()),
         base_url: provider.base_url.clone(),
         api_key: provider.api_key.clone(),
+        extra_headers: parse_provider_headers_json(&provider.extra_headers),
         provider_enabled: provider.enabled,
         name: row.name,
         model_id: row.model_id,
@@ -336,6 +339,10 @@ pub(super) async fn apply_provider_change(
         }
         ProviderChange::Create { input, enabled } => {
             let vendor = normalize_vendor(input.vendor);
+            let extra_headers = match input.extra_headers {
+                Some(headers) => serde_json::to_string(&validate_provider_headers(headers)?)?,
+                None => "{}".to_owned(),
+            };
             ai_providers::ActiveModel {
                 name: Set(input.name.trim().into()),
                 vendor: Set(vendor),
@@ -346,6 +353,7 @@ pub(super) async fn apply_provider_change(
                     .map(str::trim)
                     .filter(|v| !v.is_empty())
                     .map(str::to_owned)),
+                extra_headers: Set(extra_headers),
                 enabled: Set(enabled),
                 created_at: Set(crate::clock::store_time(Some(crate::clock::db_now()))),
                 ..Default::default()
@@ -372,6 +380,10 @@ pub(super) async fn apply_provider_change(
             if let Some(v) = patch.api_key {
                 let trimmed = v.trim();
                 row.api_key = Set((!trimmed.is_empty()).then(|| trimmed.to_owned()));
+            }
+            if let Some(headers) = patch.extra_headers {
+                let validated = validate_provider_headers(headers)?;
+                row.extra_headers = Set(serde_json::to_string(&validated)?);
             }
             if let Some(v) = patch.enabled {
                 row.enabled = Set(v);

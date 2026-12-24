@@ -3,7 +3,6 @@ use crate::api::input::ApiJson as Json;
 use crate::{AppState, api::ApiResponse};
 use axum::extract::State;
 use nuono_app::preferences::{ThemeConfig, ThemeService, ThemeStore};
-use utoipa_axum::{router::OpenApiRouter, routes};
 pub(crate) async fn initialize(
     db: &nuono_runtime::db::Database,
     paths: &nuono_runtime::core::Paths,
@@ -28,27 +27,12 @@ pub(crate) async fn initialize(
     ThemeService::new(db).initialize(&seed).await?;
     Ok(())
 }
-#[utoipa::path(
-    get,
-    path = "/theme",
-    operation_id = "theme_get_theme",
-    tag = "theme",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<super::docs::ThemeSettings>))
-)]
 pub async fn get_theme(State(state): State<AppState>) -> crate::api::ApiReply<ThemeConfig> {
     match ThemeService::new(&state.db).get().await {
         Ok(config) => ApiResponse::ok(config),
         Err(error) => ApiResponse::from_err(&error),
     }
 }
-#[utoipa::path(
-    post,
-    path = "/theme",
-    operation_id = "theme_save_theme",
-    tag = "theme",
-    request_body = super::docs::ThemeSettings,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<super::docs::Empty>))
-)]
 pub async fn save_theme(
     State(state): State<AppState>,
     Json(body): Json<ThemeConfig>,
@@ -58,6 +42,6 @@ pub async fn save_theme(
         Err(error) => ApiResponse::from_err(&error),
     }
 }
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(get_theme, save_theme))
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new().route("/theme", axum::routing::get(get_theme).post(save_theme))
 }

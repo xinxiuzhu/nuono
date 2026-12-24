@@ -10,10 +10,9 @@ use chrono::{DateTime, Utc};
 use nuono_app::assistant::{
     AssistantAdmission, AssistantGrant, AssistantSettings, MAX_DAILY_LIMIT,
 };
-use nuono_runtime::{auth::Capability, db::RuntimeConfigPatch, service::assistant::AssistantView};
+use nuono_runtime::{auth::Capability, db::RuntimeConfigPatch};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
     AppState,
@@ -23,32 +22,32 @@ use crate::{
     },
 };
 
-pub(super) fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
+pub(super) fn router() -> axum::Router<AppState> {
+    axum::Router::new()
         .merge(super::companion::router())
-        .routes(routes!(clear_conversation))
-        .routes(routes!(clear_all))
-        .routes(routes!(view))
-        .routes(routes!(send))
-        .routes(routes!(link, unlink))
-        .routes(routes!(settings, update_settings))
-        .routes(routes!(get_grant, set_grant))
-        .routes(routes!(get_generated_media))
+        .route(
+            "/assistant/data/clear-conversation",
+            axum::routing::post(clear_conversation),
+        )
+        .route("/assistant/data/clear-all", axum::routing::post(clear_all))
+        .route("/assistant", axum::routing::get(view))
+        .route("/assistant/messages", axum::routing::post(send))
+        .route("/assistant/link", axum::routing::post(link).delete(unlink))
+        .route(
+            "/assistant/settings",
+            axum::routing::get(settings).put(update_settings),
+        )
+        .route(
+            "/assistant/grants",
+            axum::routing::get(get_grant).put(set_grant),
+        )
+        .route(
+            "/assistant/generated-media/{filename}",
+            axum::routing::get(get_generated_media),
+        )
 }
 
 /// 读取 AI 文生图工具生成的图片文件；账号私有生成图片仅归属账号或管理员可访问。
-#[utoipa::path(
-    get,
-    path = "/assistant/generated-media/{filename}",
-    operation_id = "assistant_get_generated_media",
-    tag = "ai",
-    params(("filename" = String, Path, description = "生成媒体文件名")),
-    responses(
-        (status = 200, description = "返回图片二进制内容"),
-        (status = 403, description = "无权访问他人私有生成图片"),
-        (status = 404, description = "图片不存在或已过期清理")
-    )
-)]
 async fn get_generated_media(
     State(state): State<AppState>,
     ApiCaller(caller): ApiCaller,
@@ -92,10 +91,6 @@ async fn get_generated_media(
 }
 
 /// 个人助手状态与近期对话（带角色卡、每日额度与账号授权控制）。
-#[utoipa::path(
-    get, path = "/assistant", operation_id = "assistant_view", tag = "ai",
-    responses((status = 200, description = "当前账号的助手状态和近期对话", body = ApiResponse<AssistantView>))
-)]
 async fn view(State(state): State<AppState>, ApiCaller(caller): ApiCaller) -> impl IntoResponse {
     (
         [(CACHE_CONTROL, "no-store")],
@@ -110,23 +105,13 @@ async fn view(State(state): State<AppState>, ApiCaller(caller): ApiCaller) -> im
     )
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize)]
 struct SendMessage {
-    #[schema(value_type = String)]
     request_id: uuid::Uuid,
     text: Option<String>,
     retry_of: Option<String>,
 }
 
-#[utoipa::path(
-    post, path = "/assistant/messages", operation_id = "assistant_send", tag = "ai",
-    request_body = SendMessage,
-    responses(
-        (status = 200, description = "已接收，回复可从助手状态查询"),
-        (status = 403, description = "助手未启用或账号没有访问授权"),
-        (status = 429, description = "今日额度已用完")
-    )
-)]
 async fn send(
     State(state): State<AppState>,
     ApiCaller(caller): ApiCaller,
@@ -156,23 +141,18 @@ async fn send(
     }
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize)]
 struct LinkRequest {
     qq: String,
 }
 
-#[derive(Serialize, utoipa::ToSchema)]
+#[derive(Serialize)]
 struct LinkCommand {
     bot: String,
     command: String,
     request_id: String,
 }
 
-#[utoipa::path(
-    post, path = "/assistant/link", operation_id = "assistant_link_qq", tag = "ai",
-    request_body = LinkRequest,
-    responses((status = 200, description = "一次性绑定指令，有效期五分钟", body = ApiResponse<LinkCommand>))
-)]
 async fn link(
     State(state): State<AppState>,
     ApiCaller(caller): ApiCaller,
@@ -198,10 +178,6 @@ async fn link(
     )
 }
 
-#[utoipa::path(
-    delete, path = "/assistant/link", operation_id = "assistant_unlink_qq", tag = "ai",
-    responses((status = 200, description = "已解除绑定"))
-)]
 async fn unlink(State(state): State<AppState>, ApiCaller(caller): ApiCaller) -> ApiReply<()> {
     ApiResponse::from_result(
         state
@@ -213,7 +189,7 @@ async fn unlink(State(state): State<AppState>, ApiCaller(caller): ApiCaller) -> 
     )
 }
 
-#[derive(Serialize, utoipa::ToSchema)]
+#[derive(Serialize)]
 struct SettingsView {
     #[serde(flatten)]
     settings: AssistantSettings,
@@ -230,19 +206,10 @@ impl From<AssistantSettings> for SettingsView {
     }
 }
 
-#[utoipa::path(
-    get, path = "/assistant/settings", operation_id = "assistant_settings", tag = "ai",
-    responses((status = 200, description = "个人助手设置", body = ApiResponse<SettingsView>))
-)]
 async fn settings(State(state): State<AppState>) -> ApiReply<SettingsView> {
     ApiResponse::ok(state.config.snapshot().await.ai.assistant.clone().into())
 }
 
-#[utoipa::path(
-    put, path = "/assistant/settings", operation_id = "assistant_update_settings", tag = "ai",
-    request_body = AssistantSettings,
-    responses((status = 200, description = "已保存", body = ApiResponse<SettingsView>))
-)]
 async fn update_settings(
     State(state): State<AppState>,
     ApiJson(settings): ApiJson<AssistantSettings>,
@@ -269,19 +236,13 @@ struct GrantQuery {
     account_id: i64,
 }
 
-#[derive(Serialize, utoipa::ToSchema)]
+#[derive(Serialize)]
 struct GrantView {
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     account_id: i64,
     grant: Option<AssistantGrant>,
 }
 
-#[utoipa::path(
-    get, path = "/assistant/grants", operation_id = "assistant_get_grant", tag = "ai",
-    params(("account_id" = i64, Query, description = "网站账号 ID")),
-    responses((status = 200, description = "指定账号已保存的助手授权", body = ApiResponse<GrantView>))
-)]
 async fn get_grant(
     State(state): State<AppState>,
     ApiCaller(caller): ApiCaller,
@@ -303,23 +264,16 @@ async fn get_grant(
     ([(CACHE_CONTROL, "no-store")], reply)
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize)]
 struct SetGrant {
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     account_id: i64,
     #[serde(with = "nuono_domain::scalar::optional_utc_millis")]
-    #[schema(value_type = Option<String>)]
     #[serde(default)]
     expires_at: Option<DateTime<Utc>>,
     daily_limit: Option<u32>,
 }
 
-#[utoipa::path(
-    put, path = "/assistant/grants", operation_id = "assistant_set_grant", tag = "ai",
-    request_body = SetGrant,
-    responses((status = 200, description = "已更新指定账号的助手访问授权"))
-)]
 async fn set_grant(
     State(state): State<AppState>,
     ApiCaller(caller): ApiCaller,
@@ -347,13 +301,12 @@ async fn set_grant(
     ApiResponse::ok(())
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ClearConversation {
     card_id: String,
 }
 
-#[utoipa::path(post, path = "/assistant/data/clear-conversation", operation_id = "assistant_clear_conversation", tag = "ai", request_body = ClearConversation, responses((status = 200, description = "清空所选角色对话，保留长期记忆")))]
 async fn clear_conversation(
     State(state): State<AppState>,
     ApiCaller(caller): ApiCaller,
@@ -369,7 +322,6 @@ async fn clear_conversation(
     )
 }
 
-#[utoipa::path(post, path = "/assistant/data/clear-all", operation_id = "assistant_clear_all", tag = "ai", responses((status = 200, description = "清除全部角色的个人聊天与记忆，保留账号和角色设定")))]
 async fn clear_all(State(state): State<AppState>, ApiCaller(caller): ApiCaller) -> ApiReply<()> {
     ApiResponse::from_result(
         state

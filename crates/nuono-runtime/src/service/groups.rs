@@ -81,7 +81,7 @@ pub async fn managed_group_target(db: &Database, id: i64) -> Result<ManagedGroup
 }
 
 /// 平台返回的群基础信息（兼容 OneBot `get_group_info` 与 QQ 官方 `GET /v2/groups/{group_openid}/info`）。
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct GroupPlatformInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group_name: Option<String>,
@@ -249,7 +249,7 @@ fn format_qq_api_error(error: NuonoError) -> NuonoError {
     error
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct GroupSyncSummary {
     pub reported: usize,
     pub created: usize,

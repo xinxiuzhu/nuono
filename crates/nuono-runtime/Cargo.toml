@@ -9,6 +9,9 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
+default = ["postgres", "sqlite"]
+postgres = ["nuono-storage/postgres"]
+sqlite = ["nuono-storage/sqlite"]
 # 按需链接内置 Obscura 无头浏览器引擎（依赖 v8，默认关闭以避免无必要地拉取和编译 V8）。
 obscura = ["nuono-plugin/obscura"]
 
@@ -16,7 +19,7 @@ obscura = ["nuono-plugin/obscura"]
 nuono-adapter = { workspace = true }
 nuono-plugin = { workspace = true, features = ["image"] }
 nuono-host-ext = { workspace = true }
-nuono-storage = { workspace = true }
+nuono-storage = { workspace = true, default-features = false }
 nuono-error = { workspace = true, features = ["database"] }
 nuono-domain = { workspace = true }
 nuono-app = { workspace = true }
@@ -59,9 +62,6 @@ unicode-width = { workspace = true }
 
 # WebSocket 与 OneBot
 http = { workspace = true }
-
-# 接口文档
-utoipa = { workspace = true }
 
 # HTTP 客户端
 reqwest = { workspace = true }

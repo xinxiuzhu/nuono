@@ -265,7 +265,7 @@ impl Database {
     }
 }
 
-#[derive(Clone, Debug, serde::Serialize, utoipa::ToSchema)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct AccountSessionView {
     pub id: String,
     pub current: bool,

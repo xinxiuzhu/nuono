@@ -8,17 +8,19 @@ use crate::api::input::ApiPath as AxumPath;
 use axum::extract::State;
 use std::path::Path;
 use tokio::fs;
-use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::api::ApiResponse;
 
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(upload_wallpaper))
-        .routes(routes!(list_wallpapers))
-        .routes(routes!(delete_wallpaper))
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/upload/wallpaper", axum::routing::post(upload_wallpaper))
+        .route("/upload/wallpapers", axum::routing::get(list_wallpapers))
+        .route(
+            "/upload/wallpapers/{name}",
+            axum::routing::delete(delete_wallpaper),
+        )
         .layer(axum::extract::DefaultBodyLimit::max(20 * 1024 * 1024)) // 20MB
 }
 
@@ -27,12 +29,11 @@ pub fn router() -> OpenApiRouter<AppState> {
 /// 与 [`router`] 分开挂载，因为这条路由必须在未认证时可访问，而同文件其余路由不行。
 /// 静态目录 `/wallpapers/*` 本身已经是公开的，所以这里返回其中一个文件名不扩大暴露面；
 /// 真正需要认证保护的是「有哪些壁纸」和「能否改动壁纸」。
-pub fn public_router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(auth_wallpaper))
+pub fn public_router() -> axum::Router<AppState> {
+    axum::Router::new().route("/public/auth-wallpaper", axum::routing::get(auth_wallpaper))
 }
 
-#[derive(serde::Serialize, utoipa::ToSchema)]
-#[schema(as = api::upload::AuthWallpaper)]
+#[derive(serde::Serialize)]
 pub struct AuthWallpaper {
     /// 最新上传的壁纸 URL。实例没有上传壁纸时为空字符串。
     pub url: String,
@@ -43,13 +44,6 @@ pub struct AuthWallpaper {
 /// GET /api/public/auth-wallpaper
 ///
 /// 返回最新上传的壁纸，供认证页选择背景。
-#[utoipa::path(
-    get,
-    path = "/public/auth-wallpaper",
-    operation_id = "upload_auth_wallpaper",
-    tag = "upload",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<AuthWallpaper>))
-)]
 async fn auth_wallpaper(State(state): State<AppState>) -> crate::api::ApiReply<AuthWallpaper> {
     let wallpaper = newest_wallpaper(&state.paths.wallpapers()).await;
     ApiResponse::ok(AuthWallpaper {
@@ -103,13 +97,6 @@ fn wallpaper_extension(content_type: &str) -> Option<&'static str> {
 }
 
 /// 列出已上传的壁纸（同源静态 URL）。
-#[utoipa::path(
-    get,
-    path = "/upload/wallpapers",
-    operation_id = "upload_list_wallpapers",
-    tag = "upload",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<String>>))
-)]
 async fn list_wallpapers(State(state): State<AppState>) -> crate::api::ApiReply<Vec<String>> {
     let dir = state.paths.wallpapers();
     let mut urls = Vec::new();
@@ -126,14 +113,6 @@ async fn list_wallpapers(State(state): State<AppState>) -> crate::api::ApiReply<
 }
 
 /// 删除一张已上传的壁纸（仅接受纯文件名，防目录穿越）。
-#[utoipa::path(
-    delete,
-    path = "/upload/wallpapers/{name}",
-    operation_id = "upload_delete_wallpaper",
-    tag = "upload",
-    params(("name" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<bool>))
-)]
 async fn delete_wallpaper(
     State(state): State<AppState>,
     AxumPath(name): AxumPath<String>,
@@ -152,14 +131,6 @@ async fn delete_wallpaper(
 /// 保存单个名为 `file` 的 multipart 字段，并返回同源静态 URL。
 ///
 /// 20 MiB 是路由级请求体上限，10 MiB 是读取后文件上限；两层限制用途不同。
-#[utoipa::path(
-    post,
-    path = "/upload/wallpaper",
-    operation_id = "upload_upload_wallpaper",
-    tag = "upload",
-    request_body(content = super::docs::ImageUpload, content_type = "multipart/form-data"),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<String>))
-)]
 async fn upload_wallpaper(
     State(state): State<AppState>,
     crate::api::input::ApiMultipart(mut multipart): crate::api::input::ApiMultipart,

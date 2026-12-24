@@ -16,7 +16,7 @@ pub fn operating_system_info() -> (Option<String>, Option<String>) {
 }
 
 /// 路径所在文件系统的空间；无法识别挂载点时返回 None，避免把未知显示成零。
-#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct DiskSpace {
     pub mount: String,
     pub total_bytes: u64,
@@ -44,7 +44,7 @@ pub fn disk_space(path: &std::path::Path) -> Option<DiskSpace> {
 }
 
 /// 系统状态快照
-#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct SystemStatus {
     pub cpu_percent: f32,
     /// 系统总内存，单位 MiB。保留历史字段名称以兼容现有客户端。

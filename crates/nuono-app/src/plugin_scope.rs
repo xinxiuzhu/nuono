@@ -1,10 +1,9 @@
 //! 插件准入范围模型（由站点管理员维护，与群/个人自助覆盖严格分层）。
 
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 /// 群聊或私聊维度的插件开放策略。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginScopeMode {
     /// 默认全部开放；名单中登记的对象被排除。
@@ -38,7 +37,7 @@ impl PluginScopeMode {
 }
 
 /// 准入名单条目的规则类型。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginScopeRule {
     /// 在 `selected` 模式下放行目标。

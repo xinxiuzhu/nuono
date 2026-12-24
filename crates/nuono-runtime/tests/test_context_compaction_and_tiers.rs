@@ -187,6 +187,7 @@ async fn setup_runtime(
                 protocol: "openai_compatible",
                 base_url: "https://example.invalid/v1",
                 api_key: Some("fixture-key"),
+                extra_headers: None,
             })
             .await
             .unwrap();

@@ -35,7 +35,7 @@ pub async fn get_dashboard_counts(db: &Database) -> Result<DashboardCounts> {
 }
 
 /// 命令/消息统计。每个字段都有真实的表来源，见各注释。
-#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct CommandStats {
     /// `nuono_messages` 里 `direction = "inbound"` 的行数。
     pub receive: u64,

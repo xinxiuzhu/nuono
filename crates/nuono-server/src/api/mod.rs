@@ -1,6 +1,5 @@
 use axum::{Json, Router, http::StatusCode, response::IntoResponse};
 use serde::Serialize;
-use utoipa::ToSchema;
 
 use crate::AppState;
 
@@ -24,7 +23,6 @@ mod companion;
 pub(crate) mod contract_tests;
 pub(crate) mod database;
 mod database_settings;
-mod docs;
 mod group_plugins;
 mod groups;
 mod identity_assets;
@@ -59,7 +57,7 @@ mod tasks;
 pub(crate) mod theme;
 mod upload;
 
-#[derive(Debug, Clone, Serialize, ToSchema)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ApiResponse<T: Serialize> {
     pub success: bool,
     pub data: Option<T>,
@@ -219,39 +217,36 @@ impl<T: Serialize> From<Json<ApiResponse<T>>> for ApiReply<T> {
 }
 
 pub fn router() -> Router<AppState> {
-    let (router, document) = documented_router().split_for_parts();
-    router
-        .merge(docs::router(docs::configure(document)))
-        .method_not_allowed_fallback(method_not_allowed)
-}
-
-pub(crate) async fn not_found() -> ApiReply<()> {
-    ApiResponse::not_found("API 路由不存在")
-}
-async fn method_not_allowed() -> ApiReply<()> {
-    ApiReply::error(StatusCode::METHOD_NOT_ALLOWED, "该接口不支持此请求方法")
-}
-
-fn documented_router() -> utoipa_axum::router::OpenApiRouter<AppState> {
-    utoipa_axum::router::OpenApiRouter::new()
-        .routes(utoipa_axum::routes!(stats::get_stats))
-        .routes(utoipa_axum::routes!(activity::statistics))
-        .routes(utoipa_axum::routes!(stats::get_trend))
-        .routes(utoipa_axum::routes!(stats::get_command_stats))
-        .routes(utoipa_axum::routes!(stats::get_health))
-        .routes(utoipa_axum::routes!(bots::get_bots))
-        .routes(utoipa_axum::routes!(bots::delete_bot_handler))
+    axum::Router::new()
+        .route("/api/stats", axum::routing::get(stats::get_stats))
+        .route("/api/statistics", axum::routing::get(activity::statistics))
+        .route("/api/trend", axum::routing::get(stats::get_trend))
+        .route(
+            "/api/command-stats",
+            axum::routing::get(stats::get_command_stats),
+        )
+        .route("/api/health", axum::routing::get(stats::get_health))
+        .route("/api/bots", axum::routing::get(bots::get_bots))
+        .route(
+            "/api/bots/{bot_id}",
+            axum::routing::delete(bots::delete_bot_handler),
+        )
         .nest("/api", bot_instances::router())
         .nest("/api", bot_qr_login::router())
         .nest("/api/bots", bots::router())
         .nest("/api/commands", commands::router())
         .nest("/api/logs", logs::router())
-        .routes(utoipa_axum::routes!(plugins::list_services))
-        .routes(utoipa_axum::routes!(plugins::list_triggers))
+        .route("/api/services", axum::routing::get(plugins::list_services))
+        .route("/api/triggers", axum::routing::get(plugins::list_triggers))
         .nest("/api/plugins", plugins::router())
         .merge(plugin_pages::router())
         .nest("/api/config", system_config::router())
-        .nest("/api/system", system::router().merge(service_policy::router()).merge(system_control::router()))
+        .nest(
+            "/api/system",
+            system::router()
+                .merge(service_policy::router())
+                .merge(system_control::router()),
+        )
         .nest("/api", plugin_store::router())
         .nest("/api/database", database::router())
         .nest("/api", theme::router())
@@ -275,13 +270,26 @@ fn documented_router() -> utoipa_axum::router::OpenApiRouter<AppState> {
         .nest("/api/plugin-debug", plugin_debug::router())
         .nest("/api/sandbox", sandbox::router())
         .nest("/api/chat", chat::router())
-        .nest("/api/ai", ai::router().merge(ai_web::router()).merge(ai_usage::router()))
-        .nest("/api/ai", personas::router())
+        .nest(
+            "/api/ai",
+            ai::router()
+                .merge(ai_web::router())
+                .merge(ai_usage::router())
+                .merge(personas::router()),
+        )
         .nest("/api/models", models::router())
         .nest("/api", upload::router())
         .nest("/api", upload::public_router())
         .nest("/api", adapters::router())
         .nest("/api/sessions", sessions::router())
+        .method_not_allowed_fallback(method_not_allowed)
+}
+
+pub(crate) async fn not_found() -> ApiReply<()> {
+    ApiResponse::not_found("API 路由不存在")
+}
+async fn method_not_allowed() -> ApiReply<()> {
+    ApiReply::error(StatusCode::METHOD_NOT_ALLOWED, "该接口不支持此请求方法")
 }
 
 #[cfg(test)]

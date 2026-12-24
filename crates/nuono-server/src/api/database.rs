@@ -14,7 +14,6 @@ use serde_json::Value;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use tracing::info;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 mod backups;
 mod browser;
@@ -23,22 +22,21 @@ mod records;
 mod tables;
 mod transfers;
 
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new()
         .merge(browser::router())
         .merge(records::router())
         .merge(tables::router())
         .merge(backups::router())
         .merge(transfers::router())
-        .routes(routes!(list_tables))
-        .routes(routes!(db_stats))
-        .routes(routes!(backup))
-        .routes(routes!(list_backups))
-        .routes(routes!(restore))
+        .route("/tables", axum::routing::get(list_tables))
+        .route("/stats", axum::routing::get(db_stats))
+        .route("/backup", axum::routing::post(backup))
+        .route("/backups", axum::routing::get(list_backups))
+        .route("/restore", axum::routing::post(restore))
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::database::DbStats)]
+#[derive(Debug, Serialize)]
 pub struct DbStats {
     pub db_type: String,
     pub connected: bool,
@@ -74,13 +72,6 @@ fn format_size(bytes: u64) -> String {
     }
 }
 
-#[utoipa::path(
-    get,
-    path = "/tables",
-    operation_id = "database_list_tables",
-    tag = "database",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<String>>))
-)]
 async fn list_tables(State(state): State<AppState>) -> Response {
     match tokio::time::timeout(std::time::Duration::from_secs(15), list_tables_inner(state)).await {
         Ok(result) => ([(header::CACHE_CONTROL, "no-store")], result).into_response(),
@@ -100,13 +91,6 @@ async fn list_tables_inner(state: AppState) -> crate::api::ApiReply<Vec<String>>
     }
 }
 
-#[utoipa::path(
-    get,
-    path = "/stats",
-    operation_id = "database_db_stats",
-    tag = "database",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<DbStats>))
-)]
 async fn db_stats(State(state): State<AppState>) -> Response {
     match tokio::time::timeout(std::time::Duration::from_secs(15), db_stats_inner(state)).await {
         Ok(result) => ([(header::CACHE_CONTROL, "no-store")], result).into_response(),
@@ -167,13 +151,6 @@ async fn db_stats_inner(state: AppState) -> crate::api::ApiReply<DbStats> {
     })
 }
 
-#[utoipa::path(
-    post,
-    path = "/backup",
-    operation_id = "database_backup",
-    tag = "database",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<String>))
-)]
 async fn backup(State(state): State<AppState>) -> crate::api::ApiReply<String> {
     let operations = state.database_operations.clone();
     match operations
@@ -216,8 +193,7 @@ async fn backup_locked(state: AppState) -> crate::api::ApiReply<String> {
     }
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::database::BackupEntry)]
+#[derive(Debug, Serialize)]
 pub struct BackupEntry {
     pub name: String,
     pub size: u64,
@@ -226,33 +202,17 @@ pub struct BackupEntry {
     pub metadata: backups::BackupMetadata,
 }
 
-#[utoipa::path(
-    get,
-    path = "/backups",
-    operation_id = "database_list_backups",
-    tag = "database",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<BackupEntry>>))
-)]
 async fn list_backups(State(state): State<AppState>) -> crate::api::ApiReply<Vec<BackupEntry>> {
     let _guard = state.restore_lock.lock().await;
     let cfg = state.config.get().await;
     ApiResponse::ok(read_backups(&state.paths.data, &cfg.database.url))
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::database::RestoreRequest)]
+#[derive(Debug, Deserialize)]
 pub struct RestoreRequest {
     pub filename: String,
 }
 
-#[utoipa::path(
-    post,
-    path = "/restore",
-    operation_id = "database_restore",
-    tag = "database",
-    request_body = RestoreRequest,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<String>))
-)]
 async fn restore(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,

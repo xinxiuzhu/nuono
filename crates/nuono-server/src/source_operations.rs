@@ -314,11 +314,9 @@ pub(crate) fn link_install_id(repo_url: &str) -> Result<String, String> {
     Ok(id)
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, utoipa::ToSchema)]
-#[schema(as = api::plugin_store::StorePlugin)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct StorePlugin {
     #[serde(default)]
-    #[schema(value_type = crate::source_schemas::SourceKindSchema)]
     pub kind: SourceKind,
     pub id: String,
     pub name: String,
@@ -345,12 +343,10 @@ pub struct StorePlugin {
     pub pending_restart: bool,
     /// 扩展使用的官方 SDK 层级、依赖 crate 与触达能力画像（本机源码优先，否则取索引预扫结果）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schema(value_type = Option<crate::source_schemas::ExtensionSdkProfileSchema>)]
     pub sdk_profile: Option<nuono_tooling::sdk_profile::ExtensionSdkProfile>,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::plugin_store::StoreCatalog)]
+#[derive(Debug, Serialize)]
 pub struct StoreCatalog {
     pub plugins: Vec<StorePlugin>,
     pub index_url: Option<String>,
@@ -359,11 +355,9 @@ pub struct StoreCatalog {
 }
 
 /// 本机已安装源码或当前运行中扩展的统一视图（含未上架商店的本地与私有仓库扩展）。
-#[derive(Debug, Serialize, Clone, utoipa::ToSchema)]
-#[schema(as = api::plugin_store::InstalledExtension)]
+#[derive(Debug, Serialize, Clone)]
 pub struct InstalledExtension {
     #[serde(default)]
-    #[schema(value_type = crate::source_schemas::SourceKindSchema)]
     pub kind: SourceKind,
     /// 源码目录名（供卸载与 Git 版本接口定位扩展）。
     pub id: String,
@@ -388,13 +382,11 @@ pub struct InstalledExtension {
     pub build_disabled_reason: Option<String>,
     /// 本机已安装源码的 SDK 层级、依赖 crate 与触达能力画像。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schema(value_type = Option<crate::source_schemas::ExtensionSdkProfileSchema>)]
     pub sdk_profile: Option<nuono_tooling::sdk_profile::ExtensionSdkProfile>,
 }
 
-#[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schema(as = api::plugin_store::StoreSettingsBody)]
 pub struct StoreSettingsBody {
     #[serde(default)]
     pub index_url: String,

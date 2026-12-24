@@ -6,10 +6,9 @@ use crate::db::Database;
 use crate::entity::subscriptions as orm;
 use crate::error::Result;
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Subscription {
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub id: i64,
     pub subscriber_id: String,
     pub topic: String,

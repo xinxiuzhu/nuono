@@ -23,10 +23,9 @@ fn blacklist_target_type(filter_type: &str) -> String {
         .to_string()
 }
 
-#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct BlacklistRecord {
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub id: i64,
     pub target_type: String,
     pub target_id: String,
@@ -83,10 +82,9 @@ pub async fn delete_blacklist(db: &Database, id: i64) -> Result<()> {
     Ok(())
 }
 
-#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct FilterRuleRecord {
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub id: i64,
     pub filter_type: String,
     pub pattern: String,

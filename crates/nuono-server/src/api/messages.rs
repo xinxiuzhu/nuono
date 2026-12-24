@@ -2,19 +2,17 @@ use crate::api::input::ApiJson as Json;
 use axum::extract::State;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::AppState;
 use crate::api::ApiResponse;
 
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(send_message))
-        .routes(routes!(message_history))
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/send", axum::routing::post(send_message))
+        .route("/history", axum::routing::get(message_history))
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::messages::SendMessagePayload)]
+#[derive(Debug, Deserialize)]
 pub struct SendMessagePayload {
     #[serde(default)]
     pub bot_id: String,
@@ -32,22 +30,18 @@ pub struct SendMessagePayload {
     #[serde(default)]
     pub target_label: Option<String>,
     #[serde(default)]
-    #[schema(value_type = Option<Object>)]
     pub route: Option<nuono_app::transport::RuntimeBotRoute>,
     #[serde(default)]
-    #[schema(value_type = Option<Object>)]
     pub target: Option<nuono_runtime::domain::DeliveryTarget>,
 }
 
-#[derive(Debug, Deserialize, utoipa::IntoParams)]
-#[into_params(parameter_in = Query)]
+#[derive(Debug, Deserialize)]
 struct MessageHistoryQuery {
     #[serde(default)]
     limit: Option<u64>,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::messages::MessageHistoryItem)]
+#[derive(Debug, Serialize)]
 pub struct MessageHistoryItem {
     pub id: String,
     pub occurred_at: String,
@@ -65,14 +59,12 @@ pub struct MessageHistoryItem {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::messages::SendMessageReceipt)]
+#[derive(Debug, Serialize)]
 pub struct SendMessageReceipt {
     pub bot_id: String,
     pub target_type: String,
     pub target_id: String,
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     #[serde(default)]
     pub message_id: Option<i64>,
     pub message_ids: Vec<String>,
@@ -80,14 +72,6 @@ pub struct SendMessageReceipt {
     pub raw: Value,
 }
 
-#[utoipa::path(
-    post,
-    path = "/send",
-    operation_id = "messages_send_message",
-    tag = "messages",
-    request_body = SendMessagePayload,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<SendMessageReceipt>))
-)]
 async fn send_message(
     State(state): State<AppState>,
     // 本机关闭管理认证时允许匿名调用；存在有效会话则记录真实身份。
@@ -199,14 +183,6 @@ async fn send_message(
     }
 }
 
-#[utoipa::path(
-    get,
-    path = "/history",
-    operation_id = "messages_history",
-    tag = "messages",
-    params(MessageHistoryQuery),
-    responses((status = 200, description = "持久化手动发送与广播历史记录", body = ApiResponse<Vec<MessageHistoryItem>>))
-)]
 async fn message_history(
     State(state): State<AppState>,
     crate::api::input::ApiQuery(query): crate::api::input::ApiQuery<MessageHistoryQuery>,

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 /// 角色卡生效范围：控制仅作用于指定群聊，还是作为全局群聊或私聊的兜底角色。
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PersonaScope {
     /// 仅对「群组分配」里明确勾选的群聊生效。
@@ -70,7 +70,7 @@ pub const DEFAULT_ASSISTANT_PERSONA_PROMPT: &str =
     "回答简洁自然、友好真诚，优先给出明确结论；不确定的信息直接说明，不编造事实。";
 
 /// 单角色可配置的工具能力档位（上限始终受全局工具权限约束）。
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PersonaCapabilityTier {
     /// 跟随全局工具权限配置。
@@ -102,7 +102,7 @@ impl PersonaCapabilityTier {
 
 /// 单角色回复节奏偏好，优先于所属平台的默认回复方式。
 /// 平台原生流式属于平台协议能力，归「对话设置」按平台管理；角色只控制「跟随平台 / 一次性发完 / 分段连发」。
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PersonaOutputMode {
     /// 跟随所属平台的默认回复方式（例如 QQ 官机私聊走原生流式、OneBot 走平台默认）。
@@ -144,7 +144,7 @@ impl PersonaOutputMode {
 }
 
 /// 单角色回复时是否引用原消息的偏好，优先于平台默认设置。
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PersonaQuoteReply {
     /// 跟随平台默认引用原消息策略。
@@ -192,7 +192,7 @@ impl PersonaQuoteReply {
 }
 
 /// 单角色表达风格档位：控制模型采样发散度（Temperature），优先于全局默认温度。
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PersonaExpressionStyle {
     /// 跟随全局回答变化程度（Temperature）。
@@ -242,7 +242,7 @@ pub const MAX_TRIGGER_KEYWORDS: usize = 20;
 pub const MAX_PERSONA_STICKERS: usize = 30;
 
 /// 角色专属表情包条目：绑定简短情绪标签与托管图片文件名。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PersonaSticker {
     pub id: String,
     pub label: String,
@@ -785,7 +785,7 @@ pub fn validate_asset_filename(kind: PersonaAssetKind, filename: &str) -> Result
 }
 
 /// 角色当前自然日/自然月已消耗的计费 Token 统计。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersonaQuotaUsage {
     pub day_tokens: u64,
     pub month_tokens: u64,

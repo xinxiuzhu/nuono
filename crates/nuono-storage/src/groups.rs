@@ -13,7 +13,7 @@ use sea_orm::{
 pub use crate::group_sync::GroupBotRow;
 pub use groups::Model as Group;
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GroupIdentity {
     pub platform: String,
     pub namespace: String,

@@ -12,8 +12,7 @@ use crate::AppState;
 use crate::api::ApiResponse;
 use crate::api::input::{ApiPath as Path, ApiQuery as Query};
 
-#[derive(Deserialize, utoipa::IntoParams)]
-#[into_params(parameter_in = Query)]
+#[derive(Deserialize)]
 pub struct AiSessionListQuery {
     /// 会话范围过滤：`all` / `group` / `private`。
     pub scope: Option<String>,
@@ -21,15 +20,13 @@ pub struct AiSessionListQuery {
     pub limit: Option<u64>,
 }
 
-#[derive(Deserialize, utoipa::IntoParams)]
-#[into_params(parameter_in = Query)]
+#[derive(Deserialize)]
 pub struct AiSessionDetailQuery {
     /// 返回的近期上下文消息上限（1..=200，默认 120）。
     pub limit: Option<u64>,
 }
 
-#[derive(Serialize, utoipa::ToSchema)]
-#[schema(as = api::ai::AiSessionSummaryResponse)]
+#[derive(Serialize)]
 pub struct AiSessionSummaryResponse {
     pub session_id: String,
     pub title: String,
@@ -43,13 +40,10 @@ pub struct AiSessionSummaryResponse {
     pub scope: String,
     pub platform: String,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub bot_id: i64,
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     pub group_id: Option<i64>,
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     pub user_id: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub persona_name: Option<String>,
@@ -68,16 +62,14 @@ pub struct AiSessionSummaryResponse {
     pub updated_at: String,
 }
 
-#[derive(Serialize, utoipa::ToSchema)]
-#[schema(as = api::ai::AiSessionRollingSummaryResponse)]
+#[derive(Serialize)]
 pub struct AiSessionRollingSummaryResponse {
     pub summary: String,
     pub compacted_through_message_id: i64,
     pub updated_at: String,
 }
 
-#[derive(Serialize, utoipa::ToSchema)]
-#[schema(as = api::ai::AiSessionMessageResponse)]
+#[derive(Serialize)]
 pub struct AiSessionMessageResponse {
     pub id: i64,
     /// `user` 或 `assistant`。
@@ -96,8 +88,7 @@ pub struct AiSessionMessageResponse {
     pub timestamp: String,
 }
 
-#[derive(Serialize, utoipa::ToSchema)]
-#[schema(as = api::ai::AiSessionRunResponse)]
+#[derive(Serialize)]
 pub struct AiSessionRunResponse {
     pub id: String,
     pub status: String,
@@ -117,7 +108,6 @@ pub struct AiSessionRunResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub persona_name: Option<String>,
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     pub approval_id: Option<i64>,
     pub child_count: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -126,8 +116,7 @@ pub struct AiSessionRunResponse {
     pub trace: Vec<AgentRunTraceStepResponse>,
 }
 
-#[derive(Serialize, utoipa::ToSchema)]
-#[schema(as = api::ai::AiSessionDetailResponse)]
+#[derive(Serialize)]
 pub struct AiSessionDetailResponse {
     pub session_id: String,
     pub title: String,
@@ -140,13 +129,10 @@ pub struct AiSessionDetailResponse {
     pub scope: String,
     pub platform: String,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub bot_id: i64,
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     pub group_id: Option<i64>,
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     pub user_id: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub persona_name: Option<String>,
@@ -345,14 +331,6 @@ async fn load_persona_avatars(state: &AppState) -> HashMap<String, String> {
         .collect()
 }
 
-#[utoipa::path(
-    get,
-    path = "/sessions",
-    operation_id = "ai_list_sessions",
-    tag = "ai",
-    params(AiSessionListQuery),
-    responses((status = 200, body = ApiResponse<Vec<AiSessionSummaryResponse>>))
-)]
 pub(super) async fn list_ai_sessions(
     State(state): State<AppState>,
     caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,
@@ -473,14 +451,6 @@ pub(super) async fn list_ai_sessions(
     ApiResponse::ok(items)
 }
 
-#[utoipa::path(
-    get,
-    path = "/sessions/{session_id}",
-    operation_id = "ai_get_session",
-    tag = "ai",
-    params(("session_id" = String, Path), AiSessionDetailQuery),
-    responses((status = 200, body = ApiResponse<AiSessionDetailResponse>))
-)]
 pub(super) async fn get_ai_session(
     State(state): State<AppState>,
     caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,

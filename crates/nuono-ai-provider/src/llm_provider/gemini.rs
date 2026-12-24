@@ -173,9 +173,12 @@ impl OpenAiCompatibleProvider {
         );
         let result = async {
             let response = self
-                .client
-                .post(self.gemini_url(&model, false))
-                .header("x-goog-api-key", &self.api_key)
+                .apply_extra_headers(
+                    self.client
+                        .post(self.gemini_url(&model, false))
+                        .header("x-goog-api-key", &self.api_key),
+                    request.session_id.as_deref(),
+                )
                 .json(&body)
                 .send()
                 .await
@@ -219,9 +222,12 @@ impl OpenAiCompatibleProvider {
         );
         let response = async {
             let response = self
-                .client
-                .post(self.gemini_url(&model, true))
-                .header("x-goog-api-key", &self.api_key)
+                .apply_extra_headers(
+                    self.client
+                        .post(self.gemini_url(&model, true))
+                        .header("x-goog-api-key", &self.api_key),
+                    request.session_id.as_deref(),
+                )
                 .json(&body)
                 .send()
                 .await

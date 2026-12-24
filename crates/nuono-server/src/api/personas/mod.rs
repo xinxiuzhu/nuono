@@ -13,7 +13,6 @@ use nuono_app::persona::{
 };
 use nuono_runtime::Capability;
 use serde::{Deserialize, Serialize};
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::ApiResponse;
 use crate::{AppState, middleware::CallerIdentity};
@@ -38,16 +37,14 @@ async fn authorize_request(
     )
 }
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-#[schema(as = api::personas::PersonaStickerResponse)]
+#[derive(Debug, Clone, Serialize)]
 pub(super) struct PersonaStickerResponse {
     id: String,
     label: String,
     url: String,
 }
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-#[schema(as = api::personas::PersonaResponse)]
+#[derive(Debug, Clone, Serialize)]
 pub(super) struct PersonaResponse {
     id: String,
     name: String,
@@ -78,7 +75,6 @@ pub(super) struct PersonaResponse {
     quota_usage: Option<PersonaQuotaUsage>,
     stickers: Vec<PersonaStickerResponse>,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     revision: i64,
     updated_at: String,
 }
@@ -136,8 +132,7 @@ impl From<PersonaRecord> for PersonaResponse {
     }
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::personas::PersonaWrite)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PersonaWrite {
     name: String,
@@ -182,7 +177,6 @@ struct PersonaWrite {
     error_reply: Option<String>,
     /// 更新必填；创建时忽略。素材单独提交，不接受客户端文件路径。
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     #[serde(default)]
     revision: Option<i64>,
 }
@@ -222,17 +216,14 @@ impl PersonaWrite {
     }
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::personas::RevisionRequest)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RevisionRequest {
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     revision: i64,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, utoipa::ToSchema)]
-#[schema(as = api::personas::PersonaBinding)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct BindingWire {
     platform: String,
@@ -268,16 +259,28 @@ impl From<BindingWire> for PersonaBinding {
     }
 }
 
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(list_personas, create_persona))
-        .routes(routes!(get_persona, update_persona, delete_persona))
-        .routes(routes!(list_bindings, assign_persona, remove_binding))
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route(
+            "/personas",
+            axum::routing::get(list_personas).post(create_persona),
+        )
+        .route(
+            "/personas/{id}",
+            axum::routing::get(get_persona)
+                .put(update_persona)
+                .delete(delete_persona),
+        )
+        .route(
+            "/persona-bindings",
+            axum::routing::get(list_bindings)
+                .put(assign_persona)
+                .delete(remove_binding),
+        )
         .merge(media::router())
         .layer(DefaultBodyLimit::max(media::MAX_REQUEST_BYTES))
 }
 
-#[utoipa::path(get, path = "/personas", tag = "personas", responses((status = 200, body = ApiResponse<Vec<PersonaResponse>>)))]
 async fn list_personas(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,
@@ -297,7 +300,6 @@ async fn list_personas(
     ))
 }
 
-#[utoipa::path(post, path = "/personas", tag = "personas", request_body = PersonaWrite, responses((status = 200, body = ApiResponse<PersonaResponse>)))]
 async fn create_persona(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,
@@ -310,7 +312,6 @@ async fn create_persona(
     ))
 }
 
-#[utoipa::path(get, path = "/personas/{id}", tag = "personas", params(("id" = String, Path)), responses((status = 200, body = ApiResponse<PersonaResponse>)))]
 async fn get_persona(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,
@@ -330,7 +331,6 @@ async fn load_persona(state: &AppState, id: &str) -> Result<PersonaRecord, HttpE
         .ok_or_else(|| HttpError(StatusCode::NOT_FOUND, "角色不存在".into()))
 }
 
-#[utoipa::path(put, path = "/personas/{id}", tag = "personas", params(("id" = String, Path)), request_body = PersonaWrite, responses((status = 200, body = ApiResponse<PersonaResponse>)))]
 async fn update_persona(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,
@@ -350,7 +350,6 @@ async fn update_persona(
     Ok(ApiResponse::ok(response))
 }
 
-#[utoipa::path(delete, path = "/personas/{id}", tag = "personas", params(("id" = String, Path)), request_body = RevisionRequest, responses((status = 200, body = ApiResponse<bool>)))]
 async fn delete_persona(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,
@@ -363,7 +362,6 @@ async fn delete_persona(
     Ok(ApiResponse::ok(true))
 }
 
-#[utoipa::path(get, path = "/persona-bindings", tag = "personas", responses((status = 200, body = ApiResponse<Vec<BindingWire>>)))]
 async fn list_bindings(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,
@@ -380,7 +378,6 @@ async fn list_bindings(
     ))
 }
 
-#[utoipa::path(put, path = "/persona-bindings", tag = "personas", request_body = BindingWire, responses((status = 200, body = ApiResponse<bool>)))]
 async fn assign_persona(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,
@@ -391,7 +388,6 @@ async fn assign_persona(
     Ok(ApiResponse::ok(true))
 }
 
-#[utoipa::path(delete, path = "/persona-bindings", tag = "personas", request_body = BindingWire, responses((status = 200, body = ApiResponse<bool>)))]
 async fn remove_binding(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,

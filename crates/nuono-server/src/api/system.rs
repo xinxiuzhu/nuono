@@ -3,32 +3,27 @@ use crate::api::ApiResponse;
 use crate::api::input::ApiJson as Json;
 use axum::extract::State;
 use serde::Serialize;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(sys_info))
-        .routes(routes!(system_status))
-        .routes(routes!(top_commands))
-        .routes(routes!(top_groups))
-        .routes(routes!(cooldown_status))
-        .routes(routes!(operations))
-        .routes(routes!(disk_usage))
-        .routes(routes!(clean_build_cache))
-        .routes(routes!(web_dist_status))
-        .routes(routes!(web_dist_sync))
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/info", axum::routing::get(sys_info))
+        .route("/status", axum::routing::get(system_status))
+        .route("/top-commands", axum::routing::get(top_commands))
+        .route("/top-groups", axum::routing::get(top_groups))
+        .route("/cooldowns", axum::routing::get(cooldown_status))
+        .route("/operations", axum::routing::get(operations))
+        .route("/disk", axum::routing::get(disk_usage))
+        .route("/build-cache/clean", axum::routing::post(clean_build_cache))
+        .route("/web-dist", axum::routing::get(web_dist_status))
+        .route("/web-dist/sync", axum::routing::post(web_dist_sync))
 }
 
-#[utoipa::path(get, path = "/operations", operation_id = "system_operations", tag = "system",
-    responses((status = 200, description = "运行健康及待处理事项", body = ApiResponse<crate::operations::OperationsSnapshot>)))]
 async fn operations(
     State(state): State<AppState>,
 ) -> crate::api::ApiReply<crate::operations::OperationsSnapshot> {
     ApiResponse::ok(state.operations.snapshot().await)
 }
 
-#[utoipa::path(get, path = "/disk", operation_id = "system_disk_usage", tag = "system",
-    responses((status = 200, description = "受限扫描得到的磁盘空间与目录占用", body = ApiResponse<crate::operations::DiskSnapshot>)))]
 async fn disk_usage(
     State(state): State<AppState>,
 ) -> crate::api::ApiReply<crate::operations::DiskSnapshot> {
@@ -38,14 +33,11 @@ async fn disk_usage(
     }
 }
 
-#[derive(serde::Deserialize, utoipa::ToSchema)]
+#[derive(serde::Deserialize)]
 struct CleanBuildCacheRequest {
     confirmation: String,
 }
 
-#[utoipa::path(post, path = "/build-cache/clean", operation_id = "system_clean_build_cache", tag = "system",
-    request_body = CleanBuildCacheRequest,
-    responses((status = 200, description = "清理可重建的 Cargo 缓存；构建中拒绝清理", body = ApiResponse<crate::operations::CleanResult>)))]
 async fn clean_build_cache(
     State(state): State<AppState>,
     Json(body): Json<CleanBuildCacheRequest>,
@@ -56,16 +48,12 @@ async fn clean_build_cache(
     }
 }
 
-#[utoipa::path(get, path = "/web-dist", operation_id = "system_web_dist_status", tag = "system",
-    responses((status = 200, description = "当前前端静态产物来源、版本与同步状态", body = ApiResponse<crate::web_dist::WebDistStatus>)))]
 async fn web_dist_status(
     State(state): State<AppState>,
 ) -> crate::api::ApiReply<crate::web_dist::WebDistStatus> {
     ApiResponse::ok(state.web_dist.status())
 }
 
-#[utoipa::path(post, path = "/web-dist/sync", operation_id = "system_web_dist_sync", tag = "system",
-    responses((status = 200, description = "检查并拉取最新前端静态产物，下载校验通过后免重启热切换生效", body = ApiResponse<crate::web_dist::WebDistSyncResult>)))]
 async fn web_dist_sync(
     State(state): State<AppState>,
 ) -> crate::api::ApiReply<crate::web_dist::WebDistSyncResult> {
@@ -75,8 +63,7 @@ async fn web_dist_sync(
     }
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::system::SysInfoResponse)]
+#[derive(Debug, Serialize)]
 pub struct SysInfoResponse {
     pub version: String,
     /// 保留给旧版客户端兼容的 CPU 架构字段。
@@ -98,8 +85,7 @@ pub struct SysInfoResponse {
     pub dependencies: Vec<CoreDependencyResponse>,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::system::CoreDependencyResponse)]
+#[derive(Debug, Serialize)]
 pub struct CoreDependencyResponse {
     pub name: String,
     pub versions: Vec<String>,
@@ -143,13 +129,6 @@ fn system_info_snapshot(server_port: Option<u16>) -> SysInfoResponse {
     }
 }
 
-#[utoipa::path(
-    get,
-    path = "/info",
-    operation_id = "system_sys_info",
-    tag = "system",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<SysInfoResponse>))
-)]
 async fn sys_info(State(state): State<AppState>) -> crate::api::ApiReply<SysInfoResponse> {
     ApiResponse::ok(system_info_snapshot(state.listen_port.get().copied()))
 }
@@ -196,13 +175,6 @@ mod environment_tests {
     }
 }
 
-#[utoipa::path(
-    get,
-    path = "/status",
-    operation_id = "system_system_status",
-    tag = "system",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<nuono_runtime::SystemStatus>))
-)]
 async fn system_status(
     State(state): State<AppState>,
 ) -> crate::api::ApiReply<nuono_runtime::SystemStatus> {
@@ -210,13 +182,6 @@ async fn system_status(
     ApiResponse::ok(status)
 }
 
-#[utoipa::path(
-    get,
-    path = "/top-commands",
-    operation_id = "system_top_commands",
-    tag = "system",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<super::docs::CountEntry>>))
-)]
 async fn top_commands(State(state): State<AppState>) -> crate::api::ApiReply<Vec<(String, u64)>> {
     let top = state
         .manager
@@ -226,13 +191,6 @@ async fn top_commands(State(state): State<AppState>) -> crate::api::ApiReply<Vec
     ApiResponse::ok(top)
 }
 
-#[utoipa::path(
-    get,
-    path = "/top-groups",
-    operation_id = "system_top_groups",
-    tag = "system",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<super::docs::CountEntry>>))
-)]
 async fn top_groups(State(state): State<AppState>) -> crate::api::ApiReply<Vec<(String, u64)>> {
     let top = state
         .manager
@@ -242,19 +200,11 @@ async fn top_groups(State(state): State<AppState>) -> crate::api::ApiReply<Vec<(
     ApiResponse::ok(top)
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::system::CooldownStatus)]
+#[derive(Debug, Serialize)]
 pub struct CooldownStatus {
     pub active_user_cooldowns: usize,
 }
 
-#[utoipa::path(
-    get,
-    path = "/cooldowns",
-    operation_id = "system_cooldown_status",
-    tag = "system",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<CooldownStatus>))
-)]
 async fn cooldown_status(State(state): State<AppState>) -> crate::api::ApiReply<CooldownStatus> {
     ApiResponse::ok(CooldownStatus {
         active_user_cooldowns: state

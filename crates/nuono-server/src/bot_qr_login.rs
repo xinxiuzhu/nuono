@@ -23,7 +23,7 @@ const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_SESSIONS: usize = 64;
 const MAX_USER_SESSIONS: usize = 4;
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct QrLoginView {
     pub id: String,
     pub status: String,

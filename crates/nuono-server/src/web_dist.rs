@@ -56,8 +56,7 @@ struct CurrentState {
 }
 
 /// 当前生效的前端静态资源状态快照。
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-#[schema(as = api::system::WebDistStatus)]
+#[derive(Debug, Clone, Serialize)]
 pub struct WebDistStatus {
     /// 来源类型：`env` / `release` / `remote` / `workspace` / `unavailable`。
     pub source: String,
@@ -79,8 +78,7 @@ pub struct WebDistStatus {
 }
 
 /// 前端静态产物同步结果。
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-#[schema(as = api::system::WebDistSyncResult)]
+#[derive(Debug, Clone, Serialize)]
 pub struct WebDistSyncResult {
     /// 结果状态：`updated` / `up_to_date` / `skipped`。
     pub outcome: String,

@@ -190,6 +190,9 @@ pub struct ChatRequest {
     pub stop: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<ChatTool>,
+    /// 可选的稳定会话标识（标准 UUID），供服务商自定义请求头模板（如 `{{session_id}}`）按会话注入。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 impl ChatRequest {
@@ -227,6 +230,14 @@ impl ChatRequest {
 
     pub fn with_tools(mut self, tools: Vec<ChatTool>) -> Self {
         self.tools = tools;
+        self
+    }
+
+    pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
+        let value = session_id.into();
+        if !value.trim().is_empty() {
+            self.session_id = Some(value);
+        }
         self
     }
 }

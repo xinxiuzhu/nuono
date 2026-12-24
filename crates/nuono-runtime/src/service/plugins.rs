@@ -12,7 +12,7 @@ pub use nuono_storage::plugins::{
     sync_plugin,
 };
 
-#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct InstalledPluginInfo {
     /// 声明校验失败的新插件可能还没有持久化记录；管理操作以 name 为身份。
     pub id: Option<String>,
@@ -20,7 +20,6 @@ pub struct InstalledPluginInfo {
     /// 源码声明的展示名称；路由与持久化策略始终使用 name。
     pub display_name: String,
     pub version: String,
-    #[schema(value_type = String, example = "feature")]
     pub plugin_role: nuono_app::plugin_role::PluginRole,
     pub required_dependencies: Vec<String>,
     pub optional_dependencies: Vec<String>,

@@ -193,10 +193,13 @@ impl OpenAiCompatibleProvider {
         );
         let result = async {
             let response = self
-                .client
-                .post(self.anthropic_messages_url())
-                .header("x-api-key", &self.api_key)
-                .header("anthropic-version", ANTHROPIC_API_VERSION)
+                .apply_extra_headers(
+                    self.client
+                        .post(self.anthropic_messages_url())
+                        .header("x-api-key", &self.api_key)
+                        .header("anthropic-version", ANTHROPIC_API_VERSION),
+                    request.session_id.as_deref(),
+                )
                 .json(&body)
                 .send()
                 .await
@@ -240,10 +243,13 @@ impl OpenAiCompatibleProvider {
         );
         let response = async {
             let response = self
-                .client
-                .post(self.anthropic_messages_url())
-                .header("x-api-key", &self.api_key)
-                .header("anthropic-version", ANTHROPIC_API_VERSION)
+                .apply_extra_headers(
+                    self.client
+                        .post(self.anthropic_messages_url())
+                        .header("x-api-key", &self.api_key)
+                        .header("anthropic-version", ANTHROPIC_API_VERSION),
+                    request.session_id.as_deref(),
+                )
                 .json(&body)
                 .send()
                 .await

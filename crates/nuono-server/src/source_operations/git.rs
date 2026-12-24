@@ -21,21 +21,21 @@ pub(crate) struct HistoryQuery {
     #[serde(default)]
     pub offset: usize,
 }
-#[derive(Serialize, utoipa::ToSchema)]
+#[derive(Serialize)]
 struct GitRef {
     name: String,
     kind: String,
     commit: String,
     default: bool,
 }
-#[derive(Serialize, utoipa::ToSchema)]
+#[derive(Serialize)]
 struct GitCommit {
     commit: String,
     subject: String,
     author: String,
     date: String,
 }
-#[derive(Serialize, utoipa::ToSchema)]
+#[derive(Serialize)]
 pub(crate) struct GitHistory {
     plugin_id: String,
     available: bool,

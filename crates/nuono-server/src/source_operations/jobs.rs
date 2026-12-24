@@ -31,15 +31,13 @@ use std::{
 const MAX_LOG_BYTES: usize = 256 * 1024;
 
 pub(crate) use nuono_tooling::recovery::StoreJob;
-#[derive(Serialize, utoipa::ToSchema)]
+#[derive(Serialize)]
 pub(crate) struct StoreJobs {
-    #[schema(value_type = Vec<crate::source_schemas::StoreJobSchema>)]
     jobs: Vec<StoreJob>,
     source_available: bool,
     tools_available: bool,
     restart_supported: bool,
     limitation: String,
-    #[schema(value_type = Vec<crate::source_schemas::SourcePluginSchema>)]
     running: Vec<SourcePlugin>,
 }
 

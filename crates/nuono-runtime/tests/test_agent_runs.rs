@@ -4154,6 +4154,7 @@ async fn assigned_models_drive_advanced_and_tool_rounds_and_inherit_when_empty()
                 protocol: "responses",
                 base_url: "https://example.invalid/v1",
                 api_key: Some("fixture"),
+                extra_headers: None,
             })
             .await
             .unwrap();
@@ -4164,6 +4165,7 @@ async fn assigned_models_drive_advanced_and_tool_rounds_and_inherit_when_empty()
                 protocol: "openai_compatible",
                 base_url: "https://example.invalid/v1",
                 api_key: Some("fixture"),
+                extra_headers: None,
             })
             .await
             .unwrap();

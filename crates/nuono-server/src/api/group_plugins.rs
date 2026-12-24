@@ -7,9 +7,7 @@ use axum::extract::State;
 use nuono_runtime::db::plugin_overrides::{OverridePatch, OverrideTarget};
 use nuono_runtime::{auth::Capability, service::group_plugins as svc};
 use serde::Deserialize;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
-#[utoipa::path(operation_id="group_plugins_list",get,path="/{group_id}/plugins",tag="group_plugins",params(("group_id"=String,Path)),responses((status=200,body=ApiResponse<Vec<svc::GroupPluginState>>)))]
 pub async fn list(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -38,7 +36,6 @@ pub async fn list(
     }
 }
 
-#[utoipa::path(operation_id="group_plugins_save_config",post,path="/{group_id}/plugins/{name}/config",tag="group_plugins",params(("group_id"=String,Path),("name"=String,Path)),request_body=OverridePatch,responses((status=200,body=ApiResponse<super::docs::AnyJson>)))]
 pub async fn save_config(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -70,7 +67,6 @@ pub async fn save_config(
     }
 }
 
-#[utoipa::path(operation_id="group_plugins_toggle",post,path="/{group_id}/plugins/{name}/toggle",tag="group_plugins",params(("group_id"=String,Path),("name"=String,Path)),request_body=OverridePatch,responses((status=200,body=ApiResponse<super::docs::AnyJson>)))]
 pub async fn toggle(
     state: State<AppState>,
     caller: crate::api::input::ApiCaller,
@@ -80,7 +76,6 @@ pub async fn toggle(
     save_config(state, caller, path, body).await
 }
 
-#[utoipa::path(operation_id="group_plugins_clear_config",delete,path="/{group_id}/plugins/{name}/config",tag="group_plugins",params(("group_id"=String,Path),("name"=String,Path)),request_body=OverridePatch,responses((status=200,body=ApiResponse<super::docs::AnyJson>)))]
 pub async fn clear_config(
     State(state): State<AppState>,
     caller: crate::api::input::ApiCaller,
@@ -122,22 +117,12 @@ pub async fn clear_config(
     .await
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schema(as = api::group_plugins::SetGroupPluginScopeAccessBody)]
 pub struct SetGroupPluginScopeAccessBody {
     pub allowed: bool,
 }
 
-#[utoipa::path(
-    operation_id = "group_plugins_set_scope_access",
-    post,
-    path = "/{group_id}/plugins/{name}/scope",
-    tag = "group_plugins",
-    params(("group_id" = String, Path), ("name" = String, Path)),
-    request_body = SetGroupPluginScopeAccessBody,
-    responses((status = 200, description = "站点管理员开放或撤销该群对该插件的准入权限", body = ApiResponse<super::docs::AnyJson>))
-)]
 pub async fn set_scope_access(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -179,20 +164,40 @@ pub async fn set_scope_access(
     }
 }
 
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(list))
-        .routes(routes!(toggle))
-        .routes(routes!(set_scope_access))
-        .routes(routes!(save_config, clear_config))
-        .routes(routes!(list_subscriptions, delete_subscription))
-        .routes(routes!(list_authorizations, grant_authorization))
-        .routes(routes!(list_user_authorizations))
-        .routes(routes!(revoke_authorization))
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/{group_id}/plugins", axum::routing::get(list))
+        .route(
+            "/{group_id}/plugins/{name}/toggle",
+            axum::routing::post(toggle),
+        )
+        .route(
+            "/{group_id}/plugins/{name}/scope",
+            axum::routing::post(set_scope_access),
+        )
+        .route(
+            "/{group_id}/plugins/{name}/config",
+            axum::routing::post(save_config).delete(clear_config),
+        )
+        .route(
+            "/{group_id}/subscriptions",
+            axum::routing::get(list_subscriptions).delete(delete_subscription),
+        )
+        .route(
+            "/{group_id}/authorizations",
+            axum::routing::get(list_authorizations).post(grant_authorization),
+        )
+        .route(
+            "/users/{user_id}/authorizations",
+            axum::routing::get(list_user_authorizations),
+        )
+        .route(
+            "/{group_id}/authorizations/{authorization_id}",
+            axum::routing::delete(revoke_authorization),
+        )
 }
 
-#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
-#[schema(as = api::group_plugins::GroupPluginSubscriptionView)]
+#[derive(Debug, serde::Serialize)]
 pub struct GroupPluginSubscriptionView {
     pub plugin_id: String,
     pub key: String,
@@ -200,28 +205,18 @@ pub struct GroupPluginSubscriptionView {
     pub platform: String,
     pub instance_id: String,
     pub bot_id: String,
-    #[schema(value_type = Object)]
     pub data: serde_json::Value,
     pub updated_at_ms: String,
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schema(as = api::group_plugins::DeleteGroupSubscriptionBody)]
 pub struct DeleteGroupSubscriptionBody {
     pub plugin_id: String,
     pub key: String,
 }
 
 /// 列出指定群内已开启的插件定时推送订阅（由插件通过 SDK `ctx.subscriptions()` 写入）。
-#[utoipa::path(
-    operation_id = "group_plugins_list_subscriptions",
-    get,
-    path = "/{group_id}/subscriptions",
-    tag = "group_plugins",
-    params(("group_id" = String, Path)),
-    responses((status = 200, description = "该群当前生效的插件定时推送订阅列表", body = ApiResponse<Vec<GroupPluginSubscriptionView>>))
-)]
 pub async fn list_subscriptions(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -281,15 +276,6 @@ pub async fn list_subscriptions(
 }
 
 /// 取消指定群内的一条插件定时推送订阅。
-#[utoipa::path(
-    operation_id = "group_plugins_delete_subscription",
-    delete,
-    path = "/{group_id}/subscriptions",
-    tag = "group_plugins",
-    params(("group_id" = String, Path)),
-    request_body = DeleteGroupSubscriptionBody,
-    responses((status = 200, description = "是否成功删除对应群的插件推送订阅", body = ApiResponse<bool>))
-)]
 pub async fn delete_subscription(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -345,7 +331,7 @@ pub async fn delete_subscription(
     }
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Deserialize)]
 pub struct GroupAuthorizationBody {
     user_id: String,
     plugin_id: Option<String>,
@@ -354,9 +340,6 @@ pub struct GroupAuthorizationBody {
     expires_at_ms: Option<String>,
 }
 
-#[utoipa::path(operation_id="group_plugins_list_authorizations",get, path = "/{group_id}/authorizations", tag = "group_plugins",
-    params(("group_id" = String, Path)),
-    responses((status = 200, description = "该群各个独立授权来源", body = ApiResponse<Vec<super::docs::AnyJson>>)))]
 pub async fn list_authorizations(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -371,9 +354,6 @@ pub async fn list_authorizations(
     }
 }
 
-#[utoipa::path(operation_id="group_plugins_list_user_authorizations",get, path = "/users/{user_id}/authorizations", tag = "group_plugins",
-    params(("user_id" = i64, Path)),
-    responses((status = 200, description = "指定账号名下的全部群组配置授权来源", body = ApiResponse<Vec<super::docs::AnyJson>>)))]
 pub async fn list_user_authorizations(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -388,9 +368,6 @@ pub async fn list_user_authorizations(
     }
 }
 
-#[utoipa::path(operation_id="group_plugins_grant_authorization",post, path = "/{group_id}/authorizations", tag = "group_plugins", request_body = GroupAuthorizationBody,
-    params(("group_id" = String, Path)),
-    responses((status = 200, description = "人工授权；来源编号重试不重复签发", body = ApiResponse<super::docs::AnyJson>)))]
 pub async fn grant_authorization(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -432,9 +409,6 @@ pub async fn grant_authorization(
     }
 }
 
-#[utoipa::path(operation_id="group_plugins_revoke_authorization",delete, path = "/{group_id}/authorizations/{authorization_id}", tag = "group_plugins",
-    params(("group_id" = String, Path), ("authorization_id" = String, Path)),
-    responses((status = 200, description = "只撤销指定来源，其他有效来源保留", body = ApiResponse<String>)))]
 pub async fn revoke_authorization(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,

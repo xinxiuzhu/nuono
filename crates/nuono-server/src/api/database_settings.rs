@@ -8,16 +8,17 @@ use axum::{
 };
 use nuono_runtime::{config::DatabaseConnectionSettings, error::NuonoError};
 use serde::{Deserialize, Serialize};
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{AppState, api::ApiResponse};
 
-pub(super) fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(get_database_settings, save_database_settings))
+pub(super) fn router() -> axum::Router<AppState> {
+    axum::Router::new().route(
+        "/database",
+        axum::routing::get(get_database_settings).post(save_database_settings),
+    )
 }
 
-#[derive(Serialize, utoipa::ToSchema)]
-#[schema(as = api::system_config::DatabaseConnectionSettings)]
+#[derive(Serialize)]
 pub(super) struct DatabaseSettingsResponse {
     url: String,
     active_url: String,
@@ -36,9 +37,8 @@ impl From<DatabaseConnectionSettings> for DatabaseSettingsResponse {
     }
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schema(as = api::system_config::SaveDatabaseConnection)]
 pub(super) struct SaveDatabaseConnection {
     url: String,
     expected_revision: String,
@@ -61,30 +61,10 @@ fn reply(result: nuono_runtime::error::Result<DatabaseConnectionSettings>) -> Re
     response
 }
 
-#[utoipa::path(
-    get,
-    path = "/database",
-    operation_id = "system_config_get_database_settings",
-    tag = "system_config",
-    description = "管理员读取启动文件中的完整数据库连接地址。响应不可缓存，当前连接与文件配置分别返回。",
-    responses((status = 200, description = "操作结果；请检查 success 与 error", body = ApiResponse<DatabaseSettingsResponse>))
-)]
 async fn get_database_settings(State(state): State<AppState>) -> Response {
     reply(state.config.database_settings().await)
 }
 
-#[utoipa::path(
-    post,
-    path = "/database",
-    operation_id = "system_config_save_database_settings",
-    tag = "system_config",
-    description = "只修改启动文件中的 database.url。需要读取时的 revision，保存后重启生效，不迁移数据或切换当前连接。",
-    request_body = SaveDatabaseConnection,
-    responses(
-        (status = 200, description = "操作结果；请检查 success 与 error", body = ApiResponse<DatabaseSettingsResponse>),
-        (status = 409, description = "配置文件已被其他操作修改，请重新加载后保存", body = ApiResponse<DatabaseSettingsResponse>)
-    )
-)]
 async fn save_database_settings(
     State(state): State<AppState>,
     Json(body): Json<SaveDatabaseConnection>,

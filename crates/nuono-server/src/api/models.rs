@@ -4,6 +4,7 @@
 //! 只接受 HTTPS 且拒绝显式的本机/私网 IP；生产环境仍应通过出口代理、DNS 策略和网络
 //! ACL 防止域名重绑定或受控域名解析到内部地址。
 
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -17,7 +18,6 @@ use nuono_runtime::db::Database;
 use nuono_runtime::error::NuonoError;
 use nuono_runtime::service::ai_models::test_model_connection;
 use serde::{Deserialize, Serialize};
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::input::{ApiJson as Json, ApiPath as Path};
 use crate::AppState;
@@ -38,45 +38,56 @@ impl FromRef<AppState> for ModelState {
     }
 }
 
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(list_providers, create_provider))
-        .routes(routes!(get_provider, update_provider, delete_provider))
-        .routes(routes!(fetch_saved_provider_models))
-        .routes(routes!(list_models, create_model))
-        .routes(routes!(list_provider_health))
-        .routes(routes!(fetch_provider_models))
-        .routes(routes!(get_model, update_model, delete_model))
-        .routes(routes!(test_model))
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route(
+            "/providers",
+            axum::routing::get(list_providers).post(create_provider),
+        )
+        .route(
+            "/providers/{id}",
+            axum::routing::get(get_provider)
+                .put(update_provider)
+                .delete(delete_provider),
+        )
+        .route(
+            "/providers/{id}/fetch",
+            axum::routing::post(fetch_saved_provider_models),
+        )
+        .route("/", axum::routing::get(list_models).post(create_model))
+        .route("/provider-health", axum::routing::get(list_provider_health))
+        .route("/fetch", axum::routing::post(fetch_provider_models))
+        .route(
+            "/{id}",
+            axum::routing::get(get_model)
+                .put(update_model)
+                .delete(delete_model),
+        )
+        .route("/{id}/test", axum::routing::post(test_model))
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::models::AiProviderResponse)]
+#[derive(Debug, Serialize)]
 pub struct AiProviderResponse {
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub id: i64,
     pub name: String,
     pub vendor: String,
     pub protocol: String,
     pub base_url: String,
-    #[schema(write_only, format = Password)]
     pub api_key: Option<String>,
     pub has_api_key: bool,
+    pub extra_headers: BTreeMap<String, String>,
     pub enabled: bool,
     pub model_count: i64,
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::models::AiModelResponse)]
+#[derive(Debug, Serialize)]
 pub struct AiModelResponse {
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub id: i64,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub provider_id: i64,
     pub provider_name: String,
     pub vendor: String,
@@ -101,8 +112,7 @@ pub struct AiModelResponse {
     pub updated_at: Option<String>,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::models::ModelTestResponse)]
+#[derive(Debug, Serialize)]
 pub struct ModelTestResponse {
     pub capability: String,
     pub latency_ms: u64,
@@ -142,6 +152,7 @@ fn provider_to_response(p: &AiProviderRecord) -> AiProviderResponse {
         base_url: p.base_url.clone(),
         api_key: Some(mask_api_key(&p.api_key)),
         has_api_key,
+        extra_headers: p.extra_headers.clone(),
         enabled: p.enabled,
         model_count: p.model_count,
         created_at: p.created_at.map(nuono_runtime::clock::format_wire_ts),
@@ -182,13 +193,6 @@ fn model_to_response(m: &AiModelRecord) -> AiModelResponse {
 
 // ==================== 渠道管理 ====================
 
-#[utoipa::path(
-    get,
-    path = "/providers",
-    operation_id = "models_list_providers",
-    tag = "models",
-    responses((status = 200, description = "成功；失败使用对应的 4xx/5xx 状态码与相同 JSON 信封", body = ApiResponse<Vec<AiProviderResponse>>))
-)]
 async fn list_providers(State(state): State<ModelState>) -> ApiReply<Vec<AiProviderResponse>> {
     match state.db.list_ai_providers().await {
         Ok(providers) => ApiResponse::ok(providers.iter().map(provider_to_response).collect()),
@@ -196,8 +200,7 @@ async fn list_providers(State(state): State<ModelState>) -> ApiReply<Vec<AiProvi
     }
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::models::CreateProviderPayload)]
+#[derive(Debug, Deserialize)]
 pub struct CreateProviderPayload {
     pub name: String,
     #[serde(default = "default_vendor")]
@@ -205,8 +208,9 @@ pub struct CreateProviderPayload {
     #[serde(default = "default_protocol")]
     pub protocol: String,
     pub base_url: String,
-    #[schema(write_only, format = Password)]
     pub api_key: Option<String>,
+    #[serde(default)]
+    pub extra_headers: BTreeMap<String, String>,
     pub enabled: Option<bool>,
 }
 
@@ -218,14 +222,6 @@ fn default_protocol() -> String {
     "openai_compatible".to_string()
 }
 
-#[utoipa::path(
-    post,
-    path = "/providers",
-    operation_id = "models_create_provider",
-    tag = "models",
-    request_body = CreateProviderPayload,
-    responses((status = 200, description = "成功；失败使用对应的 4xx/5xx 状态码与相同 JSON 信封", body = ApiResponse<AiProviderResponse>))
-)]
 async fn create_provider(
     State(state): State<ModelState>,
     Json(body): Json<CreateProviderPayload>,
@@ -240,6 +236,7 @@ async fn create_provider(
                     protocol: &body.protocol,
                     base_url: &body.base_url,
                     api_key: body.api_key.as_deref(),
+                    extra_headers: (!body.extra_headers.is_empty()).then_some(&body.extra_headers),
                 },
                 enabled: body.enabled.unwrap_or(true),
             },
@@ -253,14 +250,6 @@ async fn create_provider(
     }
 }
 
-#[utoipa::path(
-    get,
-    path = "/providers/{id}",
-    operation_id = "models_get_provider",
-    tag = "models",
-    params(("id" = String, Path)),
-    responses((status = 200, description = "成功；失败使用对应的 4xx/5xx 状态码与相同 JSON 信封", body = ApiResponse<AiProviderResponse>))
-)]
 async fn get_provider(
     State(state): State<ModelState>,
     Path(id): Path<i64>,
@@ -272,27 +261,18 @@ async fn get_provider(
     }
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::models::UpdateProviderPayload)]
+#[derive(Debug, Deserialize)]
 pub struct UpdateProviderPayload {
     pub name: Option<String>,
     pub vendor: Option<String>,
     pub protocol: Option<String>,
     pub base_url: Option<String>,
-    #[schema(write_only, format = Password)]
     pub api_key: Option<String>,
+    #[serde(default)]
+    pub extra_headers: Option<BTreeMap<String, String>>,
     pub enabled: Option<bool>,
 }
 
-#[utoipa::path(
-    put,
-    path = "/providers/{id}",
-    operation_id = "models_update_provider",
-    tag = "models",
-    request_body = UpdateProviderPayload,
-    params(("id" = String, Path)),
-    responses((status = 200, description = "成功；失败使用对应的 4xx/5xx 状态码与相同 JSON 信封", body = ApiResponse<AiProviderResponse>))
-)]
 async fn update_provider(
     State(state): State<ModelState>,
     Path(id): Path<i64>,
@@ -315,6 +295,7 @@ async fn update_provider(
                     base_url: body.base_url.as_deref(),
                     api_key,
                     enabled: body.enabled,
+                    extra_headers: body.extra_headers.as_ref(),
                 },
             },
             Default::default(),
@@ -327,14 +308,6 @@ async fn update_provider(
     }
 }
 
-#[utoipa::path(
-    delete,
-    path = "/providers/{id}",
-    operation_id = "models_delete_provider",
-    tag = "models",
-    params(("id" = String, Path)),
-    responses((status = 200, description = "成功；失败使用对应的 4xx/5xx 状态码与相同 JSON 信封", body = ApiResponse<super::docs::Empty>))
-)]
 async fn delete_provider(State(state): State<ModelState>, Path(id): Path<i64>) -> ApiReply<()> {
     match state
         .config
@@ -346,14 +319,6 @@ async fn delete_provider(State(state): State<ModelState>, Path(id): Path<i64>) -
     }
 }
 
-#[utoipa::path(
-    post,
-    path = "/providers/{id}/fetch",
-    operation_id = "models_fetch_saved_provider_models",
-    tag = "models",
-    params(("id" = String, Path)),
-    responses((status = 200, description = "成功；失败使用对应的 4xx/5xx 状态码与相同 JSON 信封", body = ApiResponse<Vec<ProviderModelItem>>))
-)]
 async fn fetch_saved_provider_models(
     State(state): State<ModelState>,
     Path(id): Path<i64>,
@@ -385,14 +350,6 @@ struct ListModelsQuery {
     capability: Option<String>,
 }
 
-#[utoipa::path(
-    get,
-    path = "/",
-    operation_id = "models_list_models",
-    tag = "models",
-    params(("capability" = Option<String>, Query, description = "按模型能力过滤：chat / embedding / stt / tts / rerank")),
-    responses((status = 200, description = "成功；失败使用对应的 4xx/5xx 状态码与相同 JSON 信封", body = ApiResponse<Vec<AiModelResponse>>))
-)]
 async fn list_models(
     State(state): State<ModelState>,
     Query(query): Query<ListModelsQuery>,
@@ -421,13 +378,6 @@ async fn list_models(
     }
 }
 
-#[utoipa::path(
-    get,
-    path = "/provider-health",
-    operation_id = "models_list_provider_health",
-    tag = "models",
-    responses((status = 200, description = "成功；失败使用对应的 4xx/5xx 状态码与相同 JSON 信封", body = ApiResponse<Vec<super::docs::ProviderHealthSchema>>))
-)]
 async fn list_provider_health(
     State(state): State<ModelState>,
 ) -> ApiReply<Vec<nuono_runtime::audit::ProviderHealthRecord>> {
@@ -437,14 +387,6 @@ async fn list_provider_health(
     }
 }
 
-#[utoipa::path(
-    get,
-    path = "/{id}",
-    operation_id = "models_get_model",
-    tag = "models",
-    params(("id" = String, Path)),
-    responses((status = 200, description = "成功；失败使用对应的 4xx/5xx 状态码与相同 JSON 信封", body = ApiResponse<AiModelResponse>))
-)]
 async fn get_model(
     State(state): State<ModelState>,
     Path(id): Path<i64>,
@@ -474,11 +416,9 @@ where
     Ok(Some(value))
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::models::CreateModelPayload)]
+#[derive(Debug, Deserialize)]
 pub struct CreateModelPayload {
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub provider_id: i64,
     pub name: String,
     pub model_id: String,
@@ -507,14 +447,6 @@ fn default_capability() -> String {
     ModelCapability::Chat.as_str().to_string()
 }
 
-#[utoipa::path(
-    post,
-    path = "/",
-    operation_id = "models_create_model",
-    tag = "models",
-    request_body = CreateModelPayload,
-    responses((status = 200, description = "成功；失败使用对应的 4xx/5xx 状态码与相同 JSON 信封", body = ApiResponse<AiModelResponse>))
-)]
 async fn create_model(
     State(state): State<ModelState>,
     Json(body): Json<CreateModelPayload>,
@@ -556,11 +488,9 @@ async fn create_model(
     }
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::models::UpdateModelPayload)]
+#[derive(Debug, Deserialize)]
 pub struct UpdateModelPayload {
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     #[serde(default)]
     pub provider_id: Option<i64>,
     pub name: Option<String>,
@@ -568,10 +498,8 @@ pub struct UpdateModelPayload {
     pub capability: Option<String>,
     pub enabled: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_patch_string")]
-    #[schema(value_type = Option<String>)]
     pub protocol_override: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_patch_string")]
-    #[schema(value_type = Option<String>)]
     pub reasoning_effort: Option<Option<String>>,
     #[serde(default)]
     pub supports_vision: Option<bool>,
@@ -582,22 +510,11 @@ pub struct UpdateModelPayload {
     #[serde(default)]
     pub supports_tools: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_patch_u32")]
-    #[schema(value_type = Option<u32>)]
     pub max_concurrency: Option<Option<u32>>,
     #[serde(default, deserialize_with = "deserialize_patch_u32")]
-    #[schema(value_type = Option<u32>)]
     pub context_window: Option<Option<u32>>,
 }
 
-#[utoipa::path(
-    put,
-    path = "/{id}",
-    operation_id = "models_update_model",
-    tag = "models",
-    request_body = UpdateModelPayload,
-    params(("id" = String, Path)),
-    responses((status = 200, description = "成功；失败使用对应的 4xx/5xx 状态码与相同 JSON 信封", body = ApiResponse<AiModelResponse>))
-)]
 async fn update_model(
     State(state): State<ModelState>,
     Path(id): Path<i64>,
@@ -646,14 +563,6 @@ async fn update_model(
     }
 }
 
-#[utoipa::path(
-    delete,
-    path = "/{id}",
-    operation_id = "models_delete_model",
-    tag = "models",
-    params(("id" = String, Path)),
-    responses((status = 200, description = "成功；失败使用对应的 4xx/5xx 状态码与相同 JSON 信封", body = ApiResponse<super::docs::Empty>))
-)]
 async fn delete_model(State(state): State<ModelState>, Path(id): Path<i64>) -> ApiReply<()> {
     match state
         .config
@@ -665,14 +574,6 @@ async fn delete_model(State(state): State<ModelState>, Path(id): Path<i64>) -> A
     }
 }
 
-#[utoipa::path(
-    post,
-    path = "/{id}/test",
-    operation_id = "models_test_model",
-    tag = "models",
-    params(("id" = String, Path)),
-    responses((status = 200, description = "成功；失败使用对应的 4xx/5xx 状态码与相同 JSON 信封", body = ApiResponse<ModelTestResponse>))
-)]
 async fn test_model(
     State(state): State<ModelState>,
     Path(id): Path<i64>,
@@ -689,23 +590,19 @@ async fn test_model(
 
 // ==================== 远端模型探测 ====================
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::models::FetchModelsPayload)]
+#[derive(Debug, Deserialize)]
 pub struct FetchModelsPayload {
     pub base_url: String,
-    #[schema(write_only, format = Password)]
     pub api_key: Option<String>,
     /// 留空密钥时复用指定渠道已保存的密钥；仅允许发往该渠道原地址。
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     #[serde(default)]
     pub provider_id: Option<i64>,
     #[serde(default)]
     pub protocol: Option<String>,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::models::ProviderModelItem)]
+#[derive(Debug, Serialize)]
 pub struct ProviderModelItem {
     pub id: String,
     pub name: String,
@@ -755,14 +652,6 @@ fn validate_provider_base_url(base_url: &str) -> Result<String, String> {
     Ok(url.as_str().trim_end_matches('/').to_string())
 }
 
-#[utoipa::path(
-    post,
-    path = "/fetch",
-    operation_id = "models_fetch_provider_models",
-    tag = "models",
-    request_body = FetchModelsPayload,
-    responses((status = 200, description = "成功；失败使用对应的 4xx/5xx 状态码与相同 JSON 信封", body = ApiResponse<Vec<ProviderModelItem>>))
-)]
 async fn fetch_provider_models(
     State(state): State<ModelState>,
     Json(body): Json<FetchModelsPayload>,

@@ -3,7 +3,7 @@ use crate::auth::Scope;
 use nuono_error::{NuonoError, Result};
 
 /// 当前存在于群内的机器人展示摘要（由同步台账与运行态连接状态合并生成）。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GroupBotPresence {
     pub bot_id: String,
     pub platform: String,
@@ -13,7 +13,7 @@ pub struct GroupBotPresence {
     pub avatar_url: Option<String>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct GroupRecord {
     /// Nuono 内部群对象 ID，与平台群号分开。
     pub group_id: String,

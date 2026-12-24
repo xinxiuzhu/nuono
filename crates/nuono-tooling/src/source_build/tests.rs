@@ -339,14 +339,22 @@ fn managed_service_policy_framework_build_needs_no_private_plugins() {
     assert!(main.contains("run_with_extensions(vec![], vec![])"));
     assert!(!main.contains("nuono_create_plugin"));
 
-    let (obscura_manifest, _) = generate_with_sources(&root, &[], &[], &["obscura"]).unwrap();
+    let (obscura_manifest, _) =
+        generate_with_sources(&root, &[], &[], &["sqlite", "obscura"]).unwrap();
     let obscura_manifest: toml::Value = toml::from_str(&obscura_manifest).unwrap();
+    assert_eq!(
+        obscura_manifest["dependencies"]["nuono-server"]["default-features"].as_bool(),
+        Some(false)
+    );
     let obscura_features = obscura_manifest["dependencies"]["nuono-server"]["features"]
         .as_array()
         .unwrap();
     assert_eq!(
         obscura_features,
-        &[toml::Value::String("obscura".to_string())]
+        &[
+            toml::Value::String("sqlite".to_string()),
+            toml::Value::String("obscura".to_string()),
+        ]
     );
 }
 

@@ -13,7 +13,6 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
     AppState,
@@ -22,15 +21,20 @@ use crate::{
     middleware::CallerIdentity,
 };
 
-pub(super) fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(download_backup))
-        .routes(routes!(delete_backup))
-        .routes(routes!(get_backup_policy, update_backup_policy))
+pub(super) fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route(
+            "/backups/{filename}/download",
+            axum::routing::get(download_backup),
+        )
+        .route("/backups/{filename}", axum::routing::delete(delete_backup))
+        .route(
+            "/backup-policy",
+            axum::routing::get(get_backup_policy).put(update_backup_policy),
+        )
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::database::BackupMetadata)]
+#[derive(Debug, Serialize)]
 pub struct BackupMetadata {
     /// automatic、manual 或 pre_restore。
     pub kind: String,
@@ -192,19 +196,6 @@ pub(super) async fn backup_file_response(
     Ok(response)
 }
 
-#[utoipa::path(
-    get,
-    path = "/backups/{filename}/download",
-    operation_id = "database_download_backup",
-    tag = "database",
-    params(("filename" = String, Path, description = "备份列表中的完整文件名")),
-    responses(
-        (status = 200, description = "数据库备份附件，包含数据库中的密钥", content_type = "application/octet-stream", body = String),
-        (status = 400, description = "备份名称或文件无效", body = ApiResponse<crate::api::docs::Empty>),
-        (status = 404, description = "备份文件不可读取", body = ApiResponse<crate::api::docs::Empty>),
-        (status = 500, description = "下载或审计失败", body = ApiResponse<crate::api::docs::Empty>)
-    )
-)]
 async fn download_backup(
     State(state): State<AppState>,
     UrlPath(filename): UrlPath<String>,
@@ -243,22 +234,12 @@ async fn download_backup(
     }
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::database::DeleteBackupRequest)]
+#[derive(Debug, Deserialize)]
 pub struct DeleteBackupRequest {
     /// 必须与路径中的完整文件名一致。
     pub confirmation: String,
 }
 
-#[utoipa::path(
-    delete,
-    path = "/backups/{filename}",
-    operation_id = "database_delete_backup",
-    tag = "database",
-    params(("filename" = String, Path, description = "备份列表中的完整文件名")),
-    request_body = DeleteBackupRequest,
-    responses((status = 200, description = "删除结果；请同时检查 success 与 error", body = ApiResponse<String>))
-)]
 async fn delete_backup(
     State(state): State<AppState>,
     UrlPath(filename): UrlPath<String>,
@@ -307,8 +288,7 @@ async fn delete_backup(
     ApiResponse::ok(format!("已删除备份 {filename}"))
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::database::BackupPolicyView)]
+#[derive(Debug, Serialize)]
 pub struct BackupPolicyView {
     pub enabled: bool,
     pub interval_days: u64,
@@ -327,8 +307,7 @@ pub struct BackupPolicyView {
     pub server_timezone: String,
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::database::UpdateBackupPolicyRequest)]
+#[derive(Debug, Deserialize)]
 pub struct UpdateBackupPolicyRequest {
     pub enabled: bool,
     pub interval_days: u64,
@@ -409,30 +388,12 @@ async fn build_backup_policy_view(state: &AppState) -> BackupPolicyView {
     }
 }
 
-#[utoipa::path(
-    get,
-    path = "/backup-policy",
-    operation_id = "database_get_backup_policy",
-    tag = "database",
-    responses((status = 200, description = "读取自动备份策略与状态", body = ApiResponse<BackupPolicyView>))
-)]
 async fn get_backup_policy(
     State(state): State<AppState>,
 ) -> crate::api::ApiReply<BackupPolicyView> {
     ApiResponse::ok(build_backup_policy_view(&state).await)
 }
 
-#[utoipa::path(
-    put,
-    path = "/backup-policy",
-    operation_id = "database_update_backup_policy",
-    tag = "database",
-    request_body = UpdateBackupPolicyRequest,
-    responses(
-        (status = 200, description = "自动备份策略已更新并生效", body = ApiResponse<BackupPolicyView>),
-        (status = 400, description = "备份策略参数无效", body = ApiResponse<crate::api::docs::Empty>)
-    )
-)]
 async fn update_backup_policy(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,

@@ -1,35 +1,26 @@
 use crate::api::input::ApiJson as Json;
 
 use serde::Deserialize;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::AppState;
 use crate::api::ApiResponse;
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::adapters::CreateAdapterRequest)]
+#[derive(Debug, Deserialize)]
 pub struct CreateAdapterRequest {
     pub id: String,
     pub adapter_type: String,
     pub config: serde_json::Value,
 }
 
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(list_adapters))
-        .routes(routes!(create_adapter))
-        .routes(routes!(start_adapter))
-        .routes(routes!(stop_adapter))
-        .routes(routes!(delete_adapter))
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/adapters", axum::routing::get(list_adapters))
+        .route("/adapters", axum::routing::post(create_adapter))
+        .route("/adapters/{id}/start", axum::routing::post(start_adapter))
+        .route("/adapters/{id}/stop", axum::routing::post(stop_adapter))
+        .route("/adapters/{id}", axum::routing::delete(delete_adapter))
 }
 
-#[utoipa::path(
-    get,
-    path = "/adapters",
-    operation_id = "adapters_list_adapters",
-    tag = "adapters",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<super::docs::AdapterInfoSchema>>))
-)]
 async fn list_adapters(
     state: axum::extract::State<AppState>,
 ) -> crate::api::ApiReply<Vec<nuono_app::adapter::AdapterInfo>> {
@@ -37,14 +28,6 @@ async fn list_adapters(
     ApiResponse::ok(adapters)
 }
 
-#[utoipa::path(
-    post,
-    path = "/adapters",
-    operation_id = "adapters_create_adapter",
-    tag = "adapters",
-    request_body = CreateAdapterRequest,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<String>))
-)]
 async fn create_adapter(
     state: axum::extract::State<AppState>,
     Json(req): Json<CreateAdapterRequest>,
@@ -65,14 +48,6 @@ async fn create_adapter(
     }
 }
 
-#[utoipa::path(
-    post,
-    path = "/adapters/{id}/start",
-    operation_id = "adapters_start_adapter",
-    tag = "adapters",
-    params(("id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<String>))
-)]
 async fn start_adapter(
     state: axum::extract::State<AppState>,
     crate::api::input::ApiPath(id): crate::api::input::ApiPath<String>,
@@ -83,14 +58,6 @@ async fn start_adapter(
     }
 }
 
-#[utoipa::path(
-    post,
-    path = "/adapters/{id}/stop",
-    operation_id = "adapters_stop_adapter",
-    tag = "adapters",
-    params(("id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<String>))
-)]
 async fn stop_adapter(
     state: axum::extract::State<AppState>,
     crate::api::input::ApiPath(id): crate::api::input::ApiPath<String>,
@@ -101,14 +68,6 @@ async fn stop_adapter(
     }
 }
 
-#[utoipa::path(
-    delete,
-    path = "/adapters/{id}",
-    operation_id = "adapters_delete_adapter",
-    tag = "adapters",
-    params(("id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<String>))
-)]
 async fn delete_adapter(
     state: axum::extract::State<AppState>,
     crate::api::input::ApiPath(id): crate::api::input::ApiPath<String>,

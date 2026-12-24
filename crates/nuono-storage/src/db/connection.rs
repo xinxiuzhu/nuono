@@ -158,7 +158,7 @@ async fn connect_postgres(cfg: &DatabaseConfig) -> Result<DbHandles> {
 #[cfg(not(feature = "postgres"))]
 async fn connect_postgres(_cfg: &DatabaseConfig) -> Result<DbHandles> {
     Err(NuonoError::NotImplemented(
-        "当前构建未启用 nuono-storage 的 postgres 特性".into(),
+        "当前构建未启用 PostgreSQL 驱动；请在 nuono.toml 中配置 [database].url 为 postgres://... 或设置 [build].database = \"all\" 后重启重建".into(),
     ))
 }
 
@@ -238,7 +238,7 @@ async fn connect_sqlite(cfg: &DatabaseConfig) -> Result<DbHandles> {
 #[cfg(not(feature = "sqlite"))]
 async fn connect_sqlite(_cfg: &DatabaseConfig) -> Result<DbHandles> {
     Err(NuonoError::NotImplemented(
-        "当前构建未启用 nuono-storage 的 sqlite 特性".into(),
+        "当前构建未启用 SQLite 驱动；请在 nuono.toml 中配置 [database].url 为 sqlite://... 或设置 [build].database = \"all\" 后重启重建".into(),
     ))
 }
 

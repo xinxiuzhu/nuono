@@ -13,9 +13,7 @@ const POLICY_KEY_PREFIX: &str = "plugin.override_field_policy.";
 /// 采用「默认跟随插件声明、显式记录关闭项」的黑名单语义：
 /// - 列表为空时表示插件声明支持的字段全部向对应对象开放；
 /// - 将某字段键加入 `disabled_user_fields` 或 `disabled_group_fields` 后，对应对象不再能覆盖该字段，历史覆盖在运行时自动回落到站点默认。
-#[derive(
-    Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
-)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PluginOverrideFieldPolicy {
     /// 站长禁止个人自定义的字段键列表。

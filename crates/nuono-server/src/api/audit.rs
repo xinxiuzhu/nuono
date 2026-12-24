@@ -5,45 +5,31 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::AppState;
 use crate::api::ApiResponse;
 
-#[derive(Debug, Deserialize, utoipa::ToSchema, utoipa::IntoParams)]
-#[schema(as = api::audit::ListCommandLogsQuery)]
-#[into_params(parameter_in = Query)]
+#[derive(Debug, Deserialize)]
 pub struct ListCommandLogsQuery {
     /// 全库关键词检索（匹配命令名、用户 ID 或机器人 ID）。
     pub q: Option<String>,
     pub limit: Option<u64>,
     /// 游标分页：上一页最后一条的 id。
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     #[serde(default)]
     pub before_id: Option<i64>,
 }
 
-#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
-#[schema(as = api::audit::CommandLogsPage)]
+#[derive(Debug, serde::Serialize)]
 pub struct CommandLogsPage {
     pub items: Vec<nuono_runtime::audit::CommandLogRecord>,
     pub has_more: bool,
     /// 有更多数据时，下一页应传的 `before_id`。
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     #[serde(default)]
     pub next_before_id: Option<i64>,
 }
 
-#[utoipa::path(
-    get,
-    path = "/command-logs",
-    operation_id = "audit_list_command_logs",
-    tag = "audit",
-    params(ListCommandLogsQuery),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<CommandLogsPage>))
-)]
 pub async fn list_command_logs(
     State(state): State<AppState>,
     Query(query): Query<ListCommandLogsQuery>,
@@ -66,14 +52,6 @@ pub async fn list_command_logs(
     }
 }
 
-#[utoipa::path(
-    get,
-    path = "/command-logs/export",
-    operation_id = "audit_export_command_logs",
-    tag = "audit",
-    params(ListCommandLogsQuery),
-    responses((status = 200, description = "CSV 导出", body = String, content_type = "text/csv"))
-)]
 pub async fn export_command_logs(
     State(state): State<AppState>,
     Query(query): Query<ListCommandLogsQuery>,
@@ -117,9 +95,7 @@ pub async fn export_command_logs(
         .into_response()
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema, utoipa::IntoParams)]
-#[schema(as = api::audit::ListEventLogsQuery)]
-#[into_params(parameter_in = Query)]
+#[derive(Debug, Deserialize)]
 pub struct ListEventLogsQuery {
     pub event_type: Option<String>,
     /// 领域大类筛选：`account` / `bot` / `database` / `agent` / `system`。
@@ -131,37 +107,25 @@ pub struct ListEventLogsQuery {
     /// 是否包含底层高频运行动作（传 `false` 时排除 `action.execution` 等运行态噪音）。
     pub include_runtime: Option<bool>,
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     #[serde(default)]
     pub run_id: Option<i64>,
     pub limit: Option<u64>,
     /// 游标分页：上一页最后一条的 id。
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     #[serde(default)]
     pub before_id: Option<i64>,
 }
 
-#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
-#[schema(as = api::audit::EventLogsPage)]
+#[derive(Debug, serde::Serialize)]
 pub struct EventLogsPage {
     pub items: Vec<nuono_runtime::audit::EventLogRecord>,
     pub has_more: bool,
     /// 有更多数据时，下一页应传的 `before_id`。
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     #[serde(default)]
     pub next_before_id: Option<i64>,
 }
 
-#[utoipa::path(
-    get,
-    path = "/event-logs",
-    operation_id = "audit_list_event_logs",
-    tag = "audit",
-    params(ListEventLogsQuery),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<EventLogsPage>))
-)]
 pub async fn list_event_logs(
     State(state): State<AppState>,
     Query(query): Query<ListEventLogsQuery>,
@@ -190,14 +154,6 @@ pub async fn list_event_logs(
     }
 }
 
-#[utoipa::path(
-    get,
-    path = "/event-logs/export",
-    operation_id = "audit_export_event_logs",
-    tag = "audit",
-    params(ListEventLogsQuery),
-    responses((status = 200, description = "CSV 导出", body = String, content_type = "text/csv"))
-)]
 pub async fn export_event_logs(
     State(state): State<AppState>,
     Query(query): Query<ListEventLogsQuery>,
@@ -284,12 +240,15 @@ fn csv_line(fields: &[&str]) -> String {
     line
 }
 
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(list_command_logs))
-        .routes(routes!(export_command_logs))
-        .routes(routes!(list_event_logs))
-        .routes(routes!(export_event_logs))
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/command-logs", axum::routing::get(list_command_logs))
+        .route(
+            "/command-logs/export",
+            axum::routing::get(export_command_logs),
+        )
+        .route("/event-logs", axum::routing::get(list_event_logs))
+        .route("/event-logs/export", axum::routing::get(export_event_logs))
 }
 
 #[cfg(test)]

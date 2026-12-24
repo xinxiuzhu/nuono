@@ -13,7 +13,7 @@ const MAX_SCAN: Duration = Duration::from_secs(3);
 const CACHE_SECONDS: u64 = 60;
 const REBUILDABLE: &[&str] = &["deps", "build", "incremental", ".fingerprint", "examples"];
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize)]
 pub struct DiskCategory {
     pub id: String,
     pub label: String,
@@ -22,7 +22,7 @@ pub struct DiskCategory {
     pub partial: bool,
     pub note: Option<String>,
 }
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize)]
 pub struct DiskSnapshot {
     pub checked_at: String,
     pub volumes: Vec<DiskSpace>,
@@ -30,10 +30,9 @@ pub struct DiskSnapshot {
     pub clean_available: bool,
     pub clean_unavailable_reason: Option<String>,
     #[serde(skip)]
-    #[schema(ignore)]
     pub scanned: Option<Instant>,
 }
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Serialize)]
 pub struct CleanResult {
     pub removed_directories: usize,
     pub message: String,

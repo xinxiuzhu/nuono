@@ -10,6 +10,7 @@ pub struct Model {
     pub protocol: String,
     pub base_url: String,
     pub api_key: Option<String>,
+    pub extra_headers: String,
     pub enabled: bool,
     pub created_at: Option<crate::clock::UtcMillis>,
     pub updated_at: Option<crate::clock::UtcMillis>,

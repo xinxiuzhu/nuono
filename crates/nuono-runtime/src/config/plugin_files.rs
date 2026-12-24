@@ -13,7 +13,7 @@ use tokio::sync::Mutex;
 pub use nuono_plugin::config::PluginConfigHandle;
 
 /// 单项插件配置校验冲突的结构化诊断信息，供管理面板展示旧值、失败原因并引导单字段修复。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PluginConfigFieldError {
     /// 发生冲突的配置作用域：`global`、`user:<id>` 或 `group:<id>`。
     pub scope: String,
@@ -29,7 +29,7 @@ pub struct PluginConfigFieldError {
     pub reason: String,
 }
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize)]
 pub struct PluginConfigStatus {
     pub source: &'static str,
     pub path: String,
@@ -41,7 +41,7 @@ pub struct PluginConfigStatus {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub field_errors: Vec<PluginConfigFieldError>,
 }
-#[derive(Clone, Copy, Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginConfigMigrationSource {
     File,

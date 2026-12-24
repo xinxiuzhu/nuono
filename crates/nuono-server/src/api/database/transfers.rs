@@ -11,7 +11,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use tokio::io::AsyncWriteExt;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 struct UploadWorkspace {
     path: std::path::PathBuf,
@@ -32,14 +31,17 @@ impl Drop for UploadWorkspace {
     }
 }
 
-pub(super) fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(list, create))
-        .routes(routes!(import))
-        .routes(routes!(result))
-        .routes(routes!(inspect, remove))
-        .routes(routes!(download))
-        .routes(routes!(restore))
+pub(super) fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/transfers", axum::routing::get(list).post(create))
+        .route("/transfers/import", axum::routing::post(import))
+        .route("/transfers/result", axum::routing::get(result))
+        .route(
+            "/transfers/{id}",
+            axum::routing::get(inspect).delete(remove),
+        )
+        .route("/transfers/{id}/download", axum::routing::get(download))
+        .route("/transfers/{id}/restore", axum::routing::post(restore))
         .layer(DefaultBodyLimit::max(
             transfer::MAX_UPLOAD as usize + 1024 * 1024,
         ))
@@ -61,7 +63,6 @@ fn reply(result: Result<impl serde::Serialize, impl Into<OpError>>) -> crate::ap
         Err(error) => ApiResponse::from_err(&error.into().0),
     }
 }
-#[utoipa::path(get,path="/transfers",operation_id="database_transfer_list",tag="database",responses((status=200,body=ApiResponse<super::super::docs::AnyJson>)))]
 async fn list(State(state): State<AppState>) -> crate::api::ApiReply<Value> {
     let _guard = state.restore_lock.lock().await;
     reply(transfer::list(&state.paths.data).map(|items| {
@@ -75,7 +76,6 @@ async fn list(State(state): State<AppState>) -> crate::api::ApiReply<Value> {
             .collect::<Vec<_>>()
     }))
 }
-#[utoipa::path(post,path="/transfers",operation_id="database_transfer_create",tag="database",responses((status=200,body=ApiResponse<super::super::docs::AnyJson>)))]
 async fn create(State(state): State<AppState>) -> crate::api::ApiReply<Value> {
     let operations = state.database_operations.clone();
     match operations
@@ -97,7 +97,6 @@ async fn create(State(state): State<AppState>) -> crate::api::ApiReply<Value> {
         Err(error) => ApiResponse::from_err(&error),
     }
 }
-#[utoipa::path(post,path="/transfers/import",operation_id="database_transfer_import",tag="database",responses((status=200,body=ApiResponse<super::super::docs::AnyJson>)))]
 async fn import(
     State(state): State<AppState>,
     crate::api::input::ApiMultipart(mut multipart): crate::api::input::ApiMultipart,
@@ -201,7 +200,6 @@ async fn import(
     }
 }
 
-#[utoipa::path(get,path="/transfers/result",operation_id="database_transfer_result",tag="database",responses((status=200,body=ApiResponse<super::super::docs::AnyJson>)))]
 async fn result(State(state): State<AppState>) -> crate::api::ApiReply<Value> {
     reply(
         transfer::read_status(&state.paths.data).map(
@@ -209,7 +207,6 @@ async fn result(State(state): State<AppState>) -> crate::api::ApiReply<Value> {
         ),
     )
 }
-#[utoipa::path(get,path="/transfers/{id}",operation_id="database_transfer_inspect",tag="database",params(("id"=String,Path)),responses((status=200,body=ApiResponse<super::super::docs::AnyJson>)))]
 async fn inspect(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -232,7 +229,6 @@ async fn inspect(
         ),
     )
 }
-#[utoipa::path(delete,path="/transfers/{id}",operation_id="database_transfer_remove",tag="database",params(("id"=String,Path)),responses((status=200,body=ApiResponse<super::super::docs::AnyJson>)))]
 async fn remove(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -240,7 +236,6 @@ async fn remove(
     let _guard = state.restore_lock.lock().await;
     reply(transfer::remove(&state.paths.data, &id).map(|()| true))
 }
-#[utoipa::path(get,path="/transfers/{id}/download",operation_id="database_transfer_download",tag="database",params(("id"=String,Path)),responses((status=200,description="迁移包附件")))]
 async fn download(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     let _guard = state.restore_lock.lock().await;
     let path = match transfer::workspace(&state.paths.data, &id) {
@@ -270,11 +265,10 @@ async fn download(State(state): State<AppState>, Path(id): Path<String>) -> Resp
         Err(e) => ApiResponse::<()>::internal(e).into_response(),
     }
 }
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize)]
 struct RestoreTransfer {
     confirmation: String,
 }
-#[utoipa::path(post,path="/transfers/{id}/restore",operation_id="database_transfer_restore",tag="database",params(("id"=String,Path)),request_body=RestoreTransfer,responses((status=200,body=ApiResponse<super::super::docs::AnyJson>)))]
 async fn restore(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,

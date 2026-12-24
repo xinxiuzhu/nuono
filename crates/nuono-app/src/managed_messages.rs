@@ -10,7 +10,7 @@ pub const MAX_IMAGE_BASE64_BYTES: usize = 8 * 1024 * 1024;
 /// 面板附带图片外链最大字节数。
 pub const MAX_IMAGE_URL_BYTES: usize = 2048;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageType {
     #[default]
@@ -18,12 +18,10 @@ pub enum MessageType {
     Markdown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ManagedMessage {
-    #[schema(value_type = Object)]
     pub route: RuntimeBotRoute,
-    #[schema(value_type = Object)]
     pub target: DeliveryTarget,
     #[serde(default)]
     pub message: String,

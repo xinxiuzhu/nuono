@@ -41,6 +41,7 @@ fn debug_redacts_stored_provider_credentials() {
         context_window: None,
         base_url: "https://example.com/v1?token=secret-endpoint-marker".into(),
         api_key: Some("secret-key-marker".into()),
+        extra_headers: Default::default(),
         provider_enabled: true,
         name: "test model".into(),
         model_id: "test-model".into(),

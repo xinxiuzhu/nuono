@@ -8,7 +8,6 @@ use axum::{
 };
 use nuono_app::companion::{CompanionCard, CompanionInput, CompanionPreset};
 use serde::{Deserialize, Serialize};
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::role_media::HttpError;
 use crate::{
@@ -82,7 +81,7 @@ impl FromRequestParts<AppState> for CardEditor {
     }
 }
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize)]
 struct CardView {
     #[serde(flatten)]
     card: CompanionCard,
@@ -110,41 +109,44 @@ impl From<CompanionCard> for CardView {
     }
 }
 
-#[derive(Serialize, utoipa::ToSchema)]
+#[derive(Serialize)]
 struct CardList {
     active_card_id: String,
     cards: Vec<CardView>,
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CardUpdate {
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     revision: i64,
     card: CompanionInput,
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RevisionRequest {
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     revision: i64,
 }
 
-pub(super) fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(list, create))
-        .routes(routes!(get, update))
-        .routes(routes!(activate))
-        .routes(routes!(presets))
-        .routes(routes!(copy_preset))
+pub(super) fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/assistant/cards", axum::routing::get(list).post(create))
+        .route("/assistant/cards/{id}", axum::routing::get(get).put(update))
+        .route(
+            "/assistant/cards/{id}/activate",
+            axum::routing::post(activate),
+        )
+        .route("/assistant/presets", axum::routing::get(presets))
+        .route(
+            "/assistant/presets/{id}/copy",
+            axum::routing::post(copy_preset),
+        )
         .merge(media::router())
         .layer(DefaultBodyLimit::max(super::role_media::MAX_REQUEST_BYTES))
 }
 
-#[utoipa::path(get, operation_id = "companion_list", path = "/assistant/cards", tag = "ai", responses((status = 200, body = ApiResponse<CardList>)))]
 async fn list(
     State(state): State<AppState>,
     CardOwner { account_id, .. }: CardOwner,
@@ -164,7 +166,6 @@ async fn list(
     )
 }
 
-#[utoipa::path(post, operation_id = "companion_create", path = "/assistant/cards", tag = "ai", request_body = CompanionInput, responses((status = 200, body = ApiResponse<CardView>)))]
 async fn create(
     State(state): State<AppState>,
     CardEditor(account_id): CardEditor,
@@ -179,7 +180,6 @@ async fn create(
     )
 }
 
-#[utoipa::path(get, operation_id = "companion_get", path = "/assistant/cards/{id}", tag = "ai", params(("id" = String, Path)), responses((status = 200, body = ApiResponse<CardView>)))]
 async fn get(
     State(state): State<AppState>,
     CardOwner { account_id, .. }: CardOwner,
@@ -197,7 +197,6 @@ async fn get(
     )
 }
 
-#[utoipa::path(put, operation_id = "companion_update", path = "/assistant/cards/{id}", tag = "ai", params(("id" = String, Path)), request_body = CardUpdate, responses((status = 200, body = ApiResponse<CardView>)))]
 async fn update(
     State(state): State<AppState>,
     CardEditor(account_id): CardEditor,
@@ -213,7 +212,6 @@ async fn update(
     )
 }
 
-#[utoipa::path(post, operation_id = "companion_activate", path = "/assistant/cards/{id}/activate", tag = "ai", params(("id" = String, Path)), responses((status = 200, body = ApiResponse<CardView>)))]
 async fn activate(
     State(state): State<AppState>,
     CardEditor(account_id): CardEditor,
@@ -228,12 +226,10 @@ async fn activate(
     )
 }
 
-#[utoipa::path(get, operation_id = "companion_presets", path = "/assistant/presets", tag = "ai", responses((status = 200, body = ApiResponse<Vec<CompanionPreset>>)))]
 async fn presets(ApiCaller(_caller): ApiCaller) -> ApiReply<Vec<CompanionPreset>> {
     ApiResponse::ok(nuono_app::companion::presets())
 }
 
-#[utoipa::path(post, operation_id = "companion_copy_preset", path = "/assistant/presets/{id}/copy", tag = "ai", params(("id" = String, Path)), responses((status = 200, body = ApiResponse<CardView>)))]
 async fn copy_preset(
     State(state): State<AppState>,
     CardEditor(account_id): CardEditor,

@@ -7,13 +7,11 @@ use crate::{
     },
 };
 use axum::extract::State;
-use utoipa_axum::{router::OpenApiRouter, routes};
-#[derive(serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct DeploymentPolicy {
     pub required_providers: Vec<String>,
     pub platform_roles_enabled: bool,
 }
-#[utoipa::path(get,path="/service-policy",tag="system",responses((status=200,body=ApiResponse<DeploymentPolicy>)))]
 async fn get(
     State(state): State<AppState>,
     ApiCaller(caller): ApiCaller,
@@ -36,7 +34,6 @@ async fn get(
         .await,
     )
 }
-#[utoipa::path(post,path="/service-policy",tag="system",request_body=DeploymentPolicy,responses((status=200,body=ApiResponse<DeploymentPolicy>)))]
 async fn set(
     State(state): State<AppState>,
     ApiCaller(caller): ApiCaller,
@@ -61,6 +58,6 @@ async fn set(
         .await,
     )
 }
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(get, set))
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new().route("/service-policy", axum::routing::get(get).post(set))
 }

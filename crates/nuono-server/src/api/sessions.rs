@@ -2,15 +2,12 @@ use crate::api::input::ApiPath as Path;
 use axum::extract::State;
 use nuono_plugin::api::waiter::{WaitManager, WaitSnapshot};
 use serde::Serialize;
-use utoipa::ToSchema;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::AppState;
 use crate::api::ApiResponse;
 
 /// 会话信息
-#[derive(Debug, Serialize, ToSchema)]
-#[schema(as = api::sessions::SessionInfo)]
+#[derive(Debug, Serialize)]
 pub struct SessionInfo {
     /// 会话 ID
     pub session_id: String,
@@ -18,7 +15,6 @@ pub struct SessionInfo {
     pub session_type: String,
     /// 机器人ID
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub bot_id: i64,
     /// 用户 ID
     pub user_id: String,
@@ -29,8 +25,7 @@ pub struct SessionInfo {
 }
 
 /// 会话统计
-#[derive(Debug, Serialize, ToSchema)]
-#[schema(as = api::sessions::SessionStats)]
+#[derive(Debug, Serialize)]
 pub struct SessionStats {
     /// 单轮会话数量
     pub single_count: usize,
@@ -40,21 +35,14 @@ pub struct SessionStats {
     pub total: usize,
 }
 
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(list_sessions))
-        .routes(routes!(get_session_stats))
-        .routes(routes!(delete_session))
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/", axum::routing::get(list_sessions))
+        .route("/stats", axum::routing::get(get_session_stats))
+        .route("/{session_id}", axum::routing::delete(delete_session))
 }
 
 /// 获取会话列表
-#[utoipa::path(
-    get,
-    path = "/",
-    operation_id = "sessions_list_sessions",
-    tag = "sessions",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<SessionInfo>>))
-)]
 async fn list_sessions(State(state): State<AppState>) -> crate::api::ApiReply<Vec<SessionInfo>> {
     ApiResponse::ok(session_rows(&state.manager.wait_manager))
 }
@@ -80,13 +68,6 @@ fn session_rows(manager: &WaitManager) -> Vec<SessionInfo> {
 }
 
 /// 获取会话统计
-#[utoipa::path(
-    get,
-    path = "/stats",
-    operation_id = "sessions_get_session_stats",
-    tag = "sessions",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<SessionStats>))
-)]
 async fn get_session_stats(State(state): State<AppState>) -> crate::api::ApiReply<SessionStats> {
     ApiResponse::ok(session_stats(&state.manager.wait_manager.list()))
 }
@@ -101,14 +82,6 @@ fn session_stats(waits: &[WaitSnapshot]) -> SessionStats {
 }
 
 /// 删除会话
-#[utoipa::path(
-    delete,
-    path = "/{session_id}",
-    operation_id = "sessions_delete_session",
-    tag = "sessions",
-    params(("session_id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<String>))
-)]
 async fn delete_session(
     State(state): State<AppState>,
     Path(session_id): Path<String>,

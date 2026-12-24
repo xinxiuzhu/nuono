@@ -13,16 +13,14 @@ use crate::db::Database;
 use crate::entity::scheduled_tasks;
 use crate::error::Result;
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ScheduledTask {
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub id: i64,
     pub name: String,
     pub cron_expr: String,
     pub timezone: String,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub revision: i64,
     pub action_type: String,
     pub action_params: Option<String>,

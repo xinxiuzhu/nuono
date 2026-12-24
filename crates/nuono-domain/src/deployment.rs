@@ -23,8 +23,12 @@ pub fn is_reserved_plugin_name(name: &str) -> bool {
 #[serde(default)]
 pub struct BuildConfig {
     /// 构建工具选择：`"auto"`（默认，自动识别 Cargo / Forge）、`"cargo"` 或 `"forge"`。
-    #[serde(default, deserialize_with = "deserialize_build_tool")]
+    #[serde(default, deserialize_with = "deserialize_trimmed_lowercase")]
     pub tool: Option<String>,
+    /// 编译包含的数据库驱动：`"auto"`（默认，源码启动按 `database.url` 仅编当前单驱动，导出发行包默认双驱动）、
+    /// `"sqlite"`、`"postgres"` 或 `"all"`（同时包含两种驱动）。
+    #[serde(default, deserialize_with = "deserialize_trimmed_lowercase")]
+    pub database: Option<String>,
     /// 是否开启增量编译（对应 `CARGO_INCREMENTAL`）。
     pub incremental: bool,
     /// 是否在宿主应用构建中显式链接内置 Obscura 无头浏览器引擎（依赖 v8，默认关闭）。
@@ -48,12 +52,16 @@ pub struct BuildConfig {
     /// Release 调试信息级别（对应 `CARGO_PROFILE_RELEASE_DEBUG`，支持 `0` / `1` / `2` / `false` / `true` / `"none"` / `"line-tables-only"` / `"limited"` / `"full"`）。
     #[serde(default, deserialize_with = "deserialize_debug")]
     pub debug: Option<String>,
+    /// Release 代码生成单元数（对应 `CARGO_PROFILE_RELEASE_CODEGEN_UNITS`，必须大于 0；不填则交由 Cargo 自动决定）。
+    #[serde(default, alias = "codegen-units")]
+    pub codegen_units: Option<u32>,
 }
 
 impl Default for BuildConfig {
     fn default() -> Self {
         Self {
             tool: None,
+            database: None,
             incremental: DEFAULT_BUILD_INCREMENTAL,
             obscura: false,
             timeout_mins: None,
@@ -61,6 +69,7 @@ impl Default for BuildConfig {
             opt_level: None,
             lto: None,
             debug: None,
+            codegen_units: None,
         }
     }
 }
@@ -83,6 +92,13 @@ impl BuildConfig {
             && !matches!(tool, "auto" | "cargo" | "forge")
         {
             errors.push("build.tool 必须是 \"auto\"/\"cargo\"/\"forge\" 之一".to_string());
+        }
+        if let Some(database) = self.database.as_deref()
+            && !matches!(database, "auto" | "sqlite" | "postgres" | "all")
+        {
+            errors.push(
+                "build.database 必须是 \"auto\"/\"sqlite\"/\"postgres\"/\"all\" 之一".to_string(),
+            );
         }
         if let Some(jobs) = self.jobs
             && jobs == 0
@@ -110,6 +126,11 @@ impl BuildConfig {
                     .to_string(),
             );
         }
+        if let Some(codegen_units) = self.codegen_units
+            && codegen_units == 0
+        {
+            errors.push("build.codegen_units 必须大于 0".to_string());
+        }
         if errors.is_empty() {
             Ok(())
         } else {
@@ -118,7 +139,7 @@ impl BuildConfig {
     }
 }
 
-fn deserialize_build_tool<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+fn deserialize_trimmed_lowercase<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
 where
     D: Deserializer<'de>,
 {

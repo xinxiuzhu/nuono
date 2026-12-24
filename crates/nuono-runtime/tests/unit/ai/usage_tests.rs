@@ -90,6 +90,7 @@ async fn model(db: &Database, name: &str, base: &str) -> i64 {
             protocol: "openai_compatible",
             base_url: base,
             api_key: Some("local-fake-key"),
+            extra_headers: None,
         })
         .await
         .unwrap();

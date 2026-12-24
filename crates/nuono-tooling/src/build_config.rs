@@ -31,6 +31,70 @@ pub(crate) fn load_build_config(path: &Path) -> Result<BuildConfig> {
     }
     Ok(build)
 }
+
+/// 读取 `NUONO_DATABASE_URL`、`NUONO_DATABASE_URL_FILE` 或 `nuono.toml [database].url`，
+/// 供源码启动按需决定编译 `sqlite` 还是 `postgres` 驱动；读取失败或未配置时返回 `None`（回退默认 SQLite）。
+pub(crate) fn load_database_url(path: &Path) -> Option<String> {
+    if let Ok(value) = std::env::var("NUONO_DATABASE_URL") {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    if let Ok(file_path) = std::env::var("NUONO_DATABASE_URL_FILE")
+        && let Ok(content) = std::fs::read_to_string(file_path.trim())
+    {
+        let trimmed = content.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    let content = std::fs::read_to_string(path).ok()?;
+    #[derive(Default, Deserialize)]
+    struct BootstrapDatabase {
+        #[serde(default)]
+        database: DatabaseUrlSection,
+    }
+    #[derive(Default, Deserialize)]
+    struct DatabaseUrlSection {
+        #[serde(default)]
+        url: Option<String>,
+    }
+    toml::from_str::<BootstrapDatabase>(&content)
+        .ok()
+        .and_then(|cfg| cfg.database.url)
+        .map(|url| url.trim().to_string())
+        .filter(|url| !url.is_empty())
+}
+
+/// 解析本次应用构建应启用的 `nuono-server` 数据库驱动特性列表。
+///
+/// - `database = "sqlite"` / `"postgres"` / `"all"`：显式固定驱动集合。
+/// - 未填或 `database = "auto"`：导出发行包（`portable_all_default = true`）默认包含双驱动，
+///   本地源码启动按目标 `database_url` 仅编译实际使用的单驱动以节省编译内存与时间。
+pub(crate) fn resolve_database_features(
+    configured: &BuildConfig,
+    database_url: Option<&str>,
+    portable_all_default: bool,
+) -> Vec<&'static str> {
+    match configured.database.as_deref().unwrap_or("auto") {
+        "sqlite" => vec!["sqlite"],
+        "postgres" => vec!["postgres"],
+        "all" => vec!["postgres", "sqlite"],
+        _ => {
+            if portable_all_default {
+                vec!["postgres", "sqlite"]
+            } else if database_url.is_some_and(|url| {
+                let lower = url.trim().to_ascii_lowercase();
+                lower.starts_with("postgres://") || lower.starts_with("postgresql://")
+            }) {
+                vec!["postgres"]
+            } else {
+                vec!["sqlite"]
+            }
+        }
+    }
+}
 use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
@@ -475,6 +539,7 @@ pub(crate) fn build_environment_fingerprint_entries_with_tool(
     }
 
     // `nuono.toml` 中会影响最终编译产物字节的 profile 覆盖项（外部环境变量优先，避免重复记录）。
+    let codegen_units = configured.codegen_units.map(|value| value.to_string());
     for (env_key, configured_value) in [
         (
             "CARGO_PROFILE_RELEASE_OPT_LEVEL",
@@ -482,6 +547,10 @@ pub(crate) fn build_environment_fingerprint_entries_with_tool(
         ),
         ("CARGO_PROFILE_RELEASE_LTO", configured.lto.as_deref()),
         ("CARGO_PROFILE_RELEASE_DEBUG", configured.debug.as_deref()),
+        (
+            "CARGO_PROFILE_RELEASE_CODEGEN_UNITS",
+            codegen_units.as_deref(),
+        ),
     ] {
         if lookup(env_key).is_none()
             && let Some(value) = configured_value
@@ -556,6 +625,7 @@ fn apply_build_profile_overrides(
     {
         command.env("CARGO_BUILD_JOBS", jobs.to_string());
     }
+    let codegen_units = config.codegen_units.map(|value| value.to_string());
     for (env_key, configured) in [
         (
             "CARGO_PROFILE_RELEASE_OPT_LEVEL",
@@ -563,6 +633,10 @@ fn apply_build_profile_overrides(
         ),
         ("CARGO_PROFILE_RELEASE_LTO", config.lto.as_deref()),
         ("CARGO_PROFILE_RELEASE_DEBUG", config.debug.as_deref()),
+        (
+            "CARGO_PROFILE_RELEASE_CODEGEN_UNITS",
+            codegen_units.as_deref(),
+        ),
     ] {
         if let Some(value) = configured
             && environment(env_key).is_none()

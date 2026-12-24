@@ -17,12 +17,10 @@ use super::{
     require_role_assignment, require_user_management,
 };
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::account::ChangeEmailRequest)]
+#[derive(Debug, Deserialize)]
 pub struct ChangeEmailRequest {
     pub new_email: String,
     /// 当前密码。改邮箱等同于改账号找回入口，必须二次确认身份。
-    #[schema(write_only, format = Password)]
     pub current_password: String,
 }
 
@@ -31,14 +29,6 @@ pub struct ChangeEmailRequest {
 /// 发起更换邮箱：验证当前密码后，把确认码发到**新地址**。
 ///
 /// 旧邮箱在确认前保持不变，因此中途放弃不会让账号失去找回入口。
-#[utoipa::path(
-    post,
-    path = "/account/email",
-    operation_id = "account_request_email_change",
-    tag = "account",
-    request_body = ChangeEmailRequest,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<crate::api::docs::AnyJson>))
-)]
 pub(super) async fn request_email_change(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -66,11 +56,9 @@ pub(super) async fn request_email_change(
     }
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::account::UserSummary)]
+#[derive(Debug, Serialize)]
 pub struct UserSummary {
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type=String)]
     pub id: i64,
     pub username: String,
     pub email: Option<String>,
@@ -86,13 +74,6 @@ pub struct UserSummary {
 /// GET /api/users
 ///
 /// 账号列表。响应里没有 `password_hash`。
-#[utoipa::path(
-    get,
-    path = "/users",
-    operation_id = "account_list_users",
-    tag = "account",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<UserSummary>>))
-)]
 pub(super) async fn list_users(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(denied) = require_user_management(&state, &headers).await {
         return denied.into_response();
@@ -124,13 +105,11 @@ pub(super) async fn list_users(State(state): State<AppState>, headers: HeaderMap
     }
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::account::CreateUserRequest)]
+#[derive(Debug, Deserialize)]
 pub struct CreateUserRequest {
     pub username: String,
     #[serde(default)]
     pub email: Option<String>,
-    #[schema(write_only, format = Password)]
     pub password: String,
     #[serde(default)]
     pub role: Option<String>,
@@ -141,14 +120,6 @@ pub struct CreateUserRequest {
 /// 由持有 `ManageUsers` 的调用者直接建号，建出的多数是 `user` 角色。
 /// 关闭自助注册（`registration_enabled = false`）时这是唯一的加人途径，
 /// 因此账号直接是 `active`，不需要邮件验证。
-#[utoipa::path(
-    post,
-    path = "/users",
-    operation_id = "account_create_user",
-    tag = "account",
-    request_body = CreateUserRequest,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<UserSummary>))
-)]
 pub(super) async fn create_user(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -182,14 +153,6 @@ pub(super) async fn create_user(
 /// owner 专属（`AssignRoles`）。业务护栏在
 /// [`nuono_runtime::service::users::delete_user`]：不能删自己、不能删最后一个 owner、
 /// 名下还有 Bot/群归属时先转移或停用。
-#[utoipa::path(
-    delete,
-    path = "/users/{id}",
-    operation_id = "account_delete_user_handler",
-    tag = "account",
-    params(("id" = i64, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<crate::api::docs::AnyJson>))
-)]
 pub(super) async fn delete_user_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -236,8 +199,7 @@ pub(super) async fn delete_user_handler(
     }
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::account::SetRoleRequest)]
+#[derive(Debug, Deserialize)]
 pub struct SetRoleRequest {
     pub role: String,
 }
@@ -246,15 +208,6 @@ pub struct SetRoleRequest {
 ///
 /// 业务规则（禁自我降级、禁降最后一个 owner）全在
 /// [`nuono_runtime::service::users::set_user_role`] 里，这里只做鉴权、解析和文案。
-#[utoipa::path(
-    patch,
-    path = "/users/{id}/role",
-    operation_id = "account_set_user_role_handler",
-    tag = "account",
-    request_body = SetRoleRequest,
-    params(("id" = i64, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<crate::api::docs::AnyJson>))
-)]
 pub(super) async fn set_user_role_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -321,8 +274,7 @@ pub(super) async fn set_user_role_handler(
     }
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::account::SetStatusRequest)]
+#[derive(Debug, Deserialize)]
 pub struct SetStatusRequest {
     pub status: String,
 }
@@ -333,15 +285,6 @@ pub struct SetStatusRequest {
 /// 交给 admin 意味着 admin 可以踢掉所有客户甚至 owner。
 /// 业务规则（不能停自己、不能停最后一个 owner）在
 /// [`nuono_runtime::service::users::set_user_status`] 里。
-#[utoipa::path(
-    patch,
-    path = "/users/{id}/status",
-    operation_id = "account_set_user_status_handler",
-    tag = "account",
-    request_body = SetStatusRequest,
-    params(("id" = i64, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<crate::api::docs::AnyJson>))
-)]
 pub(super) async fn set_user_status_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -404,8 +347,7 @@ pub(super) async fn set_user_status_handler(
     }
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::account::SetUserAiAccessRequest)]
+#[derive(Debug, Deserialize)]
 pub struct SetUserAiAccessRequest {
     pub blocked: bool,
 }
@@ -413,15 +355,6 @@ pub struct SetUserAiAccessRequest {
 /// PATCH /api/users/{id}/ai-access
 ///
 /// 暂停或恢复指定站点账号的 AI 使用权限（自动覆盖网页对话及其绑定的全部聊天平台身份）。
-#[utoipa::path(
-    patch,
-    path = "/users/{id}/ai-access",
-    operation_id = "account_set_user_ai_access",
-    tag = "account",
-    request_body = SetUserAiAccessRequest,
-    params(("id" = i64, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<crate::api::docs::AnyJson>))
-)]
 pub(super) async fn set_user_ai_access_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -481,14 +414,13 @@ pub(super) async fn set_user_ai_access_handler(
     .into_response()
 }
 
-#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
-#[into_params(parameter_in = Query)]
+#[derive(Debug, Default, Deserialize)]
 pub(super) struct UserQuotaQuery {
     #[serde(default)]
     pub tz_offset: Option<i32>,
 }
 
-#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Default, Deserialize)]
 pub(super) struct SetUserAiQuotaRequest {
     #[serde(default)]
     pub minute_tokens: Option<u64>,
@@ -517,14 +449,6 @@ pub(super) struct SetUserAiQuotaRequest {
 /// GET /api/users/{id}/ai-quota
 ///
 /// 查询指定账号的 AI Token 周期配额与当前各周期消耗。
-#[utoipa::path(
-    get,
-    path = "/users/{id}/ai-quota",
-    operation_id = "account_get_user_ai_quota",
-    tag = "account",
-    params(("id" = i64, Path, description = "账号 ID"), UserQuotaQuery),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<crate::api::docs::AnyJson>))
-)]
 pub(super) async fn get_user_ai_quota_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -568,15 +492,6 @@ pub(super) async fn get_user_ai_quota_handler(
 /// PUT /api/users/{id}/ai-quota
 ///
 /// 更新或清空指定账号的 AI Token 周期配额（分钟 / 小时 / 日 / 月）。
-#[utoipa::path(
-    put,
-    path = "/users/{id}/ai-quota",
-    operation_id = "account_set_user_ai_quota",
-    tag = "account",
-    params(("id" = i64, Path, description = "账号 ID"), UserQuotaQuery),
-    request_body = SetUserAiQuotaRequest,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<crate::api::docs::AnyJson>))
-)]
 pub(super) async fn set_user_ai_quota_handler(
     State(state): State<AppState>,
     headers: HeaderMap,

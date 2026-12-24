@@ -11,27 +11,16 @@ use nuono_runtime::core::plugin_host::{PluginDiagnostics, PluginTriggerPolicy};
 use nuono_runtime::service::plugins::InstalledPluginInfo;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::AppState;
 
-pub use catalog::{
-    __path_detail, __path_icon, __path_list, __path_list_services, __path_list_triggers,
-    __path_runtime_overview, detail, icon, list, list_services, list_triggers, runtime_overview,
-};
-pub use config::{
-    __path_config_status, __path_reset_config_fields, __path_save_config, __path_save_scope,
-    __path_save_service, config_status, reset_config_fields, save_config, save_scope, save_service,
-};
+pub use catalog::{detail, icon, list, list_services, list_triggers, runtime_overview};
+pub use config::{config_status, reset_config_fields, save_config, save_scope, save_service};
 #[cfg(test)]
 use lifecycle::DiagnosticsBody;
-pub use lifecycle::{
-    __path_reload, __path_save_diagnostics, __path_save_trigger_policy, __path_toggle,
-    __path_trigger_policy, reload, save_diagnostics, save_trigger_policy, toggle, trigger_policy,
-};
+pub use lifecycle::{reload, save_diagnostics, save_trigger_policy, toggle, trigger_policy};
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-#[schema(as = api::plugins::PluginScopeSummary)]
+#[derive(Debug, Clone, Serialize)]
 pub struct PluginScopeSummary {
     pub group_scope: PluginScopeMode,
     pub direct_scope: PluginScopeMode,
@@ -41,8 +30,7 @@ pub struct PluginScopeSummary {
     pub denied_user_count: usize,
 }
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-#[schema(as = api::plugins::PluginScopeTargetGroupView)]
+#[derive(Debug, Clone, Serialize)]
 pub struct PluginScopeTargetGroupView {
     pub id: String,
     pub platform: String,
@@ -50,8 +38,7 @@ pub struct PluginScopeTargetGroupView {
     pub display_name: String,
 }
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-#[schema(as = api::plugins::PluginScopeTargetUserView)]
+#[derive(Debug, Clone, Serialize)]
 pub struct PluginScopeTargetUserView {
     pub id: String,
     pub username: String,
@@ -59,8 +46,7 @@ pub struct PluginScopeTargetUserView {
     pub role: String,
 }
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-#[schema(as = api::plugins::PluginAccessScopeView)]
+#[derive(Debug, Clone, Serialize)]
 pub struct PluginAccessScopeView {
     pub group_scope: PluginScopeMode,
     pub direct_scope: PluginScopeMode,
@@ -70,9 +56,8 @@ pub struct PluginAccessScopeView {
     pub denied_users: Vec<PluginScopeTargetUserView>,
 }
 
-#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schema(as = api::plugins::SavePluginAccessScopeBody)]
 pub struct SavePluginAccessScopeBody {
     pub group_scope: PluginScopeMode,
     pub direct_scope: PluginScopeMode,
@@ -86,8 +71,7 @@ pub struct SavePluginAccessScopeBody {
     pub denied_user_ids: Vec<String>,
 }
 
-#[derive(Serialize, utoipa::ToSchema)]
-#[schema(as = api::plugins::PluginListItem)]
+#[derive(Serialize)]
 pub struct PluginListItem {
     #[serde(flatten)]
     pub info: InstalledPluginInfo,
@@ -103,14 +87,12 @@ pub struct PluginListItem {
     pub config_error: Option<String>,
 }
 
-#[derive(Serialize, utoipa::ToSchema)]
-#[schema(as = api::plugins::PluginDetail)]
+#[derive(Serialize)]
 pub struct PluginDetail {
     pub name: String,
     pub display_name: String,
     pub version: String,
     pub description: String,
-    #[schema(value_type = String, example = "feature")]
     pub plugin_role: nuono_app::plugin_role::PluginRole,
     pub required_dependencies: Vec<String>,
     pub optional_dependencies: Vec<String>,
@@ -139,21 +121,18 @@ pub struct PluginDetail {
     pub config_status: nuono_runtime::config::PluginConfigStatus,
     pub commands: Vec<CommandInfo>,
     pub prefix: Vec<String>,
-    #[schema(value_type = String, example = "Everyone")]
     pub min_permission: PermissionLevel,
     pub trigger_summary: TriggerSummary,
 }
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-#[schema(as = api::plugins::MessageListenerInfo)]
+#[derive(Debug, Clone, Serialize)]
 pub struct MessageListenerInfo {
     pub description: String,
     pub text_pattern: Option<String>,
     pub segment_types: Vec<String>,
 }
 
-#[derive(Serialize, utoipa::ToSchema)]
-#[schema(as = api::plugins::CommandInfo)]
+#[derive(Serialize)]
 pub struct CommandInfo {
     pub name: String,
     pub display_name: Option<String>,
@@ -169,11 +148,9 @@ pub struct CommandInfo {
     pub strip_prefix: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::plugins::PluginServiceConfig)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PluginServiceConfig {
-    #[schema(value_type = String, example = "Everyone")]
     pub min_permission: PermissionLevel,
     pub prefix: Vec<String>,
     /// 插件自动监听的全局默认值；支持能力由详情的 message_listener 表示。
@@ -191,10 +168,8 @@ impl Default for PluginServiceConfig {
 }
 
 /// 显式服务设置补丁；未提交的字段保持原值，空列表用于明确清除。
-#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::plugins::PluginServicePatch)]
+#[derive(Debug, Default, Deserialize)]
 pub struct PluginServicePatch {
-    #[schema(value_type = Option<String>, example = "Everyone")]
     pub min_permission: Option<PermissionLevel>,
     pub prefix: Option<Vec<String>>,
     pub auto_listen_enabled: Option<bool>,
@@ -221,11 +196,9 @@ impl PluginServicePatch {
 }
 
 /// 聚合的插件运行时策略与诊断视图（`GET /api/plugins/{name}/runtime`）。
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-#[schema(as = api::plugins::PluginRuntimePolicyView)]
+#[derive(Debug, Clone, Serialize)]
 pub struct PluginRuntimePolicyView {
     pub plugin_id: String,
-    #[schema(value_type = String, example = "feature")]
     pub plugin_role: nuono_app::plugin_role::PluginRole,
     pub enabled: bool,
     pub allow_user_overrides: bool,
@@ -235,8 +208,7 @@ pub struct PluginRuntimePolicyView {
     pub config_version: String,
 }
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-#[schema(as = api::plugins::PluginRuntimeOverview)]
+#[derive(Debug, Clone, Serialize)]
 pub struct PluginRuntimeOverview {
     pub plugin_id: String,
     pub service: PluginServiceConfig,
@@ -245,8 +217,7 @@ pub struct PluginRuntimeOverview {
     pub diagnostics: PluginDiagnostics,
 }
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-#[schema(as = api::plugins::ServiceView)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ServiceView {
     pub name: String,
     pub config: SvConfig,
@@ -254,18 +225,15 @@ pub struct ServiceView {
     pub command_count: usize,
 }
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-#[schema(as = api::plugins::SvConfig)]
+#[derive(Debug, Clone, Serialize)]
 pub struct SvConfig {
-    #[schema(value_type = String, example = "Everyone")]
     pub min_permission: PermissionLevel,
     /// 服务内规则的最小优先级，保留完整有符号值。
     pub priority: i32,
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-#[schema(as = api::plugins::TriggerView)]
+#[derive(Debug, Clone, Serialize)]
 pub struct TriggerView {
     pub trigger_type: String,
     /// 生成此规则的结构化指令主名称；服务范围由外层 ServiceView 给出。
@@ -277,14 +245,12 @@ pub struct TriggerView {
     pub priority: i32,
 }
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-#[schema(as = api::plugins::ServiceListItem)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ServiceListItem {
     pub plugin: String,
     pub plugin_display_name: String,
     pub name: String,
     pub enabled: bool,
-    #[schema(value_type = String, example = "Everyone")]
     pub min_permission: PermissionLevel,
     /// 服务内规则的最小优先级，保留完整有符号值。
     pub priority: i32,
@@ -292,8 +258,7 @@ pub struct ServiceListItem {
     pub trigger_count: usize,
 }
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-#[schema(as = api::plugins::TriggerListItem)]
+#[derive(Debug, Clone, Serialize)]
 pub struct TriggerListItem {
     pub plugin_name: String,
     pub plugin_display_name: String,
@@ -304,12 +269,10 @@ pub struct TriggerListItem {
     pub block: bool,
     pub to_me: bool,
     pub priority: i32,
-    #[schema(value_type = String, example = "Everyone")]
     pub min_permission: PermissionLevel,
 }
 
-#[derive(Debug, Default, Clone, Serialize, utoipa::ToSchema)]
-#[schema(as = api::plugins::TriggerSummary)]
+#[derive(Debug, Default, Clone, Serialize)]
 pub struct TriggerSummary {
     pub total: usize,
     pub command: usize,
@@ -322,36 +285,49 @@ pub struct TriggerSummary {
     pub file: usize,
 }
 
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(
-            crate::api::personal_plugins::list,
-            crate::api::personal_plugins::save
-        ))
-        .routes(routes!(list))
-        .routes(routes!(detail))
-        .routes(routes!(runtime_overview))
-        .routes(routes!(icon))
-        .routes(routes!(save_config, reset_config_fields))
-        .routes(routes!(config_status))
-        .routes(routes!(
-            crate::api::plugin_settings::preview_import,
-            crate::api::plugin_settings::import
-        ))
-        .routes(routes!(
-            crate::api::plugin_settings::policy,
-            crate::api::plugin_settings::save_policy
-        ))
-        .routes(routes!(
-            crate::api::plugin_settings::read_delegation,
-            crate::api::plugin_settings::delegation
-        ))
-        .routes(routes!(save_service))
-        .routes(routes!(save_scope))
-        .routes(routes!(toggle))
-        .routes(routes!(reload))
-        .routes(routes!(save_diagnostics))
-        .routes(routes!(trigger_policy, save_trigger_policy))
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route(
+            "/personal",
+            axum::routing::get(crate::api::personal_plugins::list),
+        )
+        .route(
+            "/personal/{name}",
+            axum::routing::post(crate::api::personal_plugins::save),
+        )
+        .route("/", axum::routing::get(list))
+        .route("/{name}", axum::routing::get(detail))
+        .route("/{name}/runtime", axum::routing::get(runtime_overview))
+        .route("/{name}/icon", axum::routing::get(icon))
+        .route(
+            "/{name}/config",
+            axum::routing::post(save_config).delete(reset_config_fields),
+        )
+        .route("/{name}/config/status", axum::routing::get(config_status))
+        .route(
+            "/{name}/config/import",
+            axum::routing::get(crate::api::plugin_settings::preview_import)
+                .post(crate::api::plugin_settings::import),
+        )
+        .route(
+            "/{name}/policy",
+            axum::routing::get(crate::api::plugin_settings::policy)
+                .post(crate::api::plugin_settings::save_policy),
+        )
+        .route(
+            "/{name}/grant-delegation",
+            axum::routing::get(crate::api::plugin_settings::read_delegation)
+                .post(crate::api::plugin_settings::delegation),
+        )
+        .route("/{name}/service", axum::routing::post(save_service))
+        .route("/{name}/scope", axum::routing::post(save_scope))
+        .route("/{name}/toggle", axum::routing::post(toggle))
+        .route("/{name}/reload", axum::routing::post(reload))
+        .route("/{name}/diagnostics", axum::routing::post(save_diagnostics))
+        .route(
+            "/{name}/trigger-policy",
+            axum::routing::get(trigger_policy).patch(save_trigger_policy),
+        )
 }
 
 async fn plugin_service_config(state: &AppState, name: &str) -> PluginServiceConfig {

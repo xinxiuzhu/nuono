@@ -14,14 +14,25 @@ use nuono_runtime::{
     auth::Capability,
     error::{NuonoError, Result},
 };
-use utoipa_axum::{router::OpenApiRouter, routes};
 
-pub(super) fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(start))
-        .routes(routes!(poll))
-        .routes(routes!(cancel))
-        .routes(routes!(complete))
+pub(super) fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route(
+            "/bot-instance-types/{adapter}/qr-login",
+            axum::routing::post(start),
+        )
+        .route(
+            "/bot-instance-qr-logins/{id}/poll",
+            axum::routing::post(poll),
+        )
+        .route(
+            "/bot-instance-qr-logins/{id}",
+            axum::routing::delete(cancel),
+        )
+        .route(
+            "/bot-instance-qr-logins/{id}/complete",
+            axum::routing::post(complete),
+        )
 }
 
 async fn owner(state: &AppState, caller: Option<Extension<CallerIdentity>>) -> Result<i64> {
@@ -32,9 +43,6 @@ async fn owner(state: &AppState, caller: Option<Extension<CallerIdentity>>) -> R
     }
 }
 
-#[utoipa::path(post, path = "/bot-instance-types/{adapter}/qr-login", operation_id = "bot_instances_qr_start", tag = "bot_instances",
-    params(("adapter" = String, Path)),
-    responses((status = 200, description = "申请二维码；不返回临时密钥或机器人凭据", body = ApiResponse<QrLoginView>)))]
 async fn start(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,
@@ -55,9 +63,6 @@ async fn start(
     }
 }
 
-#[utoipa::path(post, path = "/bot-instance-qr-logins/{id}/poll", operation_id = "bot_instances_qr_poll", tag = "bot_instances",
-    params(("id" = String, Path)),
-    responses((status = 200, description = "查询绑定结果；只返回公开配置", body = ApiResponse<QrLoginView>)))]
 async fn poll(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,
@@ -78,9 +83,6 @@ async fn poll(
     }
 }
 
-#[utoipa::path(delete, path = "/bot-instance-qr-logins/{id}", operation_id = "bot_instances_qr_cancel", tag = "bot_instances",
-    params(("id" = String, Path)),
-    responses((status = 200, description = "释放临时绑定会话，不删除已保存的实例", body = ApiResponse<String>)))]
 async fn cancel(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,
@@ -100,9 +102,6 @@ async fn cancel(
     }
 }
 
-#[utoipa::path(post, path = "/bot-instance-qr-logins/{id}/complete", operation_id = "bot_instances_qr_complete", tag = "bot_instances",
-    params(("id" = String, Path)), request_body = CreateBotInstanceRequest,
-    responses((status = 200, description = "用已绑定凭据保存实例；同会话重试返回原实例", body = ApiResponse<BotInstanceView>)))]
 async fn complete(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,

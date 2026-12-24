@@ -6,19 +6,20 @@ use nuono_runtime::service::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::AppState;
 use crate::api::ApiResponse;
 
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(ping_bot))
-        .routes(routes!(send_test_message))
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/{bot_id}/ping", axum::routing::post(ping_bot))
+        .route(
+            "/{bot_id}/test-message",
+            axum::routing::post(send_test_message),
+        )
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::bots::BotPingResponse)]
+#[derive(Debug, Serialize)]
 pub struct BotPingResponse {
     /// 当前连接上的账号已确认在线。
     pub online: bool,
@@ -35,11 +36,9 @@ impl From<BotStatus> for BotPingResponse {
     }
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::bots::SendTestMessageBody)]
+#[derive(Debug, Deserialize)]
 pub struct SendTestMessageBody {
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub user_id: i64,
     pub message: String,
 }
@@ -60,13 +59,6 @@ fn bot_sender(
         .ok_or_else(|| format!("Bot {bot_id} 没有活动连接"))
 }
 
-#[utoipa::path(
-    get,
-    path = "/api/bots",
-    operation_id = "bots_get_bots",
-    tag = "bots",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<BotStatus>>))
-)]
 pub async fn get_bots(State(state): State<AppState>) -> crate::api::ApiReply<Vec<BotStatus>> {
     match get_bot_list_with_runtime(&state.db, &state.manager.bot_states).await {
         Ok(bots) => ApiResponse::ok(bots),
@@ -74,14 +66,6 @@ pub async fn get_bots(State(state): State<AppState>) -> crate::api::ApiReply<Vec
     }
 }
 
-#[utoipa::path(
-    delete,
-    path = "/api/bots/{bot_id}",
-    operation_id = "bots_delete_bot_handler",
-    tag = "bots",
-    params(("bot_id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<super::docs::Empty>))
-)]
 pub async fn delete_bot_handler(
     State(state): State<AppState>,
     Path(bot_id): Path<String>,
@@ -102,14 +86,6 @@ pub async fn delete_bot_handler(
     }
 }
 
-#[utoipa::path(
-    post,
-    path = "/{bot_id}/ping",
-    operation_id = "bots_ping_bot",
-    tag = "bots",
-    params(("bot_id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<BotPingResponse>))
-)]
 pub async fn ping_bot(
     State(state): State<AppState>,
     caller: Option<axum::Extension<crate::middleware::CallerIdentity>>,
@@ -155,15 +131,6 @@ pub async fn ping_bot(
     }
 }
 
-#[utoipa::path(
-    post,
-    path = "/{bot_id}/test-message",
-    operation_id = "bots_send_test_message",
-    tag = "bots",
-    request_body = SendTestMessageBody,
-    params(("bot_id" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<super::docs::Empty>))
-)]
 pub async fn send_test_message(
     State(state): State<AppState>,
     caller: Option<axum::Extension<crate::middleware::CallerIdentity>>,

@@ -404,6 +404,7 @@ fn prepare_application(
     root: &Path,
     profile: &str,
     config_path: &Path,
+    portable_all_db_default: bool,
 ) -> Result<PreparedApplication> {
     let build_config = crate::build_config::load_build_config(config_path)?;
     let selected = extensions(root)?;
@@ -411,12 +412,16 @@ fn prepare_application(
         .iter()
         .map(|(_, path)| source_identity(path))
         .collect::<Result<Vec<_>>>()?;
-    let host_features: &[&str] = if build_config.obscura {
-        &["obscura"]
-    } else {
-        &[]
-    };
-    let (mut manifest, main) = generate_with_sources(root, &selected, &sources, host_features)?;
+    let database_url = crate::build_config::load_database_url(config_path);
+    let mut host_features = crate::build_config::resolve_database_features(
+        &build_config,
+        database_url.as_deref(),
+        portable_all_db_default,
+    );
+    if build_config.obscura {
+        host_features.push("obscura");
+    }
+    let (mut manifest, main) = generate_with_sources(root, &selected, &sources, &host_features)?;
     manifest.push_str("\n[[bin]]\nname=\"nuono-application-candidate\"\npath=\"src/main.rs\"\n");
     let cargo_profile = if profile == "debug" {
         "dev".to_string()
@@ -447,7 +452,7 @@ pub fn build_locked(
 ) -> Result<PathBuf> {
     let build_started = Instant::now();
     let preparation = crate::startup_progress::Stage::new("扫描插件和适配器源码并准备应用工程");
-    let prepared = prepare_application(root, profile, config_path)?;
+    let prepared = prepare_application(root, profile, config_path, false)?;
     let project = lock.target.join("nuono-app");
     if let Some(build_fingerprint) = fingerprint::compute_build_fingerprint(
         root,
@@ -577,9 +582,54 @@ pub fn build_candidate_prepared_locked(
     reuse: bool,
     network: &SourceNetwork,
 ) -> Result<artifacts::ValidatedCandidate> {
+    build_candidate_prepared_locked_with_db_mode(
+        root,
+        profile,
+        output,
+        lock,
+        config_path,
+        reuse,
+        false,
+        network,
+    )
+}
+
+/// 导出可移植发行包专用入口：`build.database` 为默认 `auto` 时同时编译 `sqlite` 与 `postgres` 双驱动。
+pub(crate) fn build_release_candidate_locked(
+    root: &Path,
+    profile: &str,
+    output: Option<BuildOutput>,
+    lock: &ApplicationBuildLock,
+    config_path: &Path,
+    reuse: bool,
+    network: &SourceNetwork,
+) -> Result<artifacts::ValidatedCandidate> {
+    build_candidate_prepared_locked_with_db_mode(
+        root,
+        profile,
+        output,
+        lock,
+        config_path,
+        reuse,
+        true,
+        network,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_candidate_prepared_locked_with_db_mode(
+    root: &Path,
+    profile: &str,
+    output: Option<BuildOutput>,
+    lock: &ApplicationBuildLock,
+    config_path: &Path,
+    reuse: bool,
+    portable_all_db_default: bool,
+    network: &SourceNetwork,
+) -> Result<artifacts::ValidatedCandidate> {
     let build_started = Instant::now();
     let preparation = crate::startup_progress::Stage::new("扫描插件和适配器源码并准备应用工程");
-    let prepared = prepare_application(root, profile, config_path)?;
+    let prepared = prepare_application(root, profile, config_path, portable_all_db_default)?;
     build_prepared_application_locked(
         root,
         prepared,
@@ -748,7 +798,7 @@ pub fn needs_prebuild_locked(
     lock: &ApplicationBuildLock,
     config_path: &Path,
 ) -> Result<bool> {
-    let prepared = prepare_application(root, profile, config_path)?;
+    let prepared = prepare_application(root, profile, config_path, false)?;
     if artifacts::has_pending_publication_journal(&lock.target, &prepared.profile_directory)? {
         // 上次产物发布留有未恢复日志时，必须先交给启动器恢复，不在运行期内叠加新构建。
         return Ok(false);

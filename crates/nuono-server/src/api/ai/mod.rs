@@ -27,8 +27,6 @@ use nuono_runtime::db::AgentMemoryRecord;
 #[cfg(test)]
 use runs::{AgentRunResponse, AgentRunSummaryResponse, authorize_run_operator};
 
-use utoipa_axum::{router::OpenApiRouter, routes};
-
 use crate::AppState;
 
 #[cfg(test)]
@@ -53,52 +51,120 @@ pub(super) async fn public_memory(
         .filter(|row| !private_scope(&row.scope_key)))
 }
 
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(config::get_ai_config))
-        .routes(routes!(config::update_ai_config))
-        .routes(routes!(config::test_vector_store))
-        .routes(routes!(
-            config::get_default_user_quota,
-            config::set_default_user_quota
-        ))
-        .routes(routes!(
-            config::get_default_group_quota,
-            config::set_default_group_quota
-        ))
-        .routes(routes!(chat::chat))
-        .routes(routes!(chat::chat_stream))
-        .routes(routes!(chat::list_conversations))
-        .routes(routes!(chat::delete_conversation))
-        .routes(routes!(tools::list_tool_catalog))
-        .routes(routes!(tools::list_tool_receipts))
-        .routes(routes!(tools::list_tool_approvals))
-        .routes(routes!(tools::get_tool_approval))
-        .routes(routes!(tools::decide_tool_approval))
-        .routes(routes!(runs::list_agent_runs))
-        .routes(routes!(runs::get_agent_run))
-        .routes(routes!(runs::steer_agent_run))
-        .routes(routes!(runs::cancel_agent_run))
-        .routes(routes!(runs::collect_agent_children))
-        .routes(routes!(runs::resume_agent_approval))
-        .routes(routes!(sessions::list_ai_sessions))
-        .routes(routes!(sessions::get_ai_session))
-        .routes(routes!(memories::list_memories))
-        .routes(routes!(memories::list_session_summaries))
-        .routes(routes!(memories::get_memory_graph))
-        .routes(routes!(memories::maintain_memories))
-        .routes(routes!(memories::sleep_consolidate_memories))
-        .routes(routes!(memories::list_persona_evolutions))
-        .routes(routes!(memories::lock_persona_evolution))
-        .routes(routes!(memories::rollback_persona_evolution))
-        .routes(routes!(memories::pin_memory))
-        .routes(routes!(memories::create_memory))
-        .routes(routes!(memories::purge_expired_memories))
-        .routes(routes!(
-            memories::get_memory,
-            memories::update_memory,
-            memories::delete_memory
-        ))
+pub fn router() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/config", axum::routing::get(config::get_ai_config))
+        .route("/config", axum::routing::post(config::update_ai_config))
+        .route(
+            "/vector-store/test",
+            axum::routing::post(config::test_vector_store),
+        )
+        .route(
+            "/default-user-quota",
+            axum::routing::get(config::get_default_user_quota).put(config::set_default_user_quota),
+        )
+        .route(
+            "/default-group-quota",
+            axum::routing::get(config::get_default_group_quota)
+                .put(config::set_default_group_quota),
+        )
+        .route("/chat", axum::routing::post(chat::chat))
+        .route("/chat/stream", axum::routing::post(chat::chat_stream))
+        .route(
+            "/conversations",
+            axum::routing::get(chat::list_conversations),
+        )
+        .route(
+            "/conversations/{session}",
+            axum::routing::delete(chat::delete_conversation),
+        )
+        .route(
+            "/tools/catalog",
+            axum::routing::get(tools::list_tool_catalog),
+        )
+        .route(
+            "/tool-receipts",
+            axum::routing::get(tools::list_tool_receipts),
+        )
+        .route(
+            "/tool-approvals",
+            axum::routing::get(tools::list_tool_approvals),
+        )
+        .route(
+            "/tool-approvals/{id}",
+            axum::routing::get(tools::get_tool_approval),
+        )
+        .route(
+            "/tool-approvals/{id}/decision",
+            axum::routing::post(tools::decide_tool_approval),
+        )
+        .route("/runs", axum::routing::get(runs::list_agent_runs))
+        .route("/runs/{id}", axum::routing::get(runs::get_agent_run))
+        .route(
+            "/runs/{id}/steer",
+            axum::routing::post(runs::steer_agent_run),
+        )
+        .route(
+            "/runs/{id}/cancel",
+            axum::routing::post(runs::cancel_agent_run),
+        )
+        .route(
+            "/runs/{id}/collect",
+            axum::routing::post(runs::collect_agent_children),
+        )
+        .route(
+            "/tool-approvals/{id}/resume",
+            axum::routing::post(runs::resume_agent_approval),
+        )
+        .route("/sessions", axum::routing::get(sessions::list_ai_sessions))
+        .route(
+            "/sessions/{session_id}",
+            axum::routing::get(sessions::get_ai_session),
+        )
+        .route("/memories", axum::routing::get(memories::list_memories))
+        .route(
+            "/summaries",
+            axum::routing::get(memories::list_session_summaries),
+        )
+        .route(
+            "/memories/graph",
+            axum::routing::get(memories::get_memory_graph),
+        )
+        .route(
+            "/memories/maintain",
+            axum::routing::post(memories::maintain_memories),
+        )
+        .route(
+            "/memories/sleep",
+            axum::routing::post(memories::sleep_consolidate_memories),
+        )
+        .route(
+            "/personas/evolutions",
+            axum::routing::get(memories::list_persona_evolutions),
+        )
+        .route(
+            "/personas/evolutions/lock",
+            axum::routing::patch(memories::lock_persona_evolution),
+        )
+        .route(
+            "/personas/evolutions/rollback",
+            axum::routing::post(memories::rollback_persona_evolution),
+        )
+        .route(
+            "/memories/{id}/pin",
+            axum::routing::patch(memories::pin_memory),
+        )
+        .route("/memories", axum::routing::post(memories::create_memory))
+        .route(
+            "/memories/expired/purge",
+            axum::routing::post(memories::purge_expired_memories),
+        )
+        .route(
+            "/memories/{id}",
+            axum::routing::get(memories::get_memory)
+                .put(memories::update_memory)
+                .delete(memories::delete_memory),
+        )
 }
 
 #[cfg(test)]

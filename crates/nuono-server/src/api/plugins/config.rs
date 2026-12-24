@@ -10,15 +10,6 @@ use super::{
     build_access_scope_view, ensure_plugin_accessible, expected_revision, plugin_service_config,
 };
 
-#[utoipa::path(
-    post,
-    path = "/{name}/config",
-    operation_id = "plugins_save_config",
-    tag = "plugins",
-    request_body = HashMap<String, nuono_runtime::config::ConfigValue>,
-    params(("name" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<crate::api::docs::Empty>))
-)]
 pub async fn save_config(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -54,9 +45,6 @@ pub async fn save_config(
     }
 }
 
-#[utoipa::path(delete, path = "/{name}/config", operation_id = "plugins_reset_config_fields",
-    tag = "plugins", request_body = Vec<String>, params(("name" = String, Path)),
-    responses((status = 200, description = "删除指定显式覆盖，恢复继承默认值", body = ApiResponse<crate::api::docs::Empty>)))]
 pub async fn reset_config_fields(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -83,15 +71,6 @@ pub async fn reset_config_fields(
     }
 }
 
-#[utoipa::path(
-    post,
-    path = "/{name}/service",
-    operation_id = "plugins_save_service",
-    tag = "plugins",
-    request_body = PluginServicePatch,
-    params(("name" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<PluginServiceConfig>))
-)]
 pub async fn save_service(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -125,15 +104,6 @@ pub async fn save_service(
     }
 }
 
-#[utoipa::path(
-    post,
-    path = "/{name}/scope",
-    operation_id = "plugins_save_scope",
-    tag = "plugins",
-    request_body = SavePluginAccessScopeBody,
-    params(("name" = String, Path)),
-    responses((status = 200, description = "保存插件的站点级生效范围", body = ApiResponse<PluginAccessScopeView>))
-)]
 pub async fn save_scope(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
@@ -208,14 +178,6 @@ pub async fn save_scope(
     }
 }
 
-#[utoipa::path(
-    get,
-    path = "/{name}/config/status",
-    operation_id = "plugins_config_status",
-    tag = "plugins",
-    params(("name" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<nuono_runtime::config::PluginConfigStatus>))
-)]
 pub async fn config_status(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,

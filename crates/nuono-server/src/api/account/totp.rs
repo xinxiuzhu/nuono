@@ -30,23 +30,18 @@ pub(super) async fn own_account(
     }
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::account::TotpPasswordRequest)]
+#[derive(Debug, Deserialize)]
 pub struct TotpPasswordRequest {
-    #[schema(write_only, format = Password)]
     pub password: String,
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::account::TotpConfirmRequest)]
+#[derive(Debug, Deserialize)]
 pub struct TotpConfirmRequest {
     pub code: String,
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::account::TotpRecoveryRequest)]
+#[derive(Debug, Deserialize)]
 pub struct TotpRecoveryRequest {
-    #[schema(write_only, format = Password)]
     pub password: String,
     pub code: String,
 }
@@ -55,14 +50,6 @@ pub struct TotpRecoveryRequest {
 ///
 /// 开启向导第一步：生成 secret 落库（`totp_enabled` 仍为 false），明文只在这里返回
 /// 一次。前端据此展示 otpauth 链接/二维码；不落日志。
-#[utoipa::path(
-    post,
-    path = "/account/totp/enroll",
-    operation_id = "account_totp_enroll",
-    tag = "account",
-    request_body = TotpPasswordRequest,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<crate::api::docs::AnyJson>))
-)]
 pub(super) async fn totp_enroll(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -93,14 +80,6 @@ pub(super) async fn totp_enroll(
 ///
 /// 开启向导第二步：用验证器里当前显示的码确认，通过后启用并生成恢复码。
 /// 恢复码明文只返回这一次。
-#[utoipa::path(
-    post,
-    path = "/account/totp/confirm",
-    operation_id = "account_totp_confirm",
-    tag = "account",
-    request_body = TotpConfirmRequest,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<crate::api::docs::AnyJson>))
-)]
 pub(super) async fn totp_confirm(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -137,14 +116,6 @@ pub(super) async fn totp_confirm(
 ///
 /// 关闭两步验证并清空 secret 与恢复码。需要当前密码：会话被盗时不能让攻击者
 /// 顺手关掉唯一的多因素防线。
-#[utoipa::path(
-    post,
-    path = "/account/totp/disable",
-    operation_id = "account_totp_disable",
-    tag = "account",
-    request_body = TotpPasswordRequest,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<crate::api::docs::AnyJson>))
-)]
 pub(super) async fn totp_disable(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -182,14 +153,6 @@ pub(super) async fn totp_disable(
 ///
 /// 重新生成恢复码（旧码全部作废）。要求当前密码 + 一个有效验证码：
 /// 这是给「丢了恢复码但验证器还在」的人用的，验证器也没了请找管理员重置。
-#[utoipa::path(
-    post,
-    path = "/account/totp/recovery",
-    operation_id = "account_totp_regenerate_recovery",
-    tag = "account",
-    request_body = TotpRecoveryRequest,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<crate::api::docs::AnyJson>))
-)]
 pub(super) async fn totp_regenerate_recovery(
     State(state): State<AppState>,
     headers: HeaderMap,

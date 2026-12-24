@@ -15,8 +15,7 @@ pub use nuono_storage::plugins::MAX_SLOW_PLUGIN_THRESHOLD_MS;
 pub const SLOW_PLUGIN_THRESHOLD_MS: u64 = nuono_storage::plugins::DEFAULT_SLOW_PLUGIN_THRESHOLD_MS;
 const SLOW_WARNING_INTERVAL: Duration = Duration::from_secs(30);
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, utoipa::ToSchema)]
-#[schema(as = core::plugin_host::PluginSlowCall)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PluginSlowCall {
     pub callback: String,
     pub duration_ms: f64,
@@ -26,8 +25,7 @@ pub struct PluginSlowCall {
 /// 当前进程生命周期内的插件回调统计快照。耗时统计涵盖所有已完成调用（含报错及 `.await` 等待时间），
 /// 被取消的调用单独记数，满足 `calls = completed_calls + cancelled_calls + in_flight`。
 /// 慢调用计数（`slow_calls`）仅统计已完成的调用，未完成的调用反映在 `in_flight` 中。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, utoipa::ToSchema)]
-#[schema(as = core::plugin_host::PluginDiagnostics)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PluginDiagnostics {
     pub calls: u64,
     pub completed_calls: u64,

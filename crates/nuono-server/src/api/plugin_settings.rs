@@ -12,7 +12,6 @@ use nuono_runtime::{
     db::plugin_global_settings::PluginPolicyPatch,
 };
 
-#[utoipa::path(operation_id="plugin_settings_policy",get,path="/{name}/policy",tag="plugins",params(("name"=String,Path)),responses((status=200,body=ApiResponse<super::docs::AnyJson>)))]
 pub async fn policy(
     State(state): State<AppState>,
     ApiCaller(caller): ApiCaller,
@@ -45,7 +44,6 @@ pub async fn policy(
     .await;
     ApiResponse::from_result(result)
 }
-#[utoipa::path(operation_id="plugin_settings_save_policy",post,path="/{name}/policy",tag="plugins",params(("name"=String,Path)),request_body=PluginPolicyPatch,responses((status=200,body=ApiResponse<super::docs::AnyJson>)))]
 pub async fn save_policy(
     State(state): State<AppState>,
     ApiCaller(caller): ApiCaller,
@@ -92,7 +90,6 @@ pub async fn save_policy(
     }
 }
 
-#[utoipa::path(operation_id="plugin_settings_preview_import",get,path="/{name}/config/import",tag="plugins",params(("name"=String,Path)),responses((status=200,body=ApiResponse<PluginImportPreview>)))]
 pub async fn preview_import(
     State(state): State<AppState>,
     ApiCaller(caller): ApiCaller,
@@ -103,7 +100,6 @@ pub async fn preview_import(
     }
     ApiResponse::from_result(state.plugin_config.preview_import(&name).await)
 }
-#[utoipa::path(operation_id="plugin_settings_import",post,path="/{name}/config/import",tag="plugins",params(("name"=String,Path)),request_body=PluginImportRequest,responses((status=200,body=ApiResponse<super::docs::Empty>)))]
 pub async fn import(
     State(state): State<AppState>,
     ApiCaller(caller): ApiCaller,
@@ -121,12 +117,11 @@ pub async fn import(
     )
 }
 
-#[derive(serde::Deserialize, utoipa::ToSchema)]
+#[derive(serde::Deserialize)]
 pub struct DelegationBody {
     all_plugins: bool,
     plugin_ids: Vec<String>,
 }
-#[utoipa::path(operation_id="plugin_settings_read_delegation",get,path="/{name}/grant-delegation",tag="plugins",params(("name"=String,Path)),responses((status=200,body=ApiResponse<super::docs::AnyJson>)))]
 pub async fn read_delegation(
     State(state): State<AppState>,
     ApiCaller(caller): ApiCaller,
@@ -171,7 +166,6 @@ fn decode_delegation(
         .map(Option::unwrap_or_default)
 }
 
-#[utoipa::path(operation_id="plugin_settings_delegation",post,path="/{name}/grant-delegation",tag="plugins",params(("name"=String,Path)),request_body=DelegationBody,responses((status=200,body=ApiResponse<super::docs::Empty>)))]
 pub async fn delegation(
     State(state): State<AppState>,
     ApiCaller(caller): ApiCaller,

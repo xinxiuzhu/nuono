@@ -15,7 +15,7 @@ const MAX_QUERY_BYTES: usize = 256;
 const DOWNLOAD_CHUNK_BYTES: usize = 32 * 1024;
 const SKIPPED_LINE: &str = "[该日志行过长或仅剩部分内容，已跳过；可继续分段查看其他日志]";
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Serialize)]
 pub struct LogFileInfo {
     pub name: String,
     pub size_bytes: u64,
@@ -24,7 +24,7 @@ pub struct LogFileInfo {
     pub is_active: bool,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Serialize)]
 pub struct LogFileList {
     pub enabled: bool,
     pub retention_days: u64,
@@ -42,7 +42,7 @@ pub struct LogCleanupResult {
     pub total_size_bytes: u64,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Serialize)]
 pub struct LogFileLine {
     /// 行起点的字节偏移；超长行跳过提示使用本段起点。
     pub offset: u64,
@@ -50,7 +50,7 @@ pub struct LogFileLine {
     pub truncated: bool,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Serialize)]
 pub struct LogFilePage {
     pub name: String,
     pub size_bytes: u64,

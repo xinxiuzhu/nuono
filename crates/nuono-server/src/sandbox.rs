@@ -22,7 +22,6 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant};
-use utoipa::ToSchema;
 
 const MAX_SESSIONS: usize = 32;
 const MAX_OWNER_SESSIONS: usize = 4;
@@ -38,7 +37,7 @@ const MAX_MESSAGE_IMAGES: usize = 4;
 const SESSION_TTL: Duration = Duration::from_secs(30 * 60);
 const PROCESS_TIMEOUT: Duration = Duration::from_secs(120);
 
-#[derive(Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CreateSession {
     pub message_type: String,
@@ -54,7 +53,7 @@ fn default_role() -> String {
     "member".into()
 }
 
-#[derive(Deserialize, ToSchema)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SendMessage {
     #[serde(default)]
@@ -65,7 +64,7 @@ pub(crate) struct SendMessage {
     pub media_ids: Vec<String>,
 }
 
-#[derive(Clone, Serialize, ToSchema)]
+#[derive(Clone, Serialize)]
 pub(crate) struct UploadedChatMedia {
     pub media_id: String,
     pub url: String,
@@ -81,7 +80,7 @@ struct AttachedImage {
     data_uri: String,
 }
 
-#[derive(Clone, Serialize, ToSchema)]
+#[derive(Clone, Serialize)]
 pub(crate) struct SandboxMessage {
     pub seq: u64,
     pub id: String,
@@ -93,7 +92,7 @@ pub(crate) struct SandboxMessage {
     pub error: Option<String>,
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize)]
 pub(crate) struct SessionSnapshot {
     pub id: String,
     pub bot_id: String,
@@ -114,7 +113,7 @@ enum SessionMode {
     Test,
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize)]
 pub(crate) struct MessageReceipt {
     pub id: String,
     pub seq: u64,

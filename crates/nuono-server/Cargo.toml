@@ -9,6 +9,9 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
+default = ["postgres", "sqlite"]
+postgres = ["nuono-runtime/postgres"]
+sqlite = ["nuono-runtime/sqlite"]
 # 按需链接内置 Obscura 无头浏览器引擎（供 AI 本机浏览器抓取与插件浏览器能力使用）。
 obscura = ["nuono-runtime/obscura", "nuono-plugin/obscura"]
 
@@ -19,7 +22,7 @@ nuono-adapter = { workspace = true }
 nuono-plugin = { workspace = true }
 nuono-app = { workspace = true }
 nuono-agent = { workspace = true }
-nuono-runtime = { workspace = true }
+nuono-runtime = { workspace = true, default-features = false }
 # 数据库备份/恢复与隔离库测试统一使用 SeaORM。
 sea-orm = { workspace = true }
 urlencoding = { workspace = true }
@@ -49,11 +52,6 @@ reqwest = { workspace = true }
 # 异步工具
 futures = { workspace = true }
 async-trait = { workspace = true }
-
-# 接口文档
-utoipa = { workspace = true, features = ["axum_extras"] }
-utoipa-axum = { workspace = true }
-utoipa-swagger-ui = { workspace = true }
 
 # 会话与内容摘要
 sha2 = { workspace = true }

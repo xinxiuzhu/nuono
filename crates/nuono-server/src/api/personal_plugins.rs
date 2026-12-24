@@ -13,7 +13,6 @@ use nuono_runtime::{
     service::plugin_configuration,
 };
 
-#[utoipa::path(operation_id="personal_plugins_list",get,path="/personal",tag="plugins",responses((status=200,body=ApiResponse<Vec<super::docs::AnyJson>>)))]
 pub async fn list(
     State(state): State<AppState>,
     ApiCaller(caller): ApiCaller,
@@ -54,7 +53,6 @@ pub async fn list(
     ApiResponse::from_result(result)
 }
 
-#[utoipa::path(operation_id="personal_plugins_save",post,path="/personal/{name}",tag="plugins",params(("name"=String,Path)),request_body=OverridePatch,responses((status=200,body=ApiResponse<super::docs::AnyJson>)))]
 pub async fn save(
     State(state): State<AppState>,
     ApiCaller(caller): ApiCaller,

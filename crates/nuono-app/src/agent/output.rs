@@ -6,7 +6,7 @@ use nuono_error::{NuonoError, Result};
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// 外接聊天平台私聊触发 AI 回复的方式。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PrivateTriggerMode {
     /// 私聊任意消息直接触发 AI 回复。
@@ -19,7 +19,7 @@ pub enum PrivateTriggerMode {
 }
 
 /// 平台或单次回复的引用原消息策略。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QuoteReplyMode {
     /// 智能自动：根据发消息瞬间的实时会话活跃度、回复耗时与私聊/群聊语境决定是否引用。

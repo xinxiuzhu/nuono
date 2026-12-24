@@ -6,11 +6,10 @@ use crate::persona::{PersonaInput, PersonaRecord};
 
 pub const MAX_COMPANION_CARDS: u64 = 32;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CompanionCard {
     pub id: String,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub user_id: i64,
     pub name: String,
     pub description: String,
@@ -22,7 +21,6 @@ pub struct CompanionCard {
     pub reference_text: String,
     pub language: String,
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub revision: i64,
     pub updated_at: String,
 }
@@ -74,7 +72,7 @@ impl CompanionCard {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct CompanionInput {
     pub name: String,
@@ -125,7 +123,7 @@ impl CompanionInput {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompanionPreset {
     pub id: String,
     #[serde(flatten)]

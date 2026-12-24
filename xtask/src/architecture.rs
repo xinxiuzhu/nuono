@@ -627,7 +627,7 @@ pub fn run(root: &Path) -> Result<()> {
                 "crates/nuono-tooling/src/source_build",
                 "crates/nuono-tooling/src/source_build.rs",
             ][..],
-            r"\b(?:crate|super)\s*::\s*(?:api|source_operations|source_startup)\b|\b(?:axum|utoipa_axum|AppState)\b",
+            r"\b(?:crate|super)\s*::\s*(?:api|source_operations|source_startup)\b|\b(?:axum|AppState)\b",
             "source build mechanisms must not depend on HTTP or operation/startup orchestration",
         ),
         (
@@ -635,12 +635,12 @@ pub fn run(root: &Path) -> Result<()> {
                 "crates/nuono-server/src/source_operations.rs",
                 "crates/nuono-server/src/source_operations",
             ][..],
-            r"\b(?:crate|super)\s*::\s*(?:api|source_startup)\b|\b(?:axum|utoipa_axum|AppState)\b",
+            r"\b(?:crate|super)\s*::\s*(?:api|source_startup)\b|\b(?:axum|AppState)\b",
             "source operations use host capabilities and build mechanisms, not HTTP or startup",
         ),
         (
             &["crates/nuono-server/src/source_startup.rs"][..],
-            r"\bcrate\s*::\s*api\b|\b(?:axum|utoipa_axum|AppState)\b",
+            r"\bcrate\s*::\s*api\b|\b(?:axum|AppState)\b",
             "source startup must not depend on HTTP",
         ),
     ] {

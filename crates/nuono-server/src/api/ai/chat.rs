@@ -16,8 +16,7 @@ use crate::api::input::{ApiJson as Json, ApiPath as Path};
 use nuono_runtime::ai::{AiService, ChatMessage, ChatRequest};
 use nuono_runtime::service::ai_models::build_chat_provider;
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[schema(as = api::ai::ChatPayload)]
+#[derive(Debug, Deserialize)]
 pub struct ChatPayload {
     pub messages: Vec<ChatMessagePayload>,
     #[serde(default)]
@@ -26,33 +25,22 @@ pub struct ChatPayload {
     pub model: Option<String>,
     #[serde(default)]
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     pub model_id: Option<i64>,
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone, utoipa::ToSchema)]
-#[schema(as = api::ai::ChatMessagePayload)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct ChatMessagePayload {
     pub role: String,
     pub content: String,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::ai::ChatResponsePayload)]
+#[derive(Debug, Serialize)]
 pub struct ChatResponsePayload {
     pub content: String,
     pub model: String,
 }
 
 /// 管理员直连 LLM 调试对话接口（不经过插件指令管线；普通用户网页对话请使用 `/api/chat`，个人助手请使用 `/api/assistant`）。
-#[utoipa::path(
-    post,
-    path = "/chat",
-    operation_id = "ai_chat",
-    tag = "ai",
-    request_body = ChatPayload,
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<ChatResponsePayload>))
-)]
 pub(super) async fn chat(
     State(state): State<AppState>,
     caller: Option<axum::Extension<crate::middleware::CallerIdentity>>,
@@ -137,7 +125,17 @@ pub(super) async fn chat(
 
     let requested_model = model_name.clone();
     let provider_name = provider.service_name().to_owned();
-    let req = ChatRequest::new(messages).with_model(model_name);
+    let mut req = ChatRequest::new(messages).with_model(model_name);
+    if let Some(sid) = body
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        req = req.with_session_id(nuono_app::model_catalog::stable_session_uuid(&format!(
+            "web_ai:{sid}"
+        )));
+    }
 
     let timeout = snapshot.ai.provider_timeout_secs.clamp(1, 300);
     let started_at_ms = nuono_runtime::clock::db_now().timestamp_millis();
@@ -377,14 +375,6 @@ async fn persist_web_chat_run(
     Ok(())
 }
 
-#[utoipa::path(
-    post,
-    path = "/chat/stream",
-    operation_id = "ai_chat_stream",
-    tag = "ai",
-    request_body = ChatPayload,
-    responses((status = 200, description = "SSE 流；data 为 JSON 分片（delta_content、finish_reason 等）或 error 对象，流结束时关闭连接", body = String, content_type = "text/event-stream"))
-)]
 pub(super) async fn chat_stream(
     State(state): State<AppState>,
     caller: Option<axum::Extension<crate::middleware::CallerIdentity>>,
@@ -464,7 +454,17 @@ pub(super) async fn chat_stream(
             })
             .collect();
 
-        let req = ChatRequest::new(messages).with_model(model_name);
+        let mut req = ChatRequest::new(messages).with_model(model_name);
+        if let Some(sid) = body
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            req = req.with_session_id(nuono_app::model_catalog::stable_session_uuid(&format!(
+                "web_ai:{sid}"
+            )));
+        }
 
         let mut stream_rx = match provider.chat_stream(req).await {
             Ok(rx) => rx,
@@ -548,31 +548,21 @@ pub(super) async fn chat_stream(
         .into_response()
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::ai::ConversationMessage)]
+#[derive(Debug, Serialize)]
 pub struct ConversationMessage {
     #[serde(with = "nuono_domain::scalar::i64_string")]
-    #[schema(value_type = String)]
     pub id: i64,
     pub role: String,
     pub content: String,
     pub timestamp: Option<String>,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[schema(as = api::ai::ConversationSession)]
+#[derive(Debug, Serialize)]
 pub struct ConversationSession {
     pub session_id: String,
     pub messages: Vec<ConversationMessage>,
 }
 
-#[utoipa::path(
-    get,
-    path = "/conversations",
-    operation_id = "ai_list_conversations",
-    tag = "ai",
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<Vec<ConversationSession>>))
-)]
 pub(super) async fn list_conversations(
     State(state): State<AppState>,
 ) -> crate::api::ApiReply<Vec<ConversationSession>> {
@@ -619,14 +609,6 @@ pub(super) fn present_conversation_content(role: String, content: String) -> (St
     ("user".into(), content)
 }
 
-#[utoipa::path(
-    delete,
-    path = "/conversations/{session}",
-    operation_id = "ai_delete_conversation",
-    tag = "ai",
-    params(("session" = String, Path)),
-    responses((status = 200, description = "操作结果；请同时检查 success 与 error", body = ApiResponse<crate::api::docs::Empty>))
-)]
 pub(super) async fn delete_conversation(
     State(state): State<AppState>,
     Path(session): Path<String>,

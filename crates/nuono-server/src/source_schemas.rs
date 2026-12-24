@@ -5,9 +5,8 @@ use nuono_tooling::{
     sdk_profile::{ExtensionSdkProfile, SdkProfileSource, SdkTier},
     source_build::{BuildArtifact, FailedExtension, SourceKind, SourcePlugin},
 };
-#[derive(serde::Serialize, utoipa::ToSchema)]
+#[derive(serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-#[schema(as = SdkTier)]
 #[allow(dead_code)]
 pub(crate) enum SdkTierSchema {
     Standard,
@@ -18,9 +17,8 @@ const _: fn(SdkTier) = |tier| match tier {
     SdkTier::Standard | SdkTier::HostExt | SdkTier::Adapter => (),
 };
 
-#[derive(serde::Serialize, utoipa::ToSchema)]
+#[derive(serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-#[schema(as = SdkProfileSource)]
 #[allow(dead_code)]
 pub(crate) enum SdkProfileSourceSchema {
     LocalSource,
@@ -33,15 +31,12 @@ const _: fn(SdkProfileSource) = |source| match source {
     | SdkProfileSource::RemoteManifest => (),
 };
 
-#[derive(serde::Serialize, utoipa::ToSchema)]
-#[schema(as = ExtensionSdkProfile)]
+#[derive(serde::Serialize)]
 #[allow(dead_code)]
 pub(crate) struct ExtensionSdkProfileSchema {
-    #[schema(value_type = SdkTierSchema)]
     pub sdk_tier: SdkTier,
     pub sdk_crates: Vec<String>,
     pub capabilities: Vec<String>,
-    #[schema(value_type = SdkProfileSourceSchema)]
     pub source: SdkProfileSource,
 }
 const _: fn(&ExtensionSdkProfile) = |profile| {
@@ -56,9 +51,8 @@ const _: fn(&ExtensionSdkProfile) = |profile| {
     let _: &Vec<String> = capabilities;
     let _: &SdkProfileSource = source;
 };
-#[derive(serde::Serialize, utoipa::ToSchema)]
+#[derive(serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-#[schema(as = SourceKind)]
 #[allow(dead_code)]
 pub(crate) enum SourceKindSchema {
     Plugin,
@@ -69,12 +63,10 @@ const _: fn(SourceKind) = |kind| match kind {
     SourceKind::Adapter => (),
 };
 
-#[derive(serde::Serialize, utoipa::ToSchema)]
-#[schema(as = SourcePlugin)]
+#[derive(serde::Serialize)]
 #[allow(dead_code)]
 pub(crate) struct SourcePluginSchema {
     #[serde(default)]
-    #[schema(value_type = SourceKindSchema)]
     pub kind: SourceKind,
     pub id: String,
     pub package: String,
@@ -102,14 +94,12 @@ const _: fn(&SourcePlugin) = |source| {
     let _: &Option<String> = runtime_name;
 };
 
-#[derive(serde::Serialize, utoipa::ToSchema)]
-#[schema(as = BuildArtifact)]
+#[derive(serde::Serialize)]
 #[allow(dead_code)]
 pub(crate) struct BuildArtifactSchema {
     pub id: String,
     pub profile: String,
     pub sha256: String,
-    #[schema(value_type = Vec<SourcePluginSchema>)]
     pub sources: Vec<SourcePlugin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_fingerprint: Option<String>,
@@ -129,12 +119,10 @@ const _: fn(&BuildArtifact) = |source| {
     let _: &Option<String> = build_fingerprint;
 };
 
-#[derive(serde::Serialize, utoipa::ToSchema)]
-#[schema(as = FailedExtension)]
+#[derive(serde::Serialize)]
 #[allow(dead_code)]
 pub(crate) struct FailedExtensionSchema {
     #[serde(default)]
-    #[schema(value_type = SourceKindSchema)]
     pub kind: SourceKind,
     pub id: String,
     pub package: String,
@@ -153,12 +141,10 @@ const _: fn(&FailedExtension) = |source| {
     let _: &String = summary;
 };
 
-#[derive(serde::Serialize, utoipa::ToSchema)]
-#[schema(as = StoreJob)]
+#[derive(serde::Serialize)]
 #[allow(dead_code)]
 pub(crate) struct StoreJobSchema {
     #[serde(default)]
-    #[schema(value_type = SourceKindSchema)]
     pub kind: SourceKind,
     pub id: String,
     pub plugin_id: String,
@@ -187,15 +173,12 @@ pub(crate) struct StoreJobSchema {
     pub purge_config: bool,
     #[serde(default)]
     pub purge_data: bool,
-    #[schema(value_type = Option<SourcePluginSchema>)]
     pub expected: Option<SourcePlugin>,
     /// 本次任务编译产出的可执行文件完整插件清单与二进制 SHA-256 摘要。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schema(value_type = Option<BuildArtifactSchema>)]
     pub artifact: Option<BuildArtifact>,
     /// 编译阶段由 `rustc` 精准归因的失败扩展列表。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schema(value_type = Vec<FailedExtensionSchema>)]
     pub failed_extensions: Vec<FailedExtension>,
     #[serde(default)]
     pub owner_pid: u32,

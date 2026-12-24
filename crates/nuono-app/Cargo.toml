@@ -10,7 +10,6 @@ publish.workspace = true
 description = "Event processing and action execution use cases for Nuono"
 
 [dependencies]
-utoipa = { workspace = true }
 sea-orm = { workspace = true }
 regex = { workspace = true }
 anyhow = { workspace = true }

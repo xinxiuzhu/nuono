@@ -19,7 +19,7 @@ pub trait ConfigurationMigration: Send + Sync {
 }
 
 /// 配置字段类型
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum ConfigFieldType {
     Text,
@@ -35,7 +35,7 @@ pub enum ConfigFieldType {
 }
 
 /// Select 字段的选项
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ConfigFieldOption {
     pub label: String,
     pub value: String,
@@ -90,7 +90,7 @@ impl<L: Clone + Into<String>, V: Clone + Into<String>> From<&(L, V)> for ConfigF
 }
 
 /// 字段的声明式表单信息，只来自插件代码，不从用户配置文件推断。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, utoipa::ToSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ConfigFieldUi {
     #[serde(skip_serializing_if = "is_zero")]
@@ -122,7 +122,6 @@ pub struct ConfigFieldUi {
     /// object_list 的已知字段；key_value 可使用单个数字字段描述每个值。
     /// 未知对象键仍由插件保留。
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    #[schema(no_recursion)]
     pub fields: Vec<PluginConfigField>,
     /// object_list 内的唯一标识字段。
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -138,14 +137,14 @@ pub struct ConfigFieldUi {
     pub hint: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ConfigFieldVisibility {
     pub key: String,
     pub value: serde_json::Value,
 }
 
 /// 从另一个声明为 JSON 数组的字段读取标签和值。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ConfigFieldOptionsSource {
     pub key: String,
     pub value_key: String,
@@ -161,7 +160,7 @@ fn is_zero(value: &i32) -> bool {
 ///
 /// 每个插件通过 `config_fields()` 声明自己可配置的字段。
 /// 前端根据这些声明自动生成配置表单，后端根据约束校验保存的值。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PluginConfigField {
     /// 字段键名（TOML key）
     pub key: String,
@@ -185,12 +184,10 @@ pub struct PluginConfigField {
     /// Number 类型的最小值
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(default, with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     pub min: Option<i64>,
     /// Number 类型的最大值
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(default, with = "nuono_domain::scalar::optional_i64_string")]
-    #[schema(value_type = Option<String>)]
     pub max: Option<i64>,
     /// 分组（用于 UI 分段显示）
     #[serde(skip_serializing_if = "Option::is_none")]

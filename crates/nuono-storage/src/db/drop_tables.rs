@@ -19,7 +19,7 @@ use crate::{
 const MAX_DROP_TABLES: usize = 64;
 
 /// 批量删除非核心数据表的请求载荷。
-#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DropTablesRequest {
     /// 待删除的精确表名列表（至少 1 张，最多 64 张）。
@@ -29,7 +29,7 @@ pub struct DropTablesRequest {
 }
 
 /// 批量删除数据表的执行回执。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DropTablesResult {
     /// 实际执行删除的表名列表（按外键安全顺序排列）。
     pub dropped_tables: Vec<String>,
@@ -40,7 +40,7 @@ pub struct DropTablesResult {
 }
 
 /// 批量清空非核心数据表记录的请求载荷。
-#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TruncateTablesRequest {
     /// 待清空的精确表名列表（至少 1 张，最多 64 张）。
@@ -50,7 +50,7 @@ pub struct TruncateTablesRequest {
 }
 
 /// 批量清空数据表记录的执行回执。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TruncateTablesResult {
     /// 实际已清空记录的表名列表（按外键安全顺序排列）。
     pub truncated_tables: Vec<String>,

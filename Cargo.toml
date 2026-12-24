@@ -25,7 +25,7 @@ default-members = ["crates/nuono-cli"]
 exclude = ["adapters/*", "xtask/fixtures/adapter-host"]
 
 [workspace.package]
-version = "0.0.25"
+version = "0.0.26"
 edition = "2024"
 authors = ["Nuono Team"]
 rust-version = "1.100.1"
@@ -78,14 +78,6 @@ http = "1.1"
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7", features = ["cors", "fs", "trace", "sensitive-headers", "request-id", "set-header", "compression-gzip", "compression-br"] }
 reqwest = { version = "0.13", features = ["json", "stream"] }
-
-# OpenAPI 文档
-# 锁定 OpenAPI 相关依赖的精确版本，确保独立生成的应用中 schema 类型完全一致。
-# 官方版本已包含 ZIP 9 修复（zip 9.1.1），因此改用 crates.io 版本替代之前的 git 修订号锁定。
-utoipa = { version = "=6.0.0", features = ["axum_extras", "chrono"] }
-utoipa-axum = { version = "=0.3.0" }
-# 直接使用 Cargo 依赖内置的 UI 静态资源，避免在 build.rs 中从 GitHub 下载 ZIP 包。
-utoipa-swagger-ui = { version = "=10.0.2", features = ["axum", "vendored"] }
 
 # 配置
 toml = { version = "1.1" }
