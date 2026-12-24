@@ -5,11 +5,20 @@ use crate::AppState;
 use crate::api::ApiResponse;
 use crate::api::input::ApiJson as Json;
 use crate::middleware::CallerIdentity;
-use axum::{Extension, extract::State};
-use nuono_runtime::config::{ConfigValue, CoreCommandPolicy, CoreCommandsConfig};
+use axum::{
+    Extension,
+    extract::State,
+    http::{HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use nuono_runtime::config::{
+    ConfigValue, CoreCommandPolicy, CoreCommandsConfig, HelpCardConfig, is_safe_help_card_filename,
+};
 use nuono_runtime::core::TriggerRegistry;
-use nuono_runtime::core_commands::{CoreCommandPermission, ResolvedCoreCommand, resolve_commands};
+use nuono_runtime::core_commands::{CoreCommandPermission, resolve_commands};
 use serde::{Deserialize, Serialize};
+use tokio::fs;
+use uuid::Uuid;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -62,9 +71,18 @@ pub struct CoreCommandItemView {
 }
 
 #[derive(Debug, Serialize)]
+pub struct HelpCardConfigView {
+    pub appearance: String,
+    pub background_blur: u8,
+    pub banner_url: Option<String>,
+    pub background_url: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct CoreCommandsConfigView {
     pub prefix: String,
     pub commands: Vec<CoreCommandItemView>,
+    pub help_card: HelpCardConfigView,
 }
 
 #[derive(Debug, Deserialize)]
@@ -77,13 +95,42 @@ pub struct UpdateCoreCommandPolicy {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct UpdateHelpCardPayload {
+    pub appearance: String,
+    #[serde(default)]
+    pub background_blur: Option<u8>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct UpdateCoreCommandsPayload {
     pub prefix: String,
     pub commands: Vec<UpdateCoreCommandPolicy>,
+    #[serde(default)]
+    pub help_card: Option<UpdateHelpCardPayload>,
 }
 
-fn core_config_view(prefix: String, resolved: Vec<ResolvedCoreCommand>) -> CoreCommandsConfigView {
-    let commands = resolved
+fn help_card_view(config: &HelpCardConfig) -> HelpCardConfigView {
+    let banner_url = config
+        .banner_file
+        .as_deref()
+        .filter(|name| is_safe_help_card_filename(name))
+        .map(|name| format!("/api/commands/core/help-card/image/banner?v={name}"));
+    let background_url = config
+        .background_file
+        .as_deref()
+        .filter(|name| is_safe_help_card_filename(name))
+        .map(|name| format!("/api/commands/core/help-card/image/background?v={name}"));
+    HelpCardConfigView {
+        appearance: config.effective_appearance().to_owned(),
+        background_blur: config.background_blur,
+        banner_url,
+        background_url,
+    }
+}
+
+fn core_config_view(config: &CoreCommandsConfig) -> CoreCommandsConfigView {
+    let prefix = config.effective_prefix().to_owned();
+    let commands = resolve_commands(config)
         .into_iter()
         .map(|item| CoreCommandItemView {
             id: item.definition.key.into(),
@@ -100,7 +147,11 @@ fn core_config_view(prefix: String, resolved: Vec<ResolvedCoreCommand>) -> CoreC
             builtin_triggers: item.builtin_triggers,
         })
         .collect();
-    CoreCommandsConfigView { prefix, commands }
+    CoreCommandsConfigView {
+        prefix,
+        commands,
+        help_card: help_card_view(&config.help_card),
+    }
 }
 
 pub async fn list_commands(
@@ -202,8 +253,8 @@ fn append_core_commands(result: &mut Vec<CommandView>, config: &CoreCommandsConf
 pub async fn get_core_config(
     State(state): State<AppState>,
 ) -> crate::api::ApiReply<CoreCommandsConfigView> {
-    let (prefix, resolved) = state.manager.core_commands.resolved().await;
-    ApiResponse::ok(core_config_view(prefix, resolved))
+    let config = state.manager.core_commands.current_config().await;
+    ApiResponse::ok(core_config_view(&config))
 }
 
 pub async fn update_core_config(
@@ -224,11 +275,16 @@ pub async fn update_core_config(
             aliases: item.aliases,
         });
     }
-    let next = CoreCommandsConfig {
-        prefix: body.prefix,
-        policies,
+    let (appearance, background_blur) = match body.help_card {
+        Some(hc) => (Some(hc.appearance), hc.background_blur),
+        None => (None, None),
     };
-    let saved = match state.manager.core_commands.update_config(next).await {
+    let saved = match state
+        .manager
+        .core_commands
+        .update_editable_config(body.prefix, policies, appearance, background_blur)
+        .await
+    {
         Ok(saved) => saved,
         Err(error) => return ApiResponse::from_err(&error),
     };
@@ -241,22 +297,212 @@ pub async fn update_core_config(
         serde_json::json!({
             "prefix": saved.effective_prefix(),
             "policies": saved.policies,
+            "help_card_appearance": saved.help_card.effective_appearance(),
+            "help_card_background_blur": saved.help_card.background_blur,
             "source": "dashboard",
         }),
     )
     .await;
-    let prefix = saved.effective_prefix().to_owned();
-    let resolved = resolve_commands(&saved);
-    ApiResponse::ok(core_config_view(prefix, resolved))
+    ApiResponse::ok(core_config_view(&saved))
+}
+
+fn help_card_image_extension(content_type: &str) -> Option<&'static str> {
+    match content_type {
+        "image/jpeg" | "image/jpg" => Some("jpg"),
+        "image/png" => Some("png"),
+        "image/webp" => Some("webp"),
+        "image/gif" => Some("gif"),
+        _ => None,
+    }
+}
+
+fn help_card_image_content_type(filename: &str) -> &'static str {
+    let lower = filename.to_ascii_lowercase();
+    if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else if lower.ends_with(".gif") {
+        "image/gif"
+    } else {
+        "image/jpeg"
+    }
+}
+
+fn is_valid_help_card_slot(slot: &str) -> bool {
+    matches!(slot, "banner" | "background")
+}
+
+async fn get_help_card_image(
+    State(state): State<AppState>,
+    crate::api::input::ApiPath(slot): crate::api::input::ApiPath<String>,
+) -> Response {
+    if !is_valid_help_card_slot(&slot) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let config = state.manager.core_commands.current_config().await;
+    let filename = match slot.as_str() {
+        "banner" => config.help_card.banner_file,
+        "background" => config.help_card.background_file,
+        _ => None,
+    };
+    let Some(name) = filename.filter(|value| is_safe_help_card_filename(value)) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let path = state.paths.help_card_assets().join(&name);
+    let Ok(bytes) = fs::read(&path).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let content_type = help_card_image_content_type(&name);
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
+            (
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, no-store"),
+            ),
+            (
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            ),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+async fn upload_help_card_image(
+    State(state): State<AppState>,
+    crate::api::input::ApiPath(slot): crate::api::input::ApiPath<String>,
+    caller: Option<Extension<CallerIdentity>>,
+    crate::api::input::ApiMultipart(mut multipart): crate::api::input::ApiMultipart,
+) -> crate::api::ApiReply<CoreCommandsConfigView> {
+    if !is_valid_help_card_slot(&slot) {
+        return ApiResponse::bad_request("仅支持上传 banner（顶图）或 background（背景图）");
+    }
+
+    let upload_dir = state.paths.help_card_assets();
+    if let Err(error) = fs::create_dir_all(&upload_dir).await {
+        return ApiResponse::internal(error);
+    }
+
+    loop {
+        let field = match multipart.next_field().await {
+            Ok(Some(field)) => field,
+            Ok(None) => break,
+            Err(error) => return super::input::multipart_error(error),
+        };
+        if field.name().unwrap_or("") != "file" {
+            continue;
+        }
+        let content_type = field.content_type().unwrap_or("").to_owned();
+        let Some(ext) = help_card_image_extension(&content_type) else {
+            return crate::api::ApiReply::error(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "仅支持 PNG、JPEG、WebP 或 GIF 图片",
+            );
+        };
+        let data = match field.bytes().await {
+            Ok(bytes) => bytes,
+            Err(error) => return super::input::multipart_error(error),
+        };
+        if let Err(error) = nuono_plugin::help::validate_help_backdrop_image(&data) {
+            return ApiResponse::bad_request(error.to_string());
+        }
+
+        let filename = format!("{slot}-{}.{}", Uuid::new_v4(), ext);
+        let filepath = upload_dir.join(&filename);
+        if let Err(error) = fs::write(&filepath, &data).await {
+            return ApiResponse::internal(error);
+        }
+
+        let (saved, previous) = match state
+            .manager
+            .core_commands
+            .update_help_card_asset(&slot, Some(filename.clone()))
+            .await
+        {
+            Ok(result) => result,
+            Err(error) => {
+                let _ = fs::remove_file(&filepath).await;
+                return ApiResponse::from_err(&error);
+            }
+        };
+
+        if let Some(old) = previous
+            && old != filename
+            && is_safe_help_card_filename(&old)
+        {
+            let _ = fs::remove_file(upload_dir.join(old)).await;
+        }
+
+        let actor = caller.map(|caller| caller.0.username);
+        let _ = nuono_runtime::audit::record_event(
+            &state.db,
+            "core_commands.help_card_image_upload",
+            None,
+            actor.as_deref(),
+            serde_json::json!({ "slot": slot, "filename": filename, "source": "dashboard" }),
+        )
+        .await;
+        return ApiResponse::ok(core_config_view(&saved));
+    }
+
+    ApiResponse::bad_request("未找到上传的图片文件")
+}
+
+async fn delete_help_card_image(
+    State(state): State<AppState>,
+    crate::api::input::ApiPath(slot): crate::api::input::ApiPath<String>,
+    caller: Option<Extension<CallerIdentity>>,
+) -> crate::api::ApiReply<CoreCommandsConfigView> {
+    if !is_valid_help_card_slot(&slot) {
+        return ApiResponse::bad_request("仅支持清除 banner（顶图）或 background（背景图）");
+    }
+    let (saved, previous) = match state
+        .manager
+        .core_commands
+        .update_help_card_asset(&slot, None)
+        .await
+    {
+        Ok(result) => result,
+        Err(error) => return ApiResponse::from_err(&error),
+    };
+    if let Some(old) = previous
+        && is_safe_help_card_filename(&old)
+    {
+        let _ = fs::remove_file(state.paths.help_card_assets().join(old)).await;
+    }
+    let actor = caller.map(|caller| caller.0.username);
+    let _ = nuono_runtime::audit::record_event(
+        &state.db,
+        "core_commands.help_card_image_delete",
+        None,
+        actor.as_deref(),
+        serde_json::json!({ "slot": slot, "source": "dashboard" }),
+    )
+    .await;
+    ApiResponse::ok(core_config_view(&saved))
 }
 
 pub fn router() -> axum::Router<AppState> {
+    let help_card_image_router = axum::Router::new()
+        .route(
+            "/core/help-card/image/{slot}",
+            axum::routing::get(get_help_card_image)
+                .post(upload_help_card_image)
+                .delete(delete_help_card_image),
+        )
+        .layer(axum::extract::DefaultBodyLimit::max(6 * 1024 * 1024));
+
     axum::Router::new()
         .route("/", axum::routing::get(list_commands))
         .route(
             "/core/config",
             axum::routing::get(get_core_config).put(update_core_config),
         )
+        .merge(help_card_image_router)
         .route("/{name}/toggle", axum::routing::post(toggle_command))
 }
 
@@ -426,6 +672,7 @@ mod tests {
                 permission: Some(CoreCommandPermission::GroupAdmin),
                 aliases: vec!["菜单".into()],
             }],
+            help_card: HelpCardConfig::default(),
         };
         append_core_commands(&mut commands, &config);
         let matching: Vec<_> = commands

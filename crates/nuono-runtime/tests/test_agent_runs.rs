@@ -1219,9 +1219,7 @@ async fn steering_during_final_inference_gets_another_turn_and_other_bots_are_in
         runtime
             .handle_text(context("include the followup"))
             .await
-            .unwrap()
-            .content
-            .contains("补充消息")
+            .is_none()
     );
     gate.released.notify_one();
     assert_eq!(task.await.unwrap().content, "updated answer");

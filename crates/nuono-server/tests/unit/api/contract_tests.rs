@@ -1067,7 +1067,7 @@ async fn core_commands_config_toggle_and_safety_floor_contract() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     }
 
-    // 保存自定义前缀、快捷别名与权限升级。
+    // 保存自定义前缀、快捷别名、权限策略与系统卡片外观（含背景模糊度）。
     let (status, updated) = f
         .authenticated_json(
             "PUT",
@@ -1077,14 +1077,21 @@ async fn core_commands_config_toggle_and_safety_floor_contract() {
                 "prefix": "小助手",
                 "commands": [
                     {"id": "help", "enabled": true, "permission": "Everyone", "aliases": ["菜单", "菜单"]},
-                    {"id": "status", "enabled": true, "permission": "GroupAdmin", "aliases": ["/status"]},
+                    {"id": "status", "enabled": true, "permission": "BotAdmin", "aliases": ["/status"]},
+                    {"id": "clear", "enabled": true, "permission": "GroupAdmin", "aliases": []},
                     {"id": "restart", "enabled": true, "permission": "BotAdmin", "aliases": []}
-                ]
+                ],
+                "help_card": {
+                    "appearance": "light",
+                    "background_blur": 14
+                }
             }),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{updated}");
     assert_eq!(updated["data"]["prefix"], "小助手");
+    assert_eq!(updated["data"]["help_card"]["appearance"], "light");
+    assert_eq!(updated["data"]["help_card"]["background_blur"], 14);
     let help_item = updated["data"]["commands"]
         .as_array()
         .unwrap()
@@ -1123,8 +1130,10 @@ async fn core_commands_config_toggle_and_safety_floor_contract() {
     assert_eq!(core_items[0]["name"], "help");
     assert_eq!(core_items[0]["aliases"], json!(["菜单"]));
     assert_eq!(core_items[1]["name"], "status");
-    assert_eq!(core_items[1]["permission"], "GroupAdmin");
+    assert_eq!(core_items[1]["permission"], "BotAdmin");
+    assert_eq!(core_items[1]["min_permission"], "BotAdmin");
     assert_eq!(core_items[2]["name"], "clear");
+    assert_eq!(core_items[2]["permission"], "GroupAdmin");
     assert_eq!(core_items[2]["min_permission"], "Everyone");
     assert_eq!(core_items[3]["name"], "bind");
     assert_eq!(core_items[3]["min_permission"], "Everyone");

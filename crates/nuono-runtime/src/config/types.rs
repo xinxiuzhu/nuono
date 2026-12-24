@@ -41,6 +41,122 @@ pub struct CoreCommandPolicy {
     pub aliases: Vec<String>,
 }
 
+/// 系统卡片外观默认皮肤（深色毛玻璃）。
+pub const DEFAULT_HELP_CARD_APPEARANCE: &str = "dark";
+/// 系统卡片自定义背景默认模糊半径（像素）。
+pub const DEFAULT_HELP_CARD_BACKGROUND_BLUR: u8 = 8;
+/// 系统卡片自定义背景最大模糊半径（像素）。
+pub const MAX_HELP_CARD_BACKGROUND_BLUR: u8 = 24;
+const MAX_HELP_CARD_ASSET_FILENAME_CHARS: usize = 128;
+
+fn default_help_card_appearance() -> String {
+    DEFAULT_HELP_CARD_APPEARANCE.to_owned()
+}
+
+const fn default_help_card_background_blur() -> u8 {
+    DEFAULT_HELP_CARD_BACKGROUND_BLUR
+}
+
+/// 系统卡片外观配置（`nuono 帮助` 与 `nuono 状态` 共用的皮肤、自定义顶图、背景图与模糊度）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HelpCardConfig {
+    /// 卡片皮肤：`dark`（深色毛玻璃，默认）或 `light`（浅色磨砂）。
+    #[serde(default = "default_help_card_appearance")]
+    pub appearance: String,
+    /// 自定义顶部横幅图片文件名（存放于 `data/assets/help-card/`，留空使用内置星环顶图）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banner_file: Option<String>,
+    /// 自定义全局背景图片文件名（存放于 `data/assets/help-card/`，留空使用默认氛围底色）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_file: Option<String>,
+    /// 自定义全局背景图模糊半径（`0..=24`，`0` 表示清晰原图不模糊）。
+    #[serde(default = "default_help_card_background_blur")]
+    pub background_blur: u8,
+}
+
+impl Default for HelpCardConfig {
+    fn default() -> Self {
+        Self {
+            appearance: default_help_card_appearance(),
+            banner_file: None,
+            background_file: None,
+            background_blur: DEFAULT_HELP_CARD_BACKGROUND_BLUR,
+        }
+    }
+}
+
+impl HelpCardConfig {
+    /// 返回归一化后的外观配置，清理空白、非法文件名并钳制模糊度范围。
+    pub fn normalized(&self) -> Self {
+        let appearance = match self.appearance.trim().to_ascii_lowercase().as_str() {
+            "light" => "light".to_owned(),
+            _ => DEFAULT_HELP_CARD_APPEARANCE.to_owned(),
+        };
+        let clean_file = |value: &Option<String>| -> Option<String> {
+            value
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+        };
+        Self {
+            appearance,
+            banner_file: clean_file(&self.banner_file),
+            background_file: clean_file(&self.background_file),
+            background_blur: self.background_blur.min(MAX_HELP_CARD_BACKGROUND_BLUR),
+        }
+    }
+
+    /// 校验皮肤取值、模糊度范围及素材文件名安全性（禁止目录穿越）。
+    pub fn validate(&self) -> std::result::Result<(), Vec<String>> {
+        let mut errors = Vec::new();
+        let appearance = self.appearance.trim().to_ascii_lowercase();
+        if appearance != "dark" && appearance != "light" {
+            errors.push("系统卡片皮肤仅支持 dark（深色）或 light（浅色）".to_owned());
+        }
+        if self.background_blur > MAX_HELP_CARD_BACKGROUND_BLUR {
+            errors.push(format!(
+                "背景模糊度必须在 0 ~ {MAX_HELP_CARD_BACKGROUND_BLUR} 之间"
+            ));
+        }
+        for (label, value) in [
+            ("顶图文件名", self.banner_file.as_deref()),
+            ("背景图文件名", self.background_file.as_deref()),
+        ] {
+            if let Some(name) = value.map(str::trim).filter(|name| !name.is_empty())
+                && !is_safe_help_card_filename(name)
+            {
+                errors.push(format!("系统卡片{label}不合法"));
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
+
+    /// 返回当前生效的皮肤名称（`dark` 或 `light`）。
+    pub fn effective_appearance(&self) -> &'static str {
+        if self.appearance.trim().eq_ignore_ascii_case("light") {
+            "light"
+        } else {
+            "dark"
+        }
+    }
+}
+
+/// 校验帮助卡片素材文件名：只允许单段安全文件名，防止目录穿越。
+pub fn is_safe_help_card_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= MAX_HELP_CARD_ASSET_FILENAME_CHARS
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains("..")
+        && !name.chars().any(char::is_control)
+}
+
 /// 框架聊天指令的运行设置，随其他运行设置保存在数据库。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -49,6 +165,8 @@ pub struct CoreCommandsConfig {
     pub prefix: String,
     /// 各核心指令的策略覆盖（数组在配置补丁合并时整体替换，不残留旧键）。
     pub policies: Vec<CoreCommandPolicy>,
+    /// `nuono 帮助` 卡片外观配置（皮肤与自定义顶图/背景图）。
+    pub help_card: HelpCardConfig,
 }
 
 impl Default for CoreCommandsConfig {
@@ -56,6 +174,7 @@ impl Default for CoreCommandsConfig {
         Self {
             prefix: DEFAULT_CORE_COMMAND_PREFIX.to_owned(),
             policies: Vec::new(),
+            help_card: HelpCardConfig::default(),
         }
     }
 }
@@ -111,6 +230,7 @@ impl CoreCommandsConfig {
         Self {
             prefix: self.prefix.trim().to_owned(),
             policies,
+            help_card: self.help_card.normalized(),
         }
     }
 
@@ -183,6 +303,9 @@ impl CoreCommandsConfig {
                     ));
                 }
             }
+        }
+        if let Err(help_errors) = self.help_card.validate() {
+            errors.extend(help_errors);
         }
         if errors.is_empty() {
             Ok(())

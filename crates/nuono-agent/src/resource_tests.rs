@@ -589,7 +589,7 @@ async fn admission_is_shared_fail_fast_and_owned_by_unpolled_future() {
         .unwrap()
         .await
         .unwrap();
-    assert!(steer.content.contains("补充消息"));
+    assert!(steer.content.is_empty());
     let cancel = clone
         .submit_text(context(1, "/cancel"))
         .await

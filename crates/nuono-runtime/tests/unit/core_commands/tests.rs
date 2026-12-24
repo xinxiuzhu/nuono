@@ -28,7 +28,7 @@ impl PermissionStore for TestPermissions {
         user_id: &str,
     ) -> std::result::Result<Option<nuono_app::auth::Role>, String> {
         Ok(match user_id {
-            "master" | "9999" => Some(nuono_app::auth::Role::Owner),
+            "master" | "9999" | "opaque-private-user" => Some(nuono_app::auth::Role::Owner),
             "superuser" => Some(nuono_app::auth::Role::Admin),
             _ => None,
         })
@@ -181,7 +181,14 @@ async fn normalized_text_controls_dispatch_and_reply_keeps_string_identity() {
     assert!(fixture.replies.0.lock().unwrap().is_empty());
     assert_eq!(fixture.restart.calls.load(Ordering::Relaxed), 0);
 
-    let mut status = fixture.context("member", "  nuono状态\n");
+    // `nuono 状态` 默认仅限管理员，普通成员被拦截；管理员正常返回状态图。
+    let mut denied_status = fixture.context("member", "  nuono状态\n");
+    fixture.commands.handle(&mut denied_status).await.unwrap();
+    assert!(denied_status.blocked);
+    assert!(fixture.replies.last_text().contains("仅限机器人管理员"));
+    fixture.replies.0.lock().unwrap().clear();
+
+    let mut status = fixture.context("master", "  nuono状态\n");
     fixture.commands.handle(&mut status).await.unwrap();
     assert!(status.blocked);
     let replies = fixture.replies.0.lock().unwrap();
@@ -193,8 +200,8 @@ async fn normalized_text_controls_dispatch_and_reply_keeps_string_identity() {
         .decode(source.strip_prefix("base64://").unwrap())
         .unwrap();
     let image = nuono_canvas::Image::decode(&bytes).unwrap();
-    assert_eq!(image.width(), 1000);
-    assert!(image.height() > 1000);
+    assert_eq!(image.width(), 1720);
+    assert!(image.height() > 1300);
     assert_eq!(replies[0]["params"]["message"][0]["type"], "image");
     assert_eq!(replies[0]["params"]["group_id"], "oc_group");
     assert_eq!(replies[0]["params"]["message_id"], "message-string-id");
@@ -252,6 +259,7 @@ async fn custom_prefix_aliases_and_permission_floor_work() {
                 aliases: vec![],
             },
         ],
+        help_card: Default::default(),
     };
     fixture.config.replace_runtime(config).await.unwrap();
 
@@ -266,8 +274,8 @@ async fn custom_prefix_aliases_and_permission_floor_work() {
         fixture.commands.handle(&mut ctx).await.unwrap();
         assert!(ctx.blocked, "expected match for {trigger}");
         let image = fixture.replies.last_image();
-        assert_eq!(image.width(), 1040);
-        assert!(image.height() > 200);
+        assert_eq!(image.width(), 1720);
+        assert!(image.height() > 400);
     }
     let snapshot = fixture.config.snapshot().await;
     let member_card = help::build_overview_card(
@@ -275,6 +283,7 @@ async fn custom_prefix_aliases_and_permission_floor_work() {
         &snapshot.core_commands,
         crate::core::permission::ActorPermission::everyone(),
         Locale::ZhCn,
+        crate::service::plugin_configuration::ScopeTarget::System,
     )
     .await;
     let member_text = member_card.to_plain_text();
@@ -289,17 +298,23 @@ async fn custom_prefix_aliases_and_permission_floor_work() {
     assert!(denied_status.blocked);
     assert!(fixture.replies.last_text().contains("仅限机器人管理员"));
 
-    // 重启权限不可低于 BotAdmin 安全下限。
-    let invalid = CoreCommandsConfig {
-        prefix: "nuono".into(),
-        policies: vec![CoreCommandPolicy {
-            id: "restart".into(),
-            enabled: true,
-            permission: Some(CoreCommandPermission::Everyone),
-            aliases: vec![],
-        }],
-    };
-    assert!(invalid.validate().is_err());
+    // 重启与运行状态权限均不可低于 BotAdmin 安全下限。
+    for key in ["restart", "status"] {
+        let invalid = CoreCommandsConfig {
+            prefix: "nuono".into(),
+            policies: vec![CoreCommandPolicy {
+                id: key.into(),
+                enabled: true,
+                permission: Some(CoreCommandPermission::Everyone),
+                aliases: vec![],
+            }],
+            help_card: Default::default(),
+        };
+        assert!(
+            invalid.validate().is_err(),
+            "{key} 权限不应允许低于 BotAdmin"
+        );
+    }
 }
 
 #[test]
@@ -392,13 +407,14 @@ async fn disabled_command_uses_latest_snapshot_and_never_calls_handler() {
 
     let mut help_ctx = fixture.context("master", "nuono帮助");
     fixture.commands.handle(&mut help_ctx).await.unwrap();
-    assert_eq!(fixture.replies.last_image().width(), 1040);
+    assert_eq!(fixture.replies.last_image().width(), 1720);
     let snapshot = fixture.config.snapshot().await;
     let master_card = help::build_overview_card(
         &fixture.commands,
         &snapshot.core_commands,
         crate::core::permission::ActorPermission::Allowed(PermissionLevel::BotOwner),
         Locale::ZhCn,
+        crate::service::plugin_configuration::ScopeTarget::System,
     )
     .await;
     assert!(!master_card.to_plain_text().contains("nuono 重启"));
@@ -691,12 +707,12 @@ async fn status_image_failure_falls_back_to_text_and_keeps_message_consumed() {
     }
     let fixture = Fixture::new();
     let sink = Arc::new(RejectImages::default());
-    let mut ctx = fixture.context("member", "nuono状态");
+    let mut ctx = fixture.context("master", "nuono状态");
     ctx.action_sink = Some(sink.clone());
     fixture.commands.handle(&mut ctx).await.unwrap();
     let replies = sink.0.lock().unwrap();
     let text = replies[0]["params"]["message"].as_str().unwrap();
-    assert!(text.starts_with("Nuono 状态"));
+    assert!(text.starts_with("nuono 运行状态"));
     assert!(text.contains("回退文字"));
     assert!(ctx.blocked);
     assert_eq!(ctx.reply_attempts.load(Ordering::Relaxed), 2);
@@ -753,6 +769,7 @@ async fn update_all_requires_bot_admin_matches_triggers_and_reports_progress() {
             permission: Some(CoreCommandPermission::GroupAdmin),
             aliases: vec![],
         }],
+        help_card: Default::default(),
     };
     assert!(lowered.validate().is_err());
 
@@ -805,13 +822,14 @@ async fn update_all_requires_bot_admin_matches_triggers_and_reports_progress() {
     // 管理员帮助卡片包含「全部更新」，普通成员视图则自动隐藏管理指令。
     let mut help_ctx = fixture.context("master", "nuono 帮助");
     fixture.commands.handle(&mut help_ctx).await.unwrap();
-    assert_eq!(fixture.replies.last_image().width(), 1040);
+    assert_eq!(fixture.replies.last_image().width(), 1720);
     let snapshot = fixture.config.snapshot().await;
     let master_text = help::build_overview_card(
         &fixture.commands,
         &snapshot.core_commands,
         crate::core::permission::ActorPermission::Allowed(PermissionLevel::BotOwner),
         Locale::ZhCn,
+        crate::service::plugin_configuration::ScopeTarget::System,
     )
     .await
     .to_plain_text();
@@ -820,11 +838,14 @@ async fn update_all_requires_bot_admin_matches_triggers_and_reports_progress() {
         &snapshot.core_commands,
         crate::core::permission::ActorPermission::everyone(),
         Locale::ZhCn,
+        crate::service::plugin_configuration::ScopeTarget::System,
     )
     .await
     .to_plain_text();
     assert!(master_text.contains("nuono 全部更新"), "{master_text}");
+    assert!(master_text.contains("nuono 状态"), "{master_text}");
     assert!(!member_text.contains("nuono 全部更新"), "{member_text}");
+    assert!(!member_text.contains("nuono 状态"), "{member_text}");
 }
 
 #[tokio::test]
@@ -1234,13 +1255,14 @@ async fn help_card_renders_plugin_level2_entries_prefix_changes_and_permissions(
         reply_ok: AtomicUsize::new(0),
     };
 
-    // 1. 普通成员查看一级菜单：可见 ww帮助 与自动识别的 yh帮助，不可见隐藏插件与管理员插件。
+    // 1. 普通成员查看一级菜单：可见 ww帮助 与自动识别的 yh帮助，不可见隐藏插件、管理员插件与默认管理员系统指令（nuono 状态/重启）。
     let snapshot = config.snapshot().await;
     let member_card = help::build_overview_card(
         &commands,
         &snapshot.core_commands,
         crate::core::permission::ActorPermission::everyone(),
         Locale::ZhCn,
+        crate::service::plugin_configuration::ScopeTarget::System,
     )
     .await;
     let member_text = member_card.to_plain_text();
@@ -1252,6 +1274,7 @@ async fn help_card_renders_plugin_level2_entries_prefix_changes_and_permissions(
     );
     assert!(!member_text.contains("bg帮助"), "{member_text}");
     assert!(!member_text.contains("ops帮助"), "{member_text}");
+    assert!(!member_text.contains("nuono 状态"), "{member_text}");
 
     // 2. 管理员视图额外可见运维插件与管理员核心指令。
     let master_card = help::build_overview_card(
@@ -1259,10 +1282,12 @@ async fn help_card_renders_plugin_level2_entries_prefix_changes_and_permissions(
         &snapshot.core_commands,
         crate::core::permission::ActorPermission::Allowed(PermissionLevel::BotOwner),
         Locale::ZhCn,
+        crate::service::plugin_configuration::ScopeTarget::System,
     )
     .await;
     let master_text = master_card.to_plain_text();
     assert!(master_text.contains("ops帮助"), "{master_text}");
+    assert!(master_text.contains("nuono 状态"), "{master_text}");
     assert!(master_text.contains("nuono 重启"), "{master_text}");
 
     // 3. 管理员把 waves 前缀改成 mc 后，一级菜单实时跟随变为 mc帮助，且支持 `nuono帮助 mc` 反查。
@@ -1273,26 +1298,91 @@ async fn help_card_renders_plugin_level2_entries_prefix_changes_and_permissions(
         &snapshot.core_commands,
         crate::core::permission::ActorPermission::everyone(),
         Locale::ZhCn,
+        crate::service::plugin_configuration::ScopeTarget::System,
     )
     .await
     .to_plain_text();
     assert!(updated_text.contains("mc帮助"), "{updated_text}");
     assert!(!updated_text.contains("ww帮助"), "{updated_text}");
 
-    // 4. 实际触发 `nuono帮助` 与 `nuono帮助 mc`，两者均返回有效 1040px 图片卡。
+    // 3.5 将 waves 限制为仅对群 A 开放后，群 B 在一级菜单与单插件速查中均不可见该插件（含无 schema 插件）。
+    let group_a = db
+        .ensure_group(
+            &nuono_storage::groups::GroupIdentity::native_group("onebot", "group_a"),
+            "群 A",
+        )
+        .await
+        .unwrap();
+    let group_b = db
+        .ensure_group(
+            &nuono_storage::groups::GroupIdentity::native_group("onebot", "group_b"),
+            "群 B",
+        )
+        .await
+        .unwrap();
+    let waves_scope = nuono_app::plugin_scope::PluginAccessScope {
+        group_scope: nuono_app::plugin_scope::PluginScopeMode::Selected,
+        allowed_group_ids: vec![group_a.id],
+        ..Default::default()
+    };
+    db.save_plugin_access_scope("waves", &waves_scope)
+        .await
+        .unwrap();
+
+    let group_a_text = help::build_overview_card(
+        &commands,
+        &snapshot.core_commands,
+        crate::core::permission::ActorPermission::everyone(),
+        Locale::ZhCn,
+        crate::service::plugin_configuration::ScopeTarget::Group(group_a.id),
+    )
+    .await
+    .to_plain_text();
+    let group_b_text = help::build_overview_card(
+        &commands,
+        &snapshot.core_commands,
+        crate::core::permission::ActorPermission::everyone(),
+        Locale::ZhCn,
+        crate::service::plugin_configuration::ScopeTarget::Group(group_b.id),
+    )
+    .await
+    .to_plain_text();
+    assert!(group_a_text.contains("mc帮助"), "{group_a_text}");
+    assert!(!group_b_text.contains("mc帮助"), "{group_b_text}");
+    assert!(
+        help::build_plugin_detail_card(
+            &commands,
+            &snapshot.core_commands,
+            crate::core::permission::ActorPermission::everyone(),
+            Locale::ZhCn,
+            crate::service::plugin_configuration::ScopeTarget::Group(group_b.id),
+            "mc",
+        )
+        .await
+        .is_err()
+    );
+    // 恢复 waves 为全部群开放，以便后续步骤 4 验收。
+    db.save_plugin_access_scope(
+        "waves",
+        &nuono_app::plugin_scope::PluginAccessScope::default(),
+    )
+    .await
+    .unwrap();
+
+    // 4. 实际触发 `nuono帮助` 与 `nuono帮助 mc`，两者均返回有效 2x Retina (1720px) 图片卡。
     let mut overview_ctx = make_ctx("member", "nuono帮助");
     commands.handle(&mut overview_ctx).await.unwrap();
     assert!(overview_ctx.blocked);
     let overview_img = replies.last_image();
-    assert_eq!(overview_img.width(), 1040);
-    assert!(overview_img.height() > 400);
+    assert_eq!(overview_img.width(), 1720);
+    assert!(overview_img.height() > 800);
 
     let mut detail_ctx = make_ctx("member", "nuono帮助 mc");
     commands.handle(&mut detail_ctx).await.unwrap();
     assert!(detail_ctx.blocked);
     let detail_img = replies.last_image();
-    assert_eq!(detail_img.width(), 1040);
-    assert!(detail_img.height() > 250);
+    assert_eq!(detail_img.width(), 1720);
+    assert!(detail_img.height() > 500);
 
     let _ = db.shutdown().await;
     let _ = std::fs::remove_dir_all(&root);

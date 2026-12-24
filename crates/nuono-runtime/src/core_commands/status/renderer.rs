@@ -1,40 +1,131 @@
-//! 系统状态快照的独立有界图片渲染器。
+//! 系统状态快照的独立有界图片渲染器（V6 2x Retina 错缝非对称 Bento 布局）。
 //!
-//! 本模块不依赖数据库、宿主运行环境或插件 SDK；
-//! 状态数据采集与最终图片编码均由调用方负责。
+//! - 采用 1720px（2x Retina）超清画布与 0px 直角外框（兼容 JPEG/WebP 无白角），0.5pt 物理极细结构线；
+//! - 严格遵循「主次分层 + 同主题内聚 + 错缝咬合」的真·便当视觉引导：
+//!   1. Row 1（58/42 非对称主舞台）：左 Hero「01 / 用户活跃」（大号 DAU + WAU/MAU + 内嵌 14 日柱图），右「02 / 运行表现」（当前 vs 全部对照表 + 内嵌 14 日双曲线）；
+//!   2. Row 2（66/34 错缝遥测区）：左「03 / 宿主机资源」（三联 270° 精密矢量圆弧仪表 + RSS 底带），右「04 / 调度与吞吐」（大号回调计数 + 并发/耗时）；
+//!   3. Row 3（可选扩展区）：整板毛玻璃「05 / 插件运行统计」，无插件时自动隐藏；
+//! - 支持与「系统帮助」共用的曜石碳黑 / 建筑暖白皮肤、自定义全局背景图与 0~24px 可调模糊度。
 
 use anyhow::{Context, Result};
 use nuono_canvas::{
-    Canvas as NuonoCanvas, Color, Image, Point, Radius, Rect, Stroke, TextAnchor, TextMetrics,
-    TextOverflow, TextStyle,
+    Canvas as NuonoCanvas, Color, FitMode, FontWeight, Image, LinearGradient, Point, Radius, Rect,
+    ResizeFilter, Stroke, SvgIcon, TextAnchor, TextContext, TextMetrics, TextOverflow, TextStyle,
+};
+use nuono_plugin::help::{
+    DEFAULT_HELP_BACKGROUND_BLUR, HelpAppearance, MAX_HELP_BACKGROUND_BLUR, NUONO_BRAND_LOGO_SVG,
+    NUONO_BRAND_WORDMARK_SVG, default_font_book,
 };
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(super) struct StatusCard {
-    pub subtitle: String,
+    pub appearance: HelpAppearance,
+    pub background: Option<Vec<u8>>,
+    pub background_blur: u8,
+    /// 当前机器人的原生头像字节；解码成功时在顶部左侧圆形展示，否则平滑回退为品牌图标。
+    pub bot_avatar: Option<Vec<u8>>,
+    pub version: String,
+    pub instance_label: String,
+    pub timestamp_label: String,
     pub uptime: String,
-    pub system: Vec<CardMetric>,
-    pub current: Option<Vec<CardMetric>>,
-    pub all: Option<Vec<CardMetric>>,
-    pub traffic: Vec<CardMetric>,
+    pub interaction: Option<InteractionBlock>,
+    /// 当前机器人今日（UTC+08）运行表现。
+    pub today_current: Option<TodayScope>,
+    /// 全部机器人今日（UTC+08）累计表现。
+    pub today_all: Option<TodayScope>,
     pub daily: Vec<CardDay>,
+    pub vitals: SystemVitals,
+    pub callbacks: Option<CallbackSummary>,
     pub plugins: Vec<CardPlugin>,
-    pub notes: Vec<String>,
+}
+
+impl Default for StatusCard {
+    fn default() -> Self {
+        Self {
+            appearance: HelpAppearance::Dark,
+            background: None,
+            background_blur: DEFAULT_HELP_BACKGROUND_BLUR,
+            bot_avatar: None,
+            version: format!("v{}", env!("CARGO_PKG_VERSION")),
+            instance_label: String::new(),
+            timestamp_label: String::new(),
+            uptime: "0分钟".into(),
+            interaction: None,
+            today_current: None,
+            today_all: None,
+            daily: Vec::new(),
+            vitals: SystemVitals::default(),
+            callbacks: None,
+            plugins: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct InteractionBlock {
+    pub dau: u64,
+    pub yesterday_dau: u64,
+    pub wau: u64,
+    pub mau: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct TodayScope {
+    pub received: u64,
+    pub sent: u64,
+    pub commands: u64,
+    pub active_groups: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct CardDay {
+    pub label: String,
+    pub interaction_dau: u64,
+    /// 全部机器人当日发送量。
+    pub all_sent: u64,
+    /// 当前机器人当日发送量。
+    pub current_sent: u64,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct SystemVitals {
+    pub cpu_value: String,
+    pub cpu_percent: Option<f32>,
+    pub mem_value: String,
+    pub mem_percent: Option<f32>,
+    pub disk_value: String,
+    pub disk_percent: Option<f32>,
+    pub rss_value: String,
+    pub rss_note: String,
+}
+
+impl Default for SystemVitals {
+    fn default() -> Self {
+        Self {
+            cpu_value: "—".into(),
+            cpu_percent: None,
+            mem_value: "—".into(),
+            mem_percent: None,
+            disk_value: "—".into(),
+            disk_percent: None,
+            rss_value: "—".into(),
+            rss_note: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct CallbackSummary {
+    pub completed: u64,
+    pub in_flight: u64,
+    pub average_ms: f64,
+    pub max_ms: f64,
 }
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct CardMetric {
     pub label: String,
     pub value: String,
-    pub percent: Option<f32>,
-}
-
-#[derive(Clone, Debug, Default)]
-pub(super) struct CardDay {
-    pub label: String,
-    pub current_sent: u64,
-    pub all_sent: u64,
-    pub all_users: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -45,437 +136,2027 @@ pub(super) struct CardPlugin {
     pub status: Option<String>,
 }
 
-const WIDTH: u32 = 1000;
-const MARGIN: f32 = 40.0;
-const PANEL_WIDTH: f32 = WIDTH as f32 - MARGIN * 2.0;
-const MAX_PLUGINS: usize = 24;
-const MAX_PLUGIN_METRICS: usize = 6;
-const MAX_NOTES: usize = 6;
-const MAX_DAYS: usize = 14;
-const BACKGROUND: Color = Color::rgb(244, 247, 253);
-const WHITE: Color = Color::rgb(255, 255, 255);
-const INK: Color = Color::rgb(28, 43, 75);
-const MUTED: Color = Color::rgb(113, 126, 149);
-const FAINT: Color = Color::rgb(229, 235, 245);
-const BLUE: Color = Color::rgb(67, 88, 214);
-const TEAL: Color = Color::rgb(12, 164, 157);
-const PURPLE: Color = Color::rgb(153, 105, 208);
-const AMBER: Color = Color::rgb(205, 135, 53);
+const SCALE: f32 = 2.0;
+const SCALE_U32: u32 = 2;
 
-/// 在分配位图内存前预先算好各区块坐标；列表项数量不会撑大固定画布尺寸，确保内存占用有界。
-#[derive(Debug)]
+#[inline]
+const fn px(pt: f32) -> f32 {
+    pt * SCALE
+}
+
+#[inline]
+const fn pxu(pt: u32) -> u32 {
+    pt * SCALE_U32
+}
+
+const WIDTH: u32 = pxu(860);
+const MARGIN: f32 = px(48.0);
+const PANEL_WIDTH: f32 = WIDTH as f32 - MARGIN * 2.0;
+const CARD_GAP: f32 = px(18.0);
+const CARD_RADIUS: f32 = px(14.0);
+
+// 顶部刊头留白区：头像与正文便当卡之间保留充裕呼吸空间（同步 nuono 帮助的刊头气韵）。
+const HEADER_Y: f32 = px(42.0);
+const HEADER_RULE_Y: f32 = px(130.0);
+
+// Row 1：58 / 42 非对称核心舞台（同主题 KPI + 14 日趋势内聚在单张便当卡内）
+const ROW1_Y: f32 = px(158.0);
+const ROW1_H: f32 = px(354.0);
+const ROW1_LEFT_W: f32 = px(436.0);
+const ROW1_RIGHT_W: f32 = PANEL_WIDTH - ROW1_LEFT_W - CARD_GAP;
+/// Row 1 左右两卡共享的水平中轴基线（上方数据 / 下方 14 日趋势）。
+const ROW1_SPLIT_OFFSET: f32 = px(174.0);
+
+// Row 2：66 / 34 错缝系统遥测区（竖缝相对 Row 1 向右错开 60pt，形成真·便当节奏）
+const ROW2_Y: f32 = ROW1_Y + ROW1_H + CARD_GAP;
+const ROW2_H: f32 = px(210.0);
+const ROW2_LEFT_W: f32 = px(496.0);
+const ROW2_RIGHT_W: f32 = PANEL_WIDTH - ROW2_LEFT_W - CARD_GAP;
+
+// Row 3：可选插件运行统计整板毛玻璃
+const ROW3_Y: f32 = ROW2_Y + ROW2_H + CARD_GAP;
+const PLUGIN_SHEET_HEADER_H: f32 = px(42.0);
+const PLUGIN_ITEM_H: f32 = px(64.0);
+
+const MAX_PLUGINS: usize = 24;
+const MAX_PLUGIN_METRICS: usize = 5;
+const MAX_DAYS: usize = 14;
+const FOOTER_WORDMARK_W: u32 = pxu(96);
+const FOOTER_WORDMARK_H: u32 = pxu(18);
+
+struct Palette {
+    card_top: Color,
+    card_bottom: Color,
+    card_border: Color,
+    card_shadow: Option<Color>,
+    micro_footer_bg: Color,
+    avatar_ring: Color,
+    ink_1: Color,
+    ink_2: Color,
+    ink_3: Color,
+    backdrop_sub_ink: Color,
+    footer_ink: Color,
+    accent: Color,
+    tag_bg: Color,
+    tag_border: Color,
+    tag_ink: Color,
+    hairline: Color,
+    gridline: Color,
+    gridline_base: Color,
+    tick: Color,
+    live_dot: Color,
+    delta_up_bg: Color,
+    delta_up_ink: Color,
+    delta_down_bg: Color,
+    delta_down_ink: Color,
+    delta_flat_bg: Color,
+    delta_flat_ink: Color,
+    series_primary: Color,
+    series_primary_fill: Color,
+    series_primary_halo: Color,
+    series_current: Color,
+    series_current_halo: Color,
+    bar_top: Color,
+    bar_bottom: Color,
+    bar_today_top: Color,
+    bar_today_bottom: Color,
+    avg_line: Color,
+    dial_track: Color,
+    dial_fill: Color,
+    warn_amber: Color,
+    warn_rose: Color,
+    plugin_tile_bg: Color,
+    footer_wordmark: Color,
+}
+
+impl Palette {
+    fn for_appearance(appearance: HelpAppearance, has_background: bool) -> Self {
+        match appearance {
+            HelpAppearance::Light => Self {
+                card_top: if has_background {
+                    Color::rgba(255, 255, 255, 236)
+                } else {
+                    Color::rgb(255, 255, 255)
+                },
+                card_bottom: if has_background {
+                    Color::rgba(252, 252, 250, 224)
+                } else {
+                    Color::rgb(252, 252, 250)
+                },
+                card_border: Color::rgba(17, 18, 20, 22),
+                card_shadow: Some(Color::rgba(0, 0, 0, 9)),
+                micro_footer_bg: Color::rgba(244, 244, 240, 214),
+                avatar_ring: Color::rgba(17, 18, 20, 32),
+                ink_1: Color::rgb(17, 18, 20),
+                ink_2: Color::rgb(94, 96, 104),
+                ink_3: Color::rgb(140, 142, 150),
+                backdrop_sub_ink: if has_background {
+                    Color::rgb(52, 54, 60)
+                } else {
+                    Color::rgb(94, 96, 104)
+                },
+                footer_ink: if has_background {
+                    Color::rgba(17, 18, 20, 188)
+                } else {
+                    Color::rgb(140, 142, 150)
+                },
+                accent: Color::rgb(172, 124, 32),
+                tag_bg: Color::rgba(17, 18, 20, 10),
+                tag_border: Color::rgba(17, 18, 20, 32),
+                tag_ink: Color::rgb(17, 18, 20),
+                hairline: Color::rgba(17, 18, 20, 20),
+                gridline: Color::rgba(17, 18, 20, 14),
+                gridline_base: Color::rgba(17, 18, 20, 32),
+                tick: Color::rgba(17, 18, 20, 40),
+                live_dot: Color::rgb(22, 163, 74),
+                delta_up_bg: Color::rgba(22, 163, 74, 24),
+                delta_up_ink: Color::rgb(21, 128, 61),
+                delta_down_bg: Color::rgba(220, 38, 38, 22),
+                delta_down_ink: Color::rgb(185, 28, 28),
+                delta_flat_bg: Color::rgba(17, 18, 20, 14),
+                delta_flat_ink: Color::rgb(94, 96, 104),
+                series_primary: Color::rgb(17, 18, 20),
+                series_primary_fill: Color::rgba(17, 18, 20, 14),
+                series_primary_halo: Color::rgba(17, 18, 20, 44),
+                series_current: Color::rgb(172, 124, 32),
+                series_current_halo: Color::rgba(172, 124, 32, 54),
+                bar_top: Color::rgba(17, 18, 20, 56),
+                bar_bottom: Color::rgba(17, 18, 20, 14),
+                bar_today_top: Color::rgb(196, 144, 42),
+                bar_today_bottom: Color::rgba(172, 124, 32, 92),
+                avg_line: Color::rgba(17, 18, 20, 76),
+                dial_track: Color::rgba(17, 18, 20, 18),
+                dial_fill: Color::rgb(17, 18, 20),
+                warn_amber: Color::rgb(172, 124, 32),
+                warn_rose: Color::rgb(220, 38, 38),
+                plugin_tile_bg: Color::rgba(17, 18, 20, 12),
+                footer_wordmark: Color::rgba(17, 18, 20, 180),
+            },
+            _ => Self {
+                card_top: if has_background {
+                    Color::rgba(18, 19, 23, 214)
+                } else {
+                    Color::rgb(26, 27, 32)
+                },
+                card_bottom: if has_background {
+                    Color::rgba(11, 12, 15, 204)
+                } else {
+                    Color::rgb(19, 20, 24)
+                },
+                card_border: if has_background {
+                    Color::rgba(255, 255, 255, 28)
+                } else {
+                    Color::rgba(255, 255, 255, 20)
+                },
+                card_shadow: None,
+                micro_footer_bg: Color::rgba(8, 9, 11, 138),
+                avatar_ring: Color::rgba(255, 255, 255, 44),
+                ink_1: Color::rgb(245, 245, 247),
+                ink_2: Color::rgb(154, 156, 164),
+                ink_3: Color::rgb(106, 108, 116),
+                backdrop_sub_ink: if has_background {
+                    Color::rgb(206, 208, 214)
+                } else {
+                    Color::rgb(154, 156, 164)
+                },
+                footer_ink: if has_background {
+                    Color::rgba(245, 245, 247, 178)
+                } else {
+                    Color::rgb(106, 108, 116)
+                },
+                accent: Color::rgb(232, 197, 110),
+                tag_bg: Color::rgba(255, 255, 255, 12),
+                tag_border: Color::rgba(255, 255, 255, 36),
+                tag_ink: Color::rgb(236, 236, 240),
+                hairline: Color::rgba(255, 255, 255, 18),
+                gridline: Color::rgba(255, 255, 255, 12),
+                gridline_base: Color::rgba(255, 255, 255, 28),
+                tick: Color::rgba(255, 255, 255, 38),
+                live_dot: Color::rgb(52, 211, 153),
+                delta_up_bg: Color::rgba(52, 211, 153, 30),
+                delta_up_ink: Color::rgb(110, 231, 183),
+                delta_down_bg: Color::rgba(248, 113, 113, 28),
+                delta_down_ink: Color::rgb(252, 165, 165),
+                delta_flat_bg: Color::rgba(255, 255, 255, 16),
+                delta_flat_ink: Color::rgb(168, 170, 178),
+                series_primary: Color::rgb(245, 245, 247),
+                series_primary_fill: Color::rgba(245, 245, 247, 16),
+                series_primary_halo: Color::rgba(245, 245, 247, 50),
+                series_current: Color::rgb(232, 197, 110),
+                series_current_halo: Color::rgba(232, 197, 110, 62),
+                bar_top: Color::rgba(255, 255, 255, 92),
+                bar_bottom: Color::rgba(255, 255, 255, 22),
+                bar_today_top: Color::rgb(242, 211, 132),
+                bar_today_bottom: Color::rgba(232, 197, 110, 74),
+                avg_line: Color::rgba(255, 255, 255, 68),
+                dial_track: Color::rgba(255, 255, 255, 20),
+                dial_fill: Color::rgb(245, 245, 247),
+                warn_amber: Color::rgb(232, 197, 110),
+                warn_rose: Color::rgb(248, 113, 113),
+                plugin_tile_bg: Color::rgba(255, 255, 255, 16),
+                footer_wordmark: Color::rgba(245, 245, 247, 194),
+            },
+        }
+    }
+}
+
 struct Layout {
-    system: f32,
-    current: Option<f32>,
-    all: Option<f32>,
-    today: Option<f32>,
-    traffic: f32,
-    daily: f32,
-    plugins: f32,
-    notes: f32,
-    footer: f32,
+    plugins_y: Option<f32>,
+    plugins_h: f32,
     plugin_count: usize,
-    note_count: usize,
+    footer_y: f32,
     height: u32,
 }
 
 impl Layout {
     fn new(card: &StatusCard) -> Self {
-        let system = 268.0;
-        let mut cursor = system + 264.0 + 28.0;
-        let today = (card.current.is_some() || card.all.is_some()).then_some(cursor);
-        if today.is_some() {
-            cursor += 40.0;
-        }
-        let current = card.current.as_ref().map(|_| {
-            let y = cursor;
-            cursor += 144.0;
-            y
-        });
-        let all = card.all.as_ref().map(|_| {
-            let y = cursor;
-            cursor += 144.0;
-            y
-        });
-        if today.is_some() {
-            cursor += 16.0;
-        }
-        let traffic = cursor;
-        cursor += 194.0;
-        let daily = cursor;
-        cursor += 448.0;
-        let plugins = cursor;
         let plugin_count = card.plugins.len().min(MAX_PLUGINS);
-        let visible_rows = plugin_count.max(1);
-        cursor += 40.0 + visible_rows as f32 * 114.0 - 10.0 + 28.0;
-        let notes = cursor;
-        let note_count = card.notes.len().min(MAX_NOTES);
-        if note_count > 0 {
-            cursor += 32.0 + note_count as f32 * 25.0;
-        }
-        let footer = cursor + 10.0;
+        let (plugins_y, plugins_h, next_y) = if plugin_count > 0 {
+            let h = PLUGIN_SHEET_HEADER_H + plugin_count as f32 * PLUGIN_ITEM_H;
+            (Some(ROW3_Y), h, ROW3_Y + h + px(28.0))
+        } else {
+            (None, 0.0, ROW2_Y + ROW2_H + px(28.0))
+        };
+        let footer_y = next_y;
+        let height = (footer_y + px(56.0)).ceil() as u32;
         Self {
-            system,
-            current,
-            all,
-            today,
-            traffic,
-            daily,
-            plugins,
-            notes,
-            footer,
+            plugins_y,
+            plugins_h,
             plugin_count,
-            note_count,
-            height: (footer + 46.0).ceil() as u32,
+            footer_y,
+            height,
         }
     }
 }
 
 pub(super) fn render(card: &StatusCard) -> Result<Image> {
     let layout = Layout::new(card);
-    let mut canvas = Canvas::new(WIDTH, layout.height)?;
-    draw_header(&mut canvas, card);
-    draw_system(&mut canvas, layout.system, &card.system);
-    if let Some(y) = layout.today {
-        canvas.section(y, "今日活动", "当日汇总 · 消息与命令");
-    }
-    if let (Some(y), Some(metrics)) = (layout.current, card.current.as_ref()) {
-        draw_activity(&mut canvas, y, "当前机器人", metrics, TEAL);
-    }
-    if let (Some(y), Some(metrics)) = (layout.all, card.all.as_ref()) {
-        draw_activity(&mut canvas, y, "全部机器人", metrics, BLUE);
-    }
-    draw_traffic(&mut canvas, layout.traffic, &card.traffic);
-    draw_daily(&mut canvas, layout.daily, card);
-    draw_plugins(&mut canvas, layout.plugins, card, layout.plugin_count);
-    if layout.note_count > 0 {
-        canvas.text(MARGIN + 4.0, layout.notes, 17.0, MUTED, "统计说明", 180.0);
-        for (index, note) in card.notes.iter().take(MAX_NOTES).enumerate() {
-            let y = layout.notes + 32.0 + index as f32 * 25.0;
-            canvas.circle(MARGIN + 9.0, y + 8.0, 2.5, MUTED);
-            canvas.text(MARGIN + 22.0, y, 16.0, MUTED, note, PANEL_WIDTH - 28.0);
-        }
-    }
-    canvas.text_center(
-        WIDTH as f32 / 2.0,
-        layout.footer,
-        15.0,
-        MUTED,
-        "Nuono · 宿主状态与插件公开统计",
-        PANEL_WIDTH,
+    let custom_bg = card
+        .background
+        .as_deref()
+        .and_then(|bytes| prepare_backdrop(bytes, WIDTH, layout.height, card.background_blur));
+    let has_background = custom_bg.is_some();
+    let palette = Palette::for_appearance(card.appearance, has_background);
+
+    let mut canvas = NuonoCanvas::new(WIDTH, layout.height, Color::rgb(12, 13, 16))
+        .context("初始化状态卡片画布失败")?;
+    let mut text_ctx = default_font_book().create_context();
+
+    draw_backdrop(
+        &mut canvas,
+        layout.height,
+        card.appearance,
+        custom_bg.as_ref(),
     );
-    Ok(canvas.inner.into_image())
+    if !has_background {
+        draw_corner_crosshairs(&mut canvas, layout.height, palette.tick);
+    }
+
+    draw_header(&mut canvas, &mut text_ctx, card, &palette);
+    draw_row1_activity_hero(&mut canvas, &mut text_ctx, card, &palette);
+    draw_row1_performance_scope(&mut canvas, &mut text_ctx, card, &palette);
+    draw_row2_host_dials(&mut canvas, &mut text_ctx, card, &palette);
+    draw_row2_runtime_engine(&mut canvas, &mut text_ctx, card, &palette);
+
+    if let Some(plugins_y) = layout.plugins_y {
+        draw_row3_plugins_sheet(
+            &mut canvas,
+            &mut text_ctx,
+            plugins_y,
+            layout.plugins_h,
+            card,
+            layout.plugin_count,
+            &palette,
+        );
+    }
+
+    draw_footer(&mut canvas, &mut text_ctx, layout.footer_y, card, &palette);
+
+    Ok(canvas.into_image())
 }
 
-fn draw_header(canvas: &mut Canvas, card: &StatusCard) {
-    canvas.panel(MARGIN, 40.0, PANEL_WIDTH, 202.0, 24.0);
-    // 绘制轻量几何装饰图形，无需依赖外部图片素材即可保证卡片视觉效果。
-    canvas.circle(917.0, 81.0, 53.0, Color::rgb(237, 241, 255));
-    canvas.circle(881.0, 211.0, 27.0, Color::rgb(232, 249, 246));
-    canvas.circle(946.0, 173.0, 9.0, Color::rgb(211, 233, 244));
-    canvas.rounded(67.0, 69.0, 7.0, 42.0, 3.5, TEAL);
-    canvas.text(89.0, 67.0, 45.0, INK, "Nuono 状态", 645.0);
-    let version = format!("v{}", env!("CARGO_PKG_VERSION"));
-    canvas.rounded(794.0, 66.0, 135.0, 34.0, 12.0, BLUE);
-    canvas.text_center(861.5, 74.0, 17.0, WHITE, &version, 115.0);
-    canvas.text(69.0, 128.0, 20.0, MUTED, &card.subtitle, 812.0);
-    canvas.rounded(68.0, 171.0, 760.0, 42.0, 12.0, Color::rgb(245, 248, 253));
-    canvas.circle(87.0, 192.0, 4.0, TEAL);
-    canvas.text(102.0, 182.0, 17.0, MUTED, "已运行", 70.0);
-    canvas.text(179.0, 180.0, 20.0, INK, &card.uptime, 616.0);
+fn prepare_backdrop(bytes: &[u8], width: u32, height: u32, blur: u8) -> Option<Image> {
+    let decoded = Image::decode(bytes).ok()?;
+    let radius = u32::from(blur.min(MAX_HELP_BACKGROUND_BLUR));
+    if radius == 0 {
+        return decoded
+            .resize_fit(width, height, FitMode::Cover, ResizeFilter::Lanczos3)
+            .ok();
+    }
+    let half_w = (width / SCALE_U32).max(1);
+    let half_h = (height / SCALE_U32).max(1);
+    let resized = decoded
+        .resize_fit(half_w, half_h, FitMode::Cover, ResizeFilter::Lanczos3)
+        .ok()?;
+    let mut tmp = NuonoCanvas::from_image(resized);
+    let _ = tmp.blur(radius);
+    tmp.into_image()
+        .resize_fit(width, height, FitMode::Cover, ResizeFilter::Bilinear)
+        .ok()
 }
 
-fn draw_system(canvas: &mut Canvas, y: f32, metrics: &[CardMetric]) {
-    canvas.section(y, "系统资源", "宿主当前资源快照");
-    for index in 0..4 {
-        let x = MARGIN + (index % 2) as f32 * 470.0;
-        let row_y = y + 40.0 + (index / 2) as f32 * 116.0;
-        canvas.panel(x, row_y, 450.0, 108.0, 18.0);
-        let metric = metrics.get(index);
-        let percent = metric
-            .and_then(|metric| metric.percent)
-            .filter(|p| p.is_finite());
-        let color = match percent {
-            Some(p) if p >= 90.0 => AMBER,
-            Some(p) if p >= 75.0 => BLUE,
-            _ => TEAL,
+fn draw_backdrop(
+    canvas: &mut NuonoCanvas,
+    height: u32,
+    appearance: HelpAppearance,
+    custom_bg: Option<&Image>,
+) {
+    let full = Rect::new(0.0, 0.0, WIDTH as f32, height as f32);
+    if let Some(bg) = custom_bg {
+        canvas.paste(bg, 0, 0);
+        let scrim = match appearance {
+            HelpAppearance::Light => {
+                LinearGradient::new(Point::new(0.0, 0.0), Point::new(0.0, height as f32))
+                    .stop(0.0, Color::rgba(246, 246, 243, 186))
+                    .stop(0.20, Color::rgba(246, 246, 243, 98))
+                    .stop(0.84, Color::rgba(246, 246, 243, 98))
+                    .stop(1.0, Color::rgba(246, 246, 243, 178))
+            }
+            _ => LinearGradient::new(Point::new(0.0, 0.0), Point::new(0.0, height as f32))
+                .stop(0.0, Color::rgba(11, 12, 15, 198))
+                .stop(0.20, Color::rgba(11, 12, 15, 114))
+                .stop(0.84, Color::rgba(11, 12, 15, 114))
+                .stop(1.0, Color::rgba(11, 12, 15, 194)),
         };
-        canvas.ring(x + 53.0, row_y + 54.0, 29.0, 5.0, FAINT, 100.0);
-        if let Some(percent) = percent {
-            canvas.ring(
-                x + 53.0,
-                row_y + 54.0,
-                29.0,
-                5.0,
-                color,
-                percent.clamp(0.0, 100.0),
-            );
-        }
-        let gauge = percent
-            .map(|percent| format!("{:.0}%", percent.clamp(0.0, 100.0)))
-            .unwrap_or_else(|| "—".to_owned());
-        canvas.text_center(x + 53.0, row_y + 45.0, 16.0, INK, &gauge, 52.0);
-        canvas.text(
-            x + 103.0,
-            row_y + 24.0,
-            17.0,
-            MUTED,
-            metric.map_or("暂无指标", |m| m.label.as_str()),
-            322.0,
-        );
-        canvas.text(
-            x + 103.0,
-            row_y + 54.0,
-            23.0,
-            INK,
-            metric.map_or("—", |m| m.value.as_str()),
-            322.0,
-        );
-    }
-}
-
-fn draw_activity(canvas: &mut Canvas, y: f32, title: &str, metrics: &[CardMetric], color: Color) {
-    canvas.panel(MARGIN, y, PANEL_WIDTH, 132.0, 18.0);
-    canvas.rounded(MARGIN + 21.0, y + 20.0, 4.0, 19.0, 2.0, color);
-    canvas.text(MARGIN + 37.0, y + 21.0, 17.0, color, title, 290.0);
-    if metrics.is_empty() {
-        canvas.text(
-            MARGIN + 28.0,
-            y + 69.0,
-            19.0,
-            MUTED,
-            "暂无今日记录",
-            PANEL_WIDTH - 56.0,
-        );
+        canvas.fill_linear_gradient(full, Radius::ZERO, &scrim);
         return;
     }
-    let cell_width = (PANEL_WIDTH - 38.0) / 5.0;
-    for (index, metric) in metrics.iter().take(5).enumerate() {
-        let center = MARGIN + 19.0 + (index as f32 + 0.5) * cell_width;
-        if index > 0 {
-            canvas.line(
-                center - cell_width / 2.0,
-                y + 58.0,
-                center - cell_width / 2.0,
-                y + 111.0,
-                1.0,
-                FAINT,
-            );
+
+    let base_grad = match appearance {
+        HelpAppearance::Light => {
+            LinearGradient::new(Point::new(0.0, 0.0), Point::new(0.0, height as f32))
+                .stop(0.0, Color::rgb(246, 246, 243))
+                .stop(1.0, Color::rgb(239, 239, 235))
         }
-        canvas.text_center(
-            center,
-            y + 58.0,
-            31.0,
-            INK,
-            &metric.value,
-            cell_width - 20.0,
-        );
-        canvas.text_center(
-            center,
-            y + 99.0,
-            17.0,
-            MUTED,
-            &metric.label,
-            cell_width - 20.0,
-        );
+        _ => LinearGradient::new(Point::new(0.0, 0.0), Point::new(0.0, height as f32))
+            .stop(0.0, Color::rgb(13, 14, 17))
+            .stop(1.0, Color::rgb(9, 10, 12)),
+    };
+    canvas.fill_linear_gradient(full, Radius::ZERO, &base_grad);
+}
+
+fn draw_corner_crosshairs(canvas: &mut NuonoCanvas, height: u32, color: Color) {
+    let inset = px(18.0);
+    let arm = px(4.5);
+    let s = Stroke::new(1.0, color);
+    let corners = [
+        (inset, inset),
+        (WIDTH as f32 - inset, inset),
+        (inset, height as f32 - inset),
+        (WIDTH as f32 - inset, height as f32 - inset),
+    ];
+    for (cx, cy) in corners {
+        canvas.stroke_line(Point::new(cx - arm, cy), Point::new(cx + arm, cy), s);
+        canvas.stroke_line(Point::new(cx, cy - arm), Point::new(cx, cy + arm), s);
     }
 }
 
-fn draw_traffic(canvas: &mut Canvas, y: f32, metrics: &[CardMetric]) {
-    canvas.section(y, "处理概况", "本次进程 · 插件回调");
-    canvas.panel(MARGIN, y + 40.0, PANEL_WIDTH, 126.0, 18.0);
-    if metrics.is_empty() {
-        canvas.text(
-            MARGIN + 28.0,
-            y + 94.0,
-            19.0,
-            MUTED,
-            "暂无回调统计",
-            PANEL_WIDTH - 56.0,
-        );
-        return;
-    }
-    let cell_width = (PANEL_WIDTH - 38.0) / 4.0;
-    for (index, metric) in metrics.iter().take(4).enumerate() {
-        let center = MARGIN + 19.0 + (index as f32 + 0.5) * cell_width;
-        if index > 0 {
-            canvas.line(
-                center - cell_width / 2.0,
-                y + 71.0,
-                center - cell_width / 2.0,
-                y + 141.0,
-                1.0,
-                FAINT,
-            );
-        }
-        canvas.text_center(
-            center,
-            y + 72.0,
-            29.0,
-            BLUE,
-            &metric.value,
-            cell_width - 22.0,
-        );
-        canvas.text_center(
-            center,
-            y + 117.0,
-            17.0,
-            MUTED,
-            &metric.label,
-            cell_width - 22.0,
+fn draw_bento_card(canvas: &mut NuonoCanvas, rect: Rect, palette: &Palette) {
+    let r = Radius::uniform(CARD_RADIUS);
+    if let Some(shadow) = palette.card_shadow {
+        canvas.fill_rounded_rect(
+            Rect::new(rect.x, rect.y + px(3.5), rect.width, rect.height),
+            r,
+            shadow,
         );
     }
+    let grad = LinearGradient::new(
+        Point::new(rect.x, rect.y),
+        Point::new(rect.x, rect.y + rect.height),
+    )
+    .stop(0.0, palette.card_top)
+    .stop(1.0, palette.card_bottom);
+    canvas.fill_linear_gradient(rect, r, &grad);
+    canvas.stroke_rounded_rect(rect, r, Stroke::new(1.0, palette.card_border));
 }
 
-fn draw_daily(canvas: &mut Canvas, y: f32, card: &StatusCard) {
-    canvas.section(y, "近 14 日活动", "消息发送与活跃用户");
-    let panel_y = y + 40.0;
-    canvas.panel(MARGIN, panel_y, PANEL_WIDTH, 380.0, 18.0);
-    canvas.text(
-        MARGIN + 24.0,
-        panel_y + 22.0,
-        18.0,
-        INK,
-        "消息发送量",
-        180.0,
+#[expect(
+    clippy::too_many_arguments,
+    reason = "绘图辅助函数直接传入卡片坐标、序号标题与色板"
+)]
+fn draw_indexed_title(
+    canvas: &mut NuonoCanvas,
+    ctx: &mut TextContext,
+    x: f32,
+    y: f32,
+    index: &str,
+    title: &str,
+    max_width: f32,
+    palette: &Palette,
+) {
+    let idx_metrics = draw_bold(
+        canvas,
+        ctx,
+        x,
+        y,
+        px(11.5),
+        palette.accent,
+        index,
+        px(32.0),
+        TextAnchor::LeftTop,
     );
-    if card.current.is_some() {
-        canvas.legend(566.0, panel_y + 23.0, TEAL, "当前机器人");
-    }
-    canvas.legend(752.0, panel_y + 23.0, BLUE, "全部机器人");
-    let days = &card.daily[card.daily.len().saturating_sub(MAX_DAYS)..];
-    let left = 116.0;
-    let right = 913.0;
-    let message_top = panel_y + 69.0;
-    let message_bottom = panel_y + 203.0;
-    let sent_max = nice_max(
-        days.iter()
-            .map(|day| {
-                if card.current.is_some() {
-                    day.all_sent.max(day.current_sent)
-                } else {
-                    day.all_sent
-                }
-            })
-            .max()
-            .unwrap_or(0),
+    draw_text(
+        canvas,
+        ctx,
+        x + idx_metrics.width + px(5.0),
+        y - px(0.5),
+        px(11.5),
+        palette.ink_3,
+        "/",
+        px(14.0),
+        TextAnchor::LeftTop,
     );
-    draw_grid(canvas, left, right, message_top, message_bottom, sent_max);
-    if card.current.is_some() {
-        draw_series(
+    let title_x = x + idx_metrics.width + px(17.0);
+    draw_bold(
+        canvas,
+        ctx,
+        title_x,
+        y - px(0.5),
+        px(12.5),
+        palette.ink_1,
+        title,
+        (max_width - (title_x - x)).max(px(60.0)),
+        TextAnchor::LeftTop,
+    );
+}
+
+fn draw_header(
+    canvas: &mut NuonoCanvas,
+    ctx: &mut TextContext,
+    card: &StatusCard,
+    palette: &Palette,
+) {
+    let avatar_size = pxu(52);
+    let avatar_x = MARGIN;
+    let avatar_y = HEADER_Y + px(2.0);
+    draw_header_identity(
+        canvas,
+        avatar_x,
+        avatar_y,
+        avatar_size,
+        card.bot_avatar.as_deref(),
+        palette,
+    );
+
+    // 头像与标题间 0.5pt 极细竖线，与 nuono 帮助刊头一脉相承。
+    let sep_x = avatar_x + avatar_size as f32 + px(14.0);
+    canvas.stroke_line(
+        Point::new(sep_x, avatar_y + px(4.0)),
+        Point::new(sep_x, avatar_y + avatar_size as f32 - px(4.0)),
+        Stroke::new(1.0, palette.hairline),
+    );
+
+    let title_x = sep_x + px(14.0);
+    let title_metrics = draw_bold(
+        canvas,
+        ctx,
+        title_x,
+        HEADER_Y,
+        px(28.0),
+        palette.ink_1,
+        "nuono 运行状态",
+        px(320.0),
+        TextAnchor::LeftTop,
+    );
+
+    let version = card.version.trim();
+    if !version.is_empty() {
+        let style = single_line_style_weighted(
+            px(11.0),
+            palette.tag_ink,
+            px(120.0),
+            TextAnchor::CenterTop,
+            FontWeight::Bold,
+        );
+        let measured = ctx.measure(version, &style);
+        let pill_w = (measured.width + px(16.0)).clamp(px(46.0), px(120.0));
+        let pill_x = title_x + title_metrics.width + px(12.0);
+        let pill_y = HEADER_Y + px(9.0);
+        let pill_rect = Rect::new(pill_x, pill_y, pill_w, px(20.0));
+        canvas.fill_rounded_rect(pill_rect, Radius::uniform(px(5.0)), palette.tag_bg);
+        canvas.stroke_rounded_rect(
+            pill_rect,
+            Radius::uniform(px(5.0)),
+            Stroke::new(1.0, palette.tag_border),
+        );
+        draw_bold(
             canvas,
-            days,
-            left,
-            right,
-            message_top,
-            message_bottom,
-            sent_max,
-            TEAL,
-            |day| day.current_sent,
+            ctx,
+            pill_x + pill_w / 2.0,
+            pill_y + px(3.5),
+            px(11.0),
+            palette.tag_ink,
+            version,
+            pill_w - px(8.0),
+            TextAnchor::CenterTop,
         );
     }
-    draw_series(
+
+    let sub = match (
+        card.instance_label.trim().is_empty(),
+        card.timestamp_label.trim().is_empty(),
+    ) {
+        (false, false) => format!(
+            "{}  ·  {} UTC+08",
+            card.instance_label.trim(),
+            card.timestamp_label.trim()
+        ),
+        (false, true) => card.instance_label.trim().to_owned(),
+        (true, false) => format!("{} UTC+08", card.timestamp_label.trim()),
+        (true, true) => "实时运行快照".to_owned(),
+    };
+    draw_text(
         canvas,
-        days,
-        left,
-        right,
-        message_top,
-        message_bottom,
-        sent_max,
-        BLUE,
-        |day| day.all_sent,
+        ctx,
+        title_x,
+        HEADER_Y + px(39.0),
+        px(12.0),
+        palette.backdrop_sub_ink,
+        &sub,
+        px(410.0),
+        TextAnchor::LeftTop,
     );
-    canvas.text(
-        MARGIN + 24.0,
-        panel_y + 230.0,
-        18.0,
-        INK,
-        "活跃用户 · 全部机器人",
-        350.0,
+
+    // 右侧连续运行态簇
+    let right_x = WIDTH as f32 - MARGIN;
+    let status_label = "在线 · 连续运行";
+    let status_style = single_line_style(
+        px(11.5),
+        palette.backdrop_sub_ink,
+        px(150.0),
+        TextAnchor::RightTop,
     );
-    canvas.circle(896.0, panel_y + 239.0, 4.0, PURPLE);
-    let user_top = panel_y + 267.0;
-    let user_bottom = panel_y + 321.0;
-    let user_max = nice_max(days.iter().map(|day| day.all_users).max().unwrap_or(0));
-    draw_grid(canvas, left, right, user_top, user_bottom, user_max);
-    draw_series(
+    let status_m = ctx.measure(status_label, &status_style);
+    canvas.fill_circle(
+        right_x - status_m.width - px(9.5),
+        HEADER_Y + px(10.5),
+        px(3.2),
+        palette.live_dot,
+    );
+    draw_text(
         canvas,
-        days,
-        left,
-        right,
-        user_top,
-        user_bottom,
-        user_max,
-        PURPLE,
-        |day| day.all_users,
+        ctx,
+        right_x,
+        HEADER_Y + px(3.5),
+        px(11.5),
+        palette.backdrop_sub_ink,
+        status_label,
+        px(150.0),
+        TextAnchor::RightTop,
     );
+    draw_bold(
+        canvas,
+        ctx,
+        right_x,
+        HEADER_Y + px(24.0),
+        px(21.5),
+        palette.ink_1,
+        card.uptime.trim(),
+        px(210.0),
+        TextAnchor::RightTop,
+    );
+
+    // 刊头基准发丝线 + 左侧香槟金标尺
+    canvas.stroke_line(
+        Point::new(MARGIN, HEADER_RULE_Y),
+        Point::new(WIDTH as f32 - MARGIN, HEADER_RULE_Y),
+        Stroke::new(1.0, palette.hairline),
+    );
+    canvas.fill_rect(
+        Rect::new(MARGIN, HEADER_RULE_Y - px(1.0), px(22.0), px(2.5)),
+        palette.accent,
+    );
+}
+
+fn draw_header_identity(
+    canvas: &mut NuonoCanvas,
+    x: f32,
+    y: f32,
+    size: u32,
+    avatar_bytes: Option<&[u8]>,
+    palette: &Palette,
+) {
+    let cx = x + size as f32 / 2.0;
+    let cy = y + size as f32 / 2.0;
+    let radius = size as f32 / 2.0;
+
+    if let Some(bytes) = avatar_bytes
+        && let Ok(decoded) = Image::decode(bytes)
+        && canvas
+            .paste_circle(&decoded, x.round() as i32, y.round() as i32, size)
+            .is_ok()
+    {
+        canvas.stroke_circle(cx, cy, radius, Stroke::new(1.0, palette.avatar_ring));
+        return;
+    }
+
+    canvas.fill_circle(cx, cy, radius, palette.card_top);
+    canvas.stroke_circle(cx, cy, radius, Stroke::new(1.0, palette.card_border));
+    let logo_w = ((size as f32) * 0.68).round() as u32;
+    let logo_h = ((size as f32) * 0.44).round() as u32;
+    if let Ok(svg) = SvgIcon::from_bytes_padded(NUONO_BRAND_LOGO_SVG, logo_w, logo_h, px(1.0)) {
+        let lx = (cx - logo_w as f32 / 2.0).round() as i32;
+        let ly = (cy - logo_h as f32 / 2.0).round() as i32;
+        canvas.paste_svg_tinted(&svg, lx, ly, palette.ink_1);
+    }
+}
+
+/// Row 1 左 Hero 便当卡（58% 宽）：全图第一视觉落点，将今日 DAU 大字、WAU/MAU 粘性与近 14 日趋势柱图合为一体。
+fn draw_row1_activity_hero(
+    canvas: &mut NuonoCanvas,
+    ctx: &mut TextContext,
+    card: &StatusCard,
+    palette: &Palette,
+) {
+    let rect = Rect::new(MARGIN, ROW1_Y, ROW1_LEFT_W, ROW1_H);
+    draw_bento_card(canvas, rect, palette);
+
+    let pad = px(22.0);
+    let inner_x = rect.x + pad;
+    let inner_right = rect.right() - pad;
+
+    draw_indexed_title(
+        canvas,
+        ctx,
+        inner_x,
+        rect.y + px(20.0),
+        "01",
+        "用户活跃",
+        px(200.0),
+        palette,
+    );
+
+    if let Some(inter) = card.interaction.as_ref() {
+        let (badge_text, badge_bg, badge_ink) = format_dau_delta(inter, palette);
+        let style = single_line_style_weighted(
+            px(10.5),
+            badge_ink,
+            px(136.0),
+            TextAnchor::CenterTop,
+            FontWeight::Bold,
+        );
+        let measured = ctx.measure(&badge_text, &style);
+        let pill_w = (measured.width + px(16.0)).clamp(px(58.0), px(142.0));
+        let pill_rect = Rect::new(inner_right - pill_w, rect.y + px(16.0), pill_w, px(21.0));
+        canvas.fill_rounded_rect(pill_rect, Radius::uniform(px(6.0)), badge_bg);
+        draw_bold(
+            canvas,
+            ctx,
+            pill_rect.x + pill_w / 2.0,
+            pill_rect.y + px(4.0),
+            px(10.5),
+            badge_ink,
+            &badge_text,
+            pill_w - px(8.0),
+            TextAnchor::CenterTop,
+        );
+
+        // 全图最大号主数字（视觉第一落点）
+        let dau_text = format_commas(inter.dau);
+        let dau_metrics = draw_bold(
+            canvas,
+            ctx,
+            inner_x,
+            rect.y + px(48.0),
+            px(52.0),
+            palette.ink_1,
+            &dau_text,
+            px(210.0),
+            TextAnchor::LeftTop,
+        );
+        draw_text(
+            canvas,
+            ctx,
+            inner_x + dau_metrics.width + px(10.0),
+            rect.y + px(83.0),
+            px(12.5),
+            palette.ink_2,
+            "位今日真实互动用户",
+            px(180.0),
+            TextAnchor::LeftTop,
+        );
+
+        let stickiness = if inter.mau > 0 {
+            format!("{:.1}%", inter.dau as f64 / inter.mau as f64 * 100.0)
+        } else {
+            "—".to_owned()
+        };
+        let col_w = (rect.width - pad * 2.0) / 3.0;
+        for (idx, (label, val)) in [
+            ("WAU · 7日", format_commas(inter.wau)),
+            ("MAU · 30日", format_commas(inter.mau)),
+            ("用户粘性", stickiness),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let cx = inner_x + idx as f32 * col_w;
+            draw_text(
+                canvas,
+                ctx,
+                cx,
+                rect.y + px(120.0),
+                px(10.5),
+                palette.ink_3,
+                label,
+                col_w - px(8.0),
+                TextAnchor::LeftTop,
+            );
+            draw_bold(
+                canvas,
+                ctx,
+                cx,
+                rect.y + px(137.0),
+                px(18.5),
+                palette.ink_1,
+                &val,
+                col_w - px(8.0),
+                TextAnchor::LeftTop,
+            );
+        }
+    } else {
+        draw_bold(
+            canvas,
+            ctx,
+            inner_x,
+            rect.y + px(56.0),
+            px(42.0),
+            palette.ink_3,
+            "—",
+            px(100.0),
+            TextAnchor::LeftTop,
+        );
+        draw_text(
+            canvas,
+            ctx,
+            inner_x,
+            rect.y + px(114.0),
+            px(12.0),
+            palette.ink_3,
+            "暂无今日互动统计数据",
+            px(240.0),
+            TextAnchor::LeftTop,
+        );
+    }
+
+    // 与右卡完全对齐的水平中轴发丝线
+    let split_y = rect.y + ROW1_SPLIT_OFFSET;
+    canvas.stroke_line(
+        Point::new(inner_x, split_y),
+        Point::new(inner_right, split_y),
+        Stroke::new(1.0, palette.hairline),
+    );
+
+    // 下半区：直接内聚的近 14 日互动 DAU 柱图（香槟金今日高亮）
+    draw_text(
+        canvas,
+        ctx,
+        inner_x,
+        split_y + px(13.0),
+        px(11.0),
+        palette.ink_2,
+        "近 14 日互动趋势",
+        px(160.0),
+        TextAnchor::LeftTop,
+    );
+
+    let days: &[CardDay] = &card.daily[..card.daily.len().min(MAX_DAYS)];
+    if !days.is_empty() {
+        let peak = days.iter().map(|d| d.interaction_dau).max().unwrap_or(0);
+        let avg = days.iter().map(|d| d.interaction_dau).sum::<u64>() as f64 / days.len() as f64;
+        draw_text(
+            canvas,
+            ctx,
+            inner_right,
+            split_y + px(13.5),
+            px(10.5),
+            palette.ink_3,
+            &format!("峰 {} · 均 {:.0}", format_commas(peak), avg),
+            px(180.0),
+            TextAnchor::RightTop,
+        );
+    }
+
+    let plot = Rect::new(
+        inner_x + px(34.0),
+        split_y + px(38.0),
+        rect.width - pad * 2.0 - px(38.0),
+        px(104.0),
+    );
+    draw_dau_bars_in_plot(canvas, ctx, plot, days, palette);
+}
+
+fn draw_dau_bars_in_plot(
+    canvas: &mut NuonoCanvas,
+    ctx: &mut TextContext,
+    plot: Rect,
+    days: &[CardDay],
+    palette: &Palette,
+) {
     if days.is_empty() {
-        canvas.text_center(
-            (left + right) / 2.0,
-            message_top + 50.0,
-            20.0,
-            MUTED,
-            "暂无历史记录",
-            650.0,
+        draw_text(
+            canvas,
+            ctx,
+            plot.x + plot.width / 2.0,
+            plot.y + plot.height / 2.0 - px(7.0),
+            px(12.0),
+            palette.ink_3,
+            "暂无近 14 日数据",
+            px(160.0),
+            TextAnchor::CenterTop,
+        );
+        return;
+    }
+
+    let peak = days.iter().map(|d| d.interaction_dau).max().unwrap_or(0);
+    let y_max = nice_max(peak);
+    draw_chart_y_grid(canvas, ctx, plot, y_max, palette);
+
+    // 14 日均值虚线参考线
+    let avg = days.iter().map(|d| d.interaction_dau).sum::<u64>() as f64 / days.len() as f64;
+    if avg > 0.0 {
+        let avg_y = plot.bottom() - (avg / y_max) as f32 * plot.height;
+        draw_dashed_hline(canvas, plot.x, plot.right(), avg_y, palette.avg_line);
+    }
+
+    let count = days.len();
+    let slot_w = plot.width / count as f32;
+    let bar_w = (slot_w * 0.56).clamp(px(8.0), px(16.0));
+
+    for (idx, day) in days.iter().enumerate() {
+        let ratio = (day.interaction_dau as f64 / y_max).clamp(0.0, 1.0) as f32;
+        let bar_h = (ratio * plot.height).max(if day.interaction_dau > 0 {
+            px(3.0)
+        } else {
+            0.0
+        });
+        if bar_h <= 0.0 {
+            continue;
+        }
+        let bx = plot.x + idx as f32 * slot_w + (slot_w - bar_w) / 2.0;
+        let by = plot.bottom() - bar_h;
+        let is_today = idx + 1 == count;
+        let (top_c, bot_c) = if is_today {
+            (palette.bar_today_top, palette.bar_today_bottom)
+        } else {
+            (palette.bar_top, palette.bar_bottom)
+        };
+        let bar_rect = Rect::new(bx, by, bar_w, bar_h);
+        let grad = LinearGradient::new(Point::new(bx, by), Point::new(bx, plot.bottom()))
+            .stop(0.0, top_c)
+            .stop(1.0, bot_c);
+        canvas.fill_linear_gradient(
+            bar_rect,
+            Radius::new(px(3.5), px(3.5), px(1.0), px(1.0)),
+            &grad,
+        );
+    }
+
+    draw_x_axis_labels(canvas, ctx, plot, days, true, palette);
+}
+
+/// Row 1 右对照便当卡（42% 宽）：当前机器人 vs 全部机器人今日表 + 直接内聚的近 14 日发送双曲线。
+fn draw_row1_performance_scope(
+    canvas: &mut NuonoCanvas,
+    ctx: &mut TextContext,
+    card: &StatusCard,
+    palette: &Palette,
+) {
+    let rect = Rect::new(
+        MARGIN + ROW1_LEFT_W + CARD_GAP,
+        ROW1_Y,
+        ROW1_RIGHT_W,
+        ROW1_H,
+    );
+    draw_bento_card(canvas, rect, palette);
+
+    let pad = px(22.0);
+    let inner_x = rect.x + pad;
+    let inner_right = rect.right() - pad;
+
+    draw_indexed_title(
+        canvas,
+        ctx,
+        inner_x,
+        rect.y + px(20.0),
+        "02",
+        "运行表现",
+        px(136.0),
+        palette,
+    );
+
+    // 紧凑列头图例（与下方曲线同色编码）
+    let curr_right = inner_right - px(72.0);
+    let all_right = inner_right;
+    draw_legend_item_right(
+        canvas,
+        ctx,
+        curr_right,
+        rect.y + px(20.5),
+        "当前",
+        palette.series_current,
+        palette.ink_2,
+    );
+    draw_legend_item_right(
+        canvas,
+        ctx,
+        all_right,
+        rect.y + px(20.5),
+        "全部",
+        palette.series_primary,
+        palette.ink_2,
+    );
+
+    let curr = card.today_current.as_ref();
+    let all = card.today_all.as_ref();
+    let rows = [
+        (
+            "今日接收",
+            curr.map(|s| format_commas(s.received)),
+            all.map(|s| format_commas(s.received)),
+            false,
+        ),
+        (
+            "今日发送",
+            curr.map(|s| format_commas(s.sent)),
+            all.map(|s| format_commas(s.sent)),
+            true,
+        ),
+        (
+            "触发指令",
+            curr.map(|s| format_commas(s.commands)),
+            all.map(|s| format_commas(s.commands)),
+            false,
+        ),
+        (
+            "活跃群组",
+            curr.map(|s| format_commas(s.active_groups)),
+            all.map(|s| format_commas(s.active_groups)),
+            false,
+        ),
+    ];
+
+    let table_top = rect.y + px(52.0);
+    let row_h = px(29.0);
+    for (idx, (label, curr_val, all_val, highlight_curr)) in rows.into_iter().enumerate() {
+        let ry = table_top + idx as f32 * row_h;
+        if idx > 0 {
+            canvas.stroke_line(
+                Point::new(inner_x, ry),
+                Point::new(inner_right, ry),
+                Stroke::new(1.0, palette.gridline),
+            );
+        }
+        draw_text(
+            canvas,
+            ctx,
+            inner_x,
+            ry + px(7.0),
+            px(11.5),
+            palette.ink_2,
+            label,
+            px(86.0),
+            TextAnchor::LeftTop,
+        );
+        let curr_text = curr_val.unwrap_or_else(|| "—".to_owned());
+        let all_text = all_val.unwrap_or_else(|| "—".to_owned());
+        draw_bold(
+            canvas,
+            ctx,
+            curr_right,
+            ry + px(5.5),
+            px(14.5),
+            if highlight_curr && curr_text != "—" {
+                palette.series_current
+            } else if curr_text == "—" {
+                palette.ink_3
+            } else {
+                palette.ink_1
+            },
+            &curr_text,
+            px(72.0),
+            TextAnchor::RightTop,
+        );
+        draw_bold(
+            canvas,
+            ctx,
+            all_right,
+            ry + px(5.5),
+            px(14.5),
+            if all_text == "—" {
+                palette.ink_3
+            } else {
+                palette.ink_1
+            },
+            &all_text,
+            px(72.0),
+            TextAnchor::RightTop,
+        );
+    }
+
+    // 与左卡完全对齐的水平中轴发丝线
+    let split_y = rect.y + ROW1_SPLIT_OFFSET;
+    canvas.stroke_line(
+        Point::new(inner_x, split_y),
+        Point::new(inner_right, split_y),
+        Stroke::new(1.0, palette.hairline),
+    );
+
+    // 下半区：直接内聚的近 14 日消息发送双曲线
+    draw_text(
+        canvas,
+        ctx,
+        inner_x,
+        split_y + px(13.0),
+        px(11.0),
+        palette.ink_2,
+        "近 14 日消息发送",
+        px(150.0),
+        TextAnchor::LeftTop,
+    );
+
+    if let (Some(c), Some(a)) = (curr, all)
+        && a.sent > 0
+    {
+        let share = (c.sent as f64 / a.sent as f64 * 100.0).min(100.0);
+        draw_text(
+            canvas,
+            ctx,
+            inner_right,
+            split_y + px(13.5),
+            px(10.5),
+            palette.accent,
+            &format!("当前占 {share:.0}%"),
+            px(110.0),
+            TextAnchor::RightTop,
+        );
+    }
+
+    let days: &[CardDay] = &card.daily[..card.daily.len().min(MAX_DAYS)];
+    let plot = Rect::new(
+        inner_x + px(36.0),
+        split_y + px(38.0),
+        rect.width - pad * 2.0 - px(40.0),
+        px(104.0),
+    );
+    draw_sent_lines_in_plot(canvas, ctx, plot, days, palette);
+}
+
+fn draw_sent_lines_in_plot(
+    canvas: &mut NuonoCanvas,
+    ctx: &mut TextContext,
+    plot: Rect,
+    days: &[CardDay],
+    palette: &Palette,
+) {
+    if days.is_empty() {
+        draw_text(
+            canvas,
+            ctx,
+            plot.x + plot.width / 2.0,
+            plot.y + plot.height / 2.0 - px(7.0),
+            px(12.0),
+            palette.ink_3,
+            "暂无近 14 日数据",
+            px(160.0),
+            TextAnchor::CenterTop,
+        );
+        return;
+    }
+
+    let peak = days
+        .iter()
+        .map(|d| d.all_sent.max(d.current_sent))
+        .max()
+        .unwrap_or(0);
+    let y_max = nice_max(peak);
+    draw_chart_y_grid(canvas, ctx, plot, y_max, palette);
+
+    let count = days.len();
+    let all_pts: Vec<Point> = days
+        .iter()
+        .enumerate()
+        .map(|(i, day)| {
+            let x = chart_x(i, count, plot.x + px(4.0), plot.right() - px(4.0));
+            let ratio = (day.all_sent as f64 / y_max).clamp(0.0, 1.0) as f32;
+            Point::new(x, plot.bottom() - ratio * plot.height)
+        })
+        .collect();
+
+    let curr_pts: Vec<Point> = days
+        .iter()
+        .enumerate()
+        .map(|(i, day)| {
+            let x = chart_x(i, count, plot.x + px(4.0), plot.right() - px(4.0));
+            let ratio = (day.current_sent as f64 / y_max).clamp(0.0, 1.0) as f32;
+            Point::new(x, plot.bottom() - ratio * plot.height)
+        })
+        .collect();
+
+    if all_pts.len() >= 2 {
+        let mut poly = Vec::with_capacity(all_pts.len() + 2);
+        poly.extend_from_slice(&all_pts);
+        poly.push(Point::new(all_pts[all_pts.len() - 1].x, plot.bottom()));
+        poly.push(Point::new(all_pts[0].x, plot.bottom()));
+        canvas.fill_polygon(&poly, palette.series_primary_fill);
+        canvas.stroke_polyline(&all_pts, Stroke::new(px(1.9), palette.series_primary));
+    }
+    if let Some(last) = all_pts.last() {
+        canvas.fill_circle(last.x, last.y, px(5.0), palette.series_primary_halo);
+        canvas.fill_circle(last.x, last.y, px(2.8), palette.series_primary);
+    }
+
+    let has_current = days.iter().any(|d| d.current_sent > 0);
+    if has_current {
+        if curr_pts.len() >= 2 {
+            canvas.stroke_polyline(&curr_pts, Stroke::new(px(1.75), palette.series_current));
+        }
+        if let Some(last) = curr_pts.last() {
+            canvas.fill_circle(last.x, last.y, px(4.8), palette.series_current_halo);
+            canvas.fill_circle(last.x, last.y, px(2.6), palette.series_current);
+        }
+    }
+
+    draw_x_axis_labels(canvas, ctx, plot, days, false, palette);
+}
+
+/// Row 2 左卡（66% 宽，与 Row 1 错缝咬合）：三联 270° 矢量圆弧仪表 + 底部 RSS 常驻内存带。
+fn draw_row2_host_dials(
+    canvas: &mut NuonoCanvas,
+    ctx: &mut TextContext,
+    card: &StatusCard,
+    palette: &Palette,
+) {
+    let rect = Rect::new(MARGIN, ROW2_Y, ROW2_LEFT_W, ROW2_H);
+    draw_bento_card(canvas, rect, palette);
+
+    let pad = px(22.0);
+    let inner_x = rect.x + pad;
+    let inner_right = rect.right() - pad;
+
+    draw_indexed_title(
+        canvas,
+        ctx,
+        inner_x,
+        rect.y + px(16.0),
+        "03",
+        "宿主机资源",
+        px(200.0),
+        palette,
+    );
+
+    let max_load = [
+        card.vitals.cpu_percent,
+        card.vitals.mem_percent,
+        card.vitals.disk_percent,
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|p| p.is_finite())
+    .fold(0.0_f32, f32::max);
+    let (health_text, health_color) = if max_load >= 90.0 {
+        ("高负载告警", palette.warn_rose)
+    } else if max_load >= 75.0 {
+        ("负载偏高", palette.warn_amber)
+    } else {
+        ("运行平稳", palette.ink_3)
+    };
+    draw_text(
+        canvas,
+        ctx,
+        inner_right,
+        rect.y + px(17.0),
+        px(10.5),
+        health_color,
+        health_text,
+        px(120.0),
+        TextAnchor::RightTop,
+    );
+
+    // 三联 270° 矢量精密仪表环（CPU / 系统内存 / 数据盘）
+    let col_w = (rect.width - pad * 2.0) / 3.0;
+    let dial_cy = rect.y + px(88.0);
+    let dial_r = px(32.0);
+
+    let cpu_sub = card
+        .vitals
+        .cpu_percent
+        .filter(|p| p.is_finite())
+        .map(|p| {
+            if p >= 85.0 {
+                "负载偏高"
+            } else if p >= 60.0 {
+                "中等负载"
+            } else {
+                "负载正常"
+            }
+        })
+        .unwrap_or("采样不可用");
+    let mem_pct_label = card
+        .vitals
+        .mem_percent
+        .filter(|p| p.is_finite())
+        .map(|p| format!("{:.0}%", p.clamp(0.0, 100.0)))
+        .unwrap_or_else(|| "—".to_owned());
+    let disk_pct_label = card
+        .vitals
+        .disk_percent
+        .filter(|p| p.is_finite())
+        .map(|p| format!("{:.0}%", p.clamp(0.0, 100.0)))
+        .unwrap_or_else(|| "—".to_owned());
+
+    let gauges = [
+        (
+            "CPU",
+            card.vitals.cpu_value.as_str(),
+            card.vitals.cpu_percent,
+            cpu_sub,
+        ),
+        (
+            "系统内存",
+            mem_pct_label.as_str(),
+            card.vitals.mem_percent,
+            card.vitals.mem_value.as_str(),
+        ),
+        (
+            "数据盘",
+            disk_pct_label.as_str(),
+            card.vitals.disk_percent,
+            card.vitals.disk_value.as_str(),
+        ),
+    ];
+
+    for (idx, (label, center_val, pct, detail)) in gauges.into_iter().enumerate() {
+        let cx = inner_x + col_w * (idx as f32 + 0.5);
+        draw_arc_dial(
+            canvas, ctx, cx, dial_cy, dial_r, label, center_val, pct, detail, col_w, palette,
+        );
+    }
+
+    // 底部内聚 RSS 进程常驻内存条
+    let footer_top = rect.bottom() - px(42.0);
+    canvas.fill_rounded_rect(
+        Rect::new(rect.x + 1.0, footer_top, rect.width - 2.0, px(41.0)),
+        Radius::new(0.0, 0.0, CARD_RADIUS - 1.0, CARD_RADIUS - 1.0),
+        palette.micro_footer_bg,
+    );
+    canvas.stroke_line(
+        Point::new(rect.x + 1.0, footer_top),
+        Point::new(rect.right() - 1.0, footer_top),
+        Stroke::new(1.0, palette.hairline),
+    );
+    draw_text(
+        canvas,
+        ctx,
+        inner_x,
+        footer_top + px(13.0),
+        px(11.5),
+        palette.ink_2,
+        "进程常驻内存 · RSS",
+        px(180.0),
+        TextAnchor::LeftTop,
+    );
+
+    let rss_note = card.vitals.rss_note.trim();
+    if rss_note.is_empty() {
+        draw_bold(
+            canvas,
+            ctx,
+            inner_right,
+            footer_top + px(11.5),
+            px(13.5),
+            palette.ink_1,
+            &card.vitals.rss_value,
+            px(180.0),
+            TextAnchor::RightTop,
         );
     } else {
-        for (index, day) in days.iter().enumerate() {
-            if index % 3 == 0 || index + 1 == days.len() {
-                let x = chart_x(index, days.len(), left, right);
-                canvas.text_center(x, user_bottom + 11.0, 14.0, MUTED, &day.label, 78.0);
-            }
-        }
-    }
-    canvas.text_center(
-        WIDTH as f32 / 2.0,
-        panel_y + 357.0,
-        14.0,
-        MUTED,
-        "发送消息与活跃用户分别使用独立纵轴",
-        800.0,
-    );
-}
-
-fn draw_grid(canvas: &mut Canvas, left: f32, right: f32, top: f32, bottom: f32, maximum: f64) {
-    for index in 0..=2 {
-        let fraction = index as f32 / 2.0;
-        let y = bottom - (bottom - top) * fraction;
-        canvas.line(left, y, right, y, 1.0, FAINT);
-        canvas.text_right(
-            left - 16.0,
-            y - 7.0,
-            14.0,
-            MUTED,
-            &compact_count(maximum * fraction as f64),
-            60.0,
+        let note_metrics = draw_text(
+            canvas,
+            ctx,
+            inner_right,
+            footer_top + px(13.5),
+            px(11.0),
+            palette.ink_3,
+            rss_note,
+            px(160.0),
+            TextAnchor::RightTop,
+        );
+        draw_bold(
+            canvas,
+            ctx,
+            inner_right - note_metrics.width - px(10.0),
+            footer_top + px(11.5),
+            px(13.5),
+            palette.ink_1,
+            &card.vitals.rss_value,
+            px(120.0),
+            TextAnchor::RightTop,
         );
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_series(
-    canvas: &mut Canvas,
-    days: &[CardDay],
-    left: f32,
-    right: f32,
-    top: f32,
-    bottom: f32,
-    maximum: f64,
-    color: Color,
-    value: impl Fn(&CardDay) -> u64,
+#[expect(
+    clippy::too_many_arguments,
+    reason = "圆弧仪表绘制函数直白映射圆心、半径、指标文本与色板"
+)]
+fn draw_arc_dial(
+    canvas: &mut NuonoCanvas,
+    ctx: &mut TextContext,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    label: &str,
+    center_value: &str,
+    percent: Option<f32>,
+    detail: &str,
+    col_width: f32,
+    palette: &Palette,
 ) {
-    let mut previous = None;
-    for (index, day) in days.iter().enumerate() {
-        let x = chart_x(index, days.len(), left, right);
-        let fraction = (value(day) as f64 / maximum).clamp(0.0, 1.0) as f32;
-        let y = bottom - (bottom - top) * fraction;
-        if let Some((previous_x, previous_y)) = previous {
-            canvas.line(previous_x, previous_y, x, y, 2.5, color);
+    let thickness = px(4.5);
+    // 270° 底部开口仪表盘：从 135°（左下）顺时针扫到 45°（右下）
+    canvas.stroke_arc(
+        cx,
+        cy,
+        radius,
+        135.0,
+        270.0,
+        Stroke::new(thickness, palette.dial_track),
+    );
+    if let Some(pct) = percent.filter(|p| p.is_finite()) {
+        let clamped = pct.clamp(0.0, 100.0);
+        if clamped > 0.0 {
+            let sweep = (270.0 * clamped / 100.0).max(4.0);
+            let arc_color = if clamped >= 90.0 {
+                palette.warn_rose
+            } else if clamped >= 75.0 {
+                palette.warn_amber
+            } else {
+                palette.dial_fill
+            };
+            canvas.stroke_arc(
+                cx,
+                cy,
+                radius,
+                135.0,
+                sweep,
+                Stroke::new(thickness, arc_color),
+            );
         }
-        canvas.circle(x, y, 4.3, WHITE);
-        canvas.circle(x, y, 2.9, color);
-        previous = Some((x, y));
     }
+
+    draw_bold(
+        canvas,
+        ctx,
+        cx,
+        cy - px(11.0),
+        px(14.5),
+        palette.ink_1,
+        center_value,
+        radius * 1.65,
+        TextAnchor::CenterTop,
+    );
+    draw_text(
+        canvas,
+        ctx,
+        cx,
+        cy + px(8.0),
+        px(9.5),
+        palette.ink_3,
+        label,
+        radius * 1.65,
+        TextAnchor::CenterTop,
+    );
+    draw_text(
+        canvas,
+        ctx,
+        cx,
+        cy + radius + px(8.0),
+        px(11.0),
+        palette.ink_2,
+        detail,
+        col_width - px(10.0),
+        TextAnchor::CenterTop,
+    );
+}
+
+/// Row 2 右卡（34% 宽）：独立聚焦的运行时回调吞吐模块。
+fn draw_row2_runtime_engine(
+    canvas: &mut NuonoCanvas,
+    ctx: &mut TextContext,
+    card: &StatusCard,
+    palette: &Palette,
+) {
+    let rect = Rect::new(
+        MARGIN + ROW2_LEFT_W + CARD_GAP,
+        ROW2_Y,
+        ROW2_RIGHT_W,
+        ROW2_H,
+    );
+    draw_bento_card(canvas, rect, palette);
+
+    let pad = px(20.0);
+    let inner_x = rect.x + pad;
+    let inner_right = rect.right() - pad;
+
+    draw_indexed_title(
+        canvas,
+        ctx,
+        inner_x,
+        rect.y + px(16.0),
+        "04",
+        "调度与吞吐",
+        rect.width - pad * 2.0,
+        palette,
+    );
+
+    if let Some(cb) = card.callbacks.as_ref() {
+        draw_bold(
+            canvas,
+            ctx,
+            inner_x,
+            rect.y + px(44.0),
+            px(30.0),
+            palette.ink_1,
+            &format_commas(cb.completed),
+            rect.width - pad * 2.0,
+            TextAnchor::LeftTop,
+        );
+        draw_text(
+            canvas,
+            ctx,
+            inner_x,
+            rect.y + px(83.0),
+            px(10.5),
+            palette.ink_3,
+            "本次启动累计完成回调",
+            rect.width - pad * 2.0,
+            TextAnchor::LeftTop,
+        );
+
+        let split_y = rect.y + px(108.0);
+        canvas.stroke_line(
+            Point::new(inner_x, split_y),
+            Point::new(inner_right, split_y),
+            Stroke::new(1.0, palette.hairline),
+        );
+
+        let rows = [
+            ("正在执行", format_commas(cb.in_flight), cb.in_flight > 0),
+            ("平均耗时", format!("{:.1} ms", cb.average_ms), false),
+            ("最大耗时", format!("{:.1} ms", cb.max_ms), false),
+        ];
+        for (idx, (label, val, accent_val)) in rows.into_iter().enumerate() {
+            let ry = split_y + px(13.0) + idx as f32 * px(26.5);
+            draw_text(
+                canvas,
+                ctx,
+                inner_x,
+                ry + px(1.0),
+                px(11.5),
+                palette.ink_2,
+                label,
+                px(92.0),
+                TextAnchor::LeftTop,
+            );
+            draw_bold(
+                canvas,
+                ctx,
+                inner_right,
+                ry,
+                px(13.0),
+                if accent_val {
+                    palette.accent
+                } else {
+                    palette.ink_1
+                },
+                &val,
+                px(110.0),
+                TextAnchor::RightTop,
+            );
+        }
+    } else {
+        draw_bold(
+            canvas,
+            ctx,
+            inner_x,
+            rect.y + px(54.0),
+            px(30.0),
+            palette.ink_3,
+            "—",
+            px(80.0),
+            TextAnchor::LeftTop,
+        );
+        draw_text(
+            canvas,
+            ctx,
+            inner_x,
+            rect.y + px(98.0),
+            px(11.5),
+            palette.ink_3,
+            "本次运行暂无回调记录",
+            rect.width - pad * 2.0,
+            TextAnchor::LeftTop,
+        );
+    }
+}
+
+/// Row 3 可选插件统计：整板建筑毛玻璃 + 极细 0.5pt 发丝线分隔，与 `nuono 帮助` 保持同一视觉家族。
+fn draw_row3_plugins_sheet(
+    canvas: &mut NuonoCanvas,
+    ctx: &mut TextContext,
+    start_y: f32,
+    height: f32,
+    card: &StatusCard,
+    plugin_count: usize,
+    palette: &Palette,
+) {
+    let rect = Rect::new(MARGIN, start_y, PANEL_WIDTH, height);
+    draw_bento_card(canvas, rect, palette);
+
+    let pad = px(22.0);
+    let inner_x = rect.x + pad;
+    let inner_right = rect.right() - pad;
+
+    draw_indexed_title(
+        canvas,
+        ctx,
+        inner_x,
+        rect.y + px(13.5),
+        "05",
+        "插件运行统计",
+        px(240.0),
+        palette,
+    );
+    draw_text(
+        canvas,
+        ctx,
+        inner_right,
+        rect.y + px(14.5),
+        px(10.5),
+        palette.ink_3,
+        &format!("共 {plugin_count} 个已上报扩展"),
+        px(160.0),
+        TextAnchor::RightTop,
+    );
+
+    let list_top = rect.y + PLUGIN_SHEET_HEADER_H;
+    for (idx, plugin) in card.plugins.iter().take(plugin_count).enumerate() {
+        let row_y = list_top + idx as f32 * PLUGIN_ITEM_H;
+        canvas.stroke_line(
+            Point::new(inner_x, row_y),
+            Point::new(inner_right, row_y),
+            Stroke::new(1.0, palette.hairline),
+        );
+
+        let tile_size = px(36.0);
+        let tile = Rect::new(
+            inner_x,
+            row_y + (PLUGIN_ITEM_H - tile_size) / 2.0,
+            tile_size,
+            tile_size,
+        );
+        canvas.fill_rounded_rect(tile, Radius::uniform(px(9.0)), palette.plugin_tile_bg);
+        let initial = plugin
+            .name
+            .trim()
+            .chars()
+            .next()
+            .unwrap_or('P')
+            .to_uppercase()
+            .to_string();
+        draw_bold(
+            canvas,
+            ctx,
+            tile.x + tile_size / 2.0,
+            tile.y + px(8.5),
+            px(14.5),
+            if plugin.unavailable {
+                palette.warn_amber
+            } else {
+                palette.ink_1
+            },
+            &initial,
+            px(26.0),
+            TextAnchor::CenterTop,
+        );
+
+        let name_x = inner_x + tile_size + px(14.0);
+        draw_bold(
+            canvas,
+            ctx,
+            name_x,
+            row_y + px(13.0),
+            px(15.0),
+            palette.ink_1,
+            &plugin.name,
+            px(220.0),
+            TextAnchor::LeftTop,
+        );
+        draw_text(
+            canvas,
+            ctx,
+            name_x,
+            row_y + px(35.0),
+            px(11.0),
+            palette.ink_3,
+            "公开指标快照",
+            px(160.0),
+            TextAnchor::LeftTop,
+        );
+
+        if plugin.unavailable || plugin.metrics.is_empty() {
+            let status_text = if plugin.unavailable {
+                plugin.status.as_deref().unwrap_or("统计暂不可用")
+            } else {
+                "暂无运行指标"
+            };
+            draw_text(
+                canvas,
+                ctx,
+                inner_right,
+                row_y + px(23.0),
+                px(12.5),
+                if plugin.unavailable {
+                    palette.warn_amber
+                } else {
+                    palette.ink_3
+                },
+                status_text,
+                px(280.0),
+                TextAnchor::RightTop,
+            );
+            continue;
+        }
+
+        let metrics: Vec<&CardMetric> = plugin.metrics.iter().take(MAX_PLUGIN_METRICS).collect();
+        let right_zone_w = (PANEL_WIDTH - px(310.0)).max(px(200.0));
+        let col_w = (right_zone_w / metrics.len() as f32).min(px(116.0));
+        let total_w = col_w * metrics.len() as f32;
+        let zone_start_x = inner_right - total_w;
+
+        for (m_idx, metric) in metrics.into_iter().enumerate() {
+            let col_right = zone_start_x + (m_idx + 1) as f32 * col_w;
+            draw_bold(
+                canvas,
+                ctx,
+                col_right,
+                row_y + px(13.0),
+                px(15.5),
+                palette.ink_1,
+                &metric.value,
+                col_w - px(10.0),
+                TextAnchor::RightTop,
+            );
+            draw_text(
+                canvas,
+                ctx,
+                col_right,
+                row_y + px(36.0),
+                px(10.5),
+                palette.ink_3,
+                &metric.label,
+                col_w - px(10.0),
+                TextAnchor::RightTop,
+            );
+        }
+    }
+}
+
+fn draw_legend_item_right(
+    canvas: &mut NuonoCanvas,
+    ctx: &mut TextContext,
+    right_x: f32,
+    y: f32,
+    label: &str,
+    dot_color: Color,
+    text_color: Color,
+) {
+    let style = single_line_style(px(10.5), text_color, px(56.0), TextAnchor::RightTop);
+    let m = ctx.measure(label, &style);
+    canvas.fill_circle(right_x - m.width - px(7.5), y + px(6.5), px(2.8), dot_color);
+    draw_text(
+        canvas,
+        ctx,
+        right_x,
+        y,
+        px(10.5),
+        text_color,
+        label,
+        px(56.0),
+        TextAnchor::RightTop,
+    );
+}
+
+fn draw_chart_y_grid(
+    canvas: &mut NuonoCanvas,
+    ctx: &mut TextContext,
+    plot: Rect,
+    y_max: f64,
+    palette: &Palette,
+) {
+    for (step, ratio) in [1.0_f32, 0.5, 0.0].into_iter().enumerate() {
+        let y = plot.y + plot.height * (1.0 - ratio);
+        canvas.stroke_line(
+            Point::new(plot.x, y),
+            Point::new(plot.right(), y),
+            Stroke::new(
+                1.0,
+                if step == 2 {
+                    palette.gridline_base
+                } else {
+                    palette.gridline
+                },
+            ),
+        );
+        let tick = compact_count(y_max * f64::from(ratio));
+        draw_text(
+            canvas,
+            ctx,
+            plot.x - px(7.0),
+            y - px(5.5),
+            px(9.5),
+            palette.ink_3,
+            &tick,
+            px(34.0),
+            TextAnchor::RightTop,
+        );
+    }
+}
+
+fn draw_x_axis_labels(
+    canvas: &mut NuonoCanvas,
+    ctx: &mut TextContext,
+    plot: Rect,
+    days: &[CardDay],
+    is_bar: bool,
+    palette: &Palette,
+) {
+    let count = days.len();
+    if count == 0 {
+        return;
+    }
+    let label_y = plot.bottom() + px(7.0);
+    let slot_w = plot.width / count as f32;
+    let x_for = |idx: usize| {
+        if is_bar {
+            plot.x + idx as f32 * slot_w + slot_w / 2.0
+        } else {
+            chart_x(idx, count, plot.x + px(4.0), plot.right() - px(4.0))
+        }
+    };
+
+    if count == 1 {
+        draw_text(
+            canvas,
+            ctx,
+            x_for(0),
+            label_y,
+            px(9.5),
+            palette.ink_2,
+            "今日",
+            px(44.0),
+            TextAnchor::CenterTop,
+        );
+        return;
+    }
+
+    draw_text(
+        canvas,
+        ctx,
+        plot.x,
+        label_y,
+        px(9.5),
+        palette.ink_3,
+        &days[0].label,
+        px(54.0),
+        TextAnchor::LeftTop,
+    );
+    if count >= 5 {
+        let mid = count / 2;
+        draw_text(
+            canvas,
+            ctx,
+            x_for(mid),
+            label_y,
+            px(9.5),
+            palette.ink_3,
+            &days[mid].label,
+            px(54.0),
+            TextAnchor::CenterTop,
+        );
+    }
+    draw_bold(
+        canvas,
+        ctx,
+        plot.right(),
+        label_y,
+        px(9.5),
+        palette.ink_2,
+        "今日",
+        px(44.0),
+        TextAnchor::RightTop,
+    );
+}
+
+fn draw_dashed_hline(canvas: &mut NuonoCanvas, x0: f32, x1: f32, y: f32, color: Color) {
+    let dash = px(4.0);
+    let gap = px(3.5);
+    let mut x = x0;
+    let stroke = Stroke::new(1.0, color);
+    while x < x1 {
+        let end = (x + dash).min(x1);
+        canvas.stroke_line(Point::new(x, y), Point::new(end, y), stroke);
+        x += dash + gap;
+    }
+}
+
+fn format_dau_delta(inter: &InteractionBlock, palette: &Palette) -> (String, Color, Color) {
+    if inter.yesterday_dau == 0 {
+        if inter.dau == 0 {
+            return (
+                "持平昨日".into(),
+                palette.delta_flat_bg,
+                palette.delta_flat_ink,
+            );
+        }
+        return (
+            format!("+{} 新增", format_commas(inter.dau)),
+            palette.delta_up_bg,
+            palette.delta_up_ink,
+        );
+    }
+    let diff = inter.dau as f64 - inter.yesterday_dau as f64;
+    let pct = diff / inter.yesterday_dau as f64 * 100.0;
+    if pct.abs() < 0.05 {
+        (
+            "持平昨日".into(),
+            palette.delta_flat_bg,
+            palette.delta_flat_ink,
+        )
+    } else if pct > 0.0 {
+        (
+            format!("+{pct:.1}% 较昨日"),
+            palette.delta_up_bg,
+            palette.delta_up_ink,
+        )
+    } else {
+        (
+            format!("{pct:.1}% 较昨日"),
+            palette.delta_down_bg,
+            palette.delta_down_ink,
+        )
+    }
+}
+
+fn draw_footer(
+    canvas: &mut NuonoCanvas,
+    ctx: &mut TextContext,
+    footer_y: f32,
+    card: &StatusCard,
+    palette: &Palette,
+) {
+    canvas.stroke_line(
+        Point::new(MARGIN, footer_y),
+        Point::new(WIDTH as f32 - MARGIN, footer_y),
+        Stroke::new(1.0, palette.hairline),
+    );
+    let left_text = if card.timestamp_label.trim().is_empty() {
+        "nuono runtime".to_owned()
+    } else {
+        format!("nuono runtime · {} UTC+08", card.timestamp_label.trim())
+    };
+    draw_text(
+        canvas,
+        ctx,
+        MARGIN,
+        footer_y + px(15.0),
+        px(11.5),
+        palette.footer_ink,
+        &left_text,
+        PANEL_WIDTH - FOOTER_WORDMARK_W as f32 - px(24.0),
+        TextAnchor::LeftTop,
+    );
+    if let Ok(svg) = SvgIcon::from_bytes_padded(
+        NUONO_BRAND_WORDMARK_SVG,
+        FOOTER_WORDMARK_W,
+        FOOTER_WORDMARK_H,
+        px(0.5),
+    ) {
+        let logo_x = (WIDTH as f32 - MARGIN - FOOTER_WORDMARK_W as f32).round() as i32;
+        let logo_y = (footer_y + px(14.0)).round() as i32;
+        canvas.paste_svg_tinted(&svg, logo_x, logo_y, palette.footer_wordmark);
+    }
+}
+
+fn single_line_style(size: f32, color: Color, max_width: f32, anchor: TextAnchor) -> TextStyle {
+    single_line_style_weighted(size, color, max_width, anchor, FontWeight::Regular)
+}
+
+fn single_line_style_weighted(
+    size: f32,
+    color: Color,
+    max_width: f32,
+    anchor: TextAnchor,
+    weight: FontWeight,
+) -> TextStyle {
+    TextStyle::new(size, color)
+        .weight(weight)
+        .max_width(max_width.max(1.0))
+        .overflow(TextOverflow::Ellipsis { max_lines: 1 })
+        .anchor(anchor)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "单行文字绘制函数直白映射坐标、字号、颜色与对齐方式"
+)]
+fn draw_text(
+    canvas: &mut NuonoCanvas,
+    ctx: &mut TextContext,
+    x: f32,
+    y: f32,
+    size: f32,
+    color: Color,
+    value: &str,
+    max_width: f32,
+    anchor: TextAnchor,
+) -> TextMetrics {
+    draw_text_weighted(
+        canvas,
+        ctx,
+        x,
+        y,
+        size,
+        color,
+        value,
+        max_width,
+        anchor,
+        FontWeight::Regular,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "粗体单行文字绘制函数直白映射坐标、字号、颜色与对齐方式"
+)]
+fn draw_bold(
+    canvas: &mut NuonoCanvas,
+    ctx: &mut TextContext,
+    x: f32,
+    y: f32,
+    size: f32,
+    color: Color,
+    value: &str,
+    max_width: f32,
+    anchor: TextAnchor,
+) -> TextMetrics {
+    draw_text_weighted(
+        canvas,
+        ctx,
+        x,
+        y,
+        size,
+        color,
+        value,
+        max_width,
+        anchor,
+        FontWeight::Bold,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "带字重的单行文字绘制函数直白映射坐标、字号、字重、颜色与对齐方式"
+)]
+fn draw_text_weighted(
+    canvas: &mut NuonoCanvas,
+    ctx: &mut TextContext,
+    x: f32,
+    y: f32,
+    size: f32,
+    color: Color,
+    value: &str,
+    max_width: f32,
+    anchor: TextAnchor,
+    weight: FontWeight,
+) -> TextMetrics {
+    if max_width <= 0.0 {
+        return TextMetrics::default();
+    }
+    let normalized = normalize_single_line(value);
+    let style = single_line_style_weighted(size, color, max_width, anchor, weight);
+    canvas.draw_text_with_context(ctx, &normalized, x, y, &style)
+}
+
+fn normalize_single_line(value: &str) -> String {
+    value
+        .chars()
+        .take(1024)
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect::<String>()
+        .trim()
+        .to_owned()
 }
 
 fn chart_x(index: usize, count: usize, left: f32, right: f32) -> f32 {
@@ -516,379 +2197,116 @@ fn compact_count(value: f64) -> String {
     }
 }
 
-fn draw_plugins(canvas: &mut Canvas, y: f32, card: &StatusCard, plugin_count: usize) {
-    canvas.section(y, "插件公开统计", "由插件声明并提供");
-    if plugin_count == 0 {
-        canvas.panel(MARGIN, y + 40.0, PANEL_WIDTH, 104.0, 18.0);
-        canvas.text(
-            MARGIN + 28.0,
-            y + 64.0,
-            22.0,
-            INK,
-            "暂无可展示的插件统计",
-            PANEL_WIDTH - 56.0,
-        );
-        canvas.text(
-            MARGIN + 28.0,
-            y + 99.0,
-            16.0,
-            MUTED,
-            "插件尚未提供公开指标，或统计暂不可用",
-            PANEL_WIDTH - 56.0,
-        );
-        return;
-    }
-    for (index, plugin) in card.plugins.iter().take(MAX_PLUGINS).enumerate() {
-        let row_y = y + 40.0 + index as f32 * 114.0;
-        canvas.panel(MARGIN, row_y, PANEL_WIDTH, 104.0, 18.0);
-        let color = if plugin.unavailable { AMBER } else { BLUE };
-        canvas.rounded(
-            MARGIN + 18.0,
-            row_y + 16.0,
-            34.0,
-            34.0,
-            11.0,
-            Color::rgb(238, 242, 254),
-        );
-        let initial = plugin.name.chars().next().unwrap_or('P').to_string();
-        canvas.text_center(MARGIN + 35.0, row_y + 23.0, 20.0, color, &initial, 25.0);
-        canvas.text(MARGIN + 18.0, row_y + 64.0, 17.0, INK, &plugin.name, 188.0);
-        canvas.line(
-            MARGIN + 221.0,
-            row_y + 22.0,
-            MARGIN + 221.0,
-            row_y + 82.0,
-            1.0,
-            FAINT,
-        );
-        if plugin.unavailable || plugin.metrics.is_empty() {
-            canvas.text(
-                MARGIN + 252.0,
-                row_y + 44.0,
-                19.0,
-                if plugin.unavailable { AMBER } else { MUTED },
-                if plugin.unavailable {
-                    plugin.status.as_deref().unwrap_or("暂时无法获取")
-                } else {
-                    "暂无公开数据"
-                },
-                PANEL_WIDTH - 280.0,
-            );
-            continue;
+fn format_commas(value: u64) -> String {
+    let raw = value.to_string();
+    let len = raw.len();
+    let mut out = String::with_capacity(len + len / 3);
+    for (idx, ch) in raw.chars().enumerate() {
+        if idx > 0 && (len - idx).is_multiple_of(3) {
+            out.push(',');
         }
-        let count = plugin.metrics.len().min(MAX_PLUGIN_METRICS);
-        let cell_width = (PANEL_WIDTH - 246.0) / count as f32;
-        for (metric_index, metric) in plugin.metrics.iter().take(MAX_PLUGIN_METRICS).enumerate() {
-            let center = MARGIN + 238.0 + (metric_index as f32 + 0.5) * cell_width;
-            canvas.text_center(
-                center,
-                row_y + 26.0,
-                27.0,
-                INK,
-                &metric.value,
-                cell_width - 14.0,
-            );
-            canvas.text_center(
-                center,
-                row_y + 67.0,
-                16.0,
-                MUTED,
-                &metric.label,
-                cell_width - 14.0,
-            );
-        }
+        out.push(ch);
     }
-}
-
-struct Canvas {
-    inner: NuonoCanvas,
-}
-
-impl Canvas {
-    fn new(width: u32, height: u32) -> Result<Self> {
-        let inner = NuonoCanvas::new(width, height, BACKGROUND).context("创建状态卡片画布失败")?;
-        Ok(Self { inner })
-    }
-
-    fn panel(&mut self, x: f32, y: f32, width: f32, height: f32, radius: f32) {
-        let r = Radius::uniform(radius);
-        self.inner.fill_rounded_rect(
-            Rect::new(x, y + 4.0, width, height),
-            r,
-            Color::rgba(56, 79, 123, 7),
-        );
-        self.inner
-            .fill_rounded_rect(Rect::new(x, y, width, height), r, WHITE);
-    }
-
-    fn rounded(&mut self, x: f32, y: f32, width: f32, height: f32, radius: f32, color: Color) {
-        self.inner.fill_rounded_rect(
-            Rect::new(x, y, width, height),
-            Radius::uniform(radius),
-            color,
-        );
-    }
-
-    fn circle(&mut self, x: f32, y: f32, radius: f32, color: Color) {
-        self.inner.fill_circle(x, y, radius, color);
-    }
-
-    fn ring(&mut self, x: f32, y: f32, radius: f32, thickness: f32, color: Color, percent: f32) {
-        self.inner
-            .stroke_ring(x, y, radius, thickness, percent, color);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn line(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, thickness: f32, color: Color) {
-        self.inner.stroke_line(
-            Point::new(x1, y1),
-            Point::new(x2, y2),
-            Stroke::new(thickness, color),
-        );
-    }
-
-    fn section(&mut self, y: f32, title: &str, detail: &str) {
-        self.text(MARGIN + 4.0, y, 25.0, INK, title, 440.0);
-        self.text_right(
-            WIDTH as f32 - MARGIN - 4.0,
-            y + 7.0,
-            15.0,
-            MUTED,
-            detail,
-            380.0,
-        );
-    }
-
-    fn legend(&mut self, x: f32, y: f32, color: Color, label: &str) {
-        self.line(x, y + 8.0, x + 23.0, y + 8.0, 3.0, color);
-        self.circle(x + 11.5, y + 8.0, 3.0, color);
-        self.text(x + 34.0, y, 15.0, MUTED, label, 145.0);
-    }
-
-    fn text(&mut self, x: f32, y: f32, size: f32, color: Color, value: &str, maximum: f32) {
-        self.draw_single_line(x, y, size, color, value, maximum, TextAnchor::LeftTop);
-    }
-
-    fn text_center(
-        &mut self,
-        center: f32,
-        y: f32,
-        size: f32,
-        color: Color,
-        value: &str,
-        maximum: f32,
-    ) {
-        self.draw_single_line(
-            center,
-            y,
-            size,
-            color,
-            value,
-            maximum,
-            TextAnchor::CenterTop,
-        );
-    }
-
-    fn text_right(
-        &mut self,
-        right: f32,
-        y: f32,
-        size: f32,
-        color: Color,
-        value: &str,
-        maximum: f32,
-    ) {
-        self.draw_single_line(right, y, size, color, value, maximum, TextAnchor::RightTop);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_single_line(
-        &mut self,
-        x: f32,
-        y: f32,
-        size: f32,
-        color: Color,
-        value: &str,
-        maximum: f32,
-        anchor: TextAnchor,
-    ) -> TextMetrics {
-        if maximum <= 0.0 {
-            return TextMetrics::default();
-        }
-        let normalized = normalize_single_line(value);
-        let style = TextStyle::new(size, color)
-            .max_width(maximum)
-            .overflow(TextOverflow::Ellipsis { max_lines: 1 })
-            .anchor(anchor);
-        self.inner.draw_text(
-            nuono_plugin::help::default_font_book(),
-            &normalized,
-            x,
-            y,
-            &style,
-        )
-    }
-}
-
-/// 过滤换行等控制字符并限制单次排版字符上限，防止不可信插件名破坏单行布局。
-fn normalize_single_line(value: &str) -> String {
-    value
-        .chars()
-        .take(1024)
-        .map(|ch| if ch.is_control() { ' ' } else { ch })
-        .collect()
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn metric(label: &str, value: &str, percent: Option<f32>) -> CardMetric {
-        CardMetric {
-            label: label.to_owned(),
-            value: value.to_owned(),
-            percent,
-        }
-    }
-
-    fn preview_card() -> StatusCard {
+    fn preview_card(appearance: HelpAppearance) -> StatusCard {
         StatusCard {
-            subtitle: "演示预览 · 模拟数据 · 2026-10-14 14:32:08".to_owned(),
-            uptime: "3 天 06 小时 18 分钟".to_owned(),
-            system: vec![
-                metric("CPU 使用率", "18.2%", Some(18.2)),
-                metric("系统内存", "6.4 / 16.0 GiB", Some(40.0)),
-                metric("进程内存 RSS", "384 MiB", None),
-                metric("数据盘已用", "112.0 / 512.0 GiB", Some(21.9)),
-            ],
-            current: Some(vec![
-                metric("今日接收", "7,148", None),
-                metric("今日发送", "775", None),
-                metric("触发命令", "550", None),
-                metric("活跃群组", "6", None),
-                metric("活跃用户", "184", None),
-            ]),
-            all: Some(vec![
-                metric("今日接收", "72,516", None),
-                metric("今日发送", "7,603", None),
-                metric("触发命令", "3,127", None),
-                metric("活跃群组", "92", None),
-                metric("活跃用户", "1,028", None),
-            ]),
-            traffic: vec![
-                metric("完成回调", "18,420", None),
-                metric("正在执行", "7", None),
-                metric("平均耗时", "31.6 ms", None),
-                metric("最大耗时", "1240.0 ms", None),
-            ],
+            appearance,
+            background: None,
+            background_blur: DEFAULT_HELP_BACKGROUND_BLUR,
+            bot_avatar: None,
+            version: "v0.0.27".into(),
+            instance_label: "实例 2963217494".into(),
+            timestamp_label: "2026-12-24 16:39".into(),
+            uptime: "3天 14:28".into(),
+            interaction: Some(InteractionBlock {
+                dau: 142,
+                yesterday_dau: 120,
+                wau: 418,
+                mau: 892,
+            }),
+            today_current: Some(TodayScope {
+                received: 1284,
+                sent: 312,
+                commands: 86,
+                active_groups: 9,
+            }),
+            today_all: Some(TodayScope {
+                received: 3842,
+                sent: 946,
+                commands: 214,
+                active_groups: 24,
+            }),
             daily: (0..14)
                 .map(|day| CardDay {
-                    label: format!("10/{:02}", day + 1),
-                    current_sent: [
-                        426, 613, 587, 821, 775, 692, 930, 722, 1024, 882, 1203, 967, 1455, 775,
+                    label: format!("12-{:02}", 11 + day),
+                    interaction_dau: [
+                        82, 98, 90, 128, 114, 144, 120, 160, 118, 148, 134, 186, 120, 142,
                     ][day],
                     all_sent: [
-                        4600, 5900, 5700, 6800, 7100, 6400, 8000, 6800, 8200, 7700, 11300, 8400,
-                        12700, 7603,
+                        420, 510, 480, 690, 620, 810, 720, 890, 740, 930, 840, 1020, 870, 946,
                     ][day],
-                    all_users: [
-                        664, 702, 693, 743, 811, 740, 825, 783, 897, 860, 1061, 923, 1128, 1028,
+                    current_sent: [
+                        140, 178, 162, 238, 212, 275, 240, 295, 248, 310, 282, 342, 290, 312,
                     ][day],
                 })
                 .collect(),
-            plugins: vec![
-                CardPlugin {
-                    name: "示例工具".to_owned(),
-                    metrics: vec![
-                        metric("绑定 UID", "2.9 万", None),
-                        metric("登录账号", "1.8 万", None),
-                        metric("今日签到", "3,027", None),
-                    ],
-                    unavailable: false,
-                    status: None,
-                },
-                CardPlugin {
-                    name: "社区签到".to_owned(),
-                    metrics: vec![
-                        metric("开启签到", "2,934", None),
-                        metric("今日成功", "2,871", None),
-                        metric("今日失败", "12", None),
-                    ],
-                    unavailable: false,
-                    status: None,
-                },
-                CardPlugin {
-                    name: "四项指标示例".to_owned(),
-                    metrics: (1..=4)
-                        .map(|index| {
-                            metric(
-                                &format!("公开指标 {index}"),
-                                &format!("{}", index * 137),
-                                None,
-                            )
-                        })
-                        .collect(),
-                    unavailable: false,
-                    status: None,
-                },
-                CardPlugin {
-                    name: "统计超时示例".to_owned(),
-                    metrics: Vec::new(),
-                    unavailable: true,
-                    status: Some("统计超时".to_owned()),
-                },
-            ],
-            notes: vec![
-                "本图为模拟数据，仅用于验证状态卡片排版。".to_owned(),
-                "每日记录来自数据库；处理概况仅统计本次进程内的插件回调。".to_owned(),
-                "插件只显示主动声明的公开指标，不展示账号与凭据。".to_owned(),
-            ],
+            vitals: SystemVitals {
+                cpu_value: "18.4%".into(),
+                cpu_percent: Some(18.4),
+                mem_value: "2.5 / 4.0G".into(),
+                mem_percent: Some(62.5),
+                disk_value: "23.1 / 50.0G".into(),
+                disk_percent: Some(46.2),
+                rss_value: "142 MiB".into(),
+                rss_note: "占系统内存 3.5%".into(),
+            },
+            callbacks: Some(CallbackSummary {
+                completed: 4812,
+                in_flight: 1,
+                average_ms: 18.4,
+                max_ms: 246.0,
+            }),
+            plugins: vec![CardPlugin {
+                name: "LinkShowNN".into(),
+                metrics: vec![
+                    CardMetric {
+                        label: "今日解析".into(),
+                        value: "428".into(),
+                    },
+                    CardMetric {
+                        label: "成功率".into(),
+                        value: "99.1%".into(),
+                    },
+                    CardMetric {
+                        label: "平均耗时".into(),
+                        value: "1.2 s".into(),
+                    },
+                ],
+                unavailable: false,
+                status: None,
+            }],
         }
     }
 
-    fn test_canvas() -> Canvas {
-        Canvas::new(400, 200).unwrap()
-    }
-
     #[test]
-    fn layout_caps_untrusted_collection_sizes() {
-        let mut card = preview_card();
+    fn layout_caps_untrusted_plugin_count_and_hides_empty_section() {
+        let mut card = preview_card(HelpAppearance::Dark);
         card.plugins = vec![CardPlugin::default(); 10_000];
-        card.notes = vec!["long note".to_owned(); 10_000];
-        let layout = Layout::new(&card);
-        assert_eq!(layout.plugin_count, MAX_PLUGINS);
-        assert_eq!(layout.note_count, MAX_NOTES);
-        assert!(layout.height <= 4_700, "height was {}", layout.height);
-        assert!(layout.footer + 25.0 < layout.height as f32);
-    }
+        let capped = Layout::new(&card);
+        assert_eq!(capped.plugin_count, MAX_PLUGINS);
+        assert!(capped.height <= pxu(2_800), "height was {}", capped.height);
 
-    #[test]
-    fn long_strings_are_truncated_to_pixel_width_and_missing_glyphs_fall_back() {
-        let mut canvas = test_canvas();
-        let metrics = canvas.draw_single_line(
-            0.0,
-            0.0,
-            20.0,
-            INK,
-            &"很长的插件名称与统计值 1234567890".repeat(100),
-            125.0,
-            TextAnchor::LeftTop,
-        );
-        assert_eq!(metrics.line_count, 1);
-        assert!(metrics.width <= 125.5, "width was {}", metrics.width);
-
-        let normalized = normalize_single_line("\u{10ffff}\n");
-        assert!(!normalized.contains('\n'));
-        let fallback_metrics = canvas.draw_single_line(
-            0.0,
-            40.0,
-            20.0,
-            INK,
-            &normalized,
-            125.0,
-            TextAnchor::LeftTop,
-        );
-        assert!(fallback_metrics.line_count <= 1);
+        card.plugins.clear();
+        let compact = Layout::new(&card);
+        assert!(compact.plugins_y.is_none());
+        assert_eq!(compact.plugin_count, 0);
+        assert!(compact.height < pxu(900));
     }
 
     #[test]
@@ -899,22 +2317,28 @@ mod tests {
         assert_eq!(chart_x(0, 1, 100.0, 900.0), 500.0);
         assert_eq!(chart_x(0, 14, 100.0, 900.0), 100.0);
         assert_eq!(chart_x(13, 14, 100.0, 900.0), 900.0);
+        assert_eq!(format_commas(0), "0");
+        assert_eq!(format_commas(1284), "1,284");
+        assert_eq!(format_commas(1_234_567), "1,234,567");
     }
 
     #[test]
-    fn renderer_handles_empty_data_and_non_finite_percentages() {
+    fn renderer_handles_empty_data_non_finite_percentages_and_square_corners() {
         let card = StatusCard {
-            system: vec![
-                metric("CPU", "未知", Some(f32::NAN)),
-                metric("内存", "未知", Some(f32::INFINITY)),
-            ],
+            appearance: HelpAppearance::Light,
+            vitals: SystemVitals {
+                cpu_value: "未知".into(),
+                cpu_percent: Some(f32::NAN),
+                mem_value: "未知".into(),
+                mem_percent: Some(f32::INFINITY),
+                ..SystemVitals::default()
+            },
             ..StatusCard::default()
         };
         let image = render(&card).unwrap();
         assert_eq!(image.width(), WIDTH);
         assert_eq!(image.height(), Layout::new(&card).height);
-        assert_eq!(image.pixel(45, 140), Some(WHITE));
-        assert_eq!(image.pixel(0, 0), Some(BACKGROUND));
+        // 0px 直角外框：四角及全部像素保持完全不透明，确保 JPEG/WebP 编码无白角。
         assert!(
             image
                 .to_rgba8()
@@ -925,13 +2349,32 @@ mod tests {
         );
     }
 
-    /// 配合环境变量 `NUONO_STATUS_PREVIEW_PATH=/absolute/path/status.png` 与 `--ignored` 运行，
-    /// 可生成供人工视觉检查的状态卡片预览图。
+    /// 配合环境变量 `NUONO_STATUS_PREVIEW_DIR=/absolute/dir` 与 `--ignored` 运行，
+    /// 生成深色与浅色两版实图渲染预览（可选 `NUONO_STATUS_PREVIEW_BG` / `NUONO_STATUS_PREVIEW_BLUR` / `NUONO_STATUS_PREVIEW_AVATAR`）。
     #[test]
-    #[ignore = "writes a simulated visual review fixture when explicitly requested"]
+    #[ignore = "writes simulated status card visual review PNGs when explicitly requested"]
     fn write_simulated_status_preview() {
-        let path = std::env::var_os("NUONO_STATUS_PREVIEW_PATH")
-            .expect("set NUONO_STATUS_PREVIEW_PATH to the preview PNG path");
-        render(&preview_card()).unwrap().save(path).unwrap();
+        let dir = std::env::var_os("NUONO_STATUS_PREVIEW_DIR")
+            .expect("set NUONO_STATUS_PREVIEW_DIR to the preview directory");
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bg = std::env::var_os("NUONO_STATUS_PREVIEW_BG")
+            .map(|p| std::fs::read(p).expect("read NUONO_STATUS_PREVIEW_BG"));
+        let blur = std::env::var("NUONO_STATUS_PREVIEW_BLUR")
+            .ok()
+            .and_then(|v| v.parse::<u8>().ok())
+            .unwrap_or(DEFAULT_HELP_BACKGROUND_BLUR);
+        let avatar = std::env::var_os("NUONO_STATUS_PREVIEW_AVATAR")
+            .map(|p| std::fs::read(p).expect("read NUONO_STATUS_PREVIEW_AVATAR"));
+        for (appearance, name) in [
+            (HelpAppearance::Dark, "status-dark.png"),
+            (HelpAppearance::Light, "status-light.png"),
+        ] {
+            let mut card = preview_card(appearance);
+            card.background = bg.clone();
+            card.background_blur = blur;
+            card.bot_avatar = avatar.clone();
+            render(&card).unwrap().save(dir.join(name)).unwrap();
+        }
     }
 }

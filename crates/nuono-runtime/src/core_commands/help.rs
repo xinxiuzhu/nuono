@@ -1,15 +1,19 @@
 //! 系统帮助指令渲染：一级总菜单（`nuono帮助`）与单插件速查卡片。
 //!
-//! - 一级菜单按调用者权限过滤系统指令与插件目录，按插件当前生效前缀动态拼接二级帮助入口
-//!   （如 `ww帮助`、`yh帮助`），并通过 `nuono-plugin` 共享的帮助卡片模板渲染成图；
+//! - 一级菜单按调用者权限与当前群聊/私聊准入范围严格过滤系统指令与插件目录，
+//!   按插件当前生效前缀动态拼接二级帮助入口（如 `ww帮助`、`yh帮助`），
+//!   并通过 `nuono-plugin` 共享的帮助卡片模板渲染成图；
+//! - 支持控制台自定义深/浅皮肤、顶部横幅图与全局背景图；
 //! - 若当前平台不支持发图或渲染失败，自动平滑回退为排版整洁的纯文本菜单。
 
+use std::path::Path;
 use std::time::Duration;
 
 use nuono_app::localization::Locale;
 use nuono_plugin::help::{
-    HelpCard, HelpColumns, HelpIcon, HelpItem, HelpSection, HelpTheme, encode_help_card_cached,
-    format_prefixed_trigger,
+    HelpAppearance, HelpCard, HelpColumns, HelpIcon, HelpItem, HelpSection, HelpTheme,
+    MAX_HELP_BACKDROP_BYTES, NUONO_BRAND_LOGO_SVG, NUONO_BRAND_WORDMARK_SVG,
+    encode_help_card_cached, format_prefixed_trigger,
 };
 
 use super::{
@@ -20,16 +24,20 @@ use crate::core::ServicePolicy;
 use crate::core::event_kernel::RuntimeEventContext;
 use crate::core::permission::{ActorPermission, PermissionLevel};
 use crate::core::plugin_host::{PluginHost, PluginInfoView};
+use crate::db::Database;
+use crate::service::plugin_configuration::{
+    ScopeTarget, is_plugin_visible_for_help, resolve_event_scope_target,
+};
 
 const MAX_PLUGIN_HELP_COMMANDS: usize = 20;
 
-const ICON_HELP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 0 1 5 0c0 2-2.5 2-2.5 4"/><circle cx="12" cy="17" r="0.8" fill="#000"/></svg>"##;
-const ICON_STATUS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>"##;
-const ICON_CLEAR: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>"##;
-const ICON_BIND: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.07 0l2.12-2.12a5 5 0 0 0-7.07-7.07L10.5 5.43"/><path d="M14 11a5 5 0 0 0-7.07 0L4.81 13.12a5 5 0 1 0 7.07 7.07L13.5 18.57"/></svg>"##;
-const ICON_ACCOUNT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>"##;
-const ICON_RESTART: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>"##;
-const ICON_UPDATE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>"##;
+const ICON_HELP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-2.9 2.6-2.9 3.8"/><path d="M12 17.2h.01"/></svg>"##;
+const ICON_STATUS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-3.5l-2.6 8-5.8-16-2.6 8H2"/></svg>"##;
+const ICON_CLEAR: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6h17"/><path d="M18.5 6v13a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2V6"/><path d="M8.5 6V4.5a1.5 1.5 0 0 1 1.5-1.5h4a1.5 1.5 0 0 1 1.5 1.5V6"/><path d="M10 10.5v6"/><path d="M14 10.5v6"/></svg>"##;
+const ICON_BIND: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l2.5-2.5a5 5 0 0 0-7.07-7.07l-1.5 1.5"/><path d="M14 11a5 5 0 0 0-7.54-.54l-2.5 2.5a5 5 0 0 0 7.07 7.07l1.5-1.5"/></svg>"##;
+const ICON_ACCOUNT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4.25"/><path d="M20 20.5a8 8 0 0 0-16 0"/></svg>"##;
+const ICON_RESTART: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 12a8.5 8.5 0 1 1-8.5-8.5c2.4 0 4.6.96 6.2 2.55L20.5 8.3"/><path d="M20.5 3.5v4.8h-4.8"/></svg>"##;
+const ICON_UPDATE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 15.5v3a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-3"/><path d="M7.5 10.5 12 15l4.5-4.5"/><path d="M12 15V3.5"/></svg>"##;
 
 pub(super) async fn handle(
     commands: &CoreCommands,
@@ -39,11 +47,12 @@ pub(super) async fn handle(
     ctx: &RuntimeEventContext<'_>,
 ) {
     let locale = ctx.locale.locale;
+    let scope_target = resolve_context_scope_target(commands, ctx).await;
     let query = query.trim();
     let card = if query.is_empty() {
-        build_overview_card(commands, config, actor, locale).await
+        build_overview_card(commands, config, actor, locale, scope_target).await
     } else {
-        match build_plugin_detail_card(commands, config, actor, locale, query).await {
+        match build_plugin_detail_card(commands, config, actor, locale, scope_target, query).await {
             Ok(card) => card,
             Err(message) => {
                 ctx.send_reply_text(message, "CoreCommands").await;
@@ -54,6 +63,22 @@ pub(super) async fn handle(
     send_card_or_text(commands, card, ctx).await;
 }
 
+async fn resolve_context_scope_target(
+    commands: &CoreCommands,
+    ctx: &RuntimeEventContext<'_>,
+) -> ScopeTarget {
+    let Some(db) = commands.database() else {
+        return ScopeTarget::System;
+    };
+    match resolve_event_scope_target(db, ctx.domain_event.as_ref()).await {
+        Ok(target) => target,
+        Err(error) => {
+            tracing::warn!(bot_id = ctx.bot_id, %error, "解析帮助指令会话准入目标失败，已按默认范围降级");
+            ScopeTarget::System
+        }
+    }
+}
+
 async fn send_card_or_text(commands: &CoreCommands, card: HelpCard, ctx: &RuntimeEventContext<'_>) {
     let fallback_text = card.to_plain_text();
     let Ok(_permit) = commands.help_requests.clone().try_acquire_owned() else {
@@ -62,7 +87,7 @@ async fn send_card_or_text(commands: &CoreCommands, card: HelpCard, ctx: &Runtim
     };
     let settings = commands.config.snapshot().await.image_output;
     let rendered = tokio::time::timeout(
-        Duration::from_secs(8),
+        Duration::from_secs(15),
         commands.status_render_scope.render("help-card", move || {
             Ok(encode_help_card_cached(&card, &settings)?)
         }),
@@ -81,32 +106,87 @@ async fn send_card_or_text(commands: &CoreCommands, card: HelpCard, ctx: &Runtim
     }
 }
 
+fn help_appearance(config: &CoreCommandsConfig) -> HelpAppearance {
+    match config.help_card.effective_appearance() {
+        "light" => HelpAppearance::Light,
+        _ => HelpAppearance::Dark,
+    }
+}
+
+pub(super) async fn load_help_card_asset(
+    data_dir: &Path,
+    filename: Option<&str>,
+) -> Option<Vec<u8>> {
+    let name = filename.map(str::trim).filter(|value| !value.is_empty())?;
+    if !crate::config::is_safe_help_card_filename(name) {
+        return None;
+    }
+    let path = crate::core::paths::help_card_assets_dir(data_dir).join(name);
+    let bytes = tokio::fs::read(&path).await.ok()?;
+    if bytes.is_empty() || bytes.len() > MAX_HELP_BACKDROP_BYTES {
+        return None;
+    }
+    Some(bytes)
+}
+
+async fn apply_brand_and_appearance(
+    mut card: HelpCard,
+    commands: &CoreCommands,
+    config: &CoreCommandsConfig,
+) -> HelpCard {
+    card = card
+        .theme(HelpTheme::nuono())
+        .appearance(help_appearance(config))
+        .background_blur(config.help_card.background_blur)
+        .logo(HelpIcon::svg(NUONO_BRAND_LOGO_SVG))
+        .footer_logo(HelpIcon::svg(NUONO_BRAND_WORDMARK_SVG));
+
+    if let Some(source) = &commands.status_source {
+        if let Some(banner) =
+            load_help_card_asset(&source.data_dir, config.help_card.banner_file.as_deref()).await
+        {
+            card = card.banner_bytes(banner);
+        }
+        if let Some(background) = load_help_card_asset(
+            &source.data_dir,
+            config.help_card.background_file.as_deref(),
+        )
+        .await
+        {
+            card = card.background_bytes(background);
+        }
+    }
+    card
+}
+
 pub(super) async fn build_overview_card(
     commands: &CoreCommands,
     config: &CoreCommandsConfig,
     actor: ActorPermission,
     locale: Locale,
+    scope_target: ScopeTarget,
 ) -> HelpCard {
     let prefix = config.effective_prefix();
-    let mut card = HelpCard::new(localized(
-        locale,
-        "Nuono 帮助",
-        "Nuono Help",
-        "Nuono ヘルプ",
-        "Nuono 도움말",
-    ))
-    .badge(format!("v{}", env!("CARGO_PKG_VERSION")))
-    .theme(HelpTheme::nuono());
+    let mut card = apply_brand_and_appearance(
+        HelpCard::new(localized(
+            locale,
+            "nuono 帮助",
+            "nuono Help",
+            "nuono ヘルプ",
+            "nuono 도움말",
+        ))
+        .badge(format!("v{}", env!("CARGO_PKG_VERSION"))),
+        commands,
+        config,
+    )
+    .await;
 
     let mut plugin_items = Vec::new();
-    let mut sample_plugin_trigger: Option<String> = None;
 
     if let Some(source) = &commands.status_source {
-        let entries = collect_visible_plugins(&source.host, prefix, actor).await;
+        let entries =
+            collect_visible_plugins(&source.host, &source.db, prefix, actor, scope_target).await;
         for entry in entries {
-            if sample_plugin_trigger.is_none() && entry.has_dedicated_help {
-                sample_plugin_trigger = Some(entry.trigger.clone());
-            }
             let mut item = HelpItem::new(entry.trigger, entry.title);
             if let Some(summary) = entry.summary {
                 item = item.description(summary);
@@ -137,22 +217,27 @@ pub(super) async fn build_overview_card(
             "プラグイン別のヘルプコマンドを送ると詳細メニューを開けます",
             "플러그인별 도움말 명령을 보내 상세 메뉴를 열 수 있습니다",
         ));
+        let plugin_cols = match plugin_items.len() {
+            1 => HelpColumns::Single,
+            2 => HelpColumns::Double,
+            _ => HelpColumns::Grid(3),
+        };
         card = card.section(
             HelpSection::new(localized(
                 locale,
-                "插件功能目录",
-                "Plugin Directory",
-                "プラグイン一覧",
-                "플러그인 목록",
+                "已启用插件",
+                "Enabled Plugins",
+                "有効なプラグイン",
+                "활성 플러그인",
             ))
             .subtitle(localized(
                 locale,
-                "发送高亮指令进入对应插件菜单",
-                "Send highlighted trigger for plugin menu",
-                "ハイライトされたコマンドで各メニューへ",
-                "강조된 명령으로 각 플러그인 메뉴 열기",
+                "发送下方指令进入对应插件菜单",
+                "Send trigger below to open plugin menu",
+                "下のコマンドで各プラグインメニューへ",
+                "아래 명령으로 각 플러그인 메뉴 열기",
             ))
-            .columns(HelpColumns::Double)
+            .columns(plugin_cols)
             .items(plugin_items),
         );
     }
@@ -174,48 +259,25 @@ pub(super) async fn build_overview_card(
             ))
             .subtitle(localized(
                 locale,
-                "Nuono 框架内置基础入口",
-                "Built-in Nuono commands",
-                "Nuono 標準コマンド",
-                "Nuono 기본 제공 명령",
+                "nuono 框架内置功能",
+                "Built-in nuono commands",
+                "nuono 標準機能",
+                "nuono 기본 기능",
             ))
-            .columns(HelpColumns::Single)
+            .columns(HelpColumns::Double)
             .items(core_items),
         );
     }
 
-    if let Some(sample) = sample_plugin_trigger {
-        card = card.note(localized(
-            locale,
-            &format!(
-                "发送插件卡片上的指令（如「{sample}」）可打开该插件专属菜单；也可发送「{prefix} 帮助 <插件名或前缀>」速查指令。"
-            ),
-            &format!(
-                "Send a plugin trigger (e.g. \"{sample}\") to open its menu, or \"{prefix} help <plugin/prefix>\" for a quick list."
-            ),
-            &format!(
-                "「{sample}」などで各プラグインのメニューを開けます。「{prefix} help <プラグイン名/接頭辞>」で簡易一覧も確認できます。"
-            ),
-            &format!(
-                "\"{sample}\" 등으로 플러그인 메뉴를 열거나 \"{prefix} help <플러그인/접두사>\"로 명령을 조회할 수 있습니다."
-            ),
-        ));
-    }
-
-    card.footer(localized(
-        locale,
-        "Nuono · 一级功能目录与帮助入口",
-        "Nuono · Command Directory",
-        "Nuono · 機能ディレクトリ",
-        "Nuono · 기능 디렉터리",
-    ))
+    card
 }
 
-async fn build_plugin_detail_card(
+pub(super) async fn build_plugin_detail_card(
     commands: &CoreCommands,
     config: &CoreCommandsConfig,
     actor: ActorPermission,
     locale: Locale,
+    scope_target: ScopeTarget,
     query: &str,
 ) -> Result<HelpCard, String> {
     let prefix = config.effective_prefix();
@@ -235,12 +297,14 @@ async fn build_plugin_detail_card(
     for plugin in configs {
         if !plugin.enabled
             || !plugin.check_permission(actor)
-            || nuono_plugin::config::runtime_configuration(&plugin.name)
-                .is_some_and(|cfg| !cfg.enabled)
+            || !is_plugin_visible_for_help(&source.db, &plugin.name, scope_target).await
         {
             continue;
         }
         let info = source.host.get_plugin_info(&plugin.name).await;
+        if info.help.as_ref().is_some_and(|help| help.hidden) {
+            continue;
+        }
         let matches_prefix = plugin
             .effective_prefixes()
             .iter()
@@ -257,15 +321,15 @@ async fn build_plugin_detail_card(
     let Some((plugin, info)) = matched else {
         return Err(localized(
             locale,
-            &format!("未找到已启用的插件「{query}」，请发送「{prefix} 帮助」查看插件目录。"),
+            &format!("未找到当前可用的插件「{query}」，请发送「{prefix} 帮助」查看插件目录。"),
             &format!(
-                "Enabled plugin \"{query}\" was not found. Send \"{prefix} help\" to view the plugin directory."
+                "Enabled plugin \"{query}\" was not found here. Send \"{prefix} help\" to view the plugin directory."
             ),
             &format!(
-                "有効なプラグイン「{query}」が見つかりません。「{prefix} help」で一覧を確認してください。"
+                "ここで利用可能なプラグイン「{query}」が見つかりません。「{prefix} help」で一覧を確認してください。"
             ),
             &format!(
-                "활성화된 플러그인 \"{query}\"을(를) 찾을 수 없습니다. \"{prefix} help\"로 목록을 확인하세요."
+                "현재 사용 가능한 플러그인 \"{query}\"을(를) 찾을 수 없습니다. \"{prefix} help\"로 목록을 확인하세요."
             ),
         ));
     };
@@ -297,7 +361,7 @@ async fn build_plugin_detail_card(
 
     let dedicated_help = resolve_dedicated_help_trigger(&info, primary_prefix, &plugin_commands);
 
-    let mut card = HelpCard::new(title);
+    let mut card = apply_brand_and_appearance(HelpCard::new(title), commands, config).await;
     if !prefixes.is_empty() {
         let joined = prefixes.join(" / ");
         card = card.badge(localized(
@@ -407,10 +471,10 @@ async fn build_plugin_detail_card(
 
     Ok(card.footer(localized(
         locale,
-        &format!("Nuono · 发送「{prefix} 帮助」返回总目录"),
-        &format!("Nuono · Send \"{prefix} help\" to return"),
-        &format!("Nuono · 「{prefix} help」で一覧へ戻る"),
-        &format!("Nuono · \"{prefix} help\"로 목록 돌아가기"),
+        &format!("发送「{prefix} 帮助」返回总目录"),
+        &format!("Send \"{prefix} help\" to return"),
+        &format!("「{prefix} help」で一覧へ戻る"),
+        &format!("\"{prefix} help\"로 목록 돌아가기"),
     )))
 }
 
@@ -420,21 +484,17 @@ struct VisiblePluginEntry {
     summary: Option<String>,
     category: Option<String>,
     icon: Option<HelpIcon>,
-    has_dedicated_help: bool,
 }
 
 async fn collect_visible_plugins(
     host: &PluginHost,
+    db: &Database,
     core_prefix: &str,
     actor: ActorPermission,
+    scope_target: ScopeTarget,
 ) -> Vec<VisiblePluginEntry> {
     let mut configs = host.list_plugin_configs().await;
-    configs.retain(|plugin| {
-        plugin.enabled
-            && plugin.check_permission(actor)
-            && nuono_plugin::config::runtime_configuration(&plugin.name)
-                .is_none_or(|cfg| cfg.enabled)
-    });
+    configs.retain(|plugin| plugin.enabled && plugin.check_permission(actor));
     configs.sort_by(|a, b| a.name.cmp(&b.name));
     if configs.is_empty() {
         return Vec::new();
@@ -444,6 +504,9 @@ async fn collect_visible_plugins(
     let mut entries = Vec::with_capacity(configs.len());
 
     for plugin in configs {
+        if !is_plugin_visible_for_help(db, &plugin.name, scope_target).await {
+            continue;
+        }
         let info = host.get_plugin_info(&plugin.name).await;
         if info.help.as_ref().is_some_and(|help| help.hidden) {
             continue;
@@ -467,11 +530,11 @@ async fn collect_visible_plugins(
             continue;
         }
 
-        let (trigger, has_dedicated_help) = match dedicated {
-            Some(trigger) => (trigger, true),
+        let trigger = match dedicated {
+            Some(trigger) => trigger,
             None => {
                 let lookup_key = primary_prefix.as_deref().unwrap_or(&plugin.name);
-                (format!("{core_prefix} 帮助 {lookup_key}"), false)
+                format!("{core_prefix} 帮助 {lookup_key}")
             }
         };
 
@@ -509,7 +572,6 @@ async fn collect_visible_plugins(
             summary,
             category,
             icon,
-            has_dedicated_help,
         });
     }
 
@@ -659,13 +721,7 @@ fn localized_title(key: &str, locale: Locale) -> String {
             "アカウント連携",
             "계정 연동",
         ),
-        "account" => localized(
-            locale,
-            "账号与解绑",
-            "Account",
-            "アカウント管理",
-            "계정 관리",
-        ),
+        "account" => localized(locale, "账号管理", "Account", "アカウント管理", "계정 관리"),
         "restart" => localized(locale, "重启服务", "Restart", "再起動", "서비스 재시작"),
         "update_all" => localized(
             locale,
@@ -682,52 +738,52 @@ fn localized_description(key: &str, locale: Locale) -> String {
     match key {
         "help" => localized(
             locale,
-            "查看系统核心指令与已启用插件目录",
-            "Show system commands and enabled plugin directory",
-            "システムコマンドと有効なプラグイン一覧を表示",
-            "시스템 명령과 활성화된 플러그인 목록 보기",
+            "查看系统指令与当前可用插件目录",
+            "Show system commands and available plugins",
+            "システムコマンドと利用可能なプラグイン一覧を表示",
+            "시스템 명령과 사용 가능한 플러그인 목록 보기",
         ),
         "status" => localized(
             locale,
-            "查看 Nuono 图片状态卡与插件公开统计",
-            "Show Nuono status card and public plugin stats",
-            "Nuono のステータスカードと公開プラグイン統計を表示",
-            "Nuono 상태 카드 및 공개 플러그인 통계 보기",
+            "查看系统运行状态卡与插件统计",
+            "Show nuono status card and plugin stats",
+            "nuono のステータスカードとプラグイン統計を表示",
+            "nuono 상태 카드 및 플러그인 통계 보기",
         ),
         "clear" => localized(
             locale,
-            "清空当前群聊或私聊的 AI 对话上下文与滚动摘要（保留长期记忆）",
-            "Clear AI conversation context and rolling summary for this chat (keeps long-term memories)",
+            "清空当前会话的 AI 对话上下文（保留长期记忆）",
+            "Clear AI context and summary for this chat (keeps long-term memories)",
             "現在のチャットの AI 会話コンテキストと要約をクリア（長期記憶は保持）",
             "현재 대화의 AI 컨텍스트와 요약을 비움(장기 기억 유지)",
         ),
         "bind" => localized(
             locale,
-            "发起或确认跨平台账号绑定（支持 Web 与多聊天平台）",
-            "Start or confirm cross-platform account binding (Web & chat platforms)",
+            "发起或确认跨平台账号绑定",
+            "Start or confirm cross-platform account binding",
             "クロスプラットフォームのアカウント連携を開始・確認",
             "크로스 플랫폼 계정 연동 시작 또는 확인",
         ),
         "account" => localized(
             locale,
-            "查看当前账号已绑定平台或安全解绑指定平台",
-            "View bound platforms or safely unbind a platform identity",
-            "連携済みプラットフォーム一覧の確認と安全な解除",
-            "연동된 플랫폼 목록 조회 및 안전한 연동 해제",
+            "查看已绑定平台或安全解绑指定平台",
+            "View bound platforms or safely unbind a platform",
+            "連携済みプラットフォーム一覧の確認と解除",
+            "연동된 플랫폼 목록 조회 및 해제",
         ),
         "restart" => localized(
             locale,
-            "安全重启 Nuono 服务进程",
-            "Safely restart the Nuono service",
-            "Nuono サービスを安全に再起動",
-            "Nuono 서비스를 안전하게 재시작",
+            "安全重启 nuono 服务进程",
+            "Safely restart the nuono service",
+            "nuono サービスを安全に再起動",
+            "nuono 서비스를 안전하게 재시작",
         ),
         "update_all" => localized(
             locale,
-            "检查并更新 Nuono 框架与已安装扩展（插件与适配器）",
-            "Check and update Nuono and all installed extensions",
-            "Nuono 本体と導入済み拡張機能の更新を確認して適用",
-            "Nuono 본체와 설치된 확장 기능의 업데이트를 확인하고 적용",
+            "检查并更新框架与已安装扩展",
+            "Check and update nuono and installed extensions",
+            "nuono 本体と導入済み拡張機能の更新を確認して適用",
+            "nuono 본체와 설치된 확장 기능의 업데이트를 확인하고 적용",
         ),
         _ => String::new(),
     }

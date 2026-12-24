@@ -1,6 +1,14 @@
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
+};
 
 use chrono::{FixedOffset, Utc};
+use nuono_app::media::{ImageResolver, UserAvatarRequest};
+use nuono_domain::{IdentityKind, IdentityRef, IdentityScheme, Platform};
+use nuono_plugin::help::HelpAppearance;
 use nuono_storage::status_stats::{StatusScopeStats, StatusStats, get_status_stats};
 
 use super::CoreCommands;
@@ -9,7 +17,24 @@ use crate::core::{
 };
 
 mod renderer;
-use renderer::{CardDay, CardMetric, CardPlugin, StatusCard};
+use renderer::{
+    CallbackSummary, CardDay, CardMetric, CardPlugin, InteractionBlock, StatusCard, SystemVitals,
+    TodayScope,
+};
+
+const BOT_AVATAR_CACHE_MAX_ENTRIES: usize = 32;
+const BOT_AVATAR_CACHE_HIT_TTL: Duration = Duration::from_secs(30 * 60);
+const BOT_AVATAR_CACHE_MISS_TTL: Duration = Duration::from_secs(2 * 60);
+const BOT_AVATAR_FETCH_TIMEOUT: Duration = Duration::from_millis(1500);
+const BOT_AVATAR_MAX_BYTES: usize = 512 * 1024;
+
+#[derive(Clone)]
+struct CachedAvatar {
+    fetched_at: Instant,
+    bytes: Option<Vec<u8>>,
+}
+
+static BOT_AVATAR_CACHE: OnceLock<Mutex<HashMap<String, CachedAvatar>>> = OnceLock::new();
 
 pub(super) struct StatusSource {
     pub db: crate::db::Database,
@@ -24,30 +49,27 @@ pub(super) async fn handle(commands: &CoreCommands, ctx: &RuntimeEventContext<'_
         return;
     };
     let system = commands.system_monitor.get_status();
-    let card = collect(commands, ctx, &system).await;
-    let settings = commands.config.snapshot().await.image_output;
+    let snapshot = commands.config.snapshot().await;
+    let card = collect(commands, ctx, &system, &snapshot.core_commands.help_card).await;
+    let settings = snapshot.image_output;
     let data_dir = commands
         .status_source
         .as_ref()
         .map(|source| source.data_dir.clone());
     let rendered = tokio::time::timeout(
-        Duration::from_secs(8),
+        Duration::from_secs(15),
         commands.status_render_scope.render("status-card", move || {
             let mut card = card;
-            let disk = data_dir
+            if let Some(disk) = data_dir
                 .as_deref()
-                .and_then(crate::core::system_monitor::disk_space);
-            card.system.push(match disk {
-                Some(disk) if disk.total_bytes > 0 => {
-                    let used = disk.total_bytes.saturating_sub(disk.available_bytes);
-                    CardMetric {
-                        label: "数据盘已用".into(),
-                        value: format!("{} / {} GiB", gib(used), gib(disk.total_bytes)),
-                        percent: Some(used as f32 * 100.0 / disk.total_bytes as f32),
-                    }
-                }
-                _ => metric("数据盘已用", "暂不可用"),
-            });
+                .and_then(crate::core::system_monitor::disk_space)
+                && disk.total_bytes > 0
+            {
+                let used = disk.total_bytes.saturating_sub(disk.available_bytes);
+                let percent = used as f32 * 100.0 / disk.total_bytes as f32;
+                card.vitals.disk_value = format!("{} / {}G", gib(used), gib(disk.total_bytes));
+                card.vitals.disk_percent = Some(percent);
+            }
             nuono_plugin::image_output::encode(&renderer::render(&card)?, &settings)
         }),
     )
@@ -76,6 +98,7 @@ async fn collect(
     commands: &CoreCommands,
     ctx: &RuntimeEventContext<'_>,
     system: &SystemStatus,
+    help_card_cfg: &crate::config::HelpCardConfig,
 ) -> StatusCard {
     let now = Utc::now();
     let bot_id = ctx
@@ -84,50 +107,73 @@ async fn collect(
         .map(|event| event.bot.account_id.value().as_str().to_owned())
         .unwrap_or_else(|| ctx.bot_id.to_string());
     let offset = FixedOffset::east_opt(8 * 3600).expect("valid UTC+08 offset");
-    let mut card = StatusCard {
-        subtitle: format!(
-            "账号 {} · {} (UTC+08)",
-            bot_id,
-            now.with_timezone(&offset).format("%Y-%m-%d %H:%M:%S")
-        ),
-        uptime: uptime(commands.status_started.elapsed().as_secs()),
-        system: system_metrics(system),
-        current: None,
-        all: None,
-        traffic: vec![],
-        daily: vec![],
-        plugins: vec![],
-        notes: vec!["今日及日曲线按 UTC+08；消息历史异步落盘，近期数据可能稍有延迟。".into()],
+    let timestamp_label = now
+        .with_timezone(&offset)
+        .format("%Y-%m-%d %H:%M")
+        .to_string();
+    let appearance = match help_card_cfg.effective_appearance() {
+        "light" => HelpAppearance::Light,
+        _ => HelpAppearance::Dark,
     };
+
+    let background = if let Some(source) = &commands.status_source {
+        super::help::load_help_card_asset(
+            &source.data_dir,
+            help_card_cfg.background_file.as_deref(),
+        )
+        .await
+    } else {
+        None
+    };
+
+    let mut card = StatusCard {
+        appearance,
+        background,
+        background_blur: help_card_cfg.background_blur,
+        bot_avatar: None,
+        version: format!("v{}", env!("CARGO_PKG_VERSION")),
+        instance_label: format!("实例 {bot_id}"),
+        timestamp_label,
+        uptime: uptime(commands.status_started.elapsed().as_secs()),
+        interaction: None,
+        today_current: None,
+        today_all: None,
+        daily: Vec::new(),
+        vitals: build_vitals(system),
+        callbacks: None,
+        plugins: Vec::new(),
+    };
+
     let Some(source) = &commands.status_source else {
-        card.notes.push("当前宿主未接入历史与插件统计。".into());
+        card.bot_avatar = fetch_bot_avatar(ctx, &bot_id).await;
         return card;
     };
-    let (statistics, rows) = tokio::join!(
+
+    let (statistics, rows, bot_avatar) = tokio::join!(
         tokio::time::timeout(
             Duration::from_secs(3),
             get_status_stats(&source.db, &bot_id, now)
         ),
         source.host.status_rows_at(now),
+        fetch_bot_avatar(ctx, &bot_id),
     );
+    card.bot_avatar = bot_avatar;
+
     match statistics {
         Ok(Ok(stats)) => apply_statistics(&mut card, stats),
         result => {
             tracing::warn!(bot_id = ctx.bot_id, error = ?result, "状态卡历史统计暂不可用");
-            card.notes
-                .push("历史统计暂不可用，未以 0 替代缺失数据。".into());
         }
     }
+
     let callbacks = source.host.callback_totals();
-    card.traffic = vec![
-        metric("完成回调", callbacks.completed_calls.to_string()),
-        metric("正在执行", callbacks.in_flight.to_string()),
-        metric(
-            "平均耗时",
-            format!("{:.1} ms", callbacks.average_duration_ms),
-        ),
-        metric("最大耗时", format!("{:.1} ms", callbacks.max_duration_ms)),
-    ];
+    card.callbacks = Some(CallbackSummary {
+        completed: callbacks.completed_calls,
+        in_flight: callbacks.in_flight,
+        average_ms: callbacks.average_duration_ms,
+        max_ms: callbacks.max_duration_ms,
+    });
+
     card.plugins = rows
         .into_iter()
         .map(|row| CardPlugin {
@@ -147,14 +193,14 @@ async fn collect(
             metrics: row
                 .metrics
                 .into_iter()
-                .map(|item| metric(&item.label, item.value))
+                .map(|item| CardMetric {
+                    label: item.label,
+                    value: item.value,
+                })
                 .collect(),
         })
         .collect();
-    card.notes
-        .push("活跃用户/群仅计收到消息的身份；全部账号按账号与身份组合去重。".into());
-    card.notes
-        .push("回调耗时含异步等待，为本次进程累计；插件指标为插件公开的汇总。".into());
+
     card
 }
 
@@ -198,62 +244,168 @@ pub(super) fn record_command(
 }
 
 fn apply_statistics(card: &mut StatusCard, stats: StatusStats) {
-    card.current = Some(activity_metrics(&stats.current));
-    card.all = Some(activity_metrics(&stats.all));
+    card.interaction = Some(InteractionBlock {
+        dau: stats.interaction.dau,
+        yesterday_dau: stats.interaction.yesterday_dau,
+        wau: stats.interaction.wau,
+        mau: stats.interaction.mau,
+    });
+    card.today_current = Some(to_today_scope(&stats.current));
+    card.today_all = Some(to_today_scope(&stats.all));
     card.daily = stats
         .daily
         .into_iter()
         .map(|day| CardDay {
             label: day.date.format("%m-%d").to_string(),
-            current_sent: day.current_sent,
+            interaction_dau: day.interaction_dau,
             all_sent: day.sent,
-            all_users: day.active_users,
+            current_sent: day.current_sent,
         })
         .collect();
 }
 
-fn activity_metrics(stats: &StatusScopeStats) -> Vec<CardMetric> {
-    vec![
-        metric("今日接收", stats.received.to_string()),
-        metric("今日发送", stats.sent.to_string()),
-        metric("触发命令", stats.commands.to_string()),
-        metric("活跃群组", stats.active_groups.to_string()),
-        metric("活跃用户", stats.active_users.to_string()),
-    ]
-}
-
-fn system_metrics(system: &SystemStatus) -> Vec<CardMetric> {
-    if system.timestamp_secs == 0 {
-        return ["CPU 使用率", "系统内存", "进程内存 RSS"]
-            .into_iter()
-            .map(|label| metric(label, "采集中"))
-            .collect();
+fn to_today_scope(scope: &StatusScopeStats) -> TodayScope {
+    TodayScope {
+        received: scope.received,
+        sent: scope.sent,
+        commands: scope.commands,
+        active_groups: scope.active_groups,
     }
-    vec![
-        CardMetric {
-            label: "CPU 使用率".into(),
-            value: format!("{:.1}%", system.cpu_percent),
-            percent: Some(system.cpu_percent),
-        },
-        CardMetric {
-            label: "系统内存".into(),
-            value: format!(
-                "{:.1} / {:.1} GiB",
-                system.used_memory_mb as f64 / 1024.0,
-                system.total_memory_mb as f64 / 1024.0
-            ),
-            percent: (system.total_memory_mb > 0)
-                .then(|| system.used_memory_mb as f32 * 100.0 / system.total_memory_mb as f32),
-        },
-        metric("进程内存 RSS", format!("{} MiB", system.process_memory_mb)),
-    ]
 }
 
-fn metric(label: &str, value: impl Into<String>) -> CardMetric {
-    CardMetric {
-        label: label.into(),
-        value: value.into(),
-        percent: None,
+/// 复用跨平台适配器头像解析链路获取当前机器人头像，带短超时与有界内存缓存，失败时平滑回退品牌图标。
+async fn fetch_bot_avatar(ctx: &RuntimeEventContext<'_>, bot_id: &str) -> Option<Vec<u8>> {
+    let identity = if let Some(event) = ctx.domain_event.as_ref() {
+        let account = &event.bot.account_id;
+        IdentityRef::new(
+            account.platform().clone(),
+            IdentityKind::User,
+            account.scheme().clone(),
+            account.value().as_str(),
+            account.namespace().map(|ns| ns.as_str()),
+        )
+        .ok()?
+    } else if bot_id.parse::<i128>().is_ok() {
+        IdentityRef::new(
+            Platform::OneBot,
+            IdentityKind::User,
+            IdentityScheme::Numeric,
+            bot_id,
+            None::<&str>,
+        )
+        .ok()?
+    } else {
+        return None;
+    };
+
+    let cache_key = format!(
+        "{:?}:{}:{:?}",
+        identity.platform(),
+        identity.value().as_str(),
+        identity.namespace().map(|ns| ns.as_str()),
+    );
+    let cache = BOT_AVATAR_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(entry) = guard.get(&cache_key)
+    {
+        let ttl = if entry.bytes.is_some() {
+            BOT_AVATAR_CACHE_HIT_TTL
+        } else {
+            BOT_AVATAR_CACHE_MISS_TTL
+        };
+        if entry.fetched_at.elapsed() < ttl {
+            return entry.bytes.clone();
+        }
+    }
+
+    let request = UserAvatarRequest {
+        identity,
+        size: 256,
+        max_bytes: BOT_AVATAR_MAX_BYTES,
+        source_hint: None,
+    };
+    if request.validate().is_err() {
+        return None;
+    }
+
+    let source = nuono_adapter::running()
+        .legacy_codec_provider()
+        .and_then(|provider| provider.avatar_source(&request).ok().flatten())?;
+
+    let resolver = crate::media::HostImageResolver::shared();
+    let bytes = match tokio::time::timeout(
+        BOT_AVATAR_FETCH_TIMEOUT,
+        resolver.resolve_image(&source, request.max_bytes),
+    )
+    .await
+    {
+        Ok(Ok(upload)) => Some(upload.bytes),
+        Ok(Err(error)) => {
+            tracing::debug!(bot_id, %error, "状态卡获取机器人头像失败，已回退默认图标");
+            None
+        }
+        Err(_) => {
+            tracing::debug!(bot_id, "状态卡获取机器人头像超时，已回退默认图标");
+            None
+        }
+    };
+
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= BOT_AVATAR_CACHE_MAX_ENTRIES
+            && !guard.contains_key(&cache_key)
+            && let Some(oldest_key) = guard
+                .iter()
+                .min_by_key(|(_, entry)| entry.fetched_at)
+                .map(|(k, _)| k.clone())
+        {
+            guard.remove(&oldest_key);
+        }
+        guard.insert(
+            cache_key,
+            CachedAvatar {
+                fetched_at: Instant::now(),
+                bytes: bytes.clone(),
+            },
+        );
+    }
+
+    bytes
+}
+
+fn build_vitals(system: &SystemStatus) -> SystemVitals {
+    if system.timestamp_secs == 0 {
+        return SystemVitals {
+            cpu_value: "采集中".into(),
+            cpu_percent: None,
+            mem_value: "采集中".into(),
+            mem_percent: None,
+            disk_value: "暂不可用".into(),
+            disk_percent: None,
+            rss_value: "采集中".into(),
+            rss_note: "等待首次采样".into(),
+        };
+    }
+    let mem_percent = (system.total_memory_mb > 0)
+        .then(|| system.used_memory_mb as f32 * 100.0 / system.total_memory_mb as f32);
+    let rss_note = if system.total_memory_mb > 0 {
+        let ratio = system.process_memory_mb as f64 * 100.0 / system.total_memory_mb as f64;
+        format!("占系统内存 {ratio:.1}%")
+    } else {
+        "当前进程常驻内存".to_owned()
+    };
+    SystemVitals {
+        cpu_value: format!("{:.1}%", system.cpu_percent),
+        cpu_percent: Some(system.cpu_percent),
+        mem_value: format!(
+            "{:.1} / {:.1}G",
+            system.used_memory_mb as f64 / 1024.0,
+            system.total_memory_mb as f64 / 1024.0
+        ),
+        mem_percent,
+        disk_value: "暂不可用".into(),
+        disk_percent: None,
+        rss_value: format!("{} MiB", system.process_memory_mb),
+        rss_note,
     }
 }
 
@@ -262,18 +414,21 @@ fn gib(bytes: u64) -> String {
 }
 
 fn uptime(seconds: u64) -> String {
-    format!(
-        "{}天 {:02}:{:02}:{:02}",
-        seconds / 86400,
-        seconds / 3600 % 24,
-        seconds / 60 % 60,
-        seconds % 60
-    )
+    let days = seconds / 86400;
+    let hours = seconds / 3600 % 24;
+    let minutes = seconds / 60 % 60;
+    if days > 0 {
+        format!("{days}天 {hours:02}:{minutes:02}")
+    } else if hours > 0 {
+        format!("{hours}小时 {minutes:02}分")
+    } else {
+        format!("{minutes}分钟")
+    }
 }
 
 /// 图片渲染或发送失败时的纯文本回退渲染
 pub(super) fn render(status: &SystemStatus) -> String {
-    let heading = format!("Nuono 状态\n版本：{}", env!("CARGO_PKG_VERSION"));
+    let heading = format!("nuono 运行状态\n版本：{}", env!("CARGO_PKG_VERSION"));
     if status.timestamp_secs == 0 {
         return format!("{heading}\n系统指标采集中，请稍后查看。");
     }

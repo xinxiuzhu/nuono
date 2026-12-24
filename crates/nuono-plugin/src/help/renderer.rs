@@ -1,7 +1,8 @@
 //! 基于 `nuono-canvas` 的通用帮助卡片渲染器、指纹缓存与一键发送助手。
 //!
-//! 支持浅色 SaaS 与深色毛玻璃双皮肤、自定义顶图 Banner 与模糊背景底图、1~5 列自适应高密度网格、
-//! 每条指令独立 SVG/位图图标，以及基于 SHA-256 内容指纹的有界成品缓存。
+//! 视觉采用 0px 直角外框（兼容 JPEG/WebP 无白角）、顶部全出血无缝过渡横幅、品牌图标与
+//! 圆润字标页脚、彩色圆形图标徽章、1~5 列自适应卡片网格，以及深色毛玻璃 / 浅色磨砂双皮肤；
+//! 内置基于 SHA-256 内容指纹的有界成品缓存。
 
 use std::collections::VecDeque;
 use std::sync::{LazyLock, Mutex};
@@ -9,31 +10,42 @@ use std::time::Duration;
 
 use base64::Engine;
 use nuono_canvas::{
-    Canvas as NuonoCanvas, Color, FitMode, FontBook, Image, LinearGradient, Radius, Rect,
-    ResizeFilter, Stroke, SvgIcon, TextAnchor, TextContext, TextOverflow, TextStyle,
+    Canvas as NuonoCanvas, Color, FitMode, FontBook, FontWeight, Image, LinearGradient, Point,
+    Radius, Rect, ResizeFilter, Stroke, SvgIcon, TextAnchor, TextContext, TextOverflow, TextStyle,
 };
 
+use super::brand::NUONO_BRAND_LOGO_SVG;
 use super::{HelpAppearance, HelpCard, HelpIcon, HelpIconKind, HelpItem, HelpSection};
 use crate::api::button::ButtonOne;
 use crate::api::segment::MessageBuilder;
 use crate::image_output::ImageOutputSettings;
 use crate::{Bot, ImageSource, NuonoError, NuonoResult, PluginContext};
 
-const STANDARD_WIDTH: u32 = 1040;
-const WIDE_WIDTH: u32 = 1240;
-const MARGIN: f32 = 40.0;
-const HEADER_HEIGHT: f32 = 152.0;
-const BANNER_HEADER_HEIGHT: f32 = 188.0;
-const SECTION_HEADER_HEIGHT: f32 = 38.0;
-const SECTION_GAP: f32 = 26.0;
-const DOUBLE_COL_GAP: f32 = 20.0;
-const DOUBLE_CARD_HEIGHT: f32 = 118.0;
-const DOUBLE_ROW_GAP: f32 = 16.0;
-const GRID_COL_GAP: f32 = 14.0;
-const GRID_CARD_HEIGHT: f32 = 126.0;
-const GRID_ROW_GAP: f32 = 14.0;
-const SINGLE_CARD_HEIGHT: f32 = 76.0;
-const SINGLE_ROW_GAP: f32 = 12.0;
+const SCALE: f32 = 2.0;
+const SCALE_U32: u32 = 2;
+
+#[inline]
+const fn px(pt: f32) -> f32 {
+    pt * SCALE
+}
+
+#[inline]
+const fn pxu(pt: u32) -> u32 {
+    pt * SCALE_U32
+}
+
+const STANDARD_WIDTH: u32 = pxu(860);
+const WIDE_WIDTH: u32 = pxu(1040);
+const MARGIN: f32 = px(48.0);
+const HERO_HEIGHT: f32 = px(152.0);
+const SECTION_HEADER_HEIGHT: f32 = px(38.0);
+const SECTION_GAP: f32 = px(30.0);
+const SHEET_RADIUS: f32 = px(12.0);
+const SINGLE_ROW_HEIGHT: f32 = px(82.0);
+const DOUBLE_ROW_HEIGHT: f32 = px(72.0);
+const GRID_ROW_HEIGHT: f32 = px(68.0);
+const FOOTER_WORDMARK_W: u32 = pxu(96);
+const FOOTER_WORDMARK_H: u32 = pxu(18);
 
 const MAX_SECTIONS: usize = 16;
 const MAX_TOTAL_ITEMS: usize = 120;
@@ -41,11 +53,13 @@ const MAX_NOTES: usize = 6;
 const MAX_CACHE_ENTRIES: usize = 32;
 const MAX_CACHE_BYTES: usize = 24 * 1024 * 1024;
 
-const DEFAULT_FONT_BYTES: &[u8] = include_bytes!("../../assets/fonts/NuonoStatusSans.ttf");
+const DEFAULT_FONT_REGULAR_BYTES: &[u8] = include_bytes!("../../assets/fonts/NuonoStatusSans.ttf");
+const DEFAULT_FONT_BOLD_BYTES: &[u8] = include_bytes!("../../assets/fonts/NuonoStatusSansBold.ttf");
 
 static DEFAULT_FONTS: LazyLock<FontBook> = LazyLock::new(|| {
     let mut fonts = FontBook::new();
-    fonts.load_bytes(DEFAULT_FONT_BYTES);
+    fonts.load_bytes(DEFAULT_FONT_REGULAR_BYTES);
+    fonts.load_bytes(DEFAULT_FONT_BOLD_BYTES);
     fonts
 });
 
@@ -105,11 +119,39 @@ pub fn default_font_book() -> &'static FontBook {
     &DEFAULT_FONTS
 }
 
-/// 清空进程内帮助卡片成品缓存（一般无需手动调用，内容指纹变化会自动失效）。
+/// 清空进程内帮助卡片成品缓存（外观图或主题切换后可主动触发立即失效）。
 pub fn clear_help_card_cache() {
     if let Ok(mut cache) = HELP_CARD_CACHE.lock() {
         cache.clear();
     }
+}
+
+/// 校验上传的帮助卡片顶图 / 背景底图字节是否符合大小上限且为可解码的有效图片。
+///
+/// # Errors
+/// 当文件为空、超过大小上限、无法解码为常见位图或像素尺寸超限时返回错误。
+pub fn validate_help_backdrop_image(bytes: &[u8]) -> NuonoResult<()> {
+    if bytes.is_empty() {
+        return Err(NuonoError::Validation("图片文件为空".to_owned()));
+    }
+    if bytes.len() > super::MAX_HELP_BACKDROP_BYTES {
+        return Err(NuonoError::Validation(format!(
+            "图片大小不能超过 {} MiB",
+            super::MAX_HELP_BACKDROP_BYTES / (1024 * 1024)
+        )));
+    }
+    let decoded = Image::decode(bytes)
+        .map_err(|err| NuonoError::Validation(format!("图片解码失败，请上传有效图片: {err}")))?;
+    if decoded.width() == 0
+        || decoded.height() == 0
+        || decoded.width() > 8192
+        || decoded.height() > 8192
+    {
+        return Err(NuonoError::Validation(
+            "图片分辨率不能超过 8192×8192".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// 使用内置共享字体将 [`HelpCard`] 渲染为有界位图 [`Image`]。
@@ -122,7 +164,7 @@ pub fn render_help_card(card: &HelpCard) -> NuonoResult<Image> {
 
 /// 渲染并按宿主图片策略编码帮助卡片，自动命中基于内容指纹的内存缓存。
 ///
-/// 只要卡片文案、前缀、权限视图、图标或图片编码策略任一变化，指纹即变化并自动重绘；
+/// 只要卡片文案、前缀、权限视图、图标、外观图或图片编码策略任一变化，指纹即变化并自动重绘；
 /// 完全一致时直接 0ms 复用缓存字节。
 ///
 /// # Errors
@@ -151,46 +193,59 @@ pub fn encode_help_card_cached(
 /// 当画布分配失败时返回错误。
 pub fn render_help_card_with_fonts(card: &HelpCard, fonts: &FontBook) -> NuonoResult<Image> {
     let plan = LayoutPlan::new(card);
-    let accent = Color::rgb(
-        card.theme.accent.0,
-        card.theme.accent.1,
-        card.theme.accent.2,
-    );
-    let secondary = Color::rgb(
-        card.theme.secondary.0,
-        card.theme.secondary.1,
-        card.theme.secondary.2,
-    );
-    let palette = Palette::for_appearance(card.appearance, accent, secondary);
-
-    let mut canvas = NuonoCanvas::new(plan.width, plan.height, palette.canvas_bg)
+    let initial_bg = match card.appearance {
+        HelpAppearance::Light => Color::rgb(243, 243, 240),
+        HelpAppearance::Dark => Color::rgb(12, 13, 15),
+    };
+    let mut canvas = NuonoCanvas::new(plan.width, plan.height, initial_bg)
         .map_err(|err| NuonoError::Internal(format!("创建帮助卡片画布失败: {err}")))?;
     let mut text_ctx = fonts.create_context();
 
-    // 若提供了背景底图，则铺满画布并做柔化模糊 + 可读性半透明遮罩。
-    if let Some(bg_bytes) = card.background.as_deref() {
-        draw_background_image(&mut canvas, bg_bytes, card.appearance);
+    let has_background = card.background.as_deref().is_some_and(|bg_bytes| {
+        draw_background_image(&mut canvas, bg_bytes, card.appearance, card.background_blur)
+    });
+    let palette = Palette::for_appearance(card.appearance, has_background);
+    if !has_background {
+        draw_ambient_canvas_gradient(&mut canvas, card.appearance, &palette);
     }
 
-    draw_header(&mut canvas, &mut text_ctx, card, &plan, &palette);
+    draw_hero_header(
+        &mut canvas,
+        &mut text_ctx,
+        card,
+        &plan,
+        &palette,
+        has_background,
+    );
 
-    for planned in &plan.sections {
+    for (sec_order, planned) in plan.sections.iter().enumerate() {
         let section = &card.sections[planned.section_index];
         draw_section_header(
             &mut canvas,
             &mut text_ctx,
             planned.y,
             plan.panel_width,
+            sec_order + 1,
             section,
             &palette,
         );
-        let items_y = planned.y + SECTION_HEADER_HEIGHT;
+        let sheet_y = planned.y + SECTION_HEADER_HEIGHT;
+        let sheet_rect = Rect::new(MARGIN, sheet_y, plan.panel_width, planned.body_height);
+        draw_section_sheet(&mut canvas, sheet_rect, &palette);
+
         let items = &section.items[..planned.item_count];
         match planned.cols {
             1 => {
                 for (row, item) in items.iter().enumerate() {
-                    let y = items_y + row as f32 * (SINGLE_CARD_HEIGHT + SINGLE_ROW_GAP);
-                    draw_single_card(
+                    let y = sheet_y + row as f32 * SINGLE_ROW_HEIGHT;
+                    if row > 0 {
+                        canvas.stroke_line(
+                            Point::new(MARGIN + px(22.0), y),
+                            Point::new(MARGIN + plan.panel_width - px(22.0), y),
+                            Stroke::new(1.0, palette.inner_hairline),
+                        );
+                    }
+                    draw_single_row(
                         &mut canvas,
                         &mut text_ctx,
                         MARGIN,
@@ -202,24 +257,59 @@ pub fn render_help_card_with_fonts(card: &HelpCard, fonts: &FontBook) -> NuonoRe
                 }
             }
             2 => {
-                let card_w = (plan.panel_width - DOUBLE_COL_GAP) / 2.0;
+                let col_w = plan.panel_width / 2.0;
+                let rows = items.len().div_ceil(2);
+                // 整块卡片内部极细纵向中轴线（0.5pt Retina 细线），彻底消除盒中盒。
+                if items.len() > 1 {
+                    let mid_x = MARGIN + col_w;
+                    canvas.stroke_line(
+                        Point::new(mid_x, sheet_y + px(14.0)),
+                        Point::new(mid_x, sheet_y + planned.body_height - px(14.0)),
+                        Stroke::new(1.0, palette.inner_hairline),
+                    );
+                }
+                for r in 1..rows {
+                    let line_y = sheet_y + r as f32 * DOUBLE_ROW_HEIGHT;
+                    canvas.stroke_line(
+                        Point::new(MARGIN + px(20.0), line_y),
+                        Point::new(MARGIN + plan.panel_width - px(20.0), line_y),
+                        Stroke::new(1.0, palette.inner_hairline),
+                    );
+                }
                 for (index, item) in items.iter().enumerate() {
                     let col = index % 2;
                     let row = index / 2;
-                    let x = MARGIN + col as f32 * (card_w + DOUBLE_COL_GAP);
-                    let y = items_y + row as f32 * (DOUBLE_CARD_HEIGHT + DOUBLE_ROW_GAP);
-                    draw_double_card(&mut canvas, &mut text_ctx, x, y, card_w, item, &palette);
+                    let x = MARGIN + col as f32 * col_w;
+                    let y = sheet_y + row as f32 * DOUBLE_ROW_HEIGHT;
+                    draw_double_cell(&mut canvas, &mut text_ctx, x, y, col_w, item, &palette);
                 }
             }
             cols => {
                 let cols_usize = usize::from(cols);
-                let card_w = (plan.panel_width - GRID_COL_GAP * (cols as f32 - 1.0)) / cols as f32;
+                let col_w = plan.panel_width / cols as f32;
+                let rows = items.len().div_ceil(cols_usize);
+                for c in 1..cols_usize {
+                    let vx = MARGIN + c as f32 * col_w;
+                    canvas.stroke_line(
+                        Point::new(vx, sheet_y + px(12.0)),
+                        Point::new(vx, sheet_y + planned.body_height - px(12.0)),
+                        Stroke::new(1.0, palette.inner_hairline),
+                    );
+                }
+                for r in 1..rows {
+                    let hy = sheet_y + r as f32 * GRID_ROW_HEIGHT;
+                    canvas.stroke_line(
+                        Point::new(MARGIN + px(16.0), hy),
+                        Point::new(MARGIN + plan.panel_width - px(16.0), hy),
+                        Stroke::new(1.0, palette.inner_hairline),
+                    );
+                }
                 for (index, item) in items.iter().enumerate() {
                     let col = index % cols_usize;
                     let row = index / cols_usize;
-                    let x = MARGIN + col as f32 * (card_w + GRID_COL_GAP);
-                    let y = items_y + row as f32 * (GRID_CARD_HEIGHT + GRID_ROW_GAP);
-                    draw_grid_card(&mut canvas, &mut text_ctx, x, y, card_w, item, &palette);
+                    let x = MARGIN + col as f32 * col_w;
+                    let y = sheet_y + row as f32 * GRID_ROW_HEIGHT;
+                    draw_grid_cell(&mut canvas, &mut text_ctx, x, y, col_w, item, &palette);
                 }
             }
         }
@@ -227,39 +317,27 @@ pub fn render_help_card_with_fonts(card: &HelpCard, fonts: &FontBook) -> NuonoRe
 
     if let Some(notes_y) = plan.notes_y {
         for (index, note) in card.notes.iter().take(plan.note_count).enumerate() {
-            let y = notes_y + index as f32 * 26.0;
-            canvas.fill_circle(MARGIN + 10.0, y + 10.0, 3.0, palette.accent);
+            let y = notes_y + index as f32 * px(26.0);
+            canvas.fill_rect(
+                Rect::new(MARGIN, y + px(7.5), px(4.0), px(4.0)),
+                palette.accent,
+            );
             draw_line(
                 &mut canvas,
                 &mut text_ctx,
-                MARGIN + 22.0,
+                MARGIN + px(14.0),
                 y,
-                15.0,
+                px(12.5),
                 palette.muted,
                 note,
-                plan.panel_width - 24.0,
+                plan.panel_width - px(16.0),
                 TextAnchor::LeftTop,
             );
         }
     }
 
-    if let Some(footer) = card
-        .footer
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        draw_line(
-            &mut canvas,
-            &mut text_ctx,
-            plan.width as f32 / 2.0,
-            plan.footer_y,
-            14.0,
-            palette.muted,
-            footer,
-            plan.panel_width,
-            TextAnchor::CenterTop,
-        );
+    if plan.has_footer {
+        draw_footer(&mut canvas, &mut text_ctx, card, &plan, &palette);
     }
 
     Ok(canvas.into_image())
@@ -333,75 +411,125 @@ pub async fn send_help_card_with_buttons(
 }
 
 struct Palette {
-    canvas_bg: Color,
-    card_bg: Color,
-    card_border: Color,
+    hero_dissolve_bg: Color,
+    sheet_top: Color,
+    sheet_bottom: Color,
+    sheet_border: Color,
+    sheet_shadow: Option<Color>,
+    inner_hairline: Color,
+    tonal_badge_bg: Color,
+    keycap_bg: Color,
+    keycap_border: Color,
+    keycap_ink: Color,
     ink: Color,
     muted: Color,
-    tag_bg: Color,
-    tag_ink: Color,
-    icon_box_bg: Color,
-    pill_bg: Color,
-    pill_border: Color,
-    pill_ink: Color,
+    sub_ink: Color,
+    ink_3: Color,
     accent: Color,
-    secondary: Color,
-    orb_a: Color,
-    orb_b: Color,
-    orb_c: Color,
-    section_sub: Color,
+    tag_bg: Color,
+    tag_border: Color,
+    tag_ink: Color,
+    divider: Color,
+    tick: Color,
+    watermark: Color,
+    footer_wordmark: Color,
 }
 
 impl Palette {
-    fn for_appearance(appearance: HelpAppearance, accent: Color, secondary: Color) -> Self {
+    fn for_appearance(appearance: HelpAppearance, has_background: bool) -> Self {
         match appearance {
             HelpAppearance::Light => Self {
-                canvas_bg: Color::rgb(244, 247, 253),
-                card_bg: Color::rgb(255, 255, 255),
-                card_border: Color::rgb(225, 232, 244),
-                ink: Color::rgb(28, 43, 75),
-                muted: Color::rgb(104, 118, 144),
-                tag_bg: Color::rgb(240, 244, 251),
-                tag_ink: Color::rgb(104, 118, 144),
-                icon_box_bg: mix_color(accent, Color::rgb(255, 255, 255), 0.89),
-                pill_bg: mix_color(accent, Color::rgb(255, 255, 255), 0.89),
-                pill_border: mix_color(accent, Color::rgb(255, 255, 255), 0.72),
-                pill_ink: accent,
-                accent,
-                secondary,
-                orb_a: mix_color(accent, Color::rgb(255, 255, 255), 0.90),
-                orb_b: mix_color(secondary, Color::rgb(255, 255, 255), 0.88),
-                orb_c: mix_color(accent, Color::rgb(255, 255, 255), 0.82),
-                section_sub: mix_color(accent, Color::rgb(255, 255, 255), 0.35),
+                hero_dissolve_bg: Color::rgb(243, 243, 240),
+                sheet_top: if has_background {
+                    Color::rgba(255, 255, 255, 234)
+                } else {
+                    Color::rgb(255, 255, 255)
+                },
+                sheet_bottom: if has_background {
+                    Color::rgba(252, 252, 250, 224)
+                } else {
+                    Color::rgb(252, 252, 250)
+                },
+                sheet_border: Color::rgba(17, 18, 20, 22),
+                sheet_shadow: Some(Color::rgba(0, 0, 0, 9)),
+                inner_hairline: Color::rgba(17, 18, 20, 18),
+                tonal_badge_bg: Color::rgba(17, 18, 20, 12),
+                keycap_bg: Color::rgba(17, 18, 20, 9),
+                keycap_border: Color::rgba(17, 18, 20, 26),
+                keycap_ink: Color::rgb(17, 18, 20),
+                ink: Color::rgb(17, 18, 20),
+                muted: if has_background {
+                    Color::rgb(54, 56, 62)
+                } else {
+                    Color::rgb(96, 98, 106)
+                },
+                sub_ink: if has_background {
+                    Color::rgb(72, 74, 80)
+                } else {
+                    Color::rgb(106, 108, 116)
+                },
+                ink_3: if has_background {
+                    Color::rgb(88, 90, 96)
+                } else {
+                    Color::rgb(142, 144, 152)
+                },
+                accent: Color::rgb(172, 124, 32),
+                tag_bg: Color::rgba(17, 18, 20, 10),
+                tag_border: Color::rgba(17, 18, 20, 32),
+                tag_ink: Color::rgb(17, 18, 20),
+                divider: Color::rgba(17, 18, 20, 22),
+                tick: Color::rgba(17, 18, 20, 42),
+                watermark: Color::rgba(17, 18, 20, 11),
+                footer_wordmark: Color::rgba(17, 18, 20, 178),
             },
-            HelpAppearance::Dark => {
-                let luminous_accent = mix_color(accent, Color::rgb(255, 255, 255), 0.28);
-                let luminous_secondary = mix_color(secondary, Color::rgb(255, 255, 255), 0.22);
-                Self {
-                    canvas_bg: Color::rgb(11, 17, 32),
-                    card_bg: Color::rgba(22, 32, 51, 224),
-                    card_border: Color::rgba(255, 255, 255, 26),
-                    ink: Color::rgb(241, 245, 249),
-                    muted: Color::rgb(148, 163, 184),
-                    tag_bg: Color::rgba(255, 255, 255, 18),
-                    tag_ink: Color::rgb(203, 213, 225),
-                    icon_box_bg: Color::rgba(accent.r, accent.g, accent.b, 46),
-                    pill_bg: Color::rgba(accent.r, accent.g, accent.b, 42),
-                    pill_border: Color::rgba(
-                        luminous_accent.r,
-                        luminous_accent.g,
-                        luminous_accent.b,
-                        92,
-                    ),
-                    pill_ink: luminous_accent,
-                    accent: luminous_accent,
-                    secondary: luminous_secondary,
-                    orb_a: Color::rgba(accent.r, accent.g, accent.b, 38),
-                    orb_b: Color::rgba(secondary.r, secondary.g, secondary.b, 34),
-                    orb_c: Color::rgba(luminous_accent.r, luminous_accent.g, luminous_accent.b, 56),
-                    section_sub: Color::rgb(148, 163, 184),
-                }
-            }
+            HelpAppearance::Dark => Self {
+                hero_dissolve_bg: Color::rgb(12, 13, 15),
+                sheet_top: if has_background {
+                    Color::rgba(18, 19, 23, 210)
+                } else {
+                    Color::rgb(26, 27, 32)
+                },
+                sheet_bottom: if has_background {
+                    Color::rgba(11, 12, 15, 202)
+                } else {
+                    Color::rgb(19, 20, 24)
+                },
+                sheet_border: if has_background {
+                    Color::rgba(255, 255, 255, 28)
+                } else {
+                    Color::rgba(255, 255, 255, 20)
+                },
+                sheet_shadow: None,
+                inner_hairline: Color::rgba(255, 255, 255, 16),
+                tonal_badge_bg: Color::rgba(255, 255, 255, 16),
+                keycap_bg: Color::rgba(255, 255, 255, 14),
+                keycap_border: Color::rgba(255, 255, 255, 34),
+                keycap_ink: Color::rgb(245, 245, 247),
+                ink: Color::rgb(245, 245, 247),
+                muted: if has_background {
+                    Color::rgb(198, 200, 206)
+                } else {
+                    Color::rgb(142, 144, 152)
+                },
+                sub_ink: if has_background {
+                    Color::rgb(176, 178, 186)
+                } else {
+                    Color::rgb(148, 150, 158)
+                },
+                ink_3: if has_background {
+                    Color::rgb(156, 158, 166)
+                } else {
+                    Color::rgb(96, 98, 106)
+                },
+                accent: Color::rgb(232, 197, 110),
+                tag_bg: Color::rgba(255, 255, 255, 12),
+                tag_border: Color::rgba(255, 255, 255, 42),
+                tag_ink: Color::rgb(236, 236, 240),
+                divider: Color::rgba(255, 255, 255, 22),
+                tick: Color::rgba(255, 255, 255, 44),
+                watermark: Color::rgba(255, 255, 255, 11),
+                footer_wordmark: Color::rgba(245, 245, 247, 192),
+            },
         }
     }
 }
@@ -409,6 +537,7 @@ impl Palette {
 struct PlannedSection {
     section_index: usize,
     y: f32,
+    body_height: f32,
     item_count: usize,
     cols: u8,
 }
@@ -416,22 +545,16 @@ struct PlannedSection {
 struct LayoutPlan {
     width: u32,
     panel_width: f32,
-    header_height: f32,
     sections: Vec<PlannedSection>,
     notes_y: Option<f32>,
     note_count: usize,
+    has_footer: bool,
     footer_y: f32,
     height: u32,
 }
 
 impl LayoutPlan {
     fn new(card: &HelpCard) -> Self {
-        let header_height = if card.banner.is_some() {
-            BANNER_HEADER_HEIGHT
-        } else {
-            HEADER_HEIGHT
-        };
-
         let mut planned_raw = Vec::new();
         let mut remaining_items = MAX_TOTAL_ITEMS;
         let mut max_cols = 1_u8;
@@ -457,30 +580,21 @@ impl LayoutPlan {
         };
         let panel_width = width as f32 - MARGIN * 2.0;
 
-        let mut cursor = MARGIN + header_height + SECTION_GAP;
+        let mut cursor = HERO_HEIGHT + px(16.0);
         let mut sections = Vec::with_capacity(planned_raw.len());
         for (section_index, item_count, cols) in planned_raw {
             let y = cursor;
             cursor += SECTION_HEADER_HEIGHT;
             let body_height = match cols {
-                1 => {
-                    item_count as f32 * SINGLE_CARD_HEIGHT
-                        + item_count.saturating_sub(1) as f32 * SINGLE_ROW_GAP
-                }
-                2 => {
-                    let rows = item_count.div_ceil(2);
-                    rows as f32 * DOUBLE_CARD_HEIGHT
-                        + rows.saturating_sub(1) as f32 * DOUBLE_ROW_GAP
-                }
-                n => {
-                    let rows = item_count.div_ceil(usize::from(n));
-                    rows as f32 * GRID_CARD_HEIGHT + rows.saturating_sub(1) as f32 * GRID_ROW_GAP
-                }
+                1 => item_count as f32 * SINGLE_ROW_HEIGHT,
+                2 => item_count.div_ceil(2) as f32 * DOUBLE_ROW_HEIGHT,
+                n => item_count.div_ceil(usize::from(n)) as f32 * GRID_ROW_HEIGHT,
             };
             cursor += body_height + SECTION_GAP;
             sections.push(PlannedSection {
                 section_index,
                 y,
+                body_height,
                 item_count,
                 cols,
             });
@@ -488,204 +602,350 @@ impl LayoutPlan {
 
         let note_count = card.notes.len().min(MAX_NOTES);
         let notes_y = if note_count > 0 {
-            let y = cursor - 6.0;
-            cursor = y + note_count as f32 * 26.0 + 18.0;
+            let y = cursor - px(4.0);
+            cursor = y + note_count as f32 * px(26.0) + px(16.0);
             Some(y)
         } else {
             None
         };
 
-        let has_footer = card
+        let has_footer_text = card
             .footer
             .as_deref()
             .is_some_and(|value| !value.trim().is_empty());
-        let footer_y = cursor;
+        let has_footer = has_footer_text || card.footer_logo.is_some();
+        let footer_y = cursor + px(16.0);
         let total_height = if has_footer {
-            footer_y + 42.0
+            footer_y + px(48.0)
         } else {
-            cursor + 18.0
+            cursor + px(24.0)
         };
 
         Self {
             width,
             panel_width,
-            header_height,
             sections,
             notes_y,
             note_count,
+            has_footer,
             footer_y,
             height: total_height.ceil() as u32,
         }
     }
 }
 
-fn draw_background_image(canvas: &mut NuonoCanvas, bytes: &[u8], appearance: HelpAppearance) {
+fn draw_ambient_canvas_gradient(
+    canvas: &mut NuonoCanvas,
+    appearance: HelpAppearance,
+    palette: &Palette,
+) {
+    let w = canvas.width() as f32;
+    let h = canvas.height() as f32;
+    let rect = Rect::new(0.0, 0.0, w, h);
+    let gradient = match appearance {
+        HelpAppearance::Dark => LinearGradient::new(Point::new(0.0, 0.0), Point::new(0.0, h))
+            .stop(0.0, Color::rgb(15, 16, 19))
+            .stop(1.0, Color::rgb(10, 11, 13)),
+        HelpAppearance::Light => LinearGradient::new(Point::new(0.0, 0.0), Point::new(0.0, h))
+            .stop(0.0, Color::rgb(245, 245, 242))
+            .stop(1.0, Color::rgb(238, 238, 234)),
+    };
+    canvas.fill_linear_gradient(rect, Radius::ZERO, &gradient);
+
+    // 鹰角/瑞士平面极细定位十字准星（1px 物理细线）。
+    let inset = px(20.0);
+    let half = px(5.0);
+    draw_crosshair(canvas, inset, inset, half, palette.tick);
+    draw_crosshair(canvas, w - inset, inset, half, palette.tick);
+    draw_crosshair(canvas, inset, h - inset, half, palette.tick);
+    draw_crosshair(canvas, w - inset, h - inset, half, palette.tick);
+}
+
+fn draw_crosshair(canvas: &mut NuonoCanvas, cx: f32, cy: f32, half: f32, color: Color) {
+    canvas.stroke_line(
+        Point::new(cx - half, cy),
+        Point::new(cx + half, cy),
+        Stroke::new(1.0, color),
+    );
+    canvas.stroke_line(
+        Point::new(cx, cy - half),
+        Point::new(cx, cy + half),
+        Stroke::new(1.0, color),
+    );
+}
+
+fn draw_background_image(
+    canvas: &mut NuonoCanvas,
+    bytes: &[u8],
+    appearance: HelpAppearance,
+    blur: u8,
+) -> bool {
     let Ok(decoded) = Image::decode(bytes) else {
-        return;
+        return false;
     };
-    let Ok(resized) = decoded.resize_fit(
-        canvas.width(),
-        canvas.height(),
-        FitMode::Cover,
-        ResizeFilter::Bilinear,
-    ) else {
-        return;
-    };
-    canvas.paste(&resized, 0, 0);
-    let _ = canvas.blur(10);
+    let radius = blur.min(super::MAX_HELP_BACKGROUND_BLUR);
+    if radius > 0 {
+        // 先在 1x 尺寸做高斯模糊再平滑放大至 2x，视觉完全柔和且耗时仅为全尺寸模糊的 1/4。
+        let half_w = (canvas.width() / SCALE_U32).max(1);
+        let half_h = (canvas.height() / SCALE_U32).max(1);
+        let Ok(small) = decoded.resize_fit(half_w, half_h, FitMode::Cover, ResizeFilter::Bilinear)
+        else {
+            return false;
+        };
+        let Ok(mut scratch) = NuonoCanvas::new(half_w, half_h, Color::rgb(12, 13, 15)) else {
+            return false;
+        };
+        scratch.paste(&small, 0, 0);
+        let _ = scratch.blur(u32::from(radius));
+        let Ok(upscaled) = scratch.into_image().resize_fit(
+            canvas.width(),
+            canvas.height(),
+            FitMode::Cover,
+            ResizeFilter::Bilinear,
+        ) else {
+            return false;
+        };
+        canvas.paste(&upscaled, 0, 0);
+    } else {
+        let Ok(resized) = decoded.resize_fit(
+            canvas.width(),
+            canvas.height(),
+            FitMode::Cover,
+            ResizeFilter::Lanczos3,
+        ) else {
+            return false;
+        };
+        canvas.paste(&resized, 0, 0);
+    }
+
+    // 纯中性无色偏遮罩，不污染原图色调。
     let scrim = match appearance {
-        HelpAppearance::Light => Color::rgba(244, 247, 253, 212),
-        HelpAppearance::Dark => Color::rgba(11, 17, 32, 198),
+        HelpAppearance::Light => Color::rgba(246, 246, 243, 128),
+        HelpAppearance::Dark => Color::rgba(10, 11, 13, 112),
     };
     canvas.fill_rect(
         Rect::new(0.0, 0.0, canvas.width() as f32, canvas.height() as f32),
         scrim,
     );
+    true
 }
 
-fn draw_header(
+fn draw_hero_header(
     canvas: &mut NuonoCanvas,
     text_ctx: &mut TextContext,
     card: &HelpCard,
     plan: &LayoutPlan,
     palette: &Palette,
+    has_background: bool,
 ) {
-    let header_rect = Rect::new(MARGIN, MARGIN, plan.panel_width, plan.header_height);
-    let mut has_banner = false;
+    let hero_rect = Rect::new(0.0, 0.0, plan.width as f32, HERO_HEIGHT);
+    let mut has_custom_banner = false;
 
     if let Some(banner_bytes) = card.banner.as_deref()
         && let Ok(decoded) = Image::decode(banner_bytes)
         && let Ok(resized) = decoded.resize_fit(
-            plan.panel_width.round() as u32,
-            plan.header_height.round() as u32,
+            plan.width,
+            HERO_HEIGHT.round() as u32,
             FitMode::Cover,
             ResizeFilter::Lanczos3,
         )
     {
-        canvas.paste_rounded(
-            &resized,
-            MARGIN.round() as i32,
-            MARGIN.round() as i32,
-            Radius::uniform(24.0),
-        );
-        let scrim = LinearGradient::vertical(
-            MARGIN,
-            MARGIN + plan.header_height,
-            Color::rgba(10, 16, 30, 56),
-            Color::rgba(10, 16, 30, 212),
-        );
-        canvas.fill_linear_gradient(header_rect, Radius::uniform(24.0), &scrim);
-        canvas.stroke_rounded_rect(
-            header_rect,
-            Radius::uniform(24.0),
-            Stroke::new(1.0, Color::rgba(255, 255, 255, 38)),
-        );
-        has_banner = true;
+        canvas.paste(&resized, 0, 0);
+        has_custom_banner = true;
     }
 
-    if !has_banner {
-        canvas.fill_rounded_rect(header_rect, Radius::uniform(24.0), palette.card_bg);
-        canvas.stroke_rounded_rect(
-            header_rect,
-            Radius::uniform(24.0),
-            Stroke::new(1.0, palette.card_border),
-        );
-        canvas.fill_circle(
-            MARGIN + plan.panel_width - 46.0,
-            MARGIN + 44.0,
-            52.0,
-            palette.orb_a,
-        );
-        canvas.fill_circle(
-            MARGIN + plan.panel_width - 92.0,
-            MARGIN + plan.header_height - 24.0,
-            24.0,
-            palette.orb_b,
-        );
-        canvas.fill_circle(
-            MARGIN + plan.panel_width - 28.0,
-            MARGIN + plan.header_height - 44.0,
-            9.0,
-            palette.orb_c,
-        );
+    let dark_hero_text = has_custom_banner || card.appearance == HelpAppearance::Dark;
+    if has_custom_banner {
+        let horizontal_scrim =
+            LinearGradient::new(Point::new(0.0, 0.0), Point::new(plan.width as f32, 0.0))
+                .stop(0.0, Color::rgba(10, 11, 13, 214))
+                .stop(0.50, Color::rgba(10, 11, 13, 136))
+                .stop(1.0, Color::rgba(10, 11, 13, 32));
+        canvas.fill_linear_gradient(hero_rect, Radius::ZERO, &horizontal_scrim);
+
+        let base = palette.hero_dissolve_bg;
+        let bottom_fade = LinearGradient::new(Point::new(0.0, 0.0), Point::new(0.0, HERO_HEIGHT))
+            .stop(0.0, Color::rgba(base.r, base.g, base.b, 0))
+            .stop(0.62, Color::rgba(base.r, base.g, base.b, 0))
+            .stop(
+                1.0,
+                if has_background {
+                    Color::rgba(base.r, base.g, base.b, 148)
+                } else {
+                    base
+                },
+            );
+        canvas.fill_linear_gradient(hero_rect, Radius::ZERO, &bottom_fade);
+    } else if !has_background {
+        // 默认无图模式：右上角轻印超大品牌暗纹，克制干净且具备辨识度。
+        if let Ok(svg) = SvgIcon::from_bytes_padded(NUONO_BRAND_LOGO_SVG, pxu(260), pxu(138), 0.5) {
+            canvas.paste_svg_tinted(
+                &svg,
+                plan.width as i32 - pxu(220) as i32,
+                -(pxu(14) as i32),
+                palette.watermark,
+            );
+        }
+    } else {
+        // 全局背景图模式：顶部加极柔和纵向保护幕。
+        let top_veil = if dark_hero_text {
+            LinearGradient::new(Point::new(0.0, 0.0), Point::new(0.0, HERO_HEIGHT))
+                .stop(0.0, Color::rgba(10, 11, 13, 146))
+                .stop(0.70, Color::rgba(10, 11, 13, 56))
+                .stop(1.0, Color::rgba(10, 11, 13, 0))
+        } else {
+            LinearGradient::new(Point::new(0.0, 0.0), Point::new(0.0, HERO_HEIGHT))
+                .stop(0.0, Color::rgba(246, 246, 243, 142))
+                .stop(0.70, Color::rgba(246, 246, 243, 54))
+                .stop(1.0, Color::rgba(246, 246, 243, 0))
+        };
+        canvas.fill_linear_gradient(hero_rect, Radius::ZERO, &top_veil);
     }
 
-    let title_color = if has_banner {
-        Color::rgb(255, 255, 255)
+    let title_color = if has_custom_banner {
+        Color::rgb(245, 245, 247)
     } else {
         palette.ink
     };
-    let subtitle_color = if has_banner {
-        Color::rgba(241, 245, 249, 224)
+    let subtitle_color = if has_custom_banner {
+        Color::rgba(224, 224, 228, 220)
     } else {
         palette.muted
     };
-    let title_top = if has_banner {
-        MARGIN + plan.header_height - 96.0
+
+    // 左侧裸放高精品牌标志 + 极细竖向分割线，按 2:1 宽幅给足展示呼吸空间。
+    let text_x = if let Some(logo) = card.logo.as_ref() {
+        draw_hero_logo_bare(
+            canvas,
+            MARGIN,
+            px(44.0),
+            pxu(62),
+            pxu(42),
+            logo,
+            title_color,
+        );
+        let sep_x = MARGIN + px(76.0);
+        canvas.stroke_line(
+            Point::new(sep_x, px(44.0)),
+            Point::new(sep_x, px(88.0)),
+            Stroke::new(1.0, palette.divider),
+        );
+        MARGIN + px(92.0)
     } else {
-        MARGIN + 26.0
+        MARGIN
     };
 
-    canvas.fill_rounded_rect(
-        Rect::new(MARGIN + 28.0, title_top + 4.0, 7.0, 42.0),
-        Radius::uniform(3.5),
-        palette.accent,
-    );
-
-    let mut title_max_width = plan.panel_width - 100.0;
-    if let Some(badge) = card
-        .badge
+    let has_subtitle = card
+        .subtitle
         .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        let badge_text = normalize_single_line(badge);
-        let style = single_line_style(
-            15.0,
-            Color::rgb(255, 255, 255),
-            220.0,
-            TextAnchor::CenterTop,
-        );
-        let measured = text_ctx.measure(&badge_text, &style);
-        let pill_w = (measured.width + 28.0).clamp(72.0, 240.0);
-        let pill_x = MARGIN + plan.panel_width - 28.0 - pill_w;
-        let pill_y = if has_banner {
-            MARGIN + 24.0
-        } else {
-            MARGIN + 33.0
-        };
-        canvas.fill_rounded_rect(
-            Rect::new(pill_x, pill_y, pill_w, 34.0),
-            Radius::uniform(12.0),
-            palette.accent,
+        .is_some_and(|value| !value.trim().is_empty());
+    let title_y = if has_subtitle { px(36.0) } else { px(50.0) };
+
+    // 右侧瑞士平面索引落款。
+    let right_edge = plan.width as f32 - MARGIN;
+    if !has_custom_banner {
+        draw_line_weighted(
+            canvas,
+            text_ctx,
+            right_edge,
+            px(44.0),
+            px(10.0),
+            palette.ink_3,
+            "COMMAND INDEX",
+            px(140.0),
+            TextAnchor::RightTop,
+            FontWeight::Bold,
         );
         draw_line(
             canvas,
             text_ctx,
-            pill_x + pill_w / 2.0,
-            pill_y + 7.0,
-            15.0,
-            Color::rgb(255, 255, 255),
-            &badge_text,
-            pill_w - 16.0,
-            TextAnchor::CenterTop,
+            right_edge,
+            px(60.0),
+            px(11.0),
+            palette.ink_3,
+            "nuono",
+            px(140.0),
+            TextAnchor::RightTop,
         );
-        if !has_banner {
-            title_max_width = (pill_x - (MARGIN + 52.0) - 18.0).max(200.0);
-        }
     }
 
-    draw_line(
+    let badge_text = card
+        .badge
+        .as_deref()
+        .map(normalize_single_line)
+        .filter(|value| !value.is_empty());
+    let badge_reserve = if let Some(badge) = badge_text.as_deref() {
+        let style = single_line_style_weighted(
+            px(11.5),
+            palette.tag_ink,
+            px(180.0),
+            TextAnchor::LeftTop,
+            FontWeight::Bold,
+        );
+        let measured = text_ctx.measure(badge, &style);
+        (measured.width + px(18.0)).clamp(px(52.0), px(180.0)) + px(14.0)
+    } else {
+        0.0
+    };
+
+    let right_reserve = if has_custom_banner { 0.0 } else { px(128.0) };
+    let title_max_w = (right_edge - right_reserve - text_x - badge_reserve).max(px(160.0));
+    let title_metrics = draw_line_weighted(
         canvas,
         text_ctx,
-        MARGIN + 50.0,
-        title_top,
-        38.0,
+        text_x,
+        title_y,
+        px(32.0),
         title_color,
         &card.title,
-        title_max_width,
+        title_max_w,
         TextAnchor::LeftTop,
+        FontWeight::Bold,
     );
+
+    // 极细线框版本微标（克制通透，不喧宾夺主）。
+    if let Some(badge) = badge_text.as_deref() {
+        let (t_bg, t_border, t_ink) = if has_custom_banner {
+            (
+                Color::rgba(255, 255, 255, 18),
+                Color::rgba(255, 255, 255, 64),
+                Color::rgb(245, 245, 247),
+            )
+        } else {
+            (palette.tag_bg, palette.tag_border, palette.tag_ink)
+        };
+        let style = single_line_style_weighted(
+            px(11.5),
+            t_ink,
+            px(160.0),
+            TextAnchor::CenterTop,
+            FontWeight::Bold,
+        );
+        let measured = text_ctx.measure(badge, &style);
+        let pill_w = (measured.width + px(18.0)).clamp(px(52.0), px(160.0));
+        let pill_x =
+            (text_x + title_metrics.width + px(14.0)).min(right_edge - right_reserve - pill_w);
+        let pill_y = title_y + px(10.0);
+        let pill_rect = Rect::new(pill_x, pill_y, pill_w, px(22.0));
+        canvas.fill_rounded_rect(pill_rect, Radius::uniform(px(5.0)), t_bg);
+        canvas.stroke_rounded_rect(
+            pill_rect,
+            Radius::uniform(px(5.0)),
+            Stroke::new(1.0, t_border),
+        );
+        draw_line_weighted(
+            canvas,
+            text_ctx,
+            pill_x + pill_w / 2.0,
+            pill_y + px(4.0),
+            px(11.5),
+            t_ink,
+            badge,
+            pill_w - px(10.0),
+            TextAnchor::CenterTop,
+            FontWeight::Bold,
+        );
+    }
 
     if let Some(subtitle) = card
         .subtitle
@@ -696,14 +956,65 @@ fn draw_header(
         draw_line(
             canvas,
             text_ctx,
-            MARGIN + 28.0,
-            title_top + 60.0,
-            18.0,
+            text_x,
+            title_y + px(44.0),
+            px(13.0),
             subtitle_color,
             subtitle,
-            plan.panel_width - 140.0,
+            (right_edge - right_reserve - text_x).max(px(180.0)),
             TextAnchor::LeftTop,
         );
+    }
+
+    // 刊头底部 0.5pt 基准细线 + 香槟金精密锚点。
+    let rule_y = HERO_HEIGHT - px(14.0);
+    canvas.stroke_line(
+        Point::new(MARGIN, rule_y),
+        Point::new(MARGIN + plan.panel_width, rule_y),
+        Stroke::new(1.0, palette.divider),
+    );
+    canvas.fill_rect(
+        Rect::new(MARGIN, rule_y - px(1.0), px(22.0), px(2.5)),
+        palette.accent,
+    );
+}
+
+fn draw_hero_logo_bare(
+    canvas: &mut NuonoCanvas,
+    x: f32,
+    y: f32,
+    width: u32,
+    height: u32,
+    logo: &HelpIcon,
+    tint: Color,
+) {
+    let bytes = logo.bytes();
+    if bytes.is_empty() || bytes.len() > super::MAX_HELP_ICON_BYTES {
+        return;
+    }
+    match logo.kind() {
+        HelpIconKind::SvgMonochrome(_) => {
+            if let Ok(svg) = SvgIcon::from_bytes_padded(bytes, width, height, px(1.0)) {
+                canvas.paste_svg_tinted(&svg, x.round() as i32, y.round() as i32, tint);
+            }
+        }
+        HelpIconKind::SvgOriginal(_) => {
+            if let Ok(svg) = SvgIcon::from_bytes_padded(bytes, width, height, px(1.0)) {
+                canvas.paste_svg(&svg, x.round() as i32, y.round() as i32);
+            }
+        }
+        HelpIconKind::Raster(_) => {
+            if let Ok(decoded) = Image::decode(bytes) {
+                let side = width.min(height);
+                let offset_x = ((width - side) / 2) as i32;
+                let _ = canvas.paste_circle(
+                    &decoded,
+                    x.round() as i32 + offset_x,
+                    y.round() as i32,
+                    side,
+                );
+            }
+        }
     }
 }
 
@@ -712,21 +1023,49 @@ fn draw_section_header(
     text_ctx: &mut TextContext,
     y: f32,
     panel_width: f32,
+    section_num: usize,
     section: &HelpSection,
     palette: &Palette,
 ) {
-    canvas.fill_circle(MARGIN + 9.0, y + 14.0, 4.5, palette.secondary);
-    let title_text = normalize_single_line(&section.title);
-    let title_metrics = draw_line(
+    // 瑞士平面香槟金序号 + 斜杠排版（去生硬白砖块）。
+    let idx_label = format!("{section_num:02}");
+    let idx_metrics = draw_line_weighted(
         canvas,
         text_ctx,
-        MARGIN + 22.0,
-        y + 1.0,
-        21.0,
+        MARGIN,
+        y + px(3.5),
+        px(13.0),
+        palette.accent,
+        &idx_label,
+        px(36.0),
+        TextAnchor::LeftTop,
+        FontWeight::Bold,
+    );
+    draw_line(
+        canvas,
+        text_ctx,
+        MARGIN + idx_metrics.width + px(6.0),
+        y + px(3.0),
+        px(13.0),
+        palette.ink_3,
+        "/",
+        px(16.0),
+        TextAnchor::LeftTop,
+    );
+
+    let title_x = MARGIN + idx_metrics.width + px(20.0);
+    let title_text = normalize_single_line(&section.title);
+    let title_metrics = draw_line_weighted(
+        canvas,
+        text_ctx,
+        title_x,
+        y,
+        px(17.5),
         palette.ink,
         &title_text,
-        480.0,
+        px(360.0),
         TextAnchor::LeftTop,
+        FontWeight::Bold,
     );
     if let Some(subtitle) = section
         .subtitle
@@ -734,23 +1073,43 @@ fn draw_section_header(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        let sub_x = MARGIN + 22.0 + title_metrics.width + 14.0;
-        let max_w = (MARGIN + panel_width - sub_x).max(60.0);
+        let right_edge = MARGIN + panel_width;
+        let max_w =
+            (panel_width - (title_x - MARGIN) - title_metrics.width - px(16.0)).max(px(100.0));
         draw_line(
             canvas,
             text_ctx,
-            sub_x,
-            y + 6.0,
-            15.0,
-            palette.section_sub,
+            right_edge,
+            y + px(4.5),
+            px(12.0),
+            palette.muted,
             subtitle,
             max_w,
-            TextAnchor::LeftTop,
+            TextAnchor::RightTop,
         );
     }
 }
 
-fn draw_double_card(
+fn draw_section_sheet(canvas: &mut NuonoCanvas, rect: Rect, palette: &Palette) {
+    let r = Radius::uniform(SHEET_RADIUS);
+    if let Some(shadow) = palette.sheet_shadow {
+        canvas.fill_rounded_rect(
+            Rect::new(rect.x, rect.y + px(4.0), rect.width, rect.height),
+            r,
+            shadow,
+        );
+    }
+    let surface_grad = LinearGradient::new(
+        Point::new(rect.x, rect.y),
+        Point::new(rect.x, rect.y + rect.height),
+    )
+    .stop(0.0, palette.sheet_top)
+    .stop(1.0, palette.sheet_bottom);
+    canvas.fill_linear_gradient(rect, r, &surface_grad);
+    canvas.stroke_rounded_rect(rect, r, Stroke::new(1.0, palette.sheet_border));
+}
+
+fn draw_double_cell(
     canvas: &mut NuonoCanvas,
     text_ctx: &mut TextContext,
     x: f32,
@@ -759,87 +1118,70 @@ fn draw_double_card(
     item: &HelpItem,
     palette: &Palette,
 ) {
-    let rect = Rect::new(x, y, width, DOUBLE_CARD_HEIGHT);
-    canvas.fill_rounded_rect(rect, Radius::uniform(18.0), palette.card_bg);
-    canvas.stroke_rounded_rect(
-        rect,
-        Radius::uniform(18.0),
-        Stroke::new(1.0, palette.card_border),
-    );
-
-    draw_icon_box(
+    // 裸放高清矢量图标（无多余内嵌方框），统一 24×24 视觉网格保证线宽一致。
+    let icon_size = pxu(23);
+    let icon_x = x + px(24.0);
+    let icon_y = y + (DOUBLE_ROW_HEIGHT - icon_size as f32) / 2.0;
+    draw_clean_icon(
         canvas,
         text_ctx,
-        x + 18.0,
-        y + 18.0,
-        48,
-        14.0,
+        icon_x,
+        icon_y,
+        icon_size,
         item.icon.as_ref(),
         &item.title,
         palette,
+        false,
     );
 
-    let content_x = x + 80.0;
-    let content_right = x + width - 18.0;
-    let mut title_max_w = content_right - content_x;
+    let content_x = icon_x + icon_size as f32 + px(18.0);
+    let content_right = x + width - px(22.0);
+    let content_w = (content_right - content_x).max(px(80.0));
 
-    if let Some(tag) = item
-        .tag
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        let tag_w = draw_tag_pill(canvas, text_ctx, content_right, y + 17.0, tag, palette);
-        title_max_w = (content_right - tag_w - content_x - 10.0).max(80.0);
-    }
+    let trigger = item.trigger.trim();
+    let secondary = if !trigger.is_empty() {
+        Some(trigger)
+    } else {
+        item.description
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    };
+    let title_y = if secondary.is_some() {
+        y + px(16.0)
+    } else {
+        y + px(26.0)
+    };
 
-    draw_line(
+    draw_line_weighted(
         canvas,
         text_ctx,
         content_x,
-        y + 16.0,
-        19.0,
+        title_y,
+        px(15.5),
         palette.ink,
         &item.title,
-        title_max_w,
+        content_w,
         TextAnchor::LeftTop,
+        FontWeight::Bold,
     );
 
-    if let Some(desc) = item
-        .description
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
+    if let Some(sub) = secondary {
         draw_line(
             canvas,
             text_ctx,
             content_x,
-            y + 46.0,
-            14.5,
-            palette.muted,
-            desc,
-            content_right - content_x,
+            y + px(40.0),
+            px(12.0),
+            palette.sub_ink,
+            sub,
+            content_w,
             TextAnchor::LeftTop,
-        );
-    }
-
-    let trigger = item.trigger.trim();
-    if !trigger.is_empty() {
-        draw_trigger_pill(
-            canvas,
-            text_ctx,
-            content_x,
-            y + 76.0,
-            content_right - content_x,
-            trigger,
-            14.5,
-            palette,
         );
     }
 }
 
-fn draw_grid_card(
+fn draw_grid_cell(
     canvas: &mut NuonoCanvas,
     text_ctx: &mut TextContext,
     x: f32,
@@ -848,338 +1190,244 @@ fn draw_grid_card(
     item: &HelpItem,
     palette: &Palette,
 ) {
-    let rect = Rect::new(x, y, width, GRID_CARD_HEIGHT);
-    canvas.fill_rounded_rect(rect, Radius::uniform(16.0), palette.card_bg);
-    canvas.stroke_rounded_rect(
-        rect,
-        Radius::uniform(16.0),
-        Stroke::new(1.0, palette.card_border),
-    );
-
-    draw_icon_box(
+    let icon_size = if width >= px(240.0) { pxu(22) } else { pxu(18) };
+    let icon_x = x + px(16.0);
+    let icon_y = y + (GRID_ROW_HEIGHT - icon_size as f32) / 2.0;
+    draw_clean_icon(
         canvas,
         text_ctx,
-        x + 14.0,
-        y + 14.0,
-        36,
-        11.0,
+        icon_x,
+        icon_y,
+        icon_size,
         item.icon.as_ref(),
         &item.title,
         palette,
+        false,
     );
 
-    let title_x = x + 60.0;
-    let right = x + width - 14.0;
-    let mut title_max_w = (right - title_x).max(60.0);
-
-    if let Some(tag) = item
-        .tag
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        && width >= 250.0
-    {
-        let tag_w = draw_tag_pill(canvas, text_ctx, right, y + 14.0, tag, palette);
-        title_max_w = (right - tag_w - title_x - 8.0).max(52.0);
-    }
-
-    draw_line(
-        canvas,
-        text_ctx,
-        title_x,
-        y + 20.0,
-        16.5,
-        palette.ink,
-        &item.title,
-        title_max_w,
-        TextAnchor::LeftTop,
-    );
-
-    if let Some(desc) = item
-        .description
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        draw_line(
-            canvas,
-            text_ctx,
-            x + 14.0,
-            y + 59.0,
-            13.0,
-            palette.muted,
-            desc,
-            width - 28.0,
-            TextAnchor::LeftTop,
-        );
-    }
-
+    let content_x = icon_x + icon_size as f32 + px(12.0);
+    let content_right = x + width - px(14.0);
+    let content_w = (content_right - content_x).max(px(52.0));
     let trigger = item.trigger.trim();
-    if !trigger.is_empty() {
-        draw_trigger_pill(
-            canvas,
-            text_ctx,
-            x + 14.0,
-            y + 86.0,
-            width - 28.0,
-            trigger,
-            13.5,
-            palette,
-        );
-    }
-}
-
-fn draw_single_card(
-    canvas: &mut NuonoCanvas,
-    text_ctx: &mut TextContext,
-    x: f32,
-    y: f32,
-    width: f32,
-    item: &HelpItem,
-    palette: &Palette,
-) {
-    let rect = Rect::new(x, y, width, SINGLE_CARD_HEIGHT);
-    canvas.fill_rounded_rect(rect, Radius::uniform(16.0), palette.card_bg);
-    canvas.stroke_rounded_rect(
-        rect,
-        Radius::uniform(16.0),
-        Stroke::new(1.0, palette.card_border),
-    );
-
-    draw_icon_box(
-        canvas,
-        text_ctx,
-        x + 16.0,
-        y + 18.0,
-        40,
-        12.0,
-        item.icon.as_ref(),
-        &item.title,
-        palette,
-    );
-
-    let right_edge = x + width - 18.0;
-    let mut text_right = right_edge;
-    if let Some(tag) = item
-        .tag
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        let tag_w = draw_tag_pill(canvas, text_ctx, right_edge, y + 25.0, tag, palette);
-        text_right = right_edge - tag_w - 14.0;
-    }
-
-    let trigger = item.trigger.trim();
-    let trigger_x = x + 70.0;
-    let info_x = if !trigger.is_empty() {
-        let pill_w = draw_trigger_pill(
-            canvas,
-            text_ctx,
-            trigger_x,
-            y + 23.0,
-            310.0,
-            trigger,
-            14.5,
-            palette,
-        );
-        trigger_x + pill_w + 18.0
+    let title_y = if trigger.is_empty() {
+        y + px(24.0)
     } else {
-        trigger_x
+        y + px(14.0)
     };
 
-    let info_w = (text_right - info_x).max(120.0);
+    draw_line_weighted(
+        canvas,
+        text_ctx,
+        content_x,
+        title_y,
+        if width >= px(240.0) {
+            px(14.5)
+        } else {
+            px(13.5)
+        },
+        palette.ink,
+        &item.title,
+        content_w,
+        TextAnchor::LeftTop,
+        FontWeight::Bold,
+    );
+
+    if !trigger.is_empty() {
+        draw_line(
+            canvas,
+            text_ctx,
+            content_x,
+            y + px(38.0),
+            if width >= px(240.0) {
+                px(11.5)
+            } else {
+                px(11.0)
+            },
+            palette.sub_ink,
+            trigger,
+            content_w,
+            TextAnchor::LeftTop,
+        );
+    }
+}
+
+fn draw_single_row(
+    canvas: &mut NuonoCanvas,
+    text_ctx: &mut TextContext,
+    x: f32,
+    y: f32,
+    width: f32,
+    item: &HelpItem,
+    palette: &Palette,
+) {
+    let icon_size = pxu(44);
+    let icon_x = x + px(22.0);
+    let icon_y = y + (SINGLE_ROW_HEIGHT - icon_size as f32) / 2.0;
+    draw_clean_icon(
+        canvas,
+        text_ctx,
+        icon_x,
+        icon_y,
+        icon_size,
+        item.icon.as_ref(),
+        &item.title,
+        palette,
+        true,
+    );
+
+    let content_x = icon_x + icon_size as f32 + px(18.0);
+    let right_edge = x + width - px(24.0);
+    let trigger = item.trigger.trim();
+
+    let keycap_reserve = if !trigger.is_empty() {
+        let kw = draw_trigger_keycap_right(
+            canvas,
+            text_ctx,
+            right_edge,
+            y + (SINGLE_ROW_HEIGHT - px(28.0)) / 2.0,
+            px(200.0),
+            trigger,
+            px(12.5),
+            palette,
+        );
+        kw + px(18.0)
+    } else {
+        0.0
+    };
+
+    let content_w = (right_edge - keycap_reserve - content_x).max(px(120.0));
     let has_desc = item
         .description
         .as_deref()
         .is_some_and(|value| !value.trim().is_empty());
-    if has_desc {
+    let top_y = if has_desc { y + px(18.0) } else { y + px(29.0) };
+
+    draw_line_weighted(
+        canvas,
+        text_ctx,
+        content_x,
+        top_y,
+        px(17.0),
+        palette.ink,
+        &item.title,
+        content_w,
+        TextAnchor::LeftTop,
+        FontWeight::Bold,
+    );
+
+    if let Some(desc) = item
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
         draw_line(
             canvas,
             text_ctx,
-            info_x,
-            y + 15.0,
-            17.0,
-            palette.ink,
-            &item.title,
-            info_w,
+            content_x,
+            y + px(46.0),
+            px(12.5),
+            palette.muted,
+            desc,
+            content_w,
             TextAnchor::LeftTop,
         );
-        if let Some(desc) = item.description.as_deref() {
+    }
+}
+
+fn draw_footer(
+    canvas: &mut NuonoCanvas,
+    text_ctx: &mut TextContext,
+    card: &HelpCard,
+    plan: &LayoutPlan,
+    palette: &Palette,
+) {
+    let footer_text = card
+        .footer
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+
+    canvas.stroke_line(
+        Point::new(MARGIN, plan.footer_y - px(16.0)),
+        Point::new(MARGIN + plan.panel_width, plan.footer_y - px(16.0)),
+        Stroke::new(1.0, palette.divider),
+    );
+
+    let mut has_logo = false;
+    if let Some(logo) = card.footer_logo.as_ref() {
+        let logo_x = if footer_text.is_some() {
+            (plan.width as f32 - MARGIN - FOOTER_WORDMARK_W as f32).round() as i32
+        } else {
+            ((plan.width as f32 - FOOTER_WORDMARK_W as f32) / 2.0).round() as i32
+        };
+        let logo_y = plan.footer_y.round() as i32;
+        has_logo = draw_footer_logo(
+            canvas,
+            logo_x,
+            logo_y,
+            FOOTER_WORDMARK_W,
+            FOOTER_WORDMARK_H,
+            logo,
+            palette.footer_wordmark,
+        );
+    }
+
+    if let Some(footer) = footer_text {
+        if has_logo {
             draw_line(
                 canvas,
                 text_ctx,
-                info_x,
-                y + 42.0,
-                14.0,
+                MARGIN,
+                plan.footer_y + px(1.0),
+                px(12.5),
                 palette.muted,
-                desc,
-                info_w,
+                footer,
+                (plan.panel_width - FOOTER_WORDMARK_W as f32 - px(24.0)).max(px(120.0)),
                 TextAnchor::LeftTop,
             );
+        } else {
+            draw_line(
+                canvas,
+                text_ctx,
+                plan.width as f32 / 2.0,
+                plan.footer_y + px(1.0),
+                px(12.5),
+                palette.muted,
+                footer,
+                plan.panel_width,
+                TextAnchor::CenterTop,
+            );
         }
-    } else {
-        draw_line(
-            canvas,
-            text_ctx,
-            info_x,
-            y + 26.0,
-            17.5,
-            palette.ink,
-            &item.title,
-            info_w,
-            TextAnchor::LeftTop,
-        );
     }
 }
 
-fn draw_tag_pill(
+fn draw_footer_logo(
     canvas: &mut NuonoCanvas,
-    text_ctx: &mut TextContext,
-    right_edge: f32,
-    y: f32,
-    tag: &str,
-    palette: &Palette,
-) -> f32 {
-    let tag_text = normalize_single_line(tag);
-    let style = single_line_style(12.0, palette.tag_ink, 110.0, TextAnchor::CenterTop);
-    let measured = text_ctx.measure(&tag_text, &style);
-    let tag_w = (measured.width + 18.0).clamp(40.0, 120.0);
-    let tag_x = right_edge - tag_w;
-    canvas.fill_rounded_rect(
-        Rect::new(tag_x, y, tag_w, 24.0),
-        Radius::uniform(8.0),
-        palette.tag_bg,
-    );
-    draw_line(
-        canvas,
-        text_ctx,
-        tag_x + tag_w / 2.0,
-        y + 4.0,
-        12.0,
-        palette.tag_ink,
-        &tag_text,
-        tag_w - 10.0,
-        TextAnchor::CenterTop,
-    );
-    tag_w
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "触发词胶囊绘制参数直白对应坐标、尺寸与主题调色板，无需额外包装结构体"
-)]
-fn draw_trigger_pill(
-    canvas: &mut NuonoCanvas,
-    text_ctx: &mut TextContext,
-    x: f32,
-    y: f32,
-    max_width: f32,
-    trigger: &str,
-    font_size: f32,
-    palette: &Palette,
-) -> f32 {
-    let text = normalize_single_line(trigger);
-    let max_text_w = (max_width - 20.0).max(36.0);
-    let style = single_line_style(font_size, palette.pill_ink, max_text_w, TextAnchor::LeftTop);
-    let measured = text_ctx.measure(&text, &style);
-    let pill_w = (measured.width + 20.0).clamp(52.0, max_width.max(52.0));
-    let pill_rect = Rect::new(x, y, pill_w, 28.0);
-    canvas.fill_rounded_rect(pill_rect, Radius::uniform(9.0), palette.pill_bg);
-    canvas.stroke_rounded_rect(
-        pill_rect,
-        Radius::uniform(9.0),
-        Stroke::new(1.0, palette.pill_border),
-    );
-    draw_line(
-        canvas,
-        text_ctx,
-        x + 10.0,
-        y + 5.0,
-        font_size,
-        palette.pill_ink,
-        &text,
-        pill_w - 20.0,
-        TextAnchor::LeftTop,
-    );
-    pill_w
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "内部图标盒绘制函数集中了位置、尺寸、圆角与回退首字参数，避免引入一次性中间结构体"
-)]
-fn draw_icon_box(
-    canvas: &mut NuonoCanvas,
-    text_ctx: &mut TextContext,
-    x: f32,
-    y: f32,
-    size: u32,
-    radius: f32,
-    icon: Option<&HelpIcon>,
-    fallback_title: &str,
-    palette: &Palette,
-) {
-    let box_rect = Rect::new(x, y, size as f32, size as f32);
-    canvas.fill_rounded_rect(box_rect, Radius::uniform(radius), palette.icon_box_bg);
-
-    if let Some(icon) = icon
-        && draw_custom_icon(canvas, x, y, size, radius, icon, palette.accent)
-    {
-        return;
-    }
-
-    let glyph = fallback_monogram(fallback_title);
-    let font_size = (size as f32 * 0.45).round();
-    let text_y = y + (size as f32 - font_size * 1.2) / 2.0;
-    draw_line(
-        canvas,
-        text_ctx,
-        x + size as f32 / 2.0,
-        text_y,
-        font_size,
-        palette.accent,
-        &glyph,
-        size as f32 - 8.0,
-        TextAnchor::CenterTop,
-    );
-}
-
-fn draw_custom_icon(
-    canvas: &mut NuonoCanvas,
-    x: f32,
-    y: f32,
-    size: u32,
-    radius: f32,
-    icon: &HelpIcon,
-    accent: Color,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    logo: &HelpIcon,
+    tint: Color,
 ) -> bool {
-    let bytes = icon.bytes();
+    let bytes = logo.bytes();
     if bytes.is_empty() || bytes.len() > super::MAX_HELP_ICON_BYTES {
         return false;
     }
-    match icon.kind() {
+    match logo.kind() {
         HelpIconKind::SvgMonochrome(_) => {
-            let inner = ((size as f32) * 0.64).round().max(16.0) as u32;
-            let Ok(svg) = SvgIcon::from_bytes_padded(bytes, inner, inner, 1.0) else {
+            let Ok(svg) = SvgIcon::from_bytes(bytes, width, height) else {
                 return false;
             };
-            let offset = ((size.saturating_sub(inner)) / 2) as i32;
-            canvas.paste_svg_tinted(
-                &svg,
-                x.round() as i32 + offset,
-                y.round() as i32 + offset,
-                accent,
-            );
+            canvas.paste_svg_tinted(&svg, x, y, tint);
             true
         }
         HelpIconKind::SvgOriginal(_) => {
-            let inner = ((size as f32) * 0.72).round().max(16.0) as u32;
-            let Ok(svg) = SvgIcon::from_bytes_padded(bytes, inner, inner, 1.0) else {
+            let Ok(svg) = SvgIcon::from_bytes(bytes, width, height) else {
                 return false;
             };
-            let offset = ((size.saturating_sub(inner)) / 2) as i32;
-            canvas.paste_svg(&svg, x.round() as i32 + offset, y.round() as i32 + offset);
+            canvas.paste_svg(&svg, x, y);
             true
         }
         HelpIconKind::Raster(_) => {
@@ -1187,19 +1435,143 @@ fn draw_custom_icon(
                 return false;
             };
             let Ok(resized) =
-                decoded.resize_fit(size, size, FitMode::Cover, ResizeFilter::Lanczos3)
+                decoded.resize_fit(width, height, FitMode::Contain, ResizeFilter::Lanczos3)
             else {
                 return false;
             };
-            canvas.paste_rounded(
-                &resized,
-                x.round() as i32,
-                y.round() as i32,
-                Radius::uniform(radius),
-            );
+            canvas.paste(&resized, x, y);
             true
         }
     }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "右对齐指令键帽绘制参数直白对应位置、尺寸与调色板"
+)]
+fn draw_trigger_keycap_right(
+    canvas: &mut NuonoCanvas,
+    text_ctx: &mut TextContext,
+    right_x: f32,
+    y: f32,
+    max_width: f32,
+    trigger: &str,
+    font_size: f32,
+    palette: &Palette,
+) -> f32 {
+    let text = normalize_single_line(trigger);
+    let max_text_w = (max_width - px(22.0)).max(px(36.0));
+    let style = single_line_style_weighted(
+        font_size,
+        palette.keycap_ink,
+        max_text_w,
+        TextAnchor::CenterTop,
+        FontWeight::Bold,
+    );
+    let measured = text_ctx.measure(&text, &style);
+    let keycap_w = (measured.width + px(24.0)).clamp(px(56.0), max_width.max(px(56.0)));
+    let keycap_x = right_x - keycap_w;
+    let keycap_rect = Rect::new(keycap_x, y, keycap_w, px(28.0));
+    let r = Radius::uniform(px(6.0));
+    canvas.fill_rounded_rect(keycap_rect, r, palette.keycap_bg);
+    canvas.stroke_rounded_rect(keycap_rect, r, Stroke::new(1.0, palette.keycap_border));
+    draw_line_weighted(
+        canvas,
+        text_ctx,
+        keycap_x + keycap_w / 2.0,
+        y + px(5.5),
+        font_size,
+        palette.keycap_ink,
+        &text,
+        keycap_w - px(14.0),
+        TextAnchor::CenterTop,
+        FontWeight::Bold,
+    );
+    keycap_w
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "精简图标绘制参数直白对应坐标、尺寸、图标、是否使用柔和底托与调色板"
+)]
+fn draw_clean_icon(
+    canvas: &mut NuonoCanvas,
+    text_ctx: &mut TextContext,
+    x: f32,
+    y: f32,
+    size: u32,
+    icon: Option<&HelpIcon>,
+    fallback_title: &str,
+    palette: &Palette,
+    tonal_backing: bool,
+) {
+    let rect = Rect::new(x, y, size as f32, size as f32);
+    let r = Radius::uniform(px(10.0));
+
+    if let Some(icon) = icon {
+        let bytes = icon.bytes();
+        if !bytes.is_empty() && bytes.len() <= super::MAX_HELP_ICON_BYTES {
+            match icon.kind() {
+                HelpIconKind::SvgMonochrome(_) => {
+                    if tonal_backing {
+                        canvas.fill_rounded_rect(rect, r, palette.tonal_badge_bg);
+                    }
+                    let inner = if tonal_backing {
+                        ((size as f32) * 0.52).round().max(px(16.0)) as u32
+                    } else {
+                        size
+                    };
+                    if let Ok(svg) = SvgIcon::from_viewbox_padded(bytes, inner, inner, px(1.0)) {
+                        let offset = ((size.saturating_sub(inner)) / 2) as i32;
+                        canvas.paste_svg_tinted(
+                            &svg,
+                            x.round() as i32 + offset,
+                            y.round() as i32 + offset,
+                            if tonal_backing {
+                                palette.ink
+                            } else {
+                                palette.muted
+                            },
+                        );
+                        return;
+                    }
+                }
+                HelpIconKind::SvgOriginal(_) => {
+                    if let Ok(svg) = SvgIcon::from_viewbox_padded(bytes, size, size, px(0.5)) {
+                        canvas.paste_svg(&svg, x.round() as i32, y.round() as i32);
+                        return;
+                    }
+                }
+                HelpIconKind::Raster(_) => {
+                    if let Ok(decoded) = Image::decode(bytes)
+                        && canvas
+                            .paste_circle(&decoded, x.round() as i32, y.round() as i32, size)
+                            .is_ok()
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    // 无边框柔和单色底托 + 首字（无冗余描边盒）。
+    canvas.fill_rounded_rect(rect, r, palette.tonal_badge_bg);
+    let glyph = fallback_monogram(fallback_title);
+    let font_size = (size as f32 * 0.44).round();
+    let text_y = y + (size as f32 - font_size * 1.2) / 2.0;
+    draw_line_weighted(
+        canvas,
+        text_ctx,
+        x + size as f32 / 2.0,
+        text_y,
+        font_size,
+        palette.ink,
+        &glyph,
+        size as f32 - px(6.0),
+        TextAnchor::CenterTop,
+        FontWeight::Bold,
+    );
 }
 
 fn fallback_monogram(title: &str) -> String {
@@ -1211,23 +1583,15 @@ fn fallback_monogram(title: &str) -> String {
         .unwrap_or_else(|| "?".to_owned())
 }
 
-fn mix_color(base: Color, target: Color, target_ratio: f32) -> Color {
-    let r = (f32::from(base.r) * (1.0 - target_ratio) + f32::from(target.r) * target_ratio).round()
-        as u8;
-    let g = (f32::from(base.g) * (1.0 - target_ratio) + f32::from(target.g) * target_ratio).round()
-        as u8;
-    let b = (f32::from(base.b) * (1.0 - target_ratio) + f32::from(target.b) * target_ratio).round()
-        as u8;
-    Color::rgb(r, g, b)
-}
-
-fn single_line_style(
+fn single_line_style_weighted(
     font_size: f32,
     color: Color,
     max_width: f32,
     anchor: TextAnchor,
+    weight: FontWeight,
 ) -> TextStyle {
     TextStyle::new(font_size, color)
+        .weight(weight)
         .line_height(font_size * 1.25)
         .max_width(max_width.max(1.0))
         .anchor(anchor)
@@ -1249,8 +1613,38 @@ fn draw_line(
     max_width: f32,
     anchor: TextAnchor,
 ) -> nuono_canvas::TextMetrics {
+    draw_line_weighted(
+        canvas,
+        text_ctx,
+        x,
+        y,
+        font_size,
+        color,
+        text,
+        max_width,
+        anchor,
+        FontWeight::Regular,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "带字重的单行文字绘制辅助函数与坐标/字号/字重/颜色/对齐一一对应"
+)]
+fn draw_line_weighted(
+    canvas: &mut NuonoCanvas,
+    text_ctx: &mut TextContext,
+    x: f32,
+    y: f32,
+    font_size: f32,
+    color: Color,
+    text: &str,
+    max_width: f32,
+    anchor: TextAnchor,
+    weight: FontWeight,
+) -> nuono_canvas::TextMetrics {
     let cleaned = normalize_single_line(text);
-    let style = single_line_style(font_size, color, max_width, anchor);
+    let style = single_line_style_weighted(font_size, color, max_width, anchor, weight);
     canvas.draw_text_with_context(text_ctx, &cleaned, x, y, &style)
 }
 
@@ -1266,7 +1660,7 @@ fn normalize_single_line(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::help::{HelpColumns, HelpTheme};
+    use crate::help::{HelpColumns, HelpTheme, NUONO_BRAND_LOGO_SVG, NUONO_BRAND_WORDMARK_SVG};
 
     const SAMPLE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="#000"/></svg>"##;
 
@@ -1280,7 +1674,9 @@ mod tests {
     fn renders_level1_and_level2_cards_with_svg_raster_and_fallback_icons() {
         let card = HelpCard::new("Nuono 帮助")
             .subtitle("发送下方对应指令即可进入插件详细菜单")
-            .badge("v0.0.16")
+            .badge("v0.0.26")
+            .logo(HelpIcon::svg(NUONO_BRAND_LOGO_SVG))
+            .footer_logo(HelpIcon::svg(NUONO_BRAND_WORDMARK_SVG))
             .section(
                 HelpSection::new("已启用插件")
                     .subtitle("一级功能入口")
@@ -1316,11 +1712,12 @@ mod tests {
                     ),
             )
             .note("发送「ww帮助」「yh帮助」可打开对应插件的二级菜单。")
-            .footer("Nuono · 插件总览与帮助目录");
+            .footer("发送「nuono 帮助 插件名」可速查该插件指令");
 
         let image = render_help_card(&card).unwrap();
         assert_eq!(image.width(), STANDARD_WIDTH);
-        assert!(image.height() > 500);
+        assert!(image.height() > 450);
+        // 直角外框：所有像素（含四个角）均保持完全不透明，确保 JPEG/WebP 编码无白角。
         assert!(
             image
                 .to_rgba8()
@@ -1346,10 +1743,13 @@ mod tests {
         let card = HelpCard::new("鸣潮助手")
             .subtitle("遗音扶剑 荡梦而歌")
             .badge("前缀 ww")
+            .logo(HelpIcon::svg(NUONO_BRAND_LOGO_SVG))
+            .footer_logo(HelpIcon::svg(NUONO_BRAND_WORDMARK_SVG))
             .theme(HelpTheme::teal())
             .appearance(HelpAppearance::Dark)
             .banner_bytes(art.clone())
             .background_bytes(art)
+            .background_blur(0)
             .section(section)
             .footer("鸣潮助手 · 暗夜毛玻璃 5 列高密度样板");
 
@@ -1361,7 +1761,7 @@ mod tests {
         let decoded = Image::decode(&first).unwrap();
         assert_eq!(decoded.width(), WIDE_WIDTH);
         assert!(
-            decoded.height() < 1200,
+            decoded.height() < pxu(1000),
             "5 列排 25 条应保持紧凑高度: {}",
             decoded.height()
         );
@@ -1385,6 +1785,164 @@ mod tests {
         assert!(plan.sections.len() <= MAX_SECTIONS);
         assert_eq!(total_items, MAX_TOTAL_ITEMS);
         assert_eq!(plan.note_count, MAX_NOTES);
-        assert!(plan.height < 9000);
+        assert!(plan.height < pxu(9000));
+    }
+
+    #[test]
+    #[ignore = "writes simulated help card visual review PNGs when explicitly requested"]
+    fn write_simulated_help_preview() {
+        let dir = std::env::var("NUONO_HELP_PREVIEW_DIR").expect("NUONO_HELP_PREVIEW_DIR");
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let icon_help: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-2.9 2.6-2.9 3.8"/><path d="M12 17.2h.01"/></svg>"##;
+        let icon_status: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-3.5l-2.6 8-5.8-16-2.6 8H2"/></svg>"##;
+        let icon_clear: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6h17"/><path d="M18.5 6v13a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2V6"/><path d="M8.5 6V4.5a1.5 1.5 0 0 1 1.5-1.5h4a1.5 1.5 0 0 1 1.5 1.5V6"/><path d="M10 10.5v6"/><path d="M14 10.5v6"/></svg>"##;
+        let icon_bind: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l2.5-2.5a5 5 0 0 0-7.07-7.07l-1.5 1.5"/><path d="M14 11a5 5 0 0 0-7.54-.54l-2.5 2.5a5 5 0 0 0 7.07 7.07l1.5-1.5"/></svg>"##;
+        let icon_account: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4.25"/><path d="M20 20.5a8 8 0 0 0-16 0"/></svg>"##;
+        let icon_restart: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 12a8.5 8.5 0 1 1-8.5-8.5c2.4 0 4.6.96 6.2 2.55L20.5 8.3"/><path d="M20.5 3.5v4.8h-4.8"/></svg>"##;
+        let icon_update: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 15.5v3a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-3"/><path d="M7.5 10.5 12 15l4.5-4.5"/><path d="M12 15V3.5"/></svg>"##;
+
+        let plugin_icon = std::env::var("NUONO_HELP_PREVIEW_PLUGIN_ICON")
+            .ok()
+            .and_then(|p| std::fs::read(p).ok());
+
+        let custom_bg = std::env::var("NUONO_HELP_PREVIEW_BG")
+            .ok()
+            .and_then(|p| std::fs::read(p).ok());
+        let custom_blur = std::env::var("NUONO_HELP_PREVIEW_BLUR")
+            .ok()
+            .and_then(|v| v.parse::<u8>().ok())
+            .unwrap_or(crate::help::DEFAULT_HELP_BACKGROUND_BLUR);
+
+        let build_plugin_item = || {
+            let mut item = HelpItem::new("url帮助", "LinkShowNN")
+                .description("多平台链接解析、图文卡片渲染与音视频下载插件")
+                .tag("工具");
+            if let Some(svg) = plugin_icon.as_ref() {
+                item = item.icon(HelpIcon::svg_color_bytes(svg.clone()));
+            }
+            item
+        };
+
+        let build_admin = |appearance: HelpAppearance| {
+            let mut card = HelpCard::new("nuono 帮助")
+                .subtitle("发送插件对应指令即可进入二级功能菜单")
+                .badge("v0.0.27")
+                .theme(HelpTheme::nuono())
+                .appearance(appearance)
+                .background_blur(custom_blur)
+                .logo(HelpIcon::svg(NUONO_BRAND_LOGO_SVG))
+                .footer_logo(HelpIcon::svg(NUONO_BRAND_WORDMARK_SVG))
+                .section(
+                    HelpSection::new("已启用插件")
+                        .subtitle("发送下方指令进入对应插件菜单")
+                        .columns(HelpColumns::Single)
+                        .item(build_plugin_item()),
+                )
+                .section(
+                    HelpSection::new("系统指令")
+                        .subtitle("nuono 框架内置功能")
+                        .columns(HelpColumns::Double)
+                        .item(
+                            HelpItem::new("nuono 帮助 [插件名]", "系统帮助")
+                                .description("查看系统指令与当前可用插件目录")
+                                .icon(HelpIcon::svg(icon_help)),
+                        )
+                        .item(
+                            HelpItem::new("nuono 状态", "运行状态")
+                                .description("查看系统运行状态卡与插件统计")
+                                .tag("管理员")
+                                .icon(HelpIcon::svg(icon_status)),
+                        )
+                        .item(
+                            HelpItem::new("nuono 清空", "清空 AI 上下文")
+                                .description("清空当前会话的 AI 对话上下文（保留长期记忆）")
+                                .tag("群管理员")
+                                .icon(HelpIcon::svg(icon_clear)),
+                        )
+                        .item(
+                            HelpItem::new("nuono 绑定 [绑定码 | 确认 | 取消]", "账号绑定")
+                                .description("发起或确认跨平台账号绑定")
+                                .icon(HelpIcon::svg(icon_bind)),
+                        )
+                        .item(
+                            HelpItem::new("nuono 账号 [解绑 <序号>]", "账号管理")
+                                .description("查看已绑定平台或安全解绑指定平台")
+                                .icon(HelpIcon::svg(icon_account)),
+                        )
+                        .item(
+                            HelpItem::new("nuono 重启", "重启服务")
+                                .description("安全重启 Nuono 服务进程")
+                                .tag("管理员")
+                                .icon(HelpIcon::svg(icon_restart)),
+                        )
+                        .item(
+                            HelpItem::new("nuono 全部更新", "全部更新")
+                                .description("检查并更新框架与已安装扩展")
+                                .tag("管理员")
+                                .icon(HelpIcon::svg(icon_update)),
+                        ),
+                );
+            if let Some(bg) = custom_bg.clone() {
+                card = card.background_bytes(bg);
+            }
+            card
+        };
+
+        let mut member_card = HelpCard::new("nuono 帮助")
+            .subtitle("发送插件对应指令即可进入二级功能菜单")
+            .badge("v0.0.27")
+            .theme(HelpTheme::nuono())
+            .appearance(HelpAppearance::Dark)
+            .background_blur(custom_blur)
+            .logo(HelpIcon::svg(NUONO_BRAND_LOGO_SVG))
+            .footer_logo(HelpIcon::svg(NUONO_BRAND_WORDMARK_SVG))
+            .section(
+                HelpSection::new("已启用插件")
+                    .subtitle("发送下方指令进入对应插件菜单")
+                    .columns(HelpColumns::Single)
+                    .item(
+                        HelpItem::new("url帮助", "LinkShowNN")
+                            .description("多平台链接解析、图文卡片渲染与音视频下载插件")
+                            .tag("工具"),
+                    ),
+            )
+            .section(
+                HelpSection::new("系统指令")
+                    .subtitle("nuono 框架内置功能")
+                    .columns(HelpColumns::Double)
+                    .item(
+                        HelpItem::new("nuono 帮助 [插件名]", "系统帮助")
+                            .description("查看系统指令与当前可用插件目录")
+                            .icon(HelpIcon::svg(icon_help)),
+                    )
+                    .item(
+                        HelpItem::new("nuono 绑定 [绑定码 | 确认 | 取消]", "账号绑定")
+                            .description("发起或确认跨平台账号绑定")
+                            .icon(HelpIcon::svg(icon_bind)),
+                    )
+                    .item(
+                        HelpItem::new("nuono 账号 [解绑 <序号>]", "账号管理")
+                            .description("查看已绑定平台或安全解绑指定平台")
+                            .icon(HelpIcon::svg(icon_account)),
+                    ),
+            );
+        if let Some(bg) = custom_bg.clone() {
+            member_card = member_card.background_bytes(bg);
+        }
+
+        render_help_card(&build_admin(HelpAppearance::Dark))
+            .unwrap()
+            .save(dir.join("help-dark-admin.png"))
+            .unwrap();
+        render_help_card(&build_admin(HelpAppearance::Light))
+            .unwrap()
+            .save(dir.join("help-light-admin.png"))
+            .unwrap();
+        render_help_card(&member_card)
+            .unwrap()
+            .save(dir.join("help-dark-member.png"))
+            .unwrap();
     }
 }

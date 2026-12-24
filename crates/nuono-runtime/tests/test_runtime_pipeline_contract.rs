@@ -594,6 +594,33 @@ async fn status_card_records_consumed_input_and_successful_output_once() {
             .all(|row| row.text_content.is_empty() && row.raw_payload_json.is_none())
     );
 
+    // `nuono 状态` 仅限机器人管理员/站长查看，为发送者 7 绑定站长身份验证真实链路。
+    let owner = fixture
+        .db
+        .create_user(nuono_runtime::db::NewUser {
+            username: "status-owner".into(),
+            email: None,
+            password: "status-owner-password".into(),
+            role: "owner".into(),
+            status: "active".into(),
+            email_verified: true,
+        })
+        .await
+        .unwrap();
+    let identity = nuono_runtime::domain::IdentityRef::new(
+        nuono_runtime::domain::Platform::OneBot,
+        nuono_runtime::domain::IdentityKind::User,
+        nuono_runtime::domain::IdentityScheme::Native,
+        "7",
+        None::<String>,
+    )
+    .unwrap();
+    fixture
+        .db
+        .admin_bind_platform_identity(owner.id, owner.id, &identity)
+        .await
+        .unwrap();
+
     event["message_id"] = json!(event["message_id"].as_i64().unwrap_or(1) + 1);
     event["raw_message"] = json!("nuono状态");
     event["message"] = json!([{"type":"text", "data":{"text":"nuono状态"}}]);
@@ -623,7 +650,7 @@ async fn status_card_records_consumed_input_and_successful_output_once() {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(source.strip_prefix("base64://").unwrap())
         .unwrap();
-    assert_eq!(nuono_canvas::Image::decode(&bytes).unwrap().width(), 1000);
+    assert_eq!(nuono_canvas::Image::decode(&bytes).unwrap().width(), 1720);
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             let stats = nuono_storage::status_stats::get_status_stats(

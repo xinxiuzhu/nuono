@@ -75,6 +75,11 @@ impl Paths {
         self.assets().join("wallpapers")
     }
 
+    /// 帮助卡片自定义顶图与背景图目录（`data/assets/help-card`）。
+    pub fn help_card_assets(&self) -> PathBuf {
+        help_card_assets_dir(&self.data)
+    }
+
     /// 用户与机器人头像等身份素材目录（`data/assets/identities`）。
     pub fn identity_assets(&self) -> PathBuf {
         self.assets().join("identities")
@@ -144,6 +149,11 @@ impl Paths {
         restrict_private_dir(&self.data);
         restrict_private_dir(&self.logs);
     }
+}
+
+/// 根据数据根目录推导帮助卡片自定义素材目录（`data/assets/help-card`）。
+pub fn help_card_assets_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("assets").join("help-card")
 }
 
 /// 目录不存在则以 0700 创建（连同缺失的父目录）；已存在的真实目录幂等重设为 0700。

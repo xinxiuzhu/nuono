@@ -507,12 +507,12 @@ impl AgentRuntime {
                 Ok(AgentRunReply {
                     run_id: id,
                     context: ctx,
+                    // 仅在用户显式取消任务时回复确认；日常追加消息静默并入当前任务，不在聊天中刷机械提示。
                     content: if cancelled {
-                        "已请求取消当前任务"
+                        "已请求取消当前任务".into()
                     } else {
-                        "已将补充消息加入当前任务"
-                    }
-                    .into(),
+                        String::new()
+                    },
                     sticker: None,
                     generated_images: Vec::new(),
                     generated_audio: Vec::new(),

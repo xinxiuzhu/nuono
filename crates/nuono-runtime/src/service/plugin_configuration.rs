@@ -243,15 +243,14 @@ pub async fn save(
     .await
 }
 
-pub async fn event_configurations(
+pub async fn resolve_event_scope_target(
     db: &Database,
-    manager: &PluginConfigManager,
     event: Option<&nuono_domain::DomainEvent>,
-) -> Result<HashMap<String, nuono_plugin::config::RuntimePluginConfiguration>> {
-    let scope_target = match event.and_then(|event| event.conversation.as_ref()) {
-        Some(nuono_domain::ConversationRef::Direct { participant, .. }) => {
-            ScopeTarget::Direct(db.account_for_platform_identity(participant).await?)
-        }
+) -> Result<ScopeTarget> {
+    match event.and_then(|event| event.conversation.as_ref()) {
+        Some(nuono_domain::ConversationRef::Direct { participant, .. }) => Ok(ScopeTarget::Direct(
+            db.account_for_platform_identity(participant).await?,
+        )),
         Some(conversation) => {
             let identity = nuono_storage::groups::GroupIdentity::from_conversation(conversation)?
                 .ok_or_else(|| NuonoError::Validation("群对象身份缺失".into()))?;
@@ -259,10 +258,68 @@ pub async fn event_configurations(
             if !group.enabled {
                 return Err(NuonoError::PermissionDenied("群对象已停用".into()));
             }
-            ScopeTarget::Group(group.id)
+            Ok(ScopeTarget::Group(group.id))
         }
-        None => ScopeTarget::System,
-    };
+        None => Ok(ScopeTarget::System),
+    }
+}
+
+/// 判断插件在指定会话目标下是否允许对用户展示在帮助目录中。
+///
+/// 与 `event_configurations` 共用同一套数据库准入范围与覆盖判定，覆盖未声明配置 schema 的插件，
+/// 并自动过滤底层服务型插件（`PluginRole::Service`），避免把未开放给当前群聊/私聊的插件暴露出去。
+pub async fn is_plugin_visible_for_help(
+    db: &Database,
+    plugin: &str,
+    scope_target: ScopeTarget,
+) -> bool {
+    if nuono_plugin::config::runtime_configuration(plugin).is_some_and(|cfg| !cfg.enabled) {
+        return false;
+    }
+    match db
+        .plugin_configuration_snapshot(plugin, scope_target.override_target())
+        .await
+    {
+        Ok((policy, _field_policy, _saved, scope, row)) => {
+            if policy.plugin_role == nuono_app::plugin_role::PluginRole::Service.as_str() {
+                return false;
+            }
+            if !policy.enabled {
+                return false;
+            }
+            let scope_allowed = match scope_target {
+                ScopeTarget::Group(group_id) => scope.allows_group(group_id),
+                ScopeTarget::Direct(user_id) => scope.allows_direct(user_id),
+                ScopeTarget::System => true,
+            };
+            if !scope_allowed {
+                return false;
+            }
+            let permitted = match scope_target.override_target() {
+                Some(OverrideTarget::User(_)) => policy.allow_user_overrides,
+                Some(OverrideTarget::Group(_)) => policy.allow_group_overrides,
+                None => false,
+            };
+            if permitted {
+                row.and_then(|item| item.enabled).unwrap_or(true)
+            } else {
+                true
+            }
+        }
+        Err(NuonoError::PluginNotFound(_)) => true,
+        Err(error) => {
+            tracing::warn!(plugin, %error, "核验插件帮助可见性失败，已按默认隐藏处理");
+            false
+        }
+    }
+}
+
+pub async fn event_configurations(
+    db: &Database,
+    manager: &PluginConfigManager,
+    event: Option<&nuono_domain::DomainEvent>,
+) -> Result<HashMap<String, nuono_plugin::config::RuntimePluginConfiguration>> {
+    let scope_target = resolve_event_scope_target(db, event).await?;
     let mut configurations = HashMap::new();
     for plugin in manager.list_configs().await {
         let configuration =

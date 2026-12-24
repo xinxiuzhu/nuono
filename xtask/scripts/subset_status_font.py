@@ -1,6 +1,9 @@
-"""Build the embedded status font from Google Fonts' NotoSansSC[wght].ttf.
+"""Build the embedded status fonts from Google Fonts' NotoSansSC[wght].ttf.
 
-Requires fonttools. Usage: python subset_status_font.py SOURCE.ttf OUTPUT.ttf
+Requires fonttools.
+Usage:
+    python subset_status_font.py SOURCE.ttf OUTPUT.ttf [WEIGHT]
+    WEIGHT defaults to 450 (Regular); pass 700 to build NuonoStatusSansBold.ttf.
 """
 
 import sys
@@ -8,7 +11,10 @@ from fontTools import subset
 from fontTools.ttLib import TTFont
 from fontTools.varLib.instancer import instantiateVariableFont
 
-font = instantiateVariableFont(TTFont(sys.argv[1]), {"wght": 450}, inplace=True)
+weight = int(sys.argv[3]) if len(sys.argv) > 3 else 450
+is_bold = weight >= 650
+
+font = instantiateVariableFont(TTFont(sys.argv[1]), {"wght": weight}, inplace=True)
 options = subset.Options()
 options.name_IDs = [0, 1, 2, 3, 4, 5, 6, 13, 14]
 subsetter = subset.Subsetter(options=options)
@@ -27,8 +33,25 @@ subsetter.populate(
     + list(range(0xFF00, 0xFFF0))
 )
 subsetter.subset(font)
+
+if "OS/2" in font:
+    font["OS/2"].usWeightClass = weight
+    if is_bold:
+        font["OS/2"].fsSelection = (font["OS/2"].fsSelection & ~0x0040) | 0x0020
+if "head" in font and is_bold:
+    font["head"].macStyle |= 0x0001
+
+subfamily = "Bold" if is_bold else "Regular"
+full_name = "Nuono Status Sans Bold" if is_bold else "Nuono Status Sans"
+ps_name = "NuonoStatusSans-Bold" if is_bold else "NuonoStatusSans"
 for record in font["name"].names:
-    if record.nameID in (1, 3, 4, 6):
-        name = "NuonoStatusSans" if record.nameID == 6 else "Nuono Status Sans"
-        record.string = name.encode(record.getEncoding())
+    if record.nameID == 1:
+        record.string = "Nuono Status Sans".encode(record.getEncoding())
+    elif record.nameID == 2:
+        record.string = subfamily.encode(record.getEncoding())
+    elif record.nameID in (3, 4):
+        record.string = full_name.encode(record.getEncoding())
+    elif record.nameID == 6:
+        record.string = ps_name.encode(record.getEncoding())
+
 font.save(sys.argv[2])

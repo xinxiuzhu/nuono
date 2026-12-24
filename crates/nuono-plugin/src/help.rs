@@ -80,14 +80,17 @@ mod renderer;
 pub use renderer::{
     clear_help_card_cache, default_font_book, encode_help_card_cached, render_help_card,
     render_help_card_with_fonts, send_help_card, send_help_card_with_buttons,
+    validate_help_backdrop_image,
 };
 
 mod auto;
+pub mod brand;
 #[cfg(test)]
 mod tests;
 pub use auto::AutoHelpConfig;
 pub(crate) use auto::build_auto_help_command;
 use auto::{command_permission_tag, prepend_prefix_if_missing};
+pub use brand::{NUONO_BRAND_LOGO_SVG, NUONO_BRAND_WORDMARK_SVG};
 /// 单个帮助入口子指令名的最大 Unicode 字符数。
 pub const MAX_HELP_ENTRY_CHARS: usize = 24;
 /// 一句话简介的最大 Unicode 字符数。
@@ -98,6 +101,10 @@ pub const MAX_HELP_CATEGORY_CHARS: usize = 12;
 pub const MAX_HELP_ICON_BYTES: usize = 512 * 1024;
 /// 顶部横幅与背景底图的原始字节大小上限（4 MiB）。
 pub const MAX_HELP_BACKDROP_BYTES: usize = 4 * 1024 * 1024;
+/// 全局背景底图默认模糊半径（像素）。
+pub const DEFAULT_HELP_BACKGROUND_BLUR: u8 = 8;
+/// 全局背景底图允许设置的最大模糊半径（像素）。
+pub const MAX_HELP_BACKGROUND_BLUR: u8 = 24;
 /// 单个图标集目录最多扫描载入的图标文件数。
 pub const MAX_ICON_SET_FILES: usize = 256;
 
@@ -805,22 +812,28 @@ pub struct HelpCard {
     pub title: String,
     /// 可选副标题或引导说明。
     pub subtitle: Option<String>,
-    /// 右上角高亮胶囊（如版本号或当前生效前缀）。
+    /// 标题旁高亮胶囊（如版本号或当前生效前缀）。
     pub badge: Option<String>,
+    /// 可选顶部品牌图标（渲染在标题左侧微光底托内）。
+    pub logo: Option<HelpIcon>,
     /// 卡片配色主题。
     pub theme: HelpTheme,
     /// 明暗视觉皮肤（浅色 / 深色毛玻璃）。
     pub appearance: HelpAppearance,
     /// 可选顶部横幅插画字节（PNG/JPEG/WebP，渲染时自动叠加渐变遮罩保证文字可读）。
     pub banner: Option<Cow<'static, [u8]>>,
-    /// 可选全局背景底图字节（PNG/JPEG/WebP，渲染时自动柔化模糊并叠加可读性遮罩）。
+    /// 可选全局背景底图字节（PNG/JPEG/WebP，渲染时按 `background_blur` 柔化并叠加轻遮罩）。
     pub background: Option<Cow<'static, [u8]>>,
+    /// 全局背景底图模糊半径（`0..=24`，`0` 表示清晰原图）。
+    pub background_blur: u8,
     /// 功能分组列表。
     pub sections: Vec<HelpSection>,
     /// 底部补充说明列表。
     pub notes: Vec<String>,
-    /// 居中页脚文案。
+    /// 页脚左侧文案。
     pub footer: Option<String>,
+    /// 可选页脚右侧品牌字标（例如 Nuono 圆润字标 SVG）。
+    pub footer_logo: Option<HelpIcon>,
 }
 
 impl fmt::Debug for HelpCard {
@@ -829,13 +842,16 @@ impl fmt::Debug for HelpCard {
             .field("title", &self.title)
             .field("subtitle", &self.subtitle)
             .field("badge", &self.badge)
+            .field("logo", &self.logo)
             .field("theme", &self.theme)
             .field("appearance", &self.appearance)
             .field("banner_len", &self.banner.as_ref().map(|b| b.len()))
             .field("background_len", &self.background.as_ref().map(|b| b.len()))
+            .field("background_blur", &self.background_blur)
             .field("section_count", &self.sections.len())
             .field("note_count", &self.notes.len())
             .field("footer", &self.footer)
+            .field("footer_logo", &self.footer_logo)
             .finish()
     }
 }
@@ -848,13 +864,16 @@ impl HelpCard {
             title: title.into(),
             subtitle: None,
             badge: None,
+            logo: None,
             theme: HelpTheme::default(),
             appearance: HelpAppearance::Light,
             banner: None,
             background: None,
+            background_blur: DEFAULT_HELP_BACKGROUND_BLUR,
             sections: Vec::new(),
             notes: Vec::new(),
             footer: None,
+            footer_logo: None,
         }
     }
 
@@ -958,11 +977,18 @@ impl HelpCard {
         self
     }
 
-    /// 设置右上角高亮徽章（如 `"v1.0.0"` 或 `"前缀 ww"`）。
+    /// 设置标题旁高亮徽章（如 `"v1.0.0"` 或 `"前缀 ww"`）。
     #[must_use]
     pub fn badge(mut self, badge: impl Into<String>) -> Self {
         let value = badge.into();
         self.badge = (!value.trim().is_empty()).then_some(value);
+        self
+    }
+
+    /// 设置顶栏左侧品牌图标。
+    #[must_use]
+    pub fn logo(mut self, icon: HelpIcon) -> Self {
+        self.logo = Some(icon);
         self
     }
 
@@ -1023,6 +1049,13 @@ impl HelpCard {
         self
     }
 
+    /// 设置全局背景底图模糊半径（`0..=24`，`0` 表示不模糊以保留清晰原图）。
+    #[must_use]
+    pub fn background_blur(mut self, blur: u8) -> Self {
+        self.background_blur = blur.min(MAX_HELP_BACKGROUND_BLUR);
+        self
+    }
+
     /// 追加一个功能分组（空分组会在展示时自动跳过）。
     #[must_use]
     pub fn section(mut self, section: HelpSection) -> Self {
@@ -1040,11 +1073,18 @@ impl HelpCard {
         self
     }
 
-    /// 设置居中页脚文本。
+    /// 设置页脚文案。
     #[must_use]
     pub fn footer(mut self, footer: impl Into<String>) -> Self {
         let value = footer.into();
         self.footer = (!value.trim().is_empty()).then_some(value);
+        self
+    }
+
+    /// 设置页脚右侧品牌字标图标（例如 Nuono 圆润字标 SVG）。
+    #[must_use]
+    pub fn footer_logo(mut self, icon: HelpIcon) -> Self {
+        self.footer_logo = Some(icon);
         self
     }
 
@@ -1067,11 +1107,24 @@ impl HelpCard {
                 HelpAppearance::Light => 0,
                 HelpAppearance::Dark => 1,
             },
+            self.background_blur,
             settings.jpeg_quality,
         ]);
         hash_str(&mut hasher, &format_tag);
         hash_opt_bytes(&mut hasher, self.banner.as_deref());
         hash_opt_bytes(&mut hasher, self.background.as_deref());
+        if let Some(logo) = &self.logo {
+            hasher.update([logo.kind_tag()]);
+            hash_bytes(&mut hasher, logo.bytes());
+        } else {
+            hasher.update([0]);
+        }
+        if let Some(footer_logo) = &self.footer_logo {
+            hasher.update([footer_logo.kind_tag()]);
+            hash_bytes(&mut hasher, footer_logo.bytes());
+        } else {
+            hasher.update([0]);
+        }
         hasher.update((self.sections.len() as u64).to_le_bytes());
         for section in &self.sections {
             hash_str(&mut hasher, &section.title);

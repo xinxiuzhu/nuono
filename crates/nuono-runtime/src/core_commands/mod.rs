@@ -151,10 +151,10 @@ const DEFINITIONS: [CoreCommandDefinition; 7] = [
         name: "状态",
         english: "status",
         display_name: "运行状态",
-        description: "查看 Nuono 图片状态卡与插件公开统计",
+        description: "查看 Nuono 运行状态卡与互动分析统计",
         arg_hint: None,
-        default_permission: CoreCommandPermission::Everyone,
-        min_permission: CoreCommandPermission::Everyone,
+        default_permission: CoreCommandPermission::BotAdmin,
+        min_permission: CoreCommandPermission::BotAdmin,
         accepts_args: false,
     },
     CoreCommandDefinition {
@@ -639,6 +639,7 @@ impl CoreCommands {
         let next = CoreCommandsConfig {
             prefix: snapshot.core_commands.effective_prefix().to_owned(),
             policies,
+            help_card: snapshot.core_commands.help_card.clone(),
         };
         self.persist_config_locked(next).await?;
         Ok(())
@@ -654,6 +655,65 @@ impl CoreCommands {
         self.persist_config_locked(normalized).await
     }
 
+    /// 更新控制台可编辑字段（前缀、指令策略、卡片皮肤与背景模糊度），并原子保留已上传的顶图与背景图文件名。
+    pub async fn update_editable_config(
+        &self,
+        prefix: String,
+        policies: Vec<CoreCommandPolicy>,
+        appearance: Option<String>,
+        background_blur: Option<u8>,
+    ) -> Result<CoreCommandsConfig> {
+        let _guard = self.command_updates.lock().await;
+        let current = self.config.snapshot().await.core_commands.clone();
+        let mut help_card = current.help_card;
+        if let Some(value) = appearance {
+            help_card.appearance = value;
+        }
+        if let Some(blur) = background_blur {
+            help_card.background_blur = blur;
+        }
+        let normalized = CoreCommandsConfig {
+            prefix,
+            policies,
+            help_card,
+        }
+        .normalized();
+        if let Err(errors) = normalized.validate() {
+            return Err(NuonoError::Validation(errors.join("；")));
+        }
+        self.persist_config_locked(normalized).await
+    }
+
+    /// 原子更新帮助卡片自定义顶图（`banner`）或背景图（`background`）文件名，并返回被替换的旧文件名。
+    pub async fn update_help_card_asset(
+        &self,
+        slot: &str,
+        filename: Option<String>,
+    ) -> Result<(CoreCommandsConfig, Option<String>)> {
+        let _guard = self.command_updates.lock().await;
+        let mut next = self.config.snapshot().await.core_commands.clone();
+        let previous = match slot {
+            "banner" => std::mem::replace(&mut next.help_card.banner_file, filename),
+            "background" => std::mem::replace(&mut next.help_card.background_file, filename),
+            _ => {
+                return Err(NuonoError::Validation(
+                    "仅支持 banner 或 background 槽位".into(),
+                ));
+            }
+        };
+        let normalized = next.normalized();
+        if let Err(errors) = normalized.validate() {
+            return Err(NuonoError::Validation(errors.join("；")));
+        }
+        let saved = self.persist_config_locked(normalized).await?;
+        Ok((saved, previous))
+    }
+
+    /// 读取当前生效的系统指令配置快照。
+    pub async fn current_config(&self) -> CoreCommandsConfig {
+        self.config.snapshot().await.core_commands.clone()
+    }
+
     async fn persist_config_locked(&self, next: CoreCommandsConfig) -> Result<CoreCommandsConfig> {
         let value = serde_json::to_value(&next)
             .map_err(|error| NuonoError::Serialization(error.to_string()))?;
@@ -663,6 +723,7 @@ impl CoreCommands {
                 secrets: vec![],
             })
             .await?;
+        nuono_plugin::help::clear_help_card_cache();
         Ok(self.config.snapshot().await.core_commands.clone())
     }
 

@@ -22,7 +22,7 @@ impl SvgIcon {
         Self::from_bytes_padded(svg, width, height, 0.0)
     }
 
-    /// 解析 SVG 字节并预留指定内边距后居中光栅化。
+    /// 解析 SVG 字节并预留指定内边距后居中光栅化（按含描边的实际可见边界归一化，避免描边被裁切）。
     ///
     /// # Errors
     /// 当目标尺寸不足、SVG 语法无效或可见内容为空时返回错误。
@@ -31,6 +31,31 @@ impl SvgIcon {
         width: u32,
         height: u32,
         padding: f32,
+    ) -> Result<Self, CanvasError> {
+        Self::render_svg(svg, width, height, padding, false)
+    }
+
+    /// 解析 SVG 字节并严格尊重其原始 `viewBox` 视觉网格居中光栅化（保留同套图标统一的线宽与视觉体量）。
+    ///
+    /// 若描边略微超出 `viewBox`，会自动向外并集扩展包围盒，确保边缘绝不被裁平。
+    ///
+    /// # Errors
+    /// 当目标尺寸不足、SVG 语法无效或可见内容为空时返回错误。
+    pub fn from_viewbox_padded(
+        svg: &[u8],
+        width: u32,
+        height: u32,
+        padding: f32,
+    ) -> Result<Self, CanvasError> {
+        Self::render_svg(svg, width, height, padding, true)
+    }
+
+    fn render_svg(
+        svg: &[u8],
+        width: u32,
+        height: u32,
+        padding: f32,
+        respect_viewbox: bool,
     ) -> Result<Self, CanvasError> {
         if width == 0 || height == 0 {
             return Err(CanvasError::InvalidDimensions { width, height });
@@ -50,16 +75,48 @@ impl SvgIcon {
             &resvg::usvg::Resolvers::default(),
         )
         .map_err(|err| CanvasError::SvgFailed(err.to_string()))?;
-        let Some(bounds) = tree.root().abs_bounding_box() else {
-            return Err(CanvasError::SvgFailed("SVG 可见内容尺寸为空".to_owned()));
-        };
-        if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
+        let stroke_bounds = tree
+            .root()
+            .abs_stroke_bounding_box()
+            .or_else(|| tree.root().abs_bounding_box())
+            .ok_or_else(|| CanvasError::SvgFailed("SVG 可见内容尺寸为空".to_owned()))?;
+        if stroke_bounds.width() <= 0.0 || stroke_bounds.height() <= 0.0 {
             return Err(CanvasError::SvgFailed("SVG 可见内容尺寸为空".to_owned()));
         }
 
-        let scale = (avail_w / bounds.width()).min(avail_h / bounds.height());
-        let tx = (width as f32 - bounds.width() * scale) / 2.0 - bounds.x() * scale;
-        let ty = (height as f32 - bounds.height() * scale) / 2.0 - bounds.y() * scale;
+        let (box_x, box_y, box_w, box_h) = if respect_viewbox {
+            let vb = tree.size();
+            let vb_w = vb.width();
+            let vb_h = vb.height();
+            // 仅当图形在原始 viewBox 内占合理视觉比例时尊重 viewBox，防止极小图形缩成一点。
+            let coverage =
+                (stroke_bounds.width() / vb_w.max(1.0)).max(stroke_bounds.height() / vb_h.max(1.0));
+            if vb_w > 0.0 && vb_h > 0.0 && coverage >= 0.4 {
+                let min_x = stroke_bounds.left().min(0.0);
+                let min_y = stroke_bounds.top().min(0.0);
+                let max_x = stroke_bounds.right().max(vb_w);
+                let max_y = stroke_bounds.bottom().max(vb_h);
+                (min_x, min_y, max_x - min_x, max_y - min_y)
+            } else {
+                (
+                    stroke_bounds.x(),
+                    stroke_bounds.y(),
+                    stroke_bounds.width(),
+                    stroke_bounds.height(),
+                )
+            }
+        } else {
+            (
+                stroke_bounds.x(),
+                stroke_bounds.y(),
+                stroke_bounds.width(),
+                stroke_bounds.height(),
+            )
+        };
+
+        let scale = (avail_w / box_w).min(avail_h / box_h);
+        let tx = (width as f32 - box_w * scale) / 2.0 - box_x * scale;
+        let ty = (height as f32 - box_h * scale) / 2.0 - box_y * scale;
         let transform = Transform::from_row(scale, 0.0, 0.0, scale, tx, ty);
 
         let mut pixmap =
