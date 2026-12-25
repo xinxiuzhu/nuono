@@ -1,8 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::{
-    fs, io,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 /// 统一路径配置
 ///
@@ -162,7 +159,10 @@ pub fn help_card_assets_dir(data_dir: &Path) -> PathBuf {
 /// 静默收紧会破坏别人的写入，此时只依赖部署者自己的权限设置。
 #[cfg(unix)]
 pub(crate) fn restrict_private_dir(path: &Path) {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::{
+        fs, io,
+        os::unix::fs::{DirBuilderExt, PermissionsExt},
+    };
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
             if metadata.file_type().is_symlink() {
@@ -198,6 +198,7 @@ impl Default for Paths {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     struct TestRoot(PathBuf);
     impl TestRoot {

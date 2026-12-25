@@ -402,7 +402,13 @@ async fn persona_evolution_preserves_immutable_core_isolates_groups_and_supports
         .await
         .unwrap();
     let req_a = model.take_requests().pop().unwrap();
-    let sys_a = &req_a.messages[0].content;
+    let sys_a = req_a
+        .messages
+        .iter()
+        .filter(|m| m.role == MessageRole::System)
+        .map(|m| m.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(sys_a.contains("CORE_IMMUTABLE_PERSONA_PROMPT"));
     assert!(sys_a.contains("EVOLUTION_V2_RUST_CONCISE_TONE"));
 
@@ -494,16 +500,15 @@ async fn persona_evolution_preserves_immutable_core_isolates_groups_and_supports
         .await
         .unwrap();
     let req_after_rollback = model.take_requests().pop().unwrap();
-    assert!(
-        req_after_rollback.messages[0]
-            .content
-            .contains("EVOLUTION_V1_CONCISE_TECH_TONE")
-    );
-    assert!(
-        !req_after_rollback.messages[0]
-            .content
-            .contains("EVOLUTION_V2_RUST_CONCISE_TONE")
-    );
+    let sys_after_rollback = req_after_rollback
+        .messages
+        .iter()
+        .filter(|m| m.role == MessageRole::System)
+        .map(|m| m.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(sys_after_rollback.contains("EVOLUTION_V1_CONCISE_TECH_TONE"));
+    assert!(!sys_after_rollback.contains("EVOLUTION_V2_RUST_CONCISE_TONE"));
     db.shutdown().await.unwrap();
 }
 
