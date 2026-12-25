@@ -228,26 +228,56 @@ impl Database {
             .filter(crate::entity::agent_tool_approvals::Column::Id.eq(id))
             .filter(crate::entity::agent_tool_approvals::Column::Status.eq("approved"))
             // 若关联的 Agent 运行在抢占前已被取消或终止，则拒绝进入执行。
-            .filter(Expr::exists(
-                Query::select()
-                    .expr(Expr::val(1))
-                    .from(crate::entity::agent_runs::Entity)
-                    .cond_where(Condition::any()
-                        .add(crate::entity::agent_runs::Column::ApprovalId.eq(id))
-                        .add(crate::entity::agent_runs::Column::Id.in_subquery(Query::select()
-                            .column(crate::entity::agent_tool_approvals::Column::RunId)
-                            .from(crate::entity::agent_tool_approvals::Entity)
-                            .and_where(crate::entity::agent_tool_approvals::Column::Id.eq(id))
-                            .to_owned())))
-                    .cond_where(Condition::any()
-                        .add(crate::entity::agent_runs::Column::Status.is_not_in(["running", "waiting_approval"]))
-                        .add(crate::entity::agent_runs::Column::ParentId.in_subquery(Query::select()
-                            .column(crate::entity::agent_runs::Column::Id)
-                            .from(crate::entity::agent_runs::Entity)
-                            .and_where(crate::entity::agent_runs::Column::Status.is_not_in(["running", "waiting_approval", "waiting_children"]))
-                            .to_owned())))
-                    .to_owned(),
-            ).not())
+            .filter(
+                Expr::exists(
+                    Query::select()
+                        .expr(Expr::val(1))
+                        .from(crate::entity::agent_runs::Entity)
+                        .cond_where(
+                            Condition::any()
+                                .add(crate::entity::agent_runs::Column::ApprovalId.eq(id))
+                                .add(
+                                    crate::entity::agent_runs::Column::Id.in_subquery(
+                                        Query::select()
+                                            .column(
+                                                crate::entity::agent_tool_approvals::Column::RunId,
+                                            )
+                                            .from(crate::entity::agent_tool_approvals::Entity)
+                                            .and_where(
+                                                crate::entity::agent_tool_approvals::Column::Id
+                                                    .eq(id),
+                                            )
+                                            .to_owned(),
+                                    ),
+                                ),
+                        )
+                        .cond_where(
+                            Condition::any()
+                                .add(
+                                    crate::entity::agent_runs::Column::Status
+                                        .is_not_in(["running", "waiting_approval"]),
+                                )
+                                .add(
+                                    crate::entity::agent_runs::Column::ParentId.in_subquery(
+                                        Query::select()
+                                            .column(crate::entity::agent_runs::Column::Id)
+                                            .from(crate::entity::agent_runs::Entity)
+                                            .and_where(
+                                                crate::entity::agent_runs::Column::Status
+                                                    .is_not_in([
+                                                        "running",
+                                                        "waiting_approval",
+                                                        "waiting_children",
+                                                    ]),
+                                            )
+                                            .to_owned(),
+                                    ),
+                                ),
+                        )
+                        .to_owned(),
+                )
+                .not(),
+            )
             .exec(&tx)
             .await?;
 

@@ -25,10 +25,10 @@ default-members = ["crates/nuono-cli"]
 exclude = ["adapters/*", "xtask/fixtures/adapter-host"]
 
 [workspace.package]
-version = "0.0.28"
+version = "0.0.29"
 edition = "2024"
 authors = ["Nuono Team"]
-rust-version = "1.100.1"
+rust-version = "1.101.0"
 license = "GPL-3.0-only"
 repository = "https://github.com/xinxiuzhu/nuono"
 # workspace 内部 crate 均未发布到 crates.io，彼此用 path 依赖互相引用
@@ -163,3 +163,5 @@ opt-level = 3
 incremental = true
 panic = "unwind"
 strip = "debuginfo"
+# 清除发布二进制与目标文件中的本机绝对路径，保护构建机路径隐私并提升构建可复现性（Forge 应用构建自动继承）
+trim-paths = "object"

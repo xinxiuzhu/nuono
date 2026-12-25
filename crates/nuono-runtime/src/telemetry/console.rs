@@ -660,14 +660,19 @@ mod tests {
         let subscriber = tracing_subscriber::registry()
             // 即使全局过滤器关闭了回调所在的 INFO 级别 span，插件归属标识仍须保留。
             .with(tracing_subscriber::EnvFilter::new("warn"))
-            .with(tracing_subscriber::fmt::layer()
-                .with_ansi(false)
-                .event_format(ConsoleFormat::default())
-                .with_writer(move || console_writer.clone()))
-            .with(tracing_subscriber::fmt::layer().json()
-                .with_ansi(false)
-                .map_event_format(super::super::context::WithPluginContext::json)
-                .with_writer(move || json_writer.clone()))
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(false)
+                    .event_format(ConsoleFormat::default())
+                    .with_writer(move || console_writer.clone()),
+            )
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .json()
+                    .with_ansi(false)
+                    .map_event_format(super::super::context::WithPluginContext::json)
+                    .with_writer(move || json_writer.clone()),
+            )
             .with(live.clone());
         let dispatcher = tracing::Dispatch::new(subscriber);
         let request = |plugin: &'static str| {

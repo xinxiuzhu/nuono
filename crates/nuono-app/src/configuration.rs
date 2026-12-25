@@ -175,54 +175,6 @@ impl PlatformRoleProof {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    struct Verifier(VerifiedGroupRole);
-    #[async_trait::async_trait]
-    impl PlatformRoleVerifier for Verifier {
-        fn provider_id(&self) -> &str {
-            "trusted-fixture"
-        }
-        async fn role(&self, _: &PlatformRoleSubject) -> Result<VerifiedGroupRole> {
-            Ok(self.0)
-        }
-    }
-    fn subject() -> PlatformRoleSubject {
-        PlatformRoleSubject {
-            identity_id: 2,
-            identity_revision: 4,
-            group_id: 3,
-            platform: "onebot".into(),
-            namespace: "".into(),
-            native_user_id: "123".into(),
-            conversation_kind: "group:numeric".into(),
-            native_parent_id: "".into(),
-            native_group_id: "456".into(),
-        }
-    }
-    #[tokio::test]
-    async fn disabled_unknown_and_invalidated_roles_never_issue_a_live_proof() {
-        let authority = PlatformRoleAuthority::default();
-        let owner = Verifier(VerifiedGroupRole::Owner);
-        assert!(authority.verify(&owner, subject()).await.is_err());
-        authority.set_enabled(true);
-        assert!(
-            authority
-                .verify(&Verifier(VerifiedGroupRole::Member), subject())
-                .await
-                .is_err()
-        );
-        let proof = authority.verify(&owner, subject()).await.unwrap();
-        assert!(proof.validate_current().is_ok());
-        authority.invalidate();
-        assert!(proof.validate_current().is_err());
-        let proof = authority.verify(&owner, subject()).await.unwrap();
-        authority.set_enabled(false);
-        assert!(proof.validate_current().is_err());
-    }
-}
-
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct OverridePatch {
     /// 期望的覆盖记录主键 ID；与 `expected_revision` 配合使用，防止旧的编辑请求误匹配到被删除后又重建的记录。
@@ -309,4 +261,52 @@ pub trait PluginConfigurationAccess: Send + Sync {
 pub struct GroupConfigurationCandidates {
     pub platform_roles_enabled: bool,
     pub subjects: Vec<PlatformRoleSubject>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Verifier(VerifiedGroupRole);
+    #[async_trait::async_trait]
+    impl PlatformRoleVerifier for Verifier {
+        fn provider_id(&self) -> &str {
+            "trusted-fixture"
+        }
+        async fn role(&self, _: &PlatformRoleSubject) -> Result<VerifiedGroupRole> {
+            Ok(self.0)
+        }
+    }
+    fn subject() -> PlatformRoleSubject {
+        PlatformRoleSubject {
+            identity_id: 2,
+            identity_revision: 4,
+            group_id: 3,
+            platform: "onebot".into(),
+            namespace: "".into(),
+            native_user_id: "123".into(),
+            conversation_kind: "group:numeric".into(),
+            native_parent_id: "".into(),
+            native_group_id: "456".into(),
+        }
+    }
+    #[tokio::test]
+    async fn disabled_unknown_and_invalidated_roles_never_issue_a_live_proof() {
+        let authority = PlatformRoleAuthority::default();
+        let owner = Verifier(VerifiedGroupRole::Owner);
+        assert!(authority.verify(&owner, subject()).await.is_err());
+        authority.set_enabled(true);
+        assert!(
+            authority
+                .verify(&Verifier(VerifiedGroupRole::Member), subject())
+                .await
+                .is_err()
+        );
+        let proof = authority.verify(&owner, subject()).await.unwrap();
+        assert!(proof.validate_current().is_ok());
+        authority.invalidate();
+        assert!(proof.validate_current().is_err());
+        let proof = authority.verify(&owner, subject()).await.unwrap();
+        authority.set_enabled(false);
+        assert!(proof.validate_current().is_err());
+    }
 }

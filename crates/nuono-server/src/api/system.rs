@@ -133,6 +133,46 @@ async fn sys_info(State(state): State<AppState>) -> crate::api::ApiReply<SysInfo
     ApiResponse::ok(system_info_snapshot(state.listen_port.get().copied()))
 }
 
+async fn system_status(
+    State(state): State<AppState>,
+) -> crate::api::ApiReply<nuono_runtime::SystemStatus> {
+    let status = state.manager.system_monitor.get_status();
+    ApiResponse::ok(status)
+}
+
+async fn top_commands(State(state): State<AppState>) -> crate::api::ApiReply<Vec<(String, u64)>> {
+    let top = state
+        .manager
+        .plugin_host
+        .command_stats
+        .top_commands("all", "all", 20);
+    ApiResponse::ok(top)
+}
+
+async fn top_groups(State(state): State<AppState>) -> crate::api::ApiReply<Vec<(String, u64)>> {
+    let top = state
+        .manager
+        .plugin_host
+        .command_stats
+        .top_groups("all", "all", 20);
+    ApiResponse::ok(top)
+}
+
+#[derive(Debug, Serialize)]
+pub struct CooldownStatus {
+    pub active_user_cooldowns: usize,
+}
+
+async fn cooldown_status(State(state): State<AppState>) -> crate::api::ApiReply<CooldownStatus> {
+    ApiResponse::ok(CooldownStatus {
+        active_user_cooldowns: state
+            .manager
+            .plugin_host
+            .cooldown_tracker
+            .user_cooldown_count(),
+    })
+}
+
 #[cfg(test)]
 mod environment_tests {
     use super::*;
@@ -173,44 +213,4 @@ mod environment_tests {
             Some(&serde_json::Value::Null)
         );
     }
-}
-
-async fn system_status(
-    State(state): State<AppState>,
-) -> crate::api::ApiReply<nuono_runtime::SystemStatus> {
-    let status = state.manager.system_monitor.get_status();
-    ApiResponse::ok(status)
-}
-
-async fn top_commands(State(state): State<AppState>) -> crate::api::ApiReply<Vec<(String, u64)>> {
-    let top = state
-        .manager
-        .plugin_host
-        .command_stats
-        .top_commands("all", "all", 20);
-    ApiResponse::ok(top)
-}
-
-async fn top_groups(State(state): State<AppState>) -> crate::api::ApiReply<Vec<(String, u64)>> {
-    let top = state
-        .manager
-        .plugin_host
-        .command_stats
-        .top_groups("all", "all", 20);
-    ApiResponse::ok(top)
-}
-
-#[derive(Debug, Serialize)]
-pub struct CooldownStatus {
-    pub active_user_cooldowns: usize,
-}
-
-async fn cooldown_status(State(state): State<AppState>) -> crate::api::ApiReply<CooldownStatus> {
-    ApiResponse::ok(CooldownStatus {
-        active_user_cooldowns: state
-            .manager
-            .plugin_host
-            .cooldown_tracker
-            .user_cooldown_count(),
-    })
 }

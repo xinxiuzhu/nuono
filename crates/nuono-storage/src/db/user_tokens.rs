@@ -184,16 +184,29 @@ impl Database {
         Ok(n)
     }
     pub async fn delete_stale_user_tokens(&self) -> Result<u64> {
-        Ok(
-            challenges::Entity::update_many().col_expr(challenges::Column::State,Expr::value("expired")).col_expr(challenges::Column::ContextJson,Expr::value("{}"))
-   .col_expr(challenges::Column::UpdatedAtMs,Expr::value(crate::clock::db_now().timestamp_millis()))
-   .col_expr(challenges::Column::Revision,Expr::col(challenges::Column::Revision).add(1))
-   // 自助注册（registration）挑战记录中的近期发信历史需保留到统一的 24 小时过期清理任务，
-   // 若在 10 分钟 OTP 过期时就清空 context_json，会导致单邮箱的每小时/每日发信限额被提前重置。
-   .filter(challenges::Column::Purpose.is_in([TOKEN_VERIFY_EMAIL,TOKEN_RESET_PASSWORD,TOKEN_CHANGE_EMAIL]))
-   .filter(challenges::Column::ExpiresAtMs.lte(crate::clock::db_now().timestamp_millis())).filter(challenges::Column::State.eq("pending"))
-   .exec(self.orm()).await?.rows_affected,
-        )
+        Ok(challenges::Entity::update_many()
+            .col_expr(challenges::Column::State, Expr::value("expired"))
+            .col_expr(challenges::Column::ContextJson, Expr::value("{}"))
+            .col_expr(
+                challenges::Column::UpdatedAtMs,
+                Expr::value(crate::clock::db_now().timestamp_millis()),
+            )
+            .col_expr(
+                challenges::Column::Revision,
+                Expr::col(challenges::Column::Revision).add(1),
+            )
+            // 自助注册（registration）挑战记录中的近期发信历史需保留到统一的 24 小时过期清理任务，
+            // 若在 10 分钟 OTP 过期时就清空 context_json，会导致单邮箱的每小时/每日发信限额被提前重置。
+            .filter(challenges::Column::Purpose.is_in([
+                TOKEN_VERIFY_EMAIL,
+                TOKEN_RESET_PASSWORD,
+                TOKEN_CHANGE_EMAIL,
+            ]))
+            .filter(challenges::Column::ExpiresAtMs.lte(crate::clock::db_now().timestamp_millis()))
+            .filter(challenges::Column::State.eq("pending"))
+            .exec(self.orm())
+            .await?
+            .rows_affected)
     }
     pub async fn latest_user_token_issued_at(
         &self,

@@ -669,7 +669,7 @@ pub fn run(root: &Path) -> Result<()> {
         "crates/nuono-runtime/src/service/scheduler.rs",
         "crates/nuono-runtime/src/service/stats.rs",
         "crates/nuono-runtime/src/service/group_plugins.rs",
-        "crates/nuono-runtime/src/service/pubsub/subscriptions.rs",
+        "crates/nuono-runtime/src/core/plugin_host/subscriptions.rs",
     ] {
         let body = source(root, path)?
             .lines()

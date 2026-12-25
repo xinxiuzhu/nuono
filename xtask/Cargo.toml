@@ -2,7 +2,7 @@
 name = "xtask"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.100.1"
+rust-version = "1.101.0"
 publish = false
 license = "GPL-3.0-only"
 default-run = "xtask"
@@ -29,3 +29,4 @@ incremental = true
 
 [profile.release]
 incremental = true
+trim-paths = "object"

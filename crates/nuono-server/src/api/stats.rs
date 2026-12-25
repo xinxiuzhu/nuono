@@ -125,7 +125,7 @@ pub async fn get_trend(
     let range = query.range.unwrap_or_default();
     let tz_offset = query
         .tz_offset
-        .unwrap_or_else(|| chrono::Local::now().offset().local_minus_utc() / 60)
+        .unwrap_or(chrono::Local::now().offset().local_minus_utc() / 60)
         .clamp(-720, 840);
     match nuono_runtime::service::messages::get_message_trend(&state.db, range, tz_offset).await {
         Ok(rows) => ApiResponse::ok(

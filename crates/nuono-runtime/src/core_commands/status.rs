@@ -386,7 +386,7 @@ fn build_vitals(system: &SystemStatus) -> SystemVitals {
         };
     }
     let mem_percent = (system.total_memory_mb > 0)
-        .then(|| system.used_memory_mb as f32 * 100.0 / system.total_memory_mb as f32);
+        .then_some(system.used_memory_mb as f32 * 100.0 / system.total_memory_mb as f32);
     let rss_note = if system.total_memory_mb > 0 {
         let ratio = system.process_memory_mb as f64 * 100.0 / system.total_memory_mb as f64;
         format!("占系统内存 {ratio:.1}%")

@@ -120,6 +120,7 @@ debug = 0
 incremental = true
 [profile.release]
 incremental = true
+trim-paths = "object"
 "#
         ),
     )?;

@@ -255,6 +255,47 @@ impl ConnectionRegistry {
     }
 }
 
+/// 与具体网络框架无关的双工传输帧；各 HTTP/WebSocket 适配器负责与自身传输类型互转。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransportFrame {
+    Text(String),
+    Binary(Vec<u8>),
+    Ping(Vec<u8>),
+    Pong(Vec<u8>),
+    Close(Option<TransportClose>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransportClose {
+    pub code: u16,
+    pub reason: String,
+}
+
+/// 已连接 Bot 动作接收端（ActionSink）在运行时的精确路由地址。
+///
+/// 所有字段均保留适配器原生的字符串表示；尤其是 `bot_self_id`，
+/// 在用于路由前绝不能先经过旧版数值型 Bot API 转换。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct RuntimeBotRoute {
+    pub platform: String,
+    pub instance_id: String,
+    pub bot_self_id: String,
+}
+
+impl RuntimeBotRoute {
+    pub fn new(
+        platform: impl Into<String>,
+        instance_id: impl Into<String>,
+        bot_self_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            platform: platform.into(),
+            instance_id: instance_id.into(),
+            bot_self_id: bot_self_id.into(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,46 +411,5 @@ mod tests {
         assert_eq!(registry.len(), 2);
         assert_eq!(registry.remove_connection(transport.connection_id(), 7), 2);
         assert!(registry.is_empty());
-    }
-}
-
-/// 与具体网络框架无关的双工传输帧；各 HTTP/WebSocket 适配器负责与自身传输类型互转。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TransportFrame {
-    Text(String),
-    Binary(Vec<u8>),
-    Ping(Vec<u8>),
-    Pong(Vec<u8>),
-    Close(Option<TransportClose>),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TransportClose {
-    pub code: u16,
-    pub reason: String,
-}
-
-/// 已连接 Bot 动作接收端（ActionSink）在运行时的精确路由地址。
-///
-/// 所有字段均保留适配器原生的字符串表示；尤其是 `bot_self_id`，
-/// 在用于路由前绝不能先经过旧版数值型 Bot API 转换。
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct RuntimeBotRoute {
-    pub platform: String,
-    pub instance_id: String,
-    pub bot_self_id: String,
-}
-
-impl RuntimeBotRoute {
-    pub fn new(
-        platform: impl Into<String>,
-        instance_id: impl Into<String>,
-        bot_self_id: impl Into<String>,
-    ) -> Self {
-        Self {
-            platform: platform.into(),
-            instance_id: instance_id.into(),
-            bot_self_id: bot_self_id.into(),
-        }
     }
 }

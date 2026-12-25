@@ -118,7 +118,7 @@ pub async fn get_ai_quota(
     }
     let tz_offset = query
         .tz_offset
-        .unwrap_or_else(|| chrono::Local::now().offset().local_minus_utc() / 60)
+        .unwrap_or(chrono::Local::now().offset().local_minus_utc() / 60)
         .clamp(-720, 840);
     let default_limits = state
         .db
@@ -158,7 +158,7 @@ pub async fn set_ai_quota(
     }
     let tz_offset = query
         .tz_offset
-        .unwrap_or_else(|| chrono::Local::now().offset().local_minus_utc() / 60)
+        .unwrap_or(chrono::Local::now().offset().local_minus_utc() / 60)
         .clamp(-720, 840);
     let limits = nuono_app::entitlement::AiTokenQuotaLimits {
         minute_tokens: body.minute_tokens,

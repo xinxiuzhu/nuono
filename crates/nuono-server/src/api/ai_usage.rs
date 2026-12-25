@@ -114,7 +114,7 @@ async fn get_usage_trend(
     let range = query.range.unwrap_or_default();
     let tz_offset = query
         .tz_offset
-        .unwrap_or_else(|| chrono::Local::now().offset().local_minus_utc() / 60)
+        .unwrap_or(chrono::Local::now().offset().local_minus_utc() / 60)
         .clamp(-720, 840);
     let ai_enabled = state.config.snapshot().await.ai.enabled;
     let response = match tokio::time::timeout(
