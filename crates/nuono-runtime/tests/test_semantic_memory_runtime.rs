@@ -53,6 +53,7 @@ impl AiService for ChatRecorder {
                 prompt_tokens: 1,
                 completion_tokens: 1,
                 total_tokens: 2,
+                cached_input_tokens: None,
             },
             finish_reason: Some("stop".into()),
             tool_calls: Vec::new(),

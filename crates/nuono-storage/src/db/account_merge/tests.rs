@@ -734,3 +734,120 @@ fn transaction_port_rejects_cross_table_and_side_effecting_sql() {
         .is_ok()
     );
 }
+
+#[tokio::test]
+async fn merge_migrates_and_deduplicates_plugin_subscriptions_end_to_end() {
+    use crate::plugin_subscriptions::{
+        SubscriptionFilter, SubscriptionStateChange, SubscriptionTargetKind, UpsertUserSubscription,
+    };
+
+    let db = test_db(3).await;
+    let source = account(&db, "sub-merge-src").await;
+    let target = account(&db, "sub-merge-dst").await;
+    session(&db, &source, "sub-src-token").await;
+    session(&db, &target, "sub-dst-token").await;
+    plugin(&db, "sub_plugin", None).await;
+
+    let dst_dup = db
+        .upsert_user_subscription(&UpsertUserSubscription {
+            plugin_id: "sub_plugin".into(),
+            topic: "signin".into(),
+            subject_key: "uid-1".into(),
+            subject_label: "UID 1".into(),
+            owner_user_id: target.id,
+            group_id: None,
+            target_kind: SubscriptionTargetKind::Private,
+            platform: "onebot".into(),
+            namespace: String::new(),
+            native_parent_id: String::new(),
+            native_target_id: "10086".into(),
+            preferred_instance_id: None,
+            preferred_bot_id: None,
+            data_json: "{}".into(),
+        })
+        .await
+        .unwrap();
+    db.set_plugin_subscription_state(
+        dst_dup.id,
+        SubscriptionStateChange::Pause {
+            reason: Some("手动暂停".into()),
+        },
+    )
+    .await
+    .unwrap();
+    db.upsert_user_subscription(&UpsertUserSubscription {
+        plugin_id: "sub_plugin".into(),
+        topic: "signin".into(),
+        subject_key: "uid-1".into(),
+        subject_label: "UID 1".into(),
+        owner_user_id: source.id,
+        group_id: None,
+        target_kind: SubscriptionTargetKind::Private,
+        platform: "onebot".into(),
+        namespace: String::new(),
+        native_parent_id: String::new(),
+        native_target_id: "10086".into(),
+        preferred_instance_id: None,
+        preferred_bot_id: None,
+        data_json: "{}".into(),
+    })
+    .await
+    .unwrap();
+    db.upsert_user_subscription(&UpsertUserSubscription {
+        plugin_id: "sub_plugin".into(),
+        topic: "stamina".into(),
+        subject_key: "uid-2".into(),
+        subject_label: "UID 2".into(),
+        owner_user_id: source.id,
+        group_id: None,
+        target_kind: SubscriptionTargetKind::Private,
+        platform: "onebot".into(),
+        namespace: String::new(),
+        native_parent_id: String::new(),
+        native_target_id: "10087".into(),
+        preferred_instance_id: None,
+        preferred_bot_id: None,
+        data_json: "{}".into(),
+    })
+    .await
+    .unwrap();
+
+    let preview = db
+        .prepare_account_merge(target.id, "sub-dst-token", credentials(&source.username))
+        .await
+        .unwrap();
+    let receipt = db
+        .confirm_account_merge(
+            target.id,
+            "sub-dst-token",
+            &preview.id,
+            1,
+            &preview.plan_digest,
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt.status, "completed");
+
+    let src_left = db
+        .list_plugin_subscriptions(&SubscriptionFilter {
+            owner_user_id: Some(source.id),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(src_left.is_empty());
+
+    let dst_rows = db
+        .list_plugin_subscriptions(&SubscriptionFilter {
+            owner_user_id: Some(target.id),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(dst_rows.len(), 2);
+    let kept_dup = dst_rows.iter().find(|row| row.id == dst_dup.id).unwrap();
+    assert!(kept_dup.enabled);
+    assert_eq!(kept_dup.pause_reason, None);
+
+    db.shutdown().await.unwrap();
+}

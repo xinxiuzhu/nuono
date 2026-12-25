@@ -137,6 +137,57 @@ async fn discovery_reuses_only_the_selected_providers_key_at_its_saved_endpoint(
 }
 
 #[tokio::test]
+async fn local_http_provider_without_api_key_can_fetch_models_without_auth_header() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        let n = stream.read(&mut buf).await.unwrap();
+        let req_text = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+        assert!(req_text.starts_with("get /v1/models "));
+        assert!(!req_text.contains("authorization:"));
+        let body = r#"{"object":"list","data":[{"id":"embeddinggemma-2-Q8_0.gguf"}]}"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(resp.as_bytes()).await.unwrap();
+    });
+
+    let (app, state, _root) = harness().await;
+    let (status, created) = request(
+        &app,
+        "POST",
+        "/providers",
+        json!({
+            "name": "本地 llama-server",
+            "vendor": "custom",
+            "protocol": "openai_compatible",
+            "base_url": format!("http://{addr}/v1"),
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let pid = created["data"]["id"].as_str().unwrap();
+
+    let (status, fetched) = request(
+        &app,
+        "POST",
+        &format!("/providers/{pid}/fetch"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fetched["data"][0]["id"], "embeddinggemma-2-Q8_0.gguf");
+    server.await.unwrap();
+    state.db.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn provider_and_model_routes_enforce_capabilities_filtering_and_conflicts() {
     let (app, state, _root) = harness().await;
     let (status, created_p) = request(&app, "POST", "/providers", provider_payload(true)).await;

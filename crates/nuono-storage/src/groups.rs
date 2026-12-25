@@ -259,6 +259,12 @@ impl Database {
         .await?;
         tx.execute_raw(Statement::from_sql_and_values(
             backend,
+            "DELETE FROM nuono_plugin_subscriptions WHERE group_id = $1",
+            [group_id.into()],
+        ))
+        .await?;
+        tx.execute_raw(Statement::from_sql_and_values(
+            backend,
             "DELETE FROM nuono_group_authorizations WHERE group_id = $1",
             [group_id.into()],
         ))

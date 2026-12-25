@@ -13,6 +13,7 @@ fn validate(action: &TransportAction) -> Result<(), ActionError> {
         | OutboundAction::SendMessage { target, .. }
         | OutboundAction::EditMessage { target, .. }
         | OutboundAction::React { target, .. }
+        | OutboundAction::Poke { target, .. }
         | OutboundAction::Moderate { target, .. } => Some(target.platform()),
         OutboundAction::DeleteMessage { target, .. } => {
             target.as_ref().map(|target| target.platform())

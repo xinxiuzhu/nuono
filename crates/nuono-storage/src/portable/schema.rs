@@ -186,6 +186,45 @@ impl Schema {
                     table.columns.push(a.clone());
                 }
             }
+            if pg.dropped_columns.keys().collect::<Vec<_>>()
+                != sqlite.dropped_columns.keys().collect::<Vec<_>>()
+            {
+                return Err(invalid(format!("{}：两端删列表名不一致", migration.name)));
+            }
+            for (name, pg_cols) in pg.dropped_columns {
+                let sqlite_cols = &sqlite.dropped_columns[&name];
+                if pg_cols != *sqlite_cols {
+                    return Err(invalid(format!("{name}：两端删除列不一致")));
+                }
+                let table = tables
+                    .get_mut(&name)
+                    .ok_or_else(|| invalid(format!("{name}：ALTER TABLE 目标表尚未声明")))?;
+                for col_name in pg_cols {
+                    if table.primary_key.iter().any(|pk| pk == &col_name) {
+                        return Err(invalid(format!(
+                            "{name}.{col_name}：ALTER TABLE 不允许删除主键列"
+                        )));
+                    }
+                    let Some(pos) = table
+                        .columns
+                        .iter()
+                        .position(|existing| existing.name == col_name)
+                    else {
+                        return Err(invalid(format!(
+                            "{name}.{col_name}：ALTER TABLE 删除的目标列不存在"
+                        )));
+                    };
+                    table.columns.remove(pos);
+                }
+            }
+            if pg.dropped_tables != sqlite.dropped_tables {
+                return Err(invalid(format!("{}：两端删表列表不一致", migration.name)));
+            }
+            for name in pg.dropped_tables {
+                if tables.remove(&name).is_none() {
+                    return Err(invalid(format!("{name}：DROP TABLE 目标表尚未声明")));
+                }
+            }
         }
         if tables.is_empty() {
             return Err(invalid("空的结构清单"));
@@ -298,6 +337,8 @@ fn validate_declarative_functions(sql: &str, _tables: &BTreeMap<String, Table>) 
 struct ParsedMigration {
     tables: BTreeMap<String, Table>,
     added_columns: BTreeMap<String, Vec<Column>>,
+    dropped_columns: BTreeMap<String, Vec<String>>,
+    dropped_tables: Vec<String>,
 }
 
 fn check_column_parity(table: &str, pg: &Column, sqlite: &Column) -> Result<()> {
@@ -401,18 +442,32 @@ fn parse(sql: &str, pg: bool) -> Result<ParsedMigration> {
         .map_err(|e| invalid(e.to_string()))?;
     let add_col_re =
         Regex::new(r"(?is)^ADD\s+COLUMN\s+(.+)$").map_err(|e| invalid(e.to_string()))?;
+    let drop_col_re =
+        Regex::new(r#"(?is)^DROP\s+COLUMN\s+(IF\s+EXISTS\s+)?\"?([a-z][a-z0-9_]*)\"?$"#)
+            .map_err(|e| invalid(e.to_string()))?;
+    let drop_table_re =
+        Regex::new(r#"(?is)^DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?\"?([a-z][a-z0-9_]*)\"?$"#)
+            .map_err(|e| invalid(e.to_string()))?;
     let index_re =
         Regex::new(r"(?i)^CREATE\s+(UNIQUE\s+)?INDEX\s").map_err(|e| invalid(e.to_string()))?;
     let pk_re =
         Regex::new(r"(?i)PRIMARY\s+KEY\s*\(([^)]*)\)").map_err(|e| invalid(e.to_string()))?;
     let mut tables = BTreeMap::new();
     let mut added_columns: BTreeMap<String, Vec<Column>> = BTreeMap::new();
+    let mut dropped_columns: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut dropped_tables = Vec::new();
     for statement in split_sql(&cleaned, ';')? {
         let statement = statement.trim();
         if statement.is_empty() {
             continue;
         }
         if index_re.is_match(statement) {
+            continue;
+        }
+        if let Some(drop_caps) = drop_table_re.captures(statement) {
+            let table_name = drop_caps[1].to_owned();
+            quoted(&table_name)?;
+            dropped_tables.push(table_name);
             continue;
         }
         if let Some(alter_caps) = alter_re.captures(statement) {
@@ -422,24 +477,43 @@ fn parse(sql: &str, pg: bool) -> Result<ParsedMigration> {
             if clauses.is_empty() {
                 return Err(invalid("ALTER TABLE 缺少列定义"));
             }
-            let target = added_columns.entry(table_name.clone()).or_default();
             for clause in clauses {
                 let clause = clause.trim();
-                let col_caps = add_col_re.captures(clause).ok_or_else(|| {
-                    invalid("便携结构仅接受完整 CREATE TABLE/INDEX 或 ALTER TABLE ADD COLUMN，不执行数据修复或任意 SQL")
-                })?;
-                let (column, is_pk) = parse_column(&table_name, col_caps[1].trim(), pg)?;
-                if is_pk || column.generated_id {
-                    return Err(invalid(format!(
-                        "{table_name}：ALTER TABLE 不允许新增主键或自增列"
-                    )));
+                if let Some(col_caps) = add_col_re.captures(clause) {
+                    let (column, is_pk) = parse_column(&table_name, col_caps[1].trim(), pg)?;
+                    if is_pk || column.generated_id {
+                        return Err(invalid(format!(
+                            "{table_name}：ALTER TABLE 不允许新增主键或自增列"
+                        )));
+                    }
+                    added_columns
+                        .entry(table_name.clone())
+                        .or_default()
+                        .push(column);
+                } else if let Some(drop_caps) = drop_col_re.captures(clause) {
+                    if !pg && drop_caps.get(1).is_some() {
+                        return Err(invalid(format!(
+                            "{table_name}：SQLite 不支持 DROP COLUMN IF EXISTS"
+                        )));
+                    }
+                    let col_name = drop_caps[2].to_owned();
+                    quoted(&col_name)?;
+                    dropped_columns
+                        .entry(table_name.clone())
+                        .or_default()
+                        .push(col_name);
+                } else {
+                    return Err(invalid(
+                        "便携结构仅接受完整 CREATE TABLE/INDEX 或 ALTER TABLE ADD/DROP COLUMN，不执行数据修复或任意 SQL",
+                    ));
                 }
-                target.push(column);
             }
             continue;
         }
         let caps = table_re.captures(statement).ok_or_else(|| {
-            invalid("便携结构仅接受完整 CREATE TABLE/INDEX 或 ALTER TABLE ADD COLUMN，不执行数据修复或任意 SQL")
+            invalid(
+                "便携结构仅接受完整 CREATE TABLE/INDEX 或 ALTER TABLE ADD/DROP COLUMN，不执行数据修复或任意 SQL",
+            )
         })?;
         let name = caps[1].to_owned();
         quoted(&name)?;
@@ -500,6 +574,8 @@ fn parse(sql: &str, pg: bool) -> Result<ParsedMigration> {
     Ok(ParsedMigration {
         tables,
         added_columns,
+        dropped_columns,
+        dropped_tables,
     })
 }
 

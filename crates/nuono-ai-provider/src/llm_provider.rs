@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use nuono_ai::{
     AiConfig, AiError, AiService, ChatRequest, ChatResponse, ChatStreamChunk,
-    ChatStreamToolCallDelta, ChatToolCall, MessageRole, UsageInfo,
+    ChatStreamToolCallDelta, ChatToolCall, MessageRole,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,10 +120,7 @@ impl OpenAiCompatibleProvider {
         base_url: &str,
         provider_type: ProviderType,
     ) -> Result<Self, AiError> {
-        let api_key = api_key.as_ref().to_string();
-        if api_key.is_empty() {
-            return Err(AiError::InvalidApiKey);
-        }
+        let api_key = api_key.as_ref().trim().to_string();
 
         Ok(Self {
             client: shared_http_client()?,
@@ -501,9 +498,10 @@ impl AiService for OpenAiCompatibleProvider {
         let result = async {
             let response = self
                 .apply_extra_headers(
-                    self.client
-                        .post(self.chat_completions_url())
-                        .bearer_auth(&self.api_key),
+                    crate::with_optional_bearer(
+                        self.client.post(self.chat_completions_url()),
+                        &self.api_key,
+                    ),
                     request.session_id.as_deref(),
                 )
                 .json(&body)
@@ -512,8 +510,11 @@ impl AiService for OpenAiCompatibleProvider {
                 .map_err(request_error)?;
             let status = response.status();
             let text = read_bounded_response_text(response, status.is_success()).await?;
-            if let Ok(value) = serde_json::from_str::<Value>(&text) {
-                attempt.report(crate::usage::chat_usage(&value));
+            let reported_usage = serde_json::from_str::<Value>(&text)
+                .ok()
+                .map(|value| crate::usage::chat_usage(&value));
+            if let Some(usage) = reported_usage.clone() {
+                attempt.report(usage);
             }
             if !status.is_success() {
                 return Err(provider_error(status.as_u16(), &text));
@@ -538,13 +539,17 @@ impl AiService for OpenAiCompatibleProvider {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToOwned::to_owned);
+            let usage = reported_usage
+                .as_ref()
+                .and_then(crate::usage::usage_info_from_reported)
+                .unwrap_or_default();
             Ok(ChatResponse {
                 continuation: Vec::new(),
                 id: parsed.id.unwrap_or_default(),
                 model: parsed.model.unwrap_or(model_name),
                 content: choice.message.content.clone().unwrap_or_default(),
                 reasoning,
-                usage: parsed.usage.unwrap_or_default().into(),
+                usage,
                 finish_reason: choice.finish_reason.clone(),
                 tool_calls,
             })
@@ -623,9 +628,10 @@ impl OpenAiCompatibleProvider {
             loop {
                 let response = self
                     .apply_extra_headers(
-                        self.client
-                            .post(self.chat_completions_url())
-                            .bearer_auth(&self.api_key),
+                        crate::with_optional_bearer(
+                            self.client.post(self.chat_completions_url()),
+                            &self.api_key,
+                        ),
                         request.session_id.as_deref(),
                     )
                     .json(&body)
@@ -1064,9 +1070,21 @@ fn parse_stream_chunk(
             "Chat Completions 流失败：{error}"
         )));
     }
+    let chunk_usage = crate::usage::usage_info_from_reported(&crate::usage::chat_usage(&value));
     let parsed: ChatCompletionStreamChunk =
         serde_json::from_value(value).map_err(|e| AiError::ResponseParseFailed(e.to_string()))?;
     let Some(choice) = parsed.choices.first() else {
+        if let Some(usage) = chunk_usage {
+            return Ok(Some(ChatStreamChunk {
+                id: parsed.id.unwrap_or_default(),
+                model: parsed.model.unwrap_or_else(|| fallback_model.to_string()),
+                delta_content: String::new(),
+                delta_reasoning: String::new(),
+                finish_reason: None,
+                tool_call_deltas: Vec::new(),
+                usage: Some(usage),
+            }));
+        }
         return Ok(None);
     };
     let tool_call_deltas = choice
@@ -1105,6 +1123,7 @@ fn parse_stream_chunk(
         delta_reasoning,
         finish_reason: choice.finish_reason.clone(),
         tool_call_deltas,
+        usage: chunk_usage,
     }))
 }
 
@@ -1113,7 +1132,6 @@ struct ChatCompletionResponse {
     id: Option<String>,
     model: Option<String>,
     choices: Vec<ChatCompletionChoice>,
-    usage: Option<OpenAiUsage>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1178,23 +1196,6 @@ impl OpenAiToolCall {
 struct OpenAiFunctionCall {
     name: String,
     arguments: Option<String>,
-}
-
-#[derive(Debug, Deserialize, Default)]
-struct OpenAiUsage {
-    prompt_tokens: Option<u32>,
-    completion_tokens: Option<u32>,
-    total_tokens: Option<u32>,
-}
-
-impl From<OpenAiUsage> for UsageInfo {
-    fn from(value: OpenAiUsage) -> Self {
-        Self {
-            prompt_tokens: value.prompt_tokens.unwrap_or(0),
-            completion_tokens: value.completion_tokens.unwrap_or(0),
-            total_tokens: value.total_tokens.unwrap_or(0),
-        }
-    }
 }
 
 #[derive(Debug, Deserialize)]

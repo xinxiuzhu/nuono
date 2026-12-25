@@ -23,7 +23,6 @@ pub(crate) mod runtime_outbound;
 pub mod runtime_projection;
 pub mod runtime_stages;
 pub(crate) mod runtime_transport;
-pub mod subscribe;
 pub mod system_monitor;
 pub mod task_executor;
 pub mod template;
@@ -68,7 +67,6 @@ pub use runtime_stages::{
     PluginHostRuntimeStage, TriggerDispatchRuntimeStage, WaitSessionRuntimeStage,
 };
 pub use stats::CommandStatsManager;
-pub use subscribe::SubscribeManager;
 pub use system_monitor::{SystemMonitor, SystemStatus};
 pub use task_executor::{TaskExecutor, TaskFn, TaskMetadata, TaskResult, TaskStats, TaskStatus};
 pub use template::TemplateManager;

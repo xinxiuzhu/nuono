@@ -4,9 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use nuono_plugin::db::{PluginMigrationForBackend, PluginSqlValue};
 use nuono_plugin::orm::ConnectionTrait;
 use nuono_plugin::prelude::*;
-use nuono_plugin::{
-    ActorPermission, PluginSecretField, RuntimeBotRoute, Subscriptions, serde_json::json,
-};
+use nuono_plugin::{ActorPermission, PluginSecretField, RuntimeBotRoute, serde_json::json};
 use nuono_plugin_test::{TestBot, TestHost, group_event, private_event};
 
 #[derive(Debug, Clone, ConfigSchema)]
@@ -187,17 +185,18 @@ async fn sqlite_host_supports_migrations_sql_seaorm_transactions_secrets_state_a
     assert_eq!(orm_row.try_get::<i64>("", "cnt").unwrap(), 1);
 
     // 7. Subscriptions 订阅增删改查与路由发送。
-    let subs = Subscriptions::new(db.clone(), "demo_ledger");
+    let subs = mounted.context().subscriptions();
     let route = RuntimeBotRoute::new("qq_official", "inst-1", "bot-1");
     let sub_event = json!({
         "route": route,
-        "message_type": "private",
+        "message_type": "group",
+        "group_id": "group-openid-1",
         "user_id": "member-openid-1"
     });
-    subs.subscribe("daily_report", &Event::new(&sub_event), json!({"hour": 9}))
+    subs.subscribe_group("daily_report", &Event::new(&sub_event), json!({"hour": 9}))
         .await
         .unwrap();
-    let list = subs.list("daily_report").await.unwrap();
+    let list = subs.deliverable("daily_report").await.unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].data["hour"], 9);
     let mut sub_bot = TestBot::new();
@@ -206,11 +205,11 @@ async fn sqlite_host_supports_migrations_sql_seaorm_transactions_secrets_state_a
     let receipt = list[0].send(sub_bot.bot(), "每日账单汇总").await.unwrap();
     assert_eq!(receipt.message_ids, ["m-1"]);
     assert!(
-        subs.unsubscribe("daily_report", &Event::new(&sub_event))
+        subs.unsubscribe_group("daily_report", &Event::new(&sub_event))
             .await
             .unwrap()
     );
-    assert!(subs.list("daily_report").await.unwrap().is_empty());
+    assert!(subs.deliverable("daily_report").await.unwrap().is_empty());
 
     // 8. 停用后重新挂载到同一 SQLite 宿主：迁移幂等，已提交表数据与状态保留。
     mounted.shutdown().await.unwrap();

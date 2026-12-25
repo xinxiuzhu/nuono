@@ -165,6 +165,7 @@ pub struct PluginInfoView {
     pub optional_dependencies: Vec<String>,
     pub message_listener: Option<crate::plugin::PluginMessageListener>,
     pub help: Option<nuono_plugin::help::PluginHelp>,
+    pub subscription_topics: Vec<nuono_plugin::SubscriptionTopicSpec>,
     pub enabled: bool,
     pub config_schema: serde_json::Value,
 }
@@ -180,6 +181,7 @@ impl Default for PluginInfoView {
             optional_dependencies: Vec::new(),
             message_listener: None,
             help: None,
+            subscription_topics: Vec::new(),
             enabled: false,
             config_schema: serde_json::json!({}),
         }
@@ -230,6 +232,7 @@ pub struct PluginHost {
     pub wait_manager: Arc<WaitManager>,
     tool_registry: Arc<ToolRegistry>,
     agent_runtime: Arc<std::sync::RwLock<Option<crate::agent::AgentRuntime>>>,
+    runtime_config: Arc<std::sync::RwLock<Option<Arc<crate::config::ConfigManager>>>>,
     pub framework_control: FrameworkControl,
     action_router: Arc<crate::core::RuntimeActionRouter>,
     config_manager: RwLock<Option<Arc<crate::config::PluginConfigManager>>>,
@@ -291,6 +294,7 @@ mod account_conversations;
 mod business;
 mod embeddings;
 mod hosted;
+mod llm;
 use hosted::{
     ACTIVATION_TIMEOUT, ActivationGuard, HostedPlugin, InvocationEpoch, LIFECYCLE_TIMEOUT,
     PluginInvocation,
@@ -317,6 +321,7 @@ mod web_pages;
 pub use web_pages::PluginWebPageView;
 mod runtime;
 mod status;
+mod subscriptions;
 pub use status::{MAX_PLUGIN_STATUS_ROWS, PluginStatusAvailability, PluginStatusRow};
 #[cfg(test)]
 #[path = "../../../tests/unit/core/plugin_host/tests.rs"]

@@ -54,7 +54,6 @@ impl CompanionCard {
             voice_id: None,
             scope: crate::persona::PersonaScope::AssignedGroups,
             trigger_keywords: Vec::new(),
-            poke_enabled: false,
             capability_tier: crate::persona::PersonaCapabilityTier::FollowGlobal,
             output_mode: crate::persona::PersonaOutputMode::FollowGlobal,
             quote_reply: crate::persona::PersonaQuoteReply::FollowGlobal,

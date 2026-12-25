@@ -247,6 +247,7 @@ pub async fn apply(conn: &DatabaseConnection, data: &Path, reviewed: &PurgePlan)
     for table in [
         "nuono_plugin_overrides",
         "nuono_plugin_scope_targets",
+        "nuono_plugin_subscriptions",
         "nuono_plugin_kv",
         "nuono_plugin_migrations",
     ] {

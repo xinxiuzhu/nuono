@@ -84,6 +84,7 @@ pub(super) struct PluginDeclaration {
     pub(super) storage: nuono_host_ext::storage_manifest::PluginStorageDeclaration,
     pub(super) service_config: ServicePolicy,
     pub(super) help: Option<nuono_plugin::help::PluginHelp>,
+    pub(super) subscription_topics: Vec<nuono_plugin::SubscriptionTopicSpec>,
     pub(super) message_listener: Option<crate::plugin::PluginMessageListener>,
     pub(super) config_default: Value,
     pub(super) config_version: i64,
@@ -210,6 +211,7 @@ fn collect_named_declaration(
     if let Some(help) = &help {
         help.validate()?;
     }
+    let subscription_topics = validated_subscription_topics(&name, plugin.subscription_topics())?;
     let mut service_config = plugin.service_config();
     service_config.auto_listen_enabled = message_listener
         .as_ref()
@@ -234,6 +236,7 @@ fn collect_named_declaration(
         storage,
         service_config,
         help,
+        subscription_topics,
         message_listener,
         config_default: nuono_plugin::config_validation::config_defaults(&fields),
         config_version: plugin.config_version(),
@@ -283,6 +286,39 @@ fn validate_dependencies(
         }
     }
     Ok((required, optional))
+}
+
+/// 校验插件声明的订阅主题元数据：主题名与标题必填、不能重复、且至少支持一种目标类型。
+fn validated_subscription_topics(
+    plugin_name: &str,
+    topics: Vec<nuono_plugin::SubscriptionTopicSpec>,
+) -> crate::error::Result<Vec<nuono_plugin::SubscriptionTopicSpec>> {
+    let mut seen = std::collections::HashSet::new();
+    for spec in &topics {
+        let topic = spec.topic.trim();
+        if topic.is_empty() || topic.len() > 128 || topic.contains('\0') {
+            return Err(crate::error::NuonoError::Validation(format!(
+                "插件 {plugin_name} 声明了无效订阅主题名: {:?}",
+                spec.topic
+            )));
+        }
+        if spec.title.trim().is_empty() {
+            return Err(crate::error::NuonoError::Validation(format!(
+                "插件 {plugin_name} 的订阅主题 {topic} 缺少展示标题"
+            )));
+        }
+        if spec.supported_targets.is_empty() {
+            return Err(crate::error::NuonoError::Validation(format!(
+                "插件 {plugin_name} 的订阅主题 {topic} 未声明支持的投递目标类型"
+            )));
+        }
+        if !seen.insert(topic.to_owned()) {
+            return Err(crate::error::NuonoError::Validation(format!(
+                "插件 {plugin_name} 重复声明订阅主题: {topic}"
+            )));
+        }
+    }
+    Ok(topics)
 }
 
 /// 按强依赖与可选依赖对本批候选插件执行拓扑排序（Kahn 算法）。

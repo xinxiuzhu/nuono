@@ -88,10 +88,6 @@ pub enum ScheduledAction {
         target_id: String,
         message: String,
     },
-    PushSubscribe {
-        topic: String,
-        message: String,
-    },
 }
 
 fn invalid(message: impl Into<String>) -> NuonoError {
@@ -116,7 +112,7 @@ pub fn parse_action(action_type: &str, params: Option<&str>) -> Result<Scheduled
             request: Box::new(request),
         });
     }
-    if !matches!(action_type, "send_message" | "push_subscribe") {
+    if action_type != "send_message" {
         return Err(invalid(format!("不支持的定时任务动作类型: {action_type}")));
     }
     let params: Value =
@@ -127,28 +123,19 @@ pub fn parse_action(action_type: &str, params: Option<&str>) -> Result<Scheduled
     }
     let message = required_string(&params, "message")?.to_owned();
     crate::managed_messages::validate_text(&message)?;
-    match action_type {
-        "send_message" => {
-            let target_type = required_string(&params, "target_type")?;
-            if !matches!(target_type, "group" | "user" | "private") {
-                return Err(invalid(
-                    "定时任务 target_type 必须是 group、user 或 private",
-                ));
-            }
-            let target_id = required_string(&params, "target_id")?;
-            positive_id(target_id, "target_id")?;
-            Ok(ScheduledAction::SendMessage {
-                target_type: target_type.to_owned(),
-                target_id: target_id.to_owned(),
-                message,
-            })
-        }
-        "push_subscribe" => Ok(ScheduledAction::PushSubscribe {
-            topic: required_string(&params, "topic")?.to_owned(),
-            message,
-        }),
-        _ => unreachable!("supported actions were checked above"),
+    let target_type = required_string(&params, "target_type")?;
+    if !matches!(target_type, "group" | "user" | "private") {
+        return Err(invalid(
+            "定时任务 target_type 必须是 group、user 或 private",
+        ));
     }
+    let target_id = required_string(&params, "target_id")?;
+    positive_id(target_id, "target_id")?;
+    Ok(ScheduledAction::SendMessage {
+        target_type: target_type.to_owned(),
+        target_id: target_id.to_owned(),
+        message,
+    })
 }
 
 fn positive_id(value: &str, field: &str) -> Result<()> {
@@ -380,7 +367,9 @@ mod tests {
             );
         }
         assert!(parse_action("run_sop", Some("{}")).is_err());
-        assert!(parse_action("push_subscribe", Some(r#"{"topic":"","message":"hi"}"#)).is_err());
+        assert!(
+            parse_action("push_subscribe", Some(r#"{"topic":"news","message":"hi"}"#)).is_err()
+        );
     }
 
     #[test]
@@ -399,17 +388,6 @@ mod tests {
                 }
             );
         }
-        assert_eq!(
-            parse_action(
-                "push_subscribe",
-                Some(r#"{"topic":"news","message":"hello"}"#)
-            )
-            .unwrap(),
-            ScheduledAction::PushSubscribe {
-                topic: "news".into(),
-                message: "hello".into()
-            }
-        );
     }
 
     #[test]

@@ -301,7 +301,17 @@ pub(crate) fn route_capability(method: &axum::http::Method, path: &str) -> Capab
             [gid, "subscriptions"] if !gid.is_empty() && *method == Method::GET => {
                 return Capability::ViewGroups;
             }
-            [gid, "subscriptions"] if !gid.is_empty() && *method == Method::DELETE => {
+            [gid, "subscriptions"] if !gid.is_empty() && *method == Method::POST => {
+                return Capability::ManageGroups;
+            }
+            [gid, "subscriptions", sub_id]
+                if !gid.is_empty() && !sub_id.is_empty() && *method == Method::DELETE =>
+            {
+                return Capability::ManageGroups;
+            }
+            [gid, "subscriptions", sub_id, "toggle"]
+                if !gid.is_empty() && !sub_id.is_empty() && *method == Method::POST =>
+            {
                 return Capability::ManageGroups;
             }
             [gid, "authorizations"]

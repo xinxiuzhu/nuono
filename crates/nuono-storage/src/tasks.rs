@@ -399,15 +399,15 @@ mod tests {
             ("action_type", "好".repeat(MAX_ACTION_TYPE_BYTES / 3 + 1)),
             ("bot_id", "1".repeat(MAX_BOT_ID_BYTES + 1)),
             // 即使截取后的前 65537 个字符恰好构成合法 JSON（例如尾部追加了大量空格），字节长度校验也必须拒绝，绝不能静默执行被截断的任务定义。
-            ("action_params", format!("{}{}", r#"{"topic":"news","message":"hello"}"#, " ".repeat(MAX_ACTION_PARAMS_BYTES * 2))),
+            ("action_params", format!("{}{}", SEND_PARAMS, " ".repeat(MAX_ACTION_PARAMS_BYTES * 2))),
             // 字符数未超过 65537 但 UTF-8 字节数超过 65536 的多字节文本：即使 SQL 的 SUBSTR 未截断它，Rust 侧的字节长度校验也必须拒绝。
-            ("action_params", serde_json::json!({"topic":"news", "message":"好".repeat(MAX_ACTION_PARAMS_BYTES / 3 + 1)}).to_string()),
+            ("action_params", serde_json::json!({"target_type":"group","target_id":"42","message":"好".repeat(MAX_ACTION_PARAMS_BYTES / 3 + 1)}).to_string()),
         ] {
             let mut row = scheduled_tasks::ActiveModel {
                 name: Set("legacy oversized".into()),
                 cron_expr: Set("0 0 * * * *".into()),
-                action_type: Set("push_subscribe".into()),
-                action_params: Set(Some(r#"{"topic":"news","message":"hello"}"#.into())),
+                action_type: Set("send_message".into()),
+                action_params: Set(Some(SEND_PARAMS.into())),
                 bot_id: Set(None),
                 enabled: Set(Some(true)),
                 ..Default::default()
@@ -504,10 +504,10 @@ mod tests {
                 None,
             ),
             (
-                "bad topic",
+                "retired push_subscribe",
                 "0 0 * * * *",
                 "push_subscribe",
-                Some(r#"{"topic":" ","message":"hello"}"#),
+                Some(r#"{"topic":"news","message":"hello"}"#),
                 None,
             ),
             (

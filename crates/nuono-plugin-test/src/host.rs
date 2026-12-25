@@ -19,14 +19,14 @@ use serde_json::Value;
 use crate::MountedTestPlugin;
 
 enum HostBackend {
-    Memory(MemoryState),
+    Memory(MemoryState, crate::subscriptions::MemorySubscriptions),
     Sqlite(nuono_storage::Database),
 }
 
 impl std::fmt::Debug for HostBackend {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Memory(_) => f.write_str("Memory"),
+            Self::Memory(_, _) => f.write_str("Memory"),
             Self::Sqlite(_) => f.write_str("Sqlite"),
         }
     }
@@ -42,11 +42,22 @@ impl std::fmt::Debug for HostBackend {
 ///
 /// `data_dir` 是自动回收的临时目录，测试中须让本对象比挂载结果或上下文活得更久。
 /// HTTP 句柄是 SDK 的真实客户端，不会拦截插件主动发起的外部请求。
-#[derive(Debug)]
 pub struct TestHost {
     backend: HostBackend,
     services: nuono_plugin::PluginServiceRegistry,
+    llm: Option<Arc<dyn nuono_plugin::llm::PluginLlmPort>>,
     directory: tempfile::TempDir,
+}
+
+impl std::fmt::Debug for TestHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TestHost")
+            .field("backend", &self.backend)
+            .field("services", &self.services)
+            .field("has_llm", &self.llm.is_some())
+            .field("directory", &self.directory)
+            .finish()
+    }
 }
 
 impl TestHost {
@@ -56,8 +67,12 @@ impl TestHost {
     /// 临时目录无法创建时返回错误。
     pub fn new() -> std::io::Result<Self> {
         Ok(Self {
-            backend: HostBackend::Memory(MemoryState::default()),
+            backend: HostBackend::Memory(
+                MemoryState::default(),
+                crate::subscriptions::MemorySubscriptions::default(),
+            ),
             services: nuono_plugin::PluginServiceRegistry::new(),
+            llm: None,
             directory: tempfile::tempdir()?,
         })
     }
@@ -80,8 +95,16 @@ impl TestHost {
         Ok(Self {
             backend: HostBackend::Sqlite(db),
             services: nuono_plugin::PluginServiceRegistry::new(),
+            llm: None,
             directory,
         })
+    }
+
+    /// 挂载测试用无状态大模型补全端口，供离线单测验证依赖 `ctx.llm()` 的插件逻辑。
+    #[must_use]
+    pub fn with_llm(mut self, port: impl nuono_plugin::llm::PluginLlmPort + 'static) -> Self {
+        self.llm = Some(Arc::new(port));
+        self
     }
 
     /// 返回当前测试宿主共享的插件服务注册表。
@@ -102,7 +125,7 @@ impl TestHost {
     ) -> NuonoResult<()> {
         let canonical = plugin_secret_canonical_key(plugin_id, field_key)?;
         match &self.backend {
-            HostBackend::Memory(_) => Err(unsupported()),
+            HostBackend::Memory(_, _) => Err(unsupported()),
             HostBackend::Sqlite(db) => {
                 db.sync_plugin(plugin_id, "0.0.0-test", &Value::Object(Default::default()))
                     .await?;
@@ -150,7 +173,7 @@ impl TestHost {
         let has_storage =
             !descriptor.migrations.is_empty() || descriptor.storage_declaration.is_some();
         match &self.backend {
-            HostBackend::Memory(_) => {
+            HostBackend::Memory(_, _) => {
                 if has_storage {
                     return Err(NuonoError::DatabaseQuery(
                         "内存模式 TestHost::new() 不支持数据库迁移；请改用 TestHost::with_sqlite().await"
@@ -201,7 +224,7 @@ impl TestHost {
     /// 数据库连接关闭失败时返回错误。
     pub async fn shutdown(self) -> NuonoResult<()> {
         match self.backend {
-            HostBackend::Memory(_) => Ok(()),
+            HostBackend::Memory(_, _) => Ok(()),
             HostBackend::Sqlite(db) => db.shutdown().await,
         }
     }
@@ -212,18 +235,26 @@ impl TestHost {
         config: Value,
         secret_fields: Vec<PluginSecretField>,
     ) -> NuonoResult<PluginContext> {
-        let (db, secrets) = match &self.backend {
-            HostBackend::Memory(store) => (
+        let (db, secrets, subscriptions) = match &self.backend {
+            HostBackend::Memory(store, subs) => (
                 Database::for_plugin(store.clone(), plugin_name),
                 PluginSecretStore::new(store.clone(), plugin_name, secret_fields),
+                crate::subscriptions::for_memory(subs.clone(), plugin_name),
             ),
             HostBackend::Sqlite(db) => (
                 Database::for_plugin(db.clone(), plugin_name),
                 PluginSecretStore::new(db.clone(), plugin_name, secret_fields),
+                crate::subscriptions::for_sqlite(db.clone(), plugin_name),
             ),
         };
         let http = PluginHttpClient::new();
         let data_dir = self.directory.path().join(plugin_name);
+        let tasks = Arc::new(nuono_plugin::PluginTaskScope::new(plugin_name));
+        let llm = self
+            .llm
+            .clone()
+            .map(|port| nuono_plugin::llm::PluginLlm::from_port(port, tasks.clone()))
+            .unwrap_or_default();
         Ok(PluginContext::from_parts(
             nuono_plugin::plugin::PluginContextParts {
                 db,
@@ -238,6 +269,8 @@ impl TestHost {
                 bot: None,
                 http,
                 embeddings: Default::default(),
+                llm,
+                subscriptions,
                 account_conversations: nuono_plugin::agent::account::AccountConversations::new(
                     UnavailableConversations,
                 ),
@@ -245,7 +278,7 @@ impl TestHost {
                 cooldown_tracker: Arc::new(nuono_plugin::core::CooldownTracker::new()),
                 command_stats: Arc::new(nuono_plugin::core::CommandStatsManager::new()),
                 framework_control: nuono_plugin::core::framework_control::FrameworkControl::new(),
-                tasks: Arc::new(nuono_plugin::PluginTaskScope::new(plugin_name)),
+                tasks,
                 media_links: Default::default(),
                 services: self.services.clone(),
             },

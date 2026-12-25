@@ -593,6 +593,11 @@ impl TryFrom<OutboundAction> for LegacyAction {
                     action: "react".to_string(),
                 });
             }
+            OutboundAction::Poke { .. } => {
+                return Err(LegacyProjectionError::UnsupportedAction {
+                    action: "poke".to_string(),
+                });
+            }
             _ => {
                 return Err(LegacyProjectionError::UnsupportedAction {
                     action: "unknown".to_string(),

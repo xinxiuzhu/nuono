@@ -19,7 +19,6 @@ pub mod plugin_configuration;
 pub mod plugin_debug;
 pub mod plugins;
 pub mod privacy_journal;
-pub mod pubsub;
 pub mod scheduler;
 pub mod security;
 pub mod stats;

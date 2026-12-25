@@ -332,6 +332,12 @@ pub trait AgentTool: Send + Sync {
         None
     }
 
+    /// 判断该工具在当前会话上下文中是否可用（例如依赖特定平台能力或会话类型）。
+    /// 返回 `false` 时，宿主会向模型隐藏该工具，并在规划与执行阶段拒绝直接调用。
+    fn is_available(&self, _ctx: &AgentContext) -> bool {
+        true
+    }
+
     /// 为本次调用声明共享资源。默认独占；仅在完整声明冲突资源后启用并发。
     /// 声明由宿主代码产生，必须在本次调用期间稳定；模型参数不能自行授权并发。
     fn scheduling(&self, _ctx: &AgentContext, _input: &Value) -> ToolScheduling {

@@ -143,6 +143,7 @@ pub(super) async fn verify_core_account_coverage(
                 | ("nuono_platform_identities", "user_id")
                 | ("nuono_plugin_overrides", "user_id")
                 | ("nuono_plugin_scope_targets", "user_id")
+                | ("nuono_plugin_subscriptions", "owner_user_id")
                 | ("nuono_group_authorizations", "user_id" | "issuer_user_id")
                 | ("nuono_ai_personas", "owner_user_id")
                 | (
@@ -224,6 +225,17 @@ pub(super) async fn merge_plan(
             .await?,
         );
     }
+    core.insert(
+        "nuono_plugin_subscriptions".to_owned(),
+        snapshot_declared(
+            tx,
+            &schema,
+            "nuono_plugin_subscriptions",
+            "owner_user_id IN ($1,$2)",
+            vec![source.id.into(), target.id.into()],
+        )
+        .await?,
+    );
     {
         let (scope_sql, mut values) = scope_filter("native_chat_id", source.id, target.id);
         values.push(source.id.into());

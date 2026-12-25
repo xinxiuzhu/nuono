@@ -53,6 +53,7 @@ impl PluginHost {
                             .collect(),
                         message_listener: plugin.message_listener(),
                         help: plugin.help(),
+                        subscription_topics: plugin.subscription_topics(),
                         ..PluginInfoView::default()
                     })
                 })
@@ -142,6 +143,7 @@ fn declaration_info(declaration: &PluginDeclaration) -> PluginInfoView {
         optional_dependencies: declaration.optional_dependencies.clone(),
         message_listener: declaration.message_listener.clone(),
         help: declaration.help.clone(),
+        subscription_topics: declaration.subscription_topics.clone(),
         ..PluginInfoView::default()
     }
 }

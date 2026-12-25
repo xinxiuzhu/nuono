@@ -40,14 +40,10 @@ impl ImageGenPort for HostImageGenerator {
             .ok_or_else(|| NuonoError::ConfigValidation("未找到指定的文生图模型".into()))?;
         if !model.ready_for(crate::db::ModelCapability::ImageGen) {
             return Err(NuonoError::ConfigValidation(
-                "当前文生图模型未启用或所属渠道缺少有效密钥".into(),
+                "当前文生图模型未启用或所属渠道不可用".into(),
             ));
         }
-        let api_key = model
-            .api_key
-            .as_deref()
-            .filter(|k| !k.trim().is_empty())
-            .ok_or_else(|| NuonoError::ConfigValidation("文生图渠道缺少 API Key".into()))?;
+        let api_key = model.api_key.as_deref().map(str::trim).unwrap_or_default();
         let client = self
             .http
             .as_ref()

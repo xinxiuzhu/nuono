@@ -94,6 +94,7 @@ impl AiService for Script {
                 delta_reasoning: response.reasoning.unwrap_or_default(),
                 finish_reason: Some("stop".into()),
                 tool_call_deltas: Vec::new(),
+                usage: Some(response.usage),
             }))
             .unwrap();
             return Ok(rx);
@@ -288,6 +289,7 @@ fn step(text: &str, calls: Vec<ChatToolCall>) -> Step {
                 prompt_tokens: 20,
                 completion_tokens: 10,
                 total_tokens: 30,
+                cached_input_tokens: None,
             },
             finish_reason: Some(
                 if calls.is_empty() {
@@ -3931,6 +3933,7 @@ async fn persona_sticker_prompt_and_reply_extraction_work_in_chat_only_mode() {
         PersonaSticker {
             id: PERSONA_B.into(),
             label: "开心".into(),
+            description: String::new(),
             filename: format!("{PERSONA_B}.png"),
         },
         1,

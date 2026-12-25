@@ -421,6 +421,8 @@ impl AgentRuntime {
                                 reasoning: None,
                                 elapsed_ms: Some(execution.elapsed_ms),
                                 tokens: None,
+                                prompt_tokens: None,
+                                cached_tokens: None,
                             },
                         );
                         if execution.status == ToolExecutionStatus::PendingApproval {
@@ -532,7 +534,7 @@ impl AgentRuntime {
                 let mut plugin_allowed_cache = std::collections::HashMap::<String, bool>::new();
                 for tool in self
                     .tool_registry
-                    .chat_tools_with_memory(autonomy, cfg.agent_memory_enabled)
+                    .chat_tools_for_context(&state.context, autonomy, cfg.agent_memory_enabled)
                     .into_iter()
                     .filter(|tool| {
                         !readonly_subset
@@ -666,10 +668,7 @@ impl AgentRuntime {
                 let round_budget =
                     crate::context::ContextBudget::new(active_window, persona_max_output);
                 crate::context::fold_stale_tool_outputs(&mut state.messages, &round_budget);
-                let mut messages = state.messages.clone();
-                if let Some(prompt) = self.tool_compat_prompt(autonomy, &tools) {
-                    messages.insert(0, ChatMessage::system(prompt));
-                }
+                let messages = state.messages.clone();
                 let history_session = history_session(&run, &state);
                 let request = ChatRequest::new(messages)
                     .with_model(ai_cfg.model.clone())
@@ -794,6 +793,8 @@ impl AgentRuntime {
                                     reasoning: None,
                                     elapsed_ms: Some(round_elapsed_ms),
                                     tokens: None,
+                                    prompt_tokens: None,
+                                    cached_tokens: None,
                                 },
                             );
                             return self
@@ -821,6 +822,8 @@ impl AgentRuntime {
                                 reasoning: None,
                                 elapsed_ms: Some(round_elapsed_ms),
                                 tokens: None,
+                                prompt_tokens: None,
+                                cached_tokens: None,
                             },
                         );
                         return self
@@ -854,6 +857,8 @@ impl AgentRuntime {
                                 reasoning: None,
                                 elapsed_ms: Some(round_elapsed_ms),
                                 tokens: None,
+                                prompt_tokens: None,
+                                cached_tokens: None,
                             },
                         );
                         return self
@@ -883,6 +888,14 @@ impl AgentRuntime {
                         .saturating_add(response.usage.completion_tokens),
                 );
                 state.tokens = state.tokens.saturating_add(u64::from(used));
+                let round_prompt_tokens = u64::from(response.usage.prompt_tokens);
+                let round_cached_tokens = response.usage.cached_input_tokens.map(u64::from);
+                if round_prompt_tokens > 0 {
+                    state.prompt_tokens = state.prompt_tokens.saturating_add(round_prompt_tokens);
+                }
+                if let Some(cached) = round_cached_tokens {
+                    state.cached_tokens = state.cached_tokens.saturating_add(cached);
+                }
                 let round_model = (!response.model.trim().is_empty())
                     .then(|| response.model.clone())
                     .or_else(|| state.diagnostics.as_ref().map(|d| d.model.clone()));
@@ -917,6 +930,8 @@ impl AgentRuntime {
                                 reasoning: Some(reasoning),
                                 elapsed_ms: Some(round_elapsed_ms),
                                 tokens: Some(u64::from(used)),
+                                prompt_tokens: None,
+                                cached_tokens: None,
                             },
                         );
                     }
@@ -933,6 +948,8 @@ impl AgentRuntime {
                             reasoning: None,
                             elapsed_ms: Some(round_elapsed_ms),
                             tokens: Some(u64::from(used)),
+                            prompt_tokens: (round_prompt_tokens > 0).then_some(round_prompt_tokens),
+                            cached_tokens: round_cached_tokens,
                         },
                     );
                     // 最终推理期间到达的输入再给一轮，而不是直接丢弃。
@@ -997,7 +1014,10 @@ impl AgentRuntime {
                             .await;
                     }
                 }
-                if round_reasoning.is_some() || !response.content.trim().is_empty() {
+                if round_reasoning.is_some()
+                    || !response.content.trim().is_empty()
+                    || round_cached_tokens.is_some()
+                {
                     push_trace_step(
                         &mut state.trace,
                         RunTraceStep {
@@ -1012,6 +1032,8 @@ impl AgentRuntime {
                             reasoning: round_reasoning,
                             elapsed_ms: Some(round_elapsed_ms),
                             tokens: Some(u64::from(used)),
+                            prompt_tokens: (round_prompt_tokens > 0).then_some(round_prompt_tokens),
+                            cached_tokens: round_cached_tokens,
                         },
                     );
                 }

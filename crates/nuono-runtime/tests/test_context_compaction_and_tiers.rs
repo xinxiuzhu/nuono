@@ -52,6 +52,7 @@ impl ScriptedModel {
                 prompt_tokens: 10,
                 completion_tokens: 5,
                 total_tokens: 15,
+                cached_input_tokens: None,
             },
             finish_reason: Some("stop".into()),
             tool_calls: Vec::new(),
@@ -69,6 +70,7 @@ impl ScriptedModel {
                 prompt_tokens: 10,
                 completion_tokens: 5,
                 total_tokens: 15,
+                cached_input_tokens: None,
             },
             finish_reason: Some("tool_calls".into()),
             tool_calls: vec![ChatToolCall {
@@ -103,6 +105,7 @@ impl AiService for ScriptedModel {
                     prompt_tokens: 10,
                     completion_tokens: 5,
                     total_tokens: 15,
+                    cached_input_tokens: None,
                 },
                 finish_reason: Some("stop".into()),
                 tool_calls: Vec::new(),

@@ -41,6 +41,8 @@ async fn authorize_request(
 pub(super) struct PersonaStickerResponse {
     id: String,
     label: String,
+    description: String,
+    tagged: bool,
     url: String,
 }
 
@@ -60,7 +62,6 @@ pub(super) struct PersonaResponse {
     voice_id: Option<String>,
     scope: PersonaScope,
     trigger_keywords: Vec<String>,
-    poke_enabled: bool,
     capability_tier: PersonaCapabilityTier,
     output_mode: PersonaOutputMode,
     quote_reply: PersonaQuoteReply,
@@ -89,13 +90,18 @@ impl From<PersonaRecord> for PersonaResponse {
         let stickers = record
             .stickers
             .into_iter()
-            .map(|sticker| PersonaStickerResponse {
-                url: format!(
-                    "/api/ai/personas/{}/stickers/{}?v={}",
-                    record.id, sticker.id, sticker.filename
-                ),
-                id: sticker.id,
-                label: sticker.label,
+            .map(|sticker| {
+                let tagged = sticker.is_tagged();
+                PersonaStickerResponse {
+                    url: format!(
+                        "/api/ai/personas/{}/stickers/{}?v={}",
+                        record.id, sticker.id, sticker.filename
+                    ),
+                    id: sticker.id,
+                    label: sticker.label,
+                    description: sticker.description,
+                    tagged,
+                }
             })
             .collect();
         Self {
@@ -113,7 +119,6 @@ impl From<PersonaRecord> for PersonaResponse {
             voice_id: record.voice_id,
             scope: record.scope,
             trigger_keywords: record.trigger_keywords,
-            poke_enabled: record.poke_enabled,
             capability_tier: record.capability_tier,
             output_mode: record.output_mode,
             quote_reply: record.quote_reply,
@@ -153,8 +158,6 @@ struct PersonaWrite {
     scope: PersonaScope,
     #[serde(default)]
     trigger_keywords: Vec<String>,
-    #[serde(default)]
-    poke_enabled: bool,
     #[serde(default)]
     capability_tier: PersonaCapabilityTier,
     #[serde(default)]
@@ -201,7 +204,6 @@ impl PersonaWrite {
             voice_id: self.voice_id,
             scope: self.scope,
             trigger_keywords: self.trigger_keywords,
-            poke_enabled: self.poke_enabled,
             capability_tier: self.capability_tier,
             output_mode: self.output_mode,
             quote_reply: self.quote_reply,

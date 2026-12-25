@@ -16,6 +16,121 @@ pub struct ModelTestOutcome {
     pub detail: String,
 }
 
+/// AI 视觉识别生成的角色表情包标签与语境说明建议。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct StickerTagSuggestion {
+    pub label: String,
+    pub description: String,
+}
+
+/// 使用已启用的视觉对话模型自动识别表情包情绪标签与适用语境。
+pub async fn auto_tag_sticker_image(
+    db: &Database,
+    config: &ConfigManager,
+    image_data_uri: &str,
+    persona_name: &str,
+    existing_labels: &[String],
+) -> Result<StickerTagSuggestion> {
+    let cfg = config.get().await;
+    let model = select_vision_model(db, &cfg.ai).await?.ok_or_else(|| {
+        NuonoError::Conflict(
+            "未找到可用的视觉对话模型，请先在「模型与渠道」中启用至少一个支持图片识别的对话模型"
+                .into(),
+        )
+    })?;
+    let (provider, _) = provider_from_record_with_source(db, &model, None, "sticker_auto_tag")?;
+
+    let mut prompt = format!(
+        "请识别这张聊天表情包（所属角色：{}），为聊天机器人提炼一个情绪标签和适用语境说明。\n\
+         严格只输出一个 JSON 对象，不要包含额外解释或代码块以外的内容：\n\
+         {{\"label\":\"2到6字中文情绪或反应标签\",\"description\":\"10到35字简短画面或适用场景说明\"}}\n\
+         要求：\n\
+         1. label 简洁直观（如：开心、委屈、无语、点赞、贴贴、疑惑、震惊、害羞、破防、摸鱼、嘲讽、晚安），不要包含方括号、标点或换行。\n\
+         2. description 概括画面表情动作、图中文字（如有）及适合什么时候发送，不要包含方括号或换行。",
+        persona_name.trim()
+    );
+    let sample_labels: Vec<&str> = existing_labels
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .take(40)
+        .collect();
+    if !sample_labels.is_empty() {
+        prompt.push_str(&format!(
+            "\n3. 该角色已有标签：{}。若这张图表达的情绪与已有标签高度一致，可优先复用以保持归类统一；若不同则起一个更贴切的新标签。",
+            sample_labels.join("、")
+        ));
+    }
+
+    let request = ChatRequest::new(vec![
+        ChatMessage::system(
+            "你是精准的表情包标注助手，只输出合法 JSON 对象，键名为 label 和 description。",
+        ),
+        ChatMessage::user(prompt).with_images(vec![image_data_uri.to_owned()]),
+    ])
+    .with_max_tokens(200)
+    .with_temperature(0.2);
+
+    let response = tokio::time::timeout(Duration::from_secs(45), provider.chat(request))
+        .await
+        .map_err(|_| NuonoError::Timeout("AI 识别表情包超时".into()))?
+        .map_err(|error| NuonoError::Http(format!("AI 识别表情包失败：{error}")))?;
+    parse_sticker_tag_suggestion(&response.content)
+}
+
+fn sanitize_sticker_field(raw: &str, max_chars: usize) -> String {
+    raw.chars()
+        .map(|ch| {
+            if matches!(ch, '\n' | '\r' | '\0' | '[' | ']' | '【' | '】') {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(max_chars)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+fn parse_sticker_tag_suggestion(raw: &str) -> Result<StickerTagSuggestion> {
+    #[derive(serde::Deserialize)]
+    struct RawSuggestion {
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        description: String,
+    }
+
+    let trimmed = raw.trim();
+    let json_slice = match (trimmed.find('{'), trimmed.rfind('}')) {
+        (Some(start), Some(end)) if start < end => &trimmed[start..=end],
+        _ => {
+            return Err(NuonoError::Http(
+                "AI 返回的识别结果不是有效 JSON，请重试或手动填写标签".into(),
+            ));
+        }
+    };
+    let parsed: RawSuggestion = serde_json::from_str(json_slice)
+        .map_err(|_| NuonoError::Http("AI 返回的识别结果解析失败，请重试或手动填写标签".into()))?;
+    let label = sanitize_sticker_field(&parsed.label, 24);
+    if label.is_empty() {
+        return Err(NuonoError::Http(
+            "AI 未识别出有效的情绪标签，请重试或手动填写".into(),
+        ));
+    }
+    let description = sanitize_sticker_field(&parsed.description, 80);
+    let label = nuono_app::persona::validate_sticker_label(&label)?;
+    let description = nuono_app::persona::validate_sticker_description(&description)?;
+    Ok(StickerTagSuggestion { label, description })
+}
+
 /// 为一次管理对话构造 Provider，并返回本次请求使用的模型名。
 ///
 /// 只读取配置与模型记录，不发送 AI 请求，也不依赖 HTTP 请求或服务状态类型。
@@ -40,12 +155,7 @@ pub async fn build_chat_provider(
     if !cfg.ai.enabled {
         return Err(NuonoError::Conflict("AI 功能未启用".into()));
     }
-    if let Some(model) = select_routed_model(db, &cfg.ai.chat_model_alias, &cfg.ai).await?
-        && model
-            .api_key
-            .as_deref()
-            .is_some_and(|key| !key.trim().is_empty())
-    {
+    if let Some(model) = select_routed_model(db, &cfg.ai.chat_model_alias, &cfg.ai).await? {
         return provider_from_record(db, &model, model_override);
     }
     let ai_cfg = cfg
@@ -94,12 +204,7 @@ pub async fn test_model_connection(db: &Database, model_id: i64) -> Result<Model
             })
         }
         ModelCapability::Embedding => {
-            let api_key = model
-                .api_key
-                .as_deref()
-                .map(str::trim)
-                .filter(|key| !key.is_empty())
-                .ok_or_else(|| NuonoError::Conflict("所属渠道未配置 API Key".into()))?;
+            let api_key = model.api_key.as_deref().map(str::trim).unwrap_or_default();
             let client = reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(5))
@@ -130,12 +235,7 @@ pub async fn test_model_connection(db: &Database, model_id: i64) -> Result<Model
             })
         }
         ModelCapability::Rerank => {
-            let api_key = model
-                .api_key
-                .as_deref()
-                .map(str::trim)
-                .filter(|key| !key.is_empty())
-                .ok_or_else(|| NuonoError::Conflict("所属渠道未配置 API Key".into()))?;
+            let api_key = model.api_key.as_deref().map(str::trim).unwrap_or_default();
             let client = reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(5))
@@ -167,12 +267,7 @@ pub async fn test_model_connection(db: &Database, model_id: i64) -> Result<Model
             })
         }
         ModelCapability::Decision => {
-            let api_key = model
-                .api_key
-                .as_deref()
-                .map(str::trim)
-                .filter(|key| !key.is_empty())
-                .ok_or_else(|| NuonoError::Conflict("所属渠道未配置 API Key".into()))?;
+            let api_key = model.api_key.as_deref().map(str::trim).unwrap_or_default();
             let client = reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(5))
@@ -213,12 +308,7 @@ pub async fn test_model_connection(db: &Database, model_id: i64) -> Result<Model
             })
         }
         ModelCapability::ImageGen => {
-            let api_key = model
-                .api_key
-                .as_deref()
-                .map(str::trim)
-                .filter(|key| !key.is_empty())
-                .ok_or_else(|| NuonoError::Conflict("所属渠道未配置 API Key".into()))?;
+            let api_key = model.api_key.as_deref().map(str::trim).unwrap_or_default();
             if !matches!(
                 model.protocol.as_str(),
                 "openai_compatible" | "responses" | "gemini"
@@ -264,12 +354,7 @@ pub async fn test_model_connection(db: &Database, model_id: i64) -> Result<Model
             })
         }
         ModelCapability::VideoGen => {
-            let api_key = model
-                .api_key
-                .as_deref()
-                .map(str::trim)
-                .filter(|key| !key.is_empty())
-                .ok_or_else(|| NuonoError::Conflict("所属渠道未配置 API Key".into()))?;
+            let api_key = model.api_key.as_deref().map(str::trim).unwrap_or_default();
             if !matches!(
                 model.protocol.as_str(),
                 "openai_compatible" | "responses" | "gemini"
@@ -289,20 +374,22 @@ pub async fn test_model_connection(db: &Database, model_id: i64) -> Result<Model
             let response = match model.protocol.as_str() {
                 "gemini" => {
                     let root = base.strip_suffix("/openai").unwrap_or(base);
-                    client
+                    let mut req = client
                         .get(format!("{root}/models"))
-                        .header("x-goog-api-key", api_key)
-                        .timeout(Duration::from_secs(15))
-                        .send()
-                        .await
+                        .timeout(Duration::from_secs(15));
+                    if !api_key.is_empty() {
+                        req = req.header("x-goog-api-key", api_key);
+                    }
+                    req.send().await
                 }
                 _ => {
-                    client
+                    let mut req = client
                         .get(format!("{base}/models"))
-                        .bearer_auth(api_key)
-                        .timeout(Duration::from_secs(15))
-                        .send()
-                        .await
+                        .timeout(Duration::from_secs(15));
+                    if !api_key.is_empty() {
+                        req = req.bearer_auth(api_key);
+                    }
+                    req.send().await
                 }
             }
             .map_err(|error| NuonoError::Http(format!("连接文生视频渠道失败：{error}")))?;
@@ -322,12 +409,7 @@ pub async fn test_model_connection(db: &Database, model_id: i64) -> Result<Model
             })
         }
         ModelCapability::Tts => {
-            let api_key = model
-                .api_key
-                .as_deref()
-                .map(str::trim)
-                .filter(|key| !key.is_empty())
-                .ok_or_else(|| NuonoError::Conflict("所属渠道未配置 API Key".into()))?;
+            let api_key = model.api_key.as_deref().map(str::trim).unwrap_or_default();
             let client = reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .retry(reqwest::retry::never())
@@ -380,14 +462,6 @@ fn ensure_record_callable(model: &AiModelRecord) -> Result<()> {
     if !model.enabled {
         return Err(NuonoError::Conflict("该模型已禁用".into()));
     }
-    if model
-        .api_key
-        .as_deref()
-        .map(str::trim)
-        .is_none_or(str::is_empty)
-    {
-        return Err(NuonoError::Conflict("所属渠道未配置 API Key".into()));
-    }
     Ok(())
 }
 
@@ -396,8 +470,17 @@ fn provider_from_record(
     model: &AiModelRecord,
     model_override: Option<&str>,
 ) -> Result<(OpenAiCompatibleProvider, String)> {
+    provider_from_record_with_source(db, model, model_override, "model_test")
+}
+
+fn provider_from_record_with_source(
+    db: &Database,
+    model: &AiModelRecord,
+    model_override: Option<&str>,
+    usage_source: &str,
+) -> Result<(OpenAiCompatibleProvider, String)> {
     ensure_record_callable(model)?;
-    let context = crate::ai::usage_tracking::model_context(model, "model_test");
+    let context = crate::ai::usage_tracking::model_context(model, usage_source);
     let api_key = model.api_key.as_deref().unwrap_or_default().trim();
     let provider_type = parse_provider_type(&model.protocol);
     let mut provider = OpenAiCompatibleProvider::new(api_key, &model.base_url, provider_type)
@@ -412,6 +495,31 @@ fn provider_from_record(
         .with_usage_observer(crate::ai::usage_tracking::tracking(db, context));
     let model_name = model_override.unwrap_or(&model.model_id).to_string();
     Ok((provider, model_name))
+}
+
+async fn select_vision_model(db: &Database, ai: &AIConfig) -> Result<Option<AiModelRecord>> {
+    let models: Vec<AiModelRecord> = db
+        .list_ai_models()
+        .await?
+        .into_iter()
+        .filter(|model| {
+            model.is_effective_enabled()
+                && model.capability == ModelCapability::Chat
+                && model.supports_vision
+        })
+        .collect();
+    if models.is_empty() {
+        return Ok(None);
+    }
+    for alias in route_aliases(&ai.chat_model_alias, ai) {
+        if let Some(model) = models
+            .iter()
+            .find(|model| model_matches_route_alias(model, &alias))
+        {
+            return Ok(Some(model.clone()));
+        }
+    }
+    Ok(models.into_iter().next())
 }
 
 async fn select_routed_model(
@@ -548,10 +656,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(selected, "override");
-        assert!(matches!(
-            build_chat_provider(&db, &cfg, Some(no_key.id), None).await,
-            Err(NuonoError::Conflict(error)) if error == "所属渠道未配置 API Key"
-        ));
+        let (_, selected) = build_chat_provider(&db, &cfg, Some(no_key.id), None)
+            .await
+            .unwrap();
+        assert_eq!(selected, "no-key-model");
         assert!(matches!(
             build_chat_provider(&db, &cfg, Some(disabled.id), None).await,
             Err(NuonoError::Conflict(error)) if error == "该模型已禁用"
@@ -682,6 +790,109 @@ mod tests {
             assert!(lines[0].contains("/v1/chat/completions"));
             assert!(lines[1].contains("/v1/embeddings"));
         }
+        db.shutdown().await.unwrap();
+    }
+
+    #[test]
+    fn sticker_tag_suggestion_parser_handles_fences_and_sanitizes() {
+        let parsed = parse_sticker_tag_suggestion(
+            "```json\n{\"label\":\" 开心[!] \",\"description\":\"角色竖起大拇指点赞，适合夸奖对方\\n表示认可\"}\n```",
+        )
+        .unwrap();
+        assert_eq!(parsed.label, "开心 !");
+        assert_eq!(
+            parsed.description,
+            "角色竖起大拇指点赞，适合夸奖对方 表示认可"
+        );
+        assert!(parse_sticker_tag_suggestion("不是 JSON").is_err());
+        assert!(parse_sticker_tag_suggestion(r#"{"label":"   ","description":"空"}"#).is_err());
+    }
+
+    #[tokio::test]
+    async fn auto_tag_sticker_image_uses_enabled_vision_model() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 8192];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            assert!(req.contains("data:image/png;base64,AAAA"));
+            let body = r#"{"choices":[{"message":{"role":"assistant","content":"{\"label\":\"委屈\",\"description\":\"眼泪汪汪求安慰，适合撒娇或被吐槽时发\"}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":12,"total_tokens":22}}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let db = crate::test_support::test_db(2).await;
+        let cfg = config(AIConfig::default());
+        let pid = db
+            .create_ai_provider(CreateAiProvider {
+                name: "vision-mock",
+                vendor: "openai",
+                protocol: "openai_compatible",
+                base_url: &format!("http://{addr}/v1"),
+                api_key: Some("mock-key"),
+                extra_headers: None,
+            })
+            .await
+            .unwrap()
+            .id;
+        // 非视觉模型必须被跳过。
+        let _text_only = db
+            .create_ai_model(CreateAiModel {
+                provider_id: pid,
+                name: "text-only",
+                model_id: "text-only-model",
+                capability: ModelCapability::Chat,
+                profile: nuono_app::model_catalog::ModelProfile {
+                    supports_vision: false,
+                    ..Default::default()
+                },
+            })
+            .await
+            .unwrap();
+        assert!(
+            auto_tag_sticker_image(&db, &cfg, "data:image/png;base64,AAAA", "小菲比", &[])
+                .await
+                .is_err()
+        );
+
+        let profile = nuono_app::model_catalog::ModelProfile {
+            supports_vision: true,
+            ..Default::default()
+        };
+        db.create_ai_model(CreateAiModel {
+            provider_id: pid,
+            name: "vision-chat",
+            model_id: "vision-chat-model",
+            capability: ModelCapability::Chat,
+            profile,
+        })
+        .await
+        .unwrap();
+
+        let suggestion = auto_tag_sticker_image(
+            &db,
+            &cfg,
+            "data:image/png;base64,AAAA",
+            "小菲比",
+            &["开心".to_string()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(suggestion.label, "委屈");
+        assert_eq!(
+            suggestion.description,
+            "眼泪汪汪求安慰，适合撒娇或被吐槽时发"
+        );
+        server.await.unwrap();
         db.shutdown().await.unwrap();
     }
 }

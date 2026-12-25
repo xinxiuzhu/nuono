@@ -140,6 +140,12 @@ impl PluginHost {
         let assets = nuono_plugin::PluginAssets::new(data_dir.join("assets"), http.clone());
         let embeddings =
             super::embeddings::for_plugin(self.db.clone(), http.clone(), scope.clone());
+        let llm = super::llm::for_plugin(
+            self.db.clone(),
+            Arc::downgrade(&self.runtime_config),
+            plugin_name,
+            scope.clone(),
+        );
         let mut database = nuono_plugin::db::Database::for_plugin(self.db.clone(), plugin_name);
         if let Some(manager) = config_manager {
             database =
@@ -179,6 +185,12 @@ impl PluginHost {
             )),
             http,
             embeddings,
+            llm,
+            subscriptions: super::subscriptions::for_plugin(
+                self.db.clone(),
+                self.action_router.clone(),
+                plugin_name,
+            ),
             account_conversations: self.account_conversations(plugin_name, &scope),
             locales: self.locales.clone(),
             assets,

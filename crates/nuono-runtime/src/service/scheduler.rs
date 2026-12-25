@@ -16,7 +16,7 @@ mod fault_tests;
 #[cfg(test)]
 #[path = "../../tests/unit/service/scheduler/management_tests.rs"]
 mod management_tests;
-use delivery::{push_scheduled_subscription, send_scheduled_message};
+use delivery::send_scheduled_message;
 
 pub use nuono_app::scheduled_tasks::ScheduledAction as SchedulerAction;
 
@@ -353,11 +353,6 @@ async fn handle_scheduler_event_with_router(
                 .await
                 .map(|_| None)
         }
-        SchedulerAction::PushSubscribe { topic, message } => {
-            push_scheduled_subscription(db, event, topic, message, bot_txs)
-                .await
-                .map(|_| None)
-        }
     }
 }
 
@@ -526,8 +521,8 @@ mod tests {
             &db,
             "second",
             "0 0 0 * * *",
-            "push_subscribe",
-            Some(r#"{"topic":"test","message":"second"}"#),
+            "send_message",
+            Some(r#"{"target_type":"group","target_id":"2","message":"second"}"#),
             None,
         )
         .await

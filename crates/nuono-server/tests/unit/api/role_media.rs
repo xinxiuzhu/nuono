@@ -114,3 +114,35 @@ fn portrait_keeps_aspect_and_avatar_crops_without_trusting_extension() {
     assert_eq!((portrait_img.width(), portrait_img.height()), (800, 400));
     assert!(normalize_image(&bytes, "image/jpeg", PersonaAssetKind::Avatar).is_err());
 }
+
+#[tokio::test]
+async fn sticker_upload_allows_empty_label_and_optional_description() {
+    let png = Canvas::transparent(8, 8).unwrap().encode_png().unwrap();
+    // 仅传文件与 revision，允许上传为未打标表情包。
+    let fields = [
+        ("file", png.as_slice(), Some("image/png")),
+        ("revision", b"1".as_slice(), None),
+    ];
+    let (_, mime, label, description, revision) =
+        read_sticker_upload(multipart(&fields).await).await.unwrap();
+    assert_eq!(mime, "image/png");
+    assert_eq!(label, "");
+    assert_eq!(description, "");
+    assert_eq!(revision, 1);
+
+    let full_fields = [
+        ("file", png.as_slice(), Some("image/png")),
+        ("label", "开心".as_bytes(), None),
+        ("description", "竖大拇指点赞".as_bytes(), None),
+        ("revision", b"2".as_slice(), None),
+    ];
+    let (_, _, label, description, revision) = read_sticker_upload(multipart(&full_fields).await)
+        .await
+        .unwrap();
+    assert_eq!(label, "开心");
+    assert_eq!(description, "竖大拇指点赞");
+    assert_eq!(revision, 2);
+
+    let data_uri = sticker_bytes_to_vision_data_uri(&png, "demo.png").unwrap();
+    assert!(data_uri.starts_with("data:image/png;base64,"));
+}

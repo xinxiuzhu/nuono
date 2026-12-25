@@ -45,6 +45,24 @@ impl PersonaStore for Database {
     ) -> Result<PersonaRecord> {
         Database::add_persona_sticker(self, id, sticker, expected_revision).await
     }
+    async fn update_persona_sticker(
+        &self,
+        id: &str,
+        sticker_id: &str,
+        label: &str,
+        description: &str,
+        expected_revision: i64,
+    ) -> Result<PersonaRecord> {
+        Database::update_persona_sticker(
+            self,
+            id,
+            sticker_id,
+            label,
+            description,
+            expected_revision,
+        )
+        .await
+    }
     async fn remove_persona_sticker(
         &self,
         id: &str,

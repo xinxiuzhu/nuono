@@ -104,7 +104,6 @@ fn legacy_character_history_is_isolated_by_bot_and_channel() {
         voice_id: None,
         scope: nuono_app::persona::PersonaScope::AssignedGroups,
         trigger_keywords: Vec::new(),
-        poke_enabled: false,
         capability_tier: nuono_app::persona::PersonaCapabilityTier::FollowGlobal,
         output_mode: nuono_app::persona::PersonaOutputMode::FollowGlobal,
         quote_reply: nuono_app::persona::PersonaQuoteReply::FollowGlobal,
@@ -175,7 +174,6 @@ fn persona_keywords_validation_matching_and_delivery_preferences() {
         voice_id: None,
         scope: nuono_app::persona::PersonaScope::AssignedGroups,
         trigger_keywords: normalized,
-        poke_enabled: true,
         capability_tier: PersonaCapabilityTier::ChatOnly,
         output_mode: PersonaOutputMode::Segmented,
         quote_reply: PersonaQuoteReply::Never,
@@ -271,25 +269,45 @@ fn poke_event_only_targets_bot_and_ignores_self_or_others() {
 
 #[test]
 fn persona_sticker_label_validation_and_tag_extraction() {
-    use nuono_app::persona::{PersonaSticker, extract_persona_sticker, validate_sticker_label};
+    use nuono_app::persona::{
+        PersonaSticker, extract_persona_sticker, strip_sticker_tags_for_stream,
+        validate_optional_sticker_label, validate_sticker_description, validate_sticker_label,
+    };
 
     assert_eq!(validate_sticker_label(" 开心 ").unwrap(), "开心");
     assert!(validate_sticker_label("   ").is_err());
     assert!(validate_sticker_label("坏[标签]").is_err());
     assert!(validate_sticker_label(&"乐".repeat(25)).is_err());
+    assert_eq!(validate_optional_sticker_label("   ").unwrap(), "");
+    assert_eq!(
+        validate_sticker_description(" 捂脸不想上班 ").unwrap(),
+        "捂脸不想上班"
+    );
+    assert!(validate_sticker_description("bad[desc]").is_err());
 
     let stickers = vec![
         PersonaSticker {
             id: "11111111-1111-4111-8111-111111111111".into(),
             label: "开心".into(),
+            description: "竖大拇指点赞".into(),
             filename: "11111111-1111-4111-8111-111111111111.png".into(),
         },
         PersonaSticker {
             id: "22222222-2222-4222-8222-222222222222".into(),
             label: "委屈".into(),
+            description: String::new(),
             filename: "22222222-2222-4222-8222-222222222222.gif".into(),
         },
+        PersonaSticker {
+            id: "33333333-3333-4333-8333-333333333333".into(),
+            label: String::new(),
+            description: String::new(),
+            filename: "33333333-3333-4333-8333-333333333333.png".into(),
+        },
     ];
+
+    assert!(stickers[0].is_tagged());
+    assert!(!stickers[2].is_tagged());
 
     let (clean, chosen) = extract_persona_sticker("太棒啦！[sticker:开心]", &stickers);
     assert_eq!(clean, "太棒啦！");
@@ -308,4 +326,19 @@ fn persona_sticker_label_validation_and_tag_extraction() {
         extract_persona_sticker("你好呀 [sticker:不存在] [普通括号保留]", &stickers);
     assert_eq!(clean3, "你好呀  [普通括号保留]");
     assert!(chosen3.is_none());
+
+    // 流式输出暂缓尾部未闭合的 `[sticker:...` 前缀，同时不误伤普通方括号文本。
+    assert_eq!(strip_sticker_tags_for_stream("太棒啦！ [sti"), "太棒啦！");
+    assert_eq!(
+        strip_sticker_tags_for_stream("太棒啦！[sticker:开心"),
+        "太棒啦！"
+    );
+    assert_eq!(
+        strip_sticker_tags_for_stream("太棒啦！ [sticker:开心]"),
+        "太棒啦！"
+    );
+    assert_eq!(
+        strip_sticker_tags_for_stream("普通 [方括号未闭合"),
+        "普通 [方括号未闭合"
+    );
 }

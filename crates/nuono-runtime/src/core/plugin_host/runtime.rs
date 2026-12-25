@@ -29,12 +29,27 @@ impl PluginHost {
     ) -> AgentRuntime {
         crate::ai::web_tools::register(&self.tool_registry, config.clone());
         crate::ai::media_tools::register(&self.tool_registry, db.clone(), config.clone());
+        crate::ai::interaction_tools::register(&self.tool_registry, self.action_router.clone());
+        crate::ai::chat_context_tools::register(
+            &self.tool_registry,
+            db.clone(),
+            self.action_router.clone(),
+        );
+        crate::ai::reminder_tools::register(
+            &self.tool_registry,
+            db.clone(),
+            self.action_router.clone(),
+        );
         let runtime =
             AgentRuntime::with_tool_registry(db, config.clone(), self.tool_registry.clone());
         *self
             .agent_runtime
             .write()
             .unwrap_or_else(|e| e.into_inner()) = Some(runtime.clone());
+        *self
+            .runtime_config
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(config.clone());
         self.action_router.set_interaction_port(Arc::new(
             super::interactions::HostInteractionPort::new(self, config),
         ));

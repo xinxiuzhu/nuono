@@ -127,18 +127,14 @@ pub async fn embed_for_protocol_with_usage(
                     })
                 })
                 .collect();
-            client
-                .post(url)
-                .header("x-goog-api-key", api_key)
+            crate::with_optional_auth_header(client.post(url), "x-goog-api-key", api_key)
                 .json(&json!({"requests": requests}))
                 .timeout(Duration::from_secs(30))
                 .send()
                 .await
                 .map_err(|_| invalid())?
         } else {
-            client
-                .post(url)
-                .bearer_auth(api_key)
+            crate::with_optional_bearer(client.post(url), api_key)
                 .json(&json!({"model":model,"input":input,"encoding_format":"float"}))
                 .timeout(Duration::from_secs(30))
                 .send()
@@ -164,7 +160,7 @@ pub async fn embed_for_protocol_with_usage(
             gemini_response_vectors(value, input.len())
         } else {
             attempt.report(crate::usage::embedding_usage(&value));
-            response_vectors(value, model, input.len())
+            response_vectors(value, input.len())
         }
     }
     .await;
@@ -199,10 +195,9 @@ fn gemini_response_vectors(value: Value, rows: usize) -> Result<Vec<Vec<f32>>, A
     Ok(vectors)
 }
 
-fn response_vectors(value: Value, model: &str, rows: usize) -> Result<Vec<Vec<f32>>, AiError> {
-    if value.get("model").and_then(Value::as_str) != Some(model) {
-        return Err(invalid());
-    }
+// 本地自部署服务（如 llama.cpp / Ollama / TEI）可能回传别名、文件名或省略 model 字段，
+// 因此仅严格校验向量数量、索引与数值合法性，不因 model 字面差异误拒合法响应。
+fn response_vectors(value: Value, rows: usize) -> Result<Vec<Vec<f32>>, AiError> {
     let data = value
         .get("data")
         .and_then(Value::as_array)
@@ -272,17 +267,30 @@ mod tests {
 
     #[test]
     fn embedding_rows_use_explicit_indexes_and_reject_corrupt_batches() {
-        let rows = response_vectors(json!({"model":"test","data":[{"index":1,"embedding":[0.0,1.0]},{"index":0,"embedding":[1.0,0.0]}]}), "test", 2).unwrap();
+        let rows = response_vectors(
+            json!({"model":"test","data":[{"index":1,"embedding":[0.0,1.0]},{"index":0,"embedding":[1.0,0.0]}]}),
+            2,
+        )
+        .unwrap();
         assert_eq!(rows, vec![vec![1.0, 0.0], vec![0.0, 1.0]]);
+        // llama.cpp 等本地服务可能回传不同模型名或省略 model 字段，仍应正常解析。
+        let alias_rows = response_vectors(
+            json!({"model":"gpt-3.5-turbo","data":[{"index":0,"embedding":[1.0]}]}),
+            1,
+        )
+        .unwrap();
+        assert_eq!(alias_rows, vec![vec![1.0]]);
+        let omitted_model =
+            response_vectors(json!({"data":[{"index":0,"embedding":[1.0]}]}), 1).unwrap();
+        assert_eq!(omitted_model, vec![vec![1.0]]);
         for value in [
-            json!({"model":"other","data":[{"index":0,"embedding":[1.0]}]}),
             json!({"model":"test","data":[{"index":0,"embedding":[0.0]}]}),
             json!({"model":"test","data":[{"index":1,"embedding":[1.0]}]}),
             json!({"model":"test","data":[{"index":0,"embedding":[1e100]}]}),
         ] {
-            assert!(response_vectors(value, "test", 1).is_err());
+            assert!(response_vectors(value, 1).is_err());
         }
-        assert!(response_vectors(json!({"model":"test","data":[{"index":0,"embedding":[1.0]},{"index":0,"embedding":[1.0]}]}), "test", 2).is_err());
+        assert!(response_vectors(json!({"model":"test","data":[{"index":0,"embedding":[1.0]},{"index":0,"embedding":[1.0]}]}), 2).is_err());
     }
 
     async fn mock_response(response: String) -> (String, tokio::task::JoinHandle<Vec<u8>>) {

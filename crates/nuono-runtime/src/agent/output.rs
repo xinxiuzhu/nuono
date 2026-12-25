@@ -101,6 +101,9 @@ trait ReplyOutput: Sync {
     async fn image(&self, _bytes: &[u8]) -> bool {
         true
     }
+    async fn image_with_quote(&self, bytes: &[u8], _quote: bool) -> bool {
+        self.image(bytes).await
+    }
     async fn audio(&self, _bytes: &[u8]) -> bool {
         true
     }
@@ -116,6 +119,10 @@ impl ReplyOutput for RuntimeEventContext<'_> {
     }
     async fn image(&self, bytes: &[u8]) -> bool {
         self.send_reply_image(bytes, "AgentRuntime").await
+    }
+    async fn image_with_quote(&self, bytes: &[u8], quote: bool) -> bool {
+        self.send_reply_image_with_quote(bytes, "AgentRuntime", quote)
+            .await
     }
     async fn audio(&self, bytes: &[u8]) -> bool {
         self.send_reply_audio(bytes, "AgentRuntime").await
@@ -476,6 +483,7 @@ async fn deliver_to<T: ReplyOutput>(
     }
     if snapshot.complete
         && final_content == snapshot.content
+        && !final_content.trim().is_empty()
         && delivery.policy.mode != OutputMode::Complete
     {
         let result = match delivery.policy.mode {
@@ -487,10 +495,16 @@ async fn deliver_to<T: ReplyOutput>(
                         .map(|_| ())
                 } else {
                     let quote = delivery.quote_plan.should_quote_now();
+                    let sent_text = !final_content.trim().is_empty();
                     output.text(final_content, quote).await;
                     send_generated_images(output, &generated_images).await;
                     send_generated_audio(output, &generated_audio).await;
-                    send_persona_sticker(output, sticker_ref).await;
+                    send_persona_sticker(
+                        output,
+                        sticker_ref,
+                        !sent_text && delivery.quote_plan.should_quote_now(),
+                    )
+                    .await;
                     return run_error;
                 }
             }
@@ -525,14 +539,33 @@ async fn deliver_to<T: ReplyOutput>(
         if delivery.opened {
             let _ = delivery.command("cancel", None).await;
         }
-        if delivery.sent != final_content && !final_content.trim().is_empty() {
+        let has_final_text = !final_content.trim().is_empty();
+        if delivery.sent != final_content && has_final_text {
             let quote = delivery.segments == 0 && delivery.quote_plan.should_quote_now();
             output.text(final_content, quote).await;
         }
+        let sent_any_text = has_final_text || delivery.segments > 0;
+        send_generated_images(output, &generated_images).await;
+        send_generated_audio(output, &generated_audio).await;
+        // 紧跟正文发出的表情包不重复带引用条，只有纯甩表情包时才按语境引用计划决定是否引用。
+        send_persona_sticker(
+            output,
+            sticker_ref,
+            !sent_any_text && delivery.quote_plan.should_quote_now(),
+        )
+        .await;
+        return run_error.take();
     }
+    let sent_any_text = !final_content.trim().is_empty() || delivery.segments > 0;
     send_generated_images(output, &generated_images).await;
     send_generated_audio(output, &generated_audio).await;
-    send_persona_sticker(output, sticker_ref).await;
+    // 紧跟正文发出的表情包不重复带引用条，只有纯甩表情包时才按语境引用计划决定是否引用。
+    send_persona_sticker(
+        output,
+        sticker_ref,
+        !sent_any_text && delivery.quote_plan.should_quote_now(),
+    )
+    .await;
     run_error.take()
 }
 
@@ -596,6 +629,7 @@ async fn send_generated_audio<T: ReplyOutput>(output: &T, filenames: &[String]) 
 async fn send_persona_sticker<T: ReplyOutput>(
     output: &T,
     sticker_ref: Option<(String, nuono_app::persona::PersonaSticker)>,
+    quote: bool,
 ) {
     const MAX_STICKER_BYTES: u64 = 5 * 1024 * 1024;
     let Some((persona_id, sticker)) = sticker_ref else {
@@ -623,7 +657,7 @@ async fn send_persona_sticker<T: ReplyOutput>(
     }
     match tokio::fs::read(&path).await {
         Ok(bytes) if !bytes.is_empty() => {
-            output.image(&bytes).await;
+            output.image_with_quote(&bytes, quote).await;
         }
         Ok(_) => {}
         Err(error) => {

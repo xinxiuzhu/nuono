@@ -281,6 +281,16 @@ async fn core_baseline_has_29_tables_and_optional_ai_module_installs_18_tables_o
         29,
         "expected 29 core tables: {core_tables:?}"
     );
+    assert!(
+        core_tables
+            .iter()
+            .any(|name| name == "nuono_plugin_subscriptions")
+    );
+    assert!(
+        !core_tables
+            .iter()
+            .any(|name| name == "nuono_feed_subscriptions")
+    );
     assert!(!db.is_ai_module_installed().await.unwrap());
     assert!(db.list_ai_models().await.unwrap().is_empty());
     assert!(db.list_ai_personas().await.unwrap().is_empty());
@@ -316,7 +326,7 @@ async fn core_baseline_has_29_tables_and_optional_ai_module_installs_18_tables_o
     assert_healthy(&core_target_conn).await;
     core_target_conn.close().await.unwrap();
 
-    // 验证并发按需安装 AI 模块具备幂等性，安装后新增 18 张 AI 模块表（全库共 47 张表）。
+    // 验证并发按需安装 AI 模块具备幂等性，安装后新增 19 张 AI 模块表（全库共 48 张表）。
     let (a, b) = tokio::join!(db.ensure_ai_module(), db.ensure_ai_module());
     a.unwrap();
     b.unwrap();
@@ -334,14 +344,14 @@ async fn core_baseline_has_29_tables_and_optional_ai_module_installs_18_tables_o
         .collect();
     assert_eq!(
         all_tables.len(),
-        47,
-        "expected 47 tables with AI module: {all_tables:?}"
+        48,
+        "expected 48 tables with AI module: {all_tables:?}"
     );
     assert_healthy(db.orm()).await;
 
-    // 验证启用 AI 模块后（共 47 张表），跨数据库可移植导出、导入与校验同样能完整往返。
+    // 验证启用 AI 模块后（共 48 张表），跨数据库可移植导出、导入与校验同样能完整往返。
     let ai_schema = crate::portable::registered_schema(db.orm()).await.unwrap();
-    assert_eq!(ai_schema.tables.len(), 47);
+    assert_eq!(ai_schema.tables.len(), 48);
     let ai_image = crate::portable::export(db.orm(), &ai_schema).await.unwrap();
     assert_eq!(ai_image.deployment.as_ref().unwrap().modules, vec!["ai"]);
     let ai_target = SqliteFixture::new();

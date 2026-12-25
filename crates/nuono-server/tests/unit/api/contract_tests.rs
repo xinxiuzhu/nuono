@@ -296,7 +296,13 @@ async fn legacy_routes_distinguish_bad_input_missing_state_and_conflicts() {
         (
             "POST",
             "/api/tasks",
-            json!({"name":"invalid bot","cron_expr":"* * * * * *","action_type":"push_subscribe","action_params":"{\"topic\":\"news\",\"message\":\"hello\"}","bot_id":"bad"}),
+            json!({"name":"invalid bot","cron_expr":"* * * * * *","action_type":"send_message","action_params":"{\"target_type\":\"group\",\"target_id\":\"1\",\"message\":\"hello\"}","bot_id":"bad"}),
+            400,
+        ),
+        (
+            "POST",
+            "/api/tasks",
+            json!({"name":"retired push","cron_expr":"* * * * * *","action_type":"push_subscribe","action_params":"{\"topic\":\"news\",\"message\":\"hello\"}"}),
             400,
         ),
         (

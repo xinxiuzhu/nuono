@@ -3150,8 +3150,13 @@ async fn sdk_runtime_context_and_subscriptions_follow_host_recreation() {
         nuono_plugin::RuntimeBotRoute::new("qq_official", "east", "bot"),
         "group-openid",
     );
+    let sub_target = nuono_plugin::SubscriptionTarget::from_runtime_target(&target).unwrap();
     ctx.subscriptions()
-        .set("weather", target, serde_json::json!({"city":"杭州"}))
+        .subscribe(
+            nuono_plugin::SubscriptionRequest::for_group("weather", sub_target)
+                .unwrap()
+                .data_value(serde_json::json!({"city":"杭州"})),
+        )
         .await
         .unwrap();
     ctx.state("preferences", PluginStateScope::global())
@@ -3173,7 +3178,14 @@ async fn sdk_runtime_context_and_subscriptions_follow_host_recreation() {
         )
         .await;
     assert!(ctx.tasks().is_closed());
-    assert_eq!(next.subscriptions().list("weather").await.unwrap().len(), 1);
+    assert_eq!(
+        next.subscriptions()
+            .list_all(nuono_plugin::SubscriptionQuery::for_topic("weather"))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
     let record = next
         .state("preferences", PluginStateScope::global())
         .unwrap()

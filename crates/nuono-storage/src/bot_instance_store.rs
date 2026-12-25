@@ -293,6 +293,14 @@ pub async fn delete(db: &Database, id: &str) -> Result<bool> {
     runtime_secrets::Entity::delete_by_id(secret_key(id))
         .exec(&tx)
         .await?;
+    crate::entity::plugin_subscriptions::Entity::update_many()
+        .col_expr(
+            crate::entity::plugin_subscriptions::Column::PreferredInstanceId,
+            sea_orm::sea_query::Expr::value(Option::<String>::None),
+        )
+        .filter(crate::entity::plugin_subscriptions::Column::PreferredInstanceId.eq(id))
+        .exec(&tx)
+        .await?;
     tx.commit().await?;
     Ok(result.rows_affected > 0)
 }

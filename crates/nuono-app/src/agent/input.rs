@@ -439,6 +439,8 @@ pub fn strip_leaked_history_metadata(content: &str) -> String {
         "[引用消息信息:",
         "[当前发言人：",
         "[当前发言人:",
+        "[发送了表情包：",
+        "[发送了表情包:",
     ];
     let mut rest = content;
     let mut stripped_any = false;

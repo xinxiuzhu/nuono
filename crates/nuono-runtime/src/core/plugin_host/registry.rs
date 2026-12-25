@@ -164,6 +164,7 @@ impl PluginHost {
             config_manager: RwLock::new(Some(config_manager)),
             task_scopes: RwLock::new(HashMap::new()),
             agent_runtime: Default::default(),
+            runtime_config: Default::default(),
             pending_wait_callbacks: RwLock::new(HashMap::new()),
             secret_schemas: RwLock::new(HashMap::new()),
             web_routes: RwLock::new(HashMap::new()),

@@ -48,7 +48,6 @@ fn input_model(user_id: i64, id: &str, input: CompanionInput) -> cards::ActiveMo
         language: Set(input.language),
         scope: Set("assigned_groups".into()),
         trigger_keywords: Set("[]".into()),
-        poke_enabled: Set(false),
         capability_tier: Set("follow_global".into()),
         output_mode: Set("follow_global".into()),
         quote_reply: Set("follow_global".into()),

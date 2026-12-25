@@ -235,9 +235,7 @@ async fn generate_openai(
         {
             payload.insert("quality".into(), json!(quality));
         }
-        client
-            .post(url)
-            .bearer_auth(api_key)
+        crate::with_optional_bearer(client.post(url), api_key)
             .json(&Value::Object(payload))
             .timeout(Duration::from_secs(60))
             .send()
@@ -247,9 +245,7 @@ async fn generate_openai(
         let url = openai_edits_endpoint(base)?;
         let boundary = format!("----NuonoImageEdit{}", uuid::Uuid::new_v4().simple());
         let multipart = build_openai_edit_multipart(&boundary, model, request)?;
-        client
-            .post(url)
-            .bearer_auth(api_key)
+        crate::with_optional_bearer(client.post(url), api_key)
             .header(
                 reqwest::header::CONTENT_TYPE,
                 format!("multipart/form-data; boundary={boundary}"),
@@ -344,9 +340,7 @@ async fn generate_gemini(
 ) -> Result<GeneratedImage, AiError> {
     let url = gemini_image_endpoint(base, model)?;
     let payload = build_gemini_image_payload(model, request)?;
-    let response = client
-        .post(url)
-        .header("x-goog-api-key", api_key)
+    let response = crate::with_optional_auth_header(client.post(url), "x-goog-api-key", api_key)
         .json(&payload)
         .timeout(Duration::from_secs(60))
         .send()

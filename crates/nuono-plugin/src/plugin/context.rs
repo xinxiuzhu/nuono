@@ -29,6 +29,8 @@ pub struct PluginContextParts {
     pub bot: Option<Arc<Bot>>,
     pub http: PluginHttpClient,
     pub embeddings: crate::embedding::PluginEmbeddings,
+    pub llm: crate::llm::PluginLlm,
+    pub subscriptions: crate::subscriptions::Subscriptions,
     pub account_conversations: crate::agent::account::AccountConversations,
     pub locales: crate::LocaleService,
     pub assets: crate::PluginAssets,
@@ -67,6 +69,8 @@ pub struct PluginContext {
     pub(crate) bot: Option<Arc<Bot>>,
     pub(crate) http: PluginHttpClient,
     pub(crate) embeddings: crate::embedding::PluginEmbeddings,
+    pub(crate) llm: crate::llm::PluginLlm,
+    pub(crate) subscriptions: crate::subscriptions::Subscriptions,
     pub(crate) account_conversations: crate::agent::account::AccountConversations,
     pub(crate) locales: crate::LocaleService,
     pub(crate) assets: crate::PluginAssets,
@@ -103,6 +107,8 @@ impl PluginContext {
             bot: parts.bot,
             http: parts.http,
             embeddings: parts.embeddings,
+            llm: parts.llm,
+            subscriptions: parts.subscriptions,
             account_conversations: parts.account_conversations,
             locales: parts.locales,
             assets: parts.assets,
@@ -168,6 +174,11 @@ impl PluginContext {
     /// 宿主托管的 embedding 模型入口。
     pub fn embeddings(&self) -> &crate::embedding::PluginEmbeddings {
         &self.embeddings
+    }
+
+    /// 宿主托管的无状态大模型文本补全入口。
+    pub fn llm(&self) -> &crate::llm::PluginLlm {
+        &self.llm
     }
 
     /// 账号级对话代理入口。
@@ -377,9 +388,9 @@ impl PluginContext {
         self.tasks.plugin_name()
     }
 
-    /// 当前插件的持久订阅。订阅保存在宿主数据库，禁用插件不会删除用户订阅。
-    pub fn subscriptions(&self) -> crate::subscriptions::Subscriptions {
-        crate::subscriptions::Subscriptions::new(self.db.clone(), self.plugin_name())
+    /// 当前插件的宿主治理订阅能力入口。禁用插件不会删除用户已开启的订阅。
+    pub fn subscriptions(&self) -> &crate::subscriptions::Subscriptions {
+        &self.subscriptions
     }
 
     /// 定时任务在插件停用或重建时自动取消。

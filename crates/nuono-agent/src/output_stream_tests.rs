@@ -24,6 +24,7 @@ impl AiService for StreamProvider {
                 prompt_tokens: 1,
                 completion_tokens: 1,
                 total_tokens: 2,
+                cached_input_tokens: None,
             },
             finish_reason: Some("stop".into()),
             tool_calls: vec![],
@@ -67,6 +68,7 @@ fn chunk(text: &str, finished: bool) -> std::result::Result<ChatStreamChunk, AiE
         delta_reasoning: String::new(),
         finish_reason: finished.then(|| "stop".into()),
         tool_call_deltas: Vec::new(),
+        usage: None,
     })
 }
 fn fixture(
@@ -300,6 +302,7 @@ async fn web_assistant_streams_with_web_search_tool_and_reports_active_tools() {
                         name: Some("web.search".into()),
                         arguments_delta: r#"{"query":"今日新闻"}"#.into(),
                     }],
+                    usage: None,
                 }))
                 .unwrap();
             } else {
@@ -310,6 +313,7 @@ async fn web_assistant_streams_with_web_search_tool_and_reports_active_tools() {
                     delta_reasoning: String::new(),
                     finish_reason: None,
                     tool_call_deltas: Vec::new(),
+                    usage: None,
                 }))
                 .unwrap();
                 tx.try_send(Ok(ChatStreamChunk {
@@ -319,6 +323,7 @@ async fn web_assistant_streams_with_web_search_tool_and_reports_active_tools() {
                     delta_reasoning: String::new(),
                     finish_reason: Some("stop".into()),
                     tool_call_deltas: Vec::new(),
+                    usage: None,
                 }))
                 .unwrap();
             }

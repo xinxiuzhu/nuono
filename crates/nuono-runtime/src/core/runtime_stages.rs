@@ -784,34 +784,11 @@ impl RuntimeEventStageHandler for AgentRuntimeStage {
             return Ok(());
         }
         let context = if ctx.is_notice && !ctx.is_message {
-            let Some(mut poke) = nuono_app::agent::AgentContext::from_poke_event(
+            nuono_app::agent::AgentContext::from_poke_event(
                 ctx.bot_id,
                 &ctx.event,
                 ctx.domain_event.as_ref(),
-            ) else {
-                return Ok(());
-            };
-            let bound = match nuono_app::persona::PersonaBindingKey::from_context(&poke) {
-                Some(key) => self.db.resolve_ai_persona(&key).await.ok().flatten(),
-                None => None,
-            };
-            let persona = match bound {
-                Some(found) => Some(found),
-                None => self
-                    .db
-                    .resolve_default_ai_persona(matches!(
-                        poke.message_type.as_str(),
-                        "group" | "channel"
-                    ))
-                    .await
-                    .ok()
-                    .flatten(),
-            };
-            if !persona.as_ref().is_some_and(|p| p.poke_enabled) {
-                return Ok(());
-            }
-            poke.persona = persona;
-            Some(poke)
+            )
         } else if let Some(event) = &ctx.domain_event {
             nuono_app::agent::AgentContext::from_domain_event(event)
         } else {

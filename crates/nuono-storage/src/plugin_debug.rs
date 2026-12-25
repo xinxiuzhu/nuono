@@ -348,8 +348,14 @@ impl Database {
             .await?;
             result.kv_deleted = kv_res.deleted_count;
 
-            // 清理残留迁移记录并置空存储清单（若插件此前未建表或已手动删过部分表）。
+            // 清理插件订阅、残留迁移记录并置空存储清单（若插件此前未建表或已手动删过部分表）。
             let tx = self.begin_write().await?;
+            tx.execute_raw(Statement::from_sql_and_values(
+                tx.get_database_backend(),
+                "DELETE FROM nuono_plugin_subscriptions WHERE plugin_id = $1",
+                [plugin_id.into()],
+            ))
+            .await?;
             tx.execute_raw(Statement::from_sql_and_values(
                 tx.get_database_backend(),
                 "DELETE FROM nuono_plugin_migrations WHERE plugin_id = $1",
@@ -398,8 +404,15 @@ impl Database {
                 .one(&tx)
                 .await?
             {
-                let owns_tables = !purge_data && row.table_prefix.is_some();
-                if owns_tables {
+                let has_retained_subscriptions = !purge_data
+                    && crate::entity::plugin_subscriptions::Entity::find()
+                        .filter(crate::entity::plugin_subscriptions::Column::PluginId.eq(plugin_id))
+                        .one(&tx)
+                        .await?
+                        .is_some();
+                let keep_registry_row =
+                    (!purge_data && row.table_prefix.is_some()) || has_retained_subscriptions;
+                if keep_registry_row {
                     let now_ms = crate::clock::db_now().timestamp_millis();
                     let next_rev = row.revision.saturating_add(1);
                     let mut active: plugins::ActiveModel = row.into();

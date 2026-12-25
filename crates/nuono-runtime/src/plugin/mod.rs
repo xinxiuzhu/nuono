@@ -127,6 +127,10 @@ impl LoadedPlugin {
         self.descriptor().help.clone()
     }
 
+    pub fn subscription_topics(&self) -> Vec<nuono_plugin::SubscriptionTopicSpec> {
+        self.descriptor().subscription_topics.clone()
+    }
+
     pub fn event_filter(&self) -> PluginEventFilter {
         self.descriptor().event_filter
     }

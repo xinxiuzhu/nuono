@@ -169,3 +169,71 @@ async fn closing_upload_scope_rejects_persona_assets_before_disk_changes() {
     assert!(!f.state.paths.persona_assets().join(id).exists());
     f.close().await;
 }
+
+#[tokio::test]
+async fn persona_sticker_untagged_upload_patch_and_delete_cleans_disk() {
+    let f = Fixture::new(false).await;
+    let (id, revision) = create(&f).await;
+
+    // 上传未打标表情包（不传 label）。
+    let upload = Request::builder()
+        .method("POST")
+        .uri(format!("/api/ai/personas/{id}/stickers"))
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={BOUNDARY}"),
+        )
+        .body(multipart(revision))
+        .unwrap();
+    let (status, body) = json_response(f.app.clone().oneshot(upload).await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rev2 = body["data"]["revision"].as_str().unwrap().to_owned();
+    let sticker = &body["data"]["stickers"][0];
+    let sticker_id = sticker["id"].as_str().unwrap().to_owned();
+    assert_eq!(sticker["label"], "");
+    assert_eq!(sticker["description"], "");
+    assert_eq!(sticker["tagged"], false);
+
+    let record = f.state.db.get_ai_persona(&id).await.unwrap().unwrap();
+    let file_path = f
+        .state
+        .paths
+        .persona_assets()
+        .join(&id)
+        .join(&record.stickers[0].filename);
+    assert!(file_path.exists());
+
+    // 手动修正表情包标签与语境说明。
+    let (status, body) = f
+        .request(
+            "PATCH",
+            &format!("/api/ai/personas/{id}/stickers/{sticker_id}"),
+            json!({
+                "label": "开心",
+                "description": "竖大拇指点赞，适合夸奖时发",
+                "revision": rev2
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rev3 = body["data"]["revision"].as_str().unwrap().to_owned();
+    assert_eq!(body["data"]["stickers"][0]["label"], "开心");
+    assert_eq!(
+        body["data"]["stickers"][0]["description"],
+        "竖大拇指点赞，适合夸奖时发"
+    );
+    assert_eq!(body["data"]["stickers"][0]["tagged"], true);
+
+    // 移除表情包后同步清理磁盘文件，不留孤儿文件。
+    let (status, body) = f
+        .request(
+            "DELETE",
+            &format!("/api/ai/personas/{id}/stickers/{sticker_id}"),
+            json!({ "revision": rev3 }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["data"]["stickers"].as_array().unwrap().is_empty());
+    assert!(!file_path.exists());
+    f.close().await;
+}

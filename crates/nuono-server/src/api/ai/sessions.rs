@@ -99,6 +99,8 @@ pub struct AiSessionRunResponse {
     pub rounds: u32,
     pub tool_calls: u32,
     pub tokens: u64,
+    pub prompt_tokens: u64,
+    pub cached_tokens: u64,
     pub elapsed_ms: u64,
     pub prep_ms: u64,
     pub llm_ms: u64,
@@ -571,6 +573,8 @@ pub(super) async fn get_ai_session(
             rounds: run.rounds,
             tool_calls: run.tool_calls,
             tokens: run.tokens,
+            prompt_tokens: run.prompt_tokens,
+            cached_tokens: run.cached_tokens,
             elapsed_ms: run.elapsed_ms,
             prep_ms: run.prep_ms,
             llm_ms: run.llm_ms,
@@ -595,6 +599,8 @@ pub(super) async fn get_ai_session(
                     reasoning: step.reasoning,
                     elapsed_ms: step.elapsed_ms,
                     tokens: step.tokens,
+                    prompt_tokens: step.prompt_tokens,
+                    cached_tokens: step.cached_tokens,
                 })
                 .collect(),
         })

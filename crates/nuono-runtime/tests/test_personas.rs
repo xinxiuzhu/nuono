@@ -197,7 +197,6 @@ async fn persona_controls_persist_across_create_update_and_resolve() {
         "phoebe".into(),
         "".into(),
     ];
-    create.poke_enabled = true;
     create.capability_tier = PersonaCapabilityTier::ChatOnly;
     create.output_mode = PersonaOutputMode::Segmented;
     create.quote_reply = PersonaQuoteReply::Never;
@@ -211,7 +210,6 @@ async fn persona_controls_persist_across_create_update_and_resolve() {
 
     let created = db.create_ai_persona(FIRST, create).await.unwrap();
     assert_eq!(created.trigger_keywords, vec!["小菲比", "Phoebe"]);
-    assert!(created.poke_enabled);
     assert_eq!(created.capability_tier, PersonaCapabilityTier::ChatOnly);
     assert_eq!(created.output_mode, PersonaOutputMode::Segmented);
     assert_eq!(created.quote_reply, PersonaQuoteReply::Never);
@@ -234,7 +232,6 @@ async fn persona_controls_persist_across_create_update_and_resolve() {
     db.upsert_ai_persona_binding(b).await.unwrap();
     let resolved = db.resolve_ai_persona(&key).await.unwrap().unwrap();
     assert_eq!(resolved.trigger_keywords, vec!["小菲比", "Phoebe"]);
-    assert!(resolved.poke_enabled);
     assert_eq!(resolved.capability_tier, PersonaCapabilityTier::ChatOnly);
     assert_eq!(resolved.output_mode, PersonaOutputMode::Segmented);
     assert_eq!(resolved.quote_reply, PersonaQuoteReply::Never);
@@ -242,7 +239,6 @@ async fn persona_controls_persist_across_create_update_and_resolve() {
 
     let mut update = input("小菲比");
     update.trigger_keywords = vec!["菲比".into()];
-    update.poke_enabled = false;
     update.capability_tier = PersonaCapabilityTier::LowRisk;
     update.output_mode = PersonaOutputMode::Complete;
     update.quote_reply = PersonaQuoteReply::Always;
@@ -255,7 +251,6 @@ async fn persona_controls_persist_across_create_update_and_resolve() {
     update.error_reply = Some("   ".into());
     let updated = db.update_ai_persona(FIRST, 1, update).await.unwrap();
     assert_eq!(updated.trigger_keywords, vec!["菲比"]);
-    assert!(!updated.poke_enabled);
     assert_eq!(updated.capability_tier, PersonaCapabilityTier::LowRisk);
     assert_eq!(updated.output_mode, PersonaOutputMode::Complete);
     assert_eq!(updated.quote_reply, PersonaQuoteReply::Always);
@@ -348,21 +343,31 @@ async fn persona_stickers_support_cas_add_remove_and_resolve() {
 
     let db = test_support::test_db(3).await;
     db.create_ai_persona(FIRST, input("小菲比")).await.unwrap();
+    // 支持先上传未打标表情包，再手动或 AI 修正标签与语境说明。
     let sticker = PersonaSticker {
         id: SECOND.into(),
-        label: " 开心 ".into(),
+        label: String::new(),
+        description: String::new(),
         filename: format!("{SECOND}.gif"),
     };
     let added = db.add_persona_sticker(FIRST, sticker, 1).await.unwrap();
     assert_eq!(added.revision, 2);
     assert_eq!(added.stickers.len(), 1);
-    assert_eq!(added.stickers[0].label, "开心");
+    assert!(!added.stickers[0].is_tagged());
+
+    let updated = db
+        .update_persona_sticker(FIRST, SECOND, " 开心 ", " 竖大拇指点赞 ", 2)
+        .await
+        .unwrap();
+    assert_eq!(updated.revision, 3);
+    assert_eq!(updated.stickers[0].label, "开心");
+    assert_eq!(updated.stickers[0].description, "竖大拇指点赞");
 
     // 过期版本必须被 CAS 拒绝。
-    assert!(db.remove_persona_sticker(FIRST, SECOND, 1).await.is_err());
+    assert!(db.remove_persona_sticker(FIRST, SECOND, 2).await.is_err());
 
-    let removed = db.remove_persona_sticker(FIRST, SECOND, 2).await.unwrap();
-    assert_eq!(removed.revision, 3);
+    let removed = db.remove_persona_sticker(FIRST, SECOND, 3).await.unwrap();
+    assert_eq!(removed.revision, 4);
     assert!(removed.stickers.is_empty());
     db.shutdown().await.unwrap();
 }

@@ -58,8 +58,18 @@
 
 mod dispatch;
 mod host;
+mod subscriptions;
 pub use dispatch::{DispatchOutcome, MountedTestPlugin};
 pub use host::TestHost;
+
+/// 基于真实 SQLite 宿主数据库构造插件订阅能力句柄，供插件自身集成测试使用。
+#[must_use]
+pub fn sqlite_subscriptions(
+    db: nuono_storage::Database,
+    plugin_id: &str,
+) -> nuono_plugin::Subscriptions {
+    subscriptions::for_sqlite(db, plugin_id)
+}
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};

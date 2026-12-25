@@ -496,13 +496,7 @@ impl AiModelRecord {
                 "openai_compatible" | "responses" | "anthropic" | "gemini"
             ),
         };
-        self.is_effective_enabled()
-            && self.capability == capability
-            && protocol_supported
-            && self
-                .api_key
-                .as_deref()
-                .is_some_and(|key| !key.trim().is_empty())
+        self.is_effective_enabled() && self.capability == capability && protocol_supported
     }
 }
 
@@ -578,7 +572,7 @@ pub fn validate_references(
             .any(|model| model.ready_for(ModelCapability::Chat))
     {
         return Err(NuonoError::ConfigValidation(
-            "请先添加至少一个已启用且配置了密钥的对话模型".into(),
+            "请先添加至少一个已启用的对话模型".into(),
         ));
     }
     Ok(())
@@ -602,7 +596,7 @@ fn require_ready(models: &[AiModelRecord], id: i64, capability: ModelCapability)
         ModelCapability::VideoGen => "视频生成",
     };
     Err(NuonoError::ConfigValidation(format!(
-        "模型 #{id} 不存在、未启用、所属渠道不可用、缺少密钥或不属于{label}用途；请先更换或移除相关绑定"
+        "模型 #{id} 不存在、未启用、所属渠道不可用或不属于{label}用途；请先更换或移除相关绑定"
     )))
 }
 

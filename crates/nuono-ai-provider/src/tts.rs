@@ -241,9 +241,7 @@ async fn synthesize_openai_speech(
         payload.insert("instructions".into(), json!(instructions));
     }
 
-    let response = client
-        .post(endpoint)
-        .bearer_auth(api_key)
+    let response = crate::with_optional_bearer(client.post(endpoint), api_key)
         .json(&Value::Object(payload))
         .timeout(TTS_TIMEOUT)
         .send()
@@ -288,9 +286,7 @@ async fn synthesize_fish_audio(
         payload.insert("prosody".into(), json!({ "speed": speed.clamp(0.5, 2.0) }));
     }
 
-    let mut req = client
-        .post(endpoint)
-        .bearer_auth(api_key)
+    let mut req = crate::with_optional_bearer(client.post(endpoint), api_key)
         .json(&Value::Object(payload))
         .timeout(TTS_TIMEOUT);
     let model_header = model_id.trim();
@@ -339,9 +335,7 @@ async fn synthesize_elevenlabs(
         );
     }
 
-    let response = client
-        .post(endpoint)
-        .header("xi-api-key", api_key)
+    let response = crate::with_optional_auth_header(client.post(endpoint), "xi-api-key", api_key)
         .header(reqwest::header::ACCEPT, "audio/mpeg")
         .json(&Value::Object(payload))
         .timeout(TTS_TIMEOUT)

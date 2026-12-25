@@ -55,7 +55,7 @@ impl AiService for Model {
         if foreign > 0 {
             ids.push(i64::try_from(foreign).unwrap());
         }
-        Ok(ChatResponse { id:"fixture".into(),model:"utility".into(),content:json!({"topics":[{"name":"开发偏好","summary":"成员的偏好发生变化，保留原始依据","source_ids":ids}],"links":[{"from_id":source[0].id,"to_id":source[1].id,"relation":"conflicts","reason":"原始偏好不一致"}]}).to_string(),reasoning:None,usage:UsageInfo {prompt_tokens:1,completion_tokens:1,total_tokens:2},finish_reason:Some("stop".into()),tool_calls:vec![],continuation:vec![] })
+        Ok(ChatResponse { id:"fixture".into(),model:"utility".into(),content:json!({"topics":[{"name":"开发偏好","summary":"成员的偏好发生变化，保留原始依据","source_ids":ids}],"links":[{"from_id":source[0].id,"to_id":source[1].id,"relation":"conflicts","reason":"原始偏好不一致"}]}).to_string(),reasoning:None,usage:UsageInfo {prompt_tokens:1,completion_tokens:1,total_tokens:2,cached_input_tokens:None},finish_reason:Some("stop".into()),tool_calls:vec![],continuation:vec![] })
     }
     async fn chat_stream(
         &self,

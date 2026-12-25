@@ -384,7 +384,6 @@ mod tests {
             voice_id: None,
             scope: PersonaScope::Global,
             trigger_keywords: Vec::new(),
-            poke_enabled: false,
             capability_tier: PersonaCapabilityTier::FollowGlobal,
             output_mode,
             quote_reply,

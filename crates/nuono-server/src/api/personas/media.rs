@@ -8,8 +8,8 @@ use axum::{
     response::Response,
 };
 use nuono_app::persona::{
-    MAX_PERSONA_STICKERS, PersonaAssetKind, PersonaSticker, validate_asset_filename,
-    validate_persona_id, validate_sticker_label,
+    PersonaAssetKind, PersonaSticker, validate_asset_filename, validate_optional_sticker_label,
+    validate_persona_id, validate_sticker_description,
 };
 use serde::Deserialize;
 use std::path::PathBuf;
@@ -20,12 +20,23 @@ use crate::{AppState, api::ApiResponse, middleware::CallerIdentity};
 pub(super) use crate::api::role_media::MAX_REQUEST_BYTES;
 use crate::api::role_media::{
     MAX_AUDIO_BYTES, audio_extension, content_type, normalize_image, normalize_sticker_image,
-    read_sticker_upload, read_upload, write_file,
+    read_sticker_upload, read_upload, sticker_bytes_to_vision_data_uri, write_file,
 };
 
 #[derive(Deserialize)]
 struct AssetQuery {
     v: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StickerUpdateRequest {
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    description: String,
+    #[serde(with = "nuono_domain::scalar::i64_string")]
+    revision: i64,
 }
 
 pub(super) fn router() -> axum::Router<AppState> {
@@ -42,7 +53,13 @@ pub(super) fn router() -> axum::Router<AppState> {
         )
         .route(
             "/personas/{id}/stickers/{sticker_id}",
-            axum::routing::get(get_sticker).delete(remove_sticker),
+            axum::routing::get(get_sticker)
+                .patch(update_sticker)
+                .delete(remove_sticker),
+        )
+        .route(
+            "/personas/{id}/stickers/{sticker_id}/auto-tag",
+            axum::routing::post(auto_tag_sticker),
         )
 }
 
@@ -260,9 +277,10 @@ async fn upload_sticker(
     authorize_request(&state, caller.as_ref().map(|caller| &caller.0)).await?;
     let uploads = state.asset_uploads.clone();
     let lease = uploads.admit()?;
-    let (bytes, mime, raw_label, supplied_revision) =
+    let (bytes, mime, raw_label, raw_description, supplied_revision) =
         lease.read(read_sticker_upload(multipart)).await??;
-    let label = validate_sticker_label(&raw_label)?;
+    let label = validate_optional_sticker_label(&raw_label)?;
+    let description = validate_sticker_description(&raw_description)?;
     uploads
         .run(lease, move |lease| async move {
             let (bytes, extension) = lease
@@ -274,12 +292,6 @@ async fn upload_sticker(
                 return Err(HttpError(
                     StatusCode::CONFLICT,
                     "角色已修改，请刷新后再上传".into(),
-                ));
-            }
-            if record.stickers.len() >= MAX_PERSONA_STICKERS {
-                return Err(HttpError(
-                    StatusCode::BAD_REQUEST,
-                    format!("每个角色最多上传 {MAX_PERSONA_STICKERS} 张表情包"),
                 ));
             }
             let directory = directory(&state, &id).await?;
@@ -308,6 +320,7 @@ async fn upload_sticker(
             let sticker = PersonaSticker {
                 id: sticker_id,
                 label,
+                description,
                 filename,
             };
             match state
@@ -325,6 +338,112 @@ async fn upload_sticker(
         .await?
 }
 
+async fn update_sticker(
+    State(state): State<AppState>,
+    caller: Option<Extension<CallerIdentity>>,
+    Path((id, sticker_id)): Path<(String, String)>,
+    Json(body): Json<StickerUpdateRequest>,
+) -> Result<crate::api::ApiReply<PersonaResponse>, HttpError> {
+    authorize_request(&state, caller.as_ref().map(|caller| &caller.0)).await?;
+    let _guard = state.identity_assets_lock.lock().await;
+    Ok(ApiResponse::ok(
+        state
+            .db
+            .update_persona_sticker(
+                &id,
+                &sticker_id,
+                &body.label,
+                &body.description,
+                body.revision,
+            )
+            .await?
+            .into(),
+    ))
+}
+
+async fn auto_tag_sticker(
+    State(state): State<AppState>,
+    caller: Option<Extension<CallerIdentity>>,
+    Path((id, sticker_id)): Path<(String, String)>,
+    Json(body): Json<RevisionRequest>,
+) -> Result<crate::api::ApiReply<PersonaResponse>, HttpError> {
+    authorize_request(&state, caller.as_ref().map(|caller| &caller.0)).await?;
+    validate_persona_id(&id)?;
+    validate_persona_id(&sticker_id)?;
+    let record = load_persona(&state, &id).await?;
+    if record.revision != body.revision {
+        return Err(HttpError(
+            StatusCode::CONFLICT,
+            "角色已修改，请刷新后再识别".into(),
+        ));
+    }
+    let sticker = record
+        .stickers
+        .iter()
+        .find(|item| item.id == sticker_id)
+        .ok_or_else(|| HttpError(StatusCode::NOT_FOUND, "表情包不存在".into()))?;
+    validate_asset_filename(PersonaAssetKind::Sticker, &sticker.filename)?;
+
+    // 收集同角色已有标签作为归类参考（去重，排除当前条目旧标签）。
+    let mut existing_labels = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for item in &record.stickers {
+        if item.id == sticker_id || !item.is_tagged() {
+            continue;
+        }
+        let label = item.label.trim();
+        if seen.insert(label.to_lowercase()) {
+            existing_labels.push(label.to_owned());
+        }
+    }
+
+    let path = directory(&state, &id).await?.join(&sticker.filename);
+    let metadata = tokio::fs::symlink_metadata(&path)
+        .await
+        .map_err(|_| HttpError(StatusCode::NOT_FOUND, "表情包文件不存在".into()))?;
+    if !metadata.is_file() || metadata.len() > MAX_AUDIO_BYTES as u64 {
+        return Err(HttpError(StatusCode::NOT_FOUND, "表情包文件无效".into()));
+    }
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|_| HttpError(StatusCode::INTERNAL_SERVER_ERROR, "读取表情包失败".into()))?;
+    let filename = sticker.filename.clone();
+    let data_uri =
+        tokio::task::spawn_blocking(move || sticker_bytes_to_vision_data_uri(&bytes, &filename))
+            .await
+            .map_err(|_| {
+                HttpError(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "处理表情包图片失败".into(),
+                )
+            })??;
+
+    // 视觉模型请求耗时较长，绝不持有素材锁，避免阻塞同角色其他资产读写。
+    let suggestion = nuono_runtime::service::ai_models::auto_tag_sticker_image(
+        &state.db,
+        &state.config,
+        &data_uri,
+        &record.name,
+        &existing_labels,
+    )
+    .await?;
+
+    let _guard = state.identity_assets_lock.lock().await;
+    Ok(ApiResponse::ok(
+        state
+            .db
+            .update_persona_sticker(
+                &id,
+                &sticker_id,
+                &suggestion.label,
+                &suggestion.description,
+                body.revision,
+            )
+            .await?
+            .into(),
+    ))
+}
+
 async fn remove_sticker(
     State(state): State<AppState>,
     caller: Option<Extension<CallerIdentity>>,
@@ -333,13 +452,25 @@ async fn remove_sticker(
 ) -> Result<crate::api::ApiReply<PersonaResponse>, HttpError> {
     authorize_request(&state, caller.as_ref().map(|caller| &caller.0)).await?;
     let _guard = state.identity_assets_lock.lock().await;
-    Ok(ApiResponse::ok(
-        state
-            .db
-            .remove_persona_sticker(&id, &sticker_id, body.revision)
-            .await?
-            .into(),
-    ))
+    let filename = state.db.get_ai_persona(&id).await?.and_then(|record| {
+        record
+            .stickers
+            .into_iter()
+            .find(|item| item.id == sticker_id)
+            .map(|item| item.filename)
+    });
+    let updated = state
+        .db
+        .remove_persona_sticker(&id, &sticker_id, body.revision)
+        .await?;
+    // 数据库删除提交后再清理磁盘文件，避免并发或版本冲突误删仍在使用的文件。
+    if let Some(filename) = filename
+        && validate_asset_filename(PersonaAssetKind::Sticker, &filename).is_ok()
+        && let Ok(dir) = directory(&state, &id).await
+    {
+        let _ = tokio::fs::remove_file(dir.join(filename)).await;
+    }
+    Ok(ApiResponse::ok(updated.into()))
 }
 
 async fn directory(state: &AppState, id: &str) -> Result<PathBuf, HttpError> {

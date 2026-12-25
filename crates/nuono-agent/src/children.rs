@@ -304,6 +304,7 @@ impl AgentRuntime {
             .into_iter()
             .filter(|tool| {
                 tool.risk_level().allowed_by(cfg.agent_autonomy_level())
+                    && tool.is_available(&state.context)
                     && policy.allows_tool(tool.name())
                     && (cfg.agent_memory_enabled || !tool.name().starts_with("memory."))
             })
@@ -365,6 +366,8 @@ impl AgentRuntime {
                 rounds: 0,
                 tool_calls: 0,
                 tokens: 0,
+                prompt_tokens: 0,
+                cached_tokens: 0,
                 prep_ms: 0,
                 active_ms: 0,
                 reply: None,

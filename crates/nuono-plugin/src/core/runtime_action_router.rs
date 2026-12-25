@@ -287,6 +287,40 @@ impl RuntimeActionRouter {
         routes
     }
 
+    /// 查询指定精确路由当前活跃连接的传输层是否支持某项平台能力。
+    pub fn supports_capability(
+        &self,
+        route: &RuntimeBotRoute,
+        capability: crate::domain::Capability,
+    ) -> bool {
+        let _registration = self.registration.lock().expect("锁已中毒");
+        let Some(generation) = self.routes.get(route).map(|entry| entry.generation) else {
+            return false;
+        };
+        self.typed_connections
+            .list()
+            .into_iter()
+            .find(|(_, connection)| connection.generation == generation)
+            .is_some_and(|(_, connection)| connection.transport.capabilities().supports(capability))
+    }
+
+    /// 根据平台名、可选实例 ID 与机器人自身 ID 反查唯一已连接的精确路由。
+    pub fn resolve_route(
+        &self,
+        platform: &str,
+        instance_id: Option<&str>,
+        bot_self_id: &str,
+    ) -> Option<RuntimeBotRoute> {
+        let target_platform = crate::domain::Platform::parse(platform);
+        let mut matches = self.connected_routes().into_iter().filter(|route| {
+            crate::domain::Platform::parse(&route.platform) == target_platform
+                && route.bot_self_id == bot_self_id
+                && instance_id.is_none_or(|id| route.instance_id == id)
+        });
+        let route = matches.next()?;
+        matches.next().is_none().then_some(route)
+    }
+
     /// 通过宿主预先捕获的 `tracing` 分发器输出插件结构化日志。
     pub fn log(&self, record: HostLogRecord) {
         self.host_log.emit(record);
@@ -1061,5 +1095,34 @@ mod tests {
             .unwrap();
         assert_eq!(receipt.message_ids, vec!["snowflake-002", "3"]);
         assert_eq!(receipt.raw, json!({"platform": "response"}));
+    }
+
+    #[test]
+    fn router_exposes_route_resolution_and_transport_capabilities() {
+        let router = RuntimeActionRouter::new();
+        let onebot = RuntimeBotRoute::new("onebot", "10000", "10000");
+        let qq_official = route();
+        let sink = Arc::new(RecordingSink {
+            calls: AtomicUsize::new(0),
+            response: json!({}),
+        });
+        let generation = router.register(onebot.clone(), sink.clone());
+        router.register(qq_official.clone(), sink);
+
+        assert_eq!(
+            router.resolve_route("onebot", None, "10000"),
+            Some(onebot.clone())
+        );
+        assert_eq!(
+            router.resolve_route("onebot", Some("10000"), "10000"),
+            Some(onebot.clone())
+        );
+        assert_eq!(router.resolve_route("onebot", Some("other"), "10000"), None);
+        assert!(router.supports_capability(&onebot, crate::domain::Capability::Poke));
+        assert!(!router.supports_capability(&qq_official, crate::domain::Capability::Poke));
+
+        assert!(router.unregister(&onebot, generation));
+        assert!(!router.supports_capability(&onebot, crate::domain::Capability::Poke));
+        assert_eq!(router.resolve_route("onebot", None, "10000"), None);
     }
 }

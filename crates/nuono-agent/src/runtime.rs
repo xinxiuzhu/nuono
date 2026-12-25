@@ -19,7 +19,7 @@ use std::{
 use tracing::warn;
 
 use super::tool::ToolRegistry;
-use super::{AgentContext, AgentPolicy, AutonomyLevel};
+use super::{AgentContext, AgentPolicy};
 
 fn provider_error_kind(error: &nuono_app::ai::AiError) -> &'static str {
     use nuono_app::ai::AiError;
@@ -78,6 +78,7 @@ pub(super) struct AgentProviderCandidate {
     label: String,
     pub(super) model: String,
     pub(super) context_window: Option<u32>,
+    pub(super) supports_tools: bool,
     pub(super) provider: Arc<dyn AiService>,
 }
 
@@ -286,10 +287,15 @@ impl AgentRuntime {
         if let Ok(provider) = self.providers.create(legacy_ai_cfg) {
             let key = format!("legacy:{}", legacy_ai_cfg.model);
             if seen.insert(key) {
+                let supports_tools = legacy_ai_cfg
+                    .extra
+                    .get("nuono.model.supports_tools")
+                    .is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("false"));
                 candidates.push(AgentProviderCandidate {
                     label: format!("legacy:{}", legacy_ai_cfg.provider),
                     model: legacy_ai_cfg.model.clone(),
                     context_window: None,
+                    supports_tools,
                     provider,
                 });
             }
@@ -390,7 +396,22 @@ impl AgentRuntime {
                 if memory_enabled && !self.config.ai_settings().await.agent_memory_enabled {
                     return Err(nuono_app::ai::AiError::Other("长期记忆已关闭".into()));
                 }
-                let request = request.clone().with_model(candidate.model.clone());
+                let mut request = request.clone().with_model(candidate.model.clone());
+                // 仅在候选模型不支持原生 Function Calling 时，才在系统前缀末尾附加文本兼容工具清单，
+                // 避免在原生工具模型上重复占用 Token 或因工具差异破坏靠前的静态前缀缓存。
+                if !candidate.supports_tools
+                    && let Some(prompt) = self.tool_compat_prompt_for_tools(&request.tools)
+                {
+                    let insert_at = request
+                        .messages
+                        .iter()
+                        .take_while(|m| m.role == nuono_app::ai::MessageRole::System)
+                        .count();
+                    request
+                        .messages
+                        .insert(insert_at, nuono_app::ai::ChatMessage::system(prompt));
+                    request.tools.clear();
+                }
                 // 本地等待模型并发槽位的时间计入任务总超时，但不属于模型提供方自身的调用耗时，因此不计入提供方超时或健康度熔断统计。
                 let permit = self
                     .acquire_model_request(ModelRequestPolicy::Conversation {
@@ -692,11 +713,13 @@ impl AgentRuntime {
                 prompt_tokens,
                 completion_tokens: 0,
                 total_tokens: prompt_tokens,
+                cached_input_tokens: None,
             },
             finish_reason: None,
             tool_calls: Vec::new(),
             continuation: Vec::new(),
         };
+        let mut reported_usage: Option<UsageInfo> = None;
         let mut pending_tools: std::collections::BTreeMap<usize, (Option<String>, String, String)> =
             std::collections::BTreeMap::new();
         while let Some(chunk) = receiver.recv().await {
@@ -763,13 +786,35 @@ impl AgentRuntime {
                     reasoning.push_str(&chunk.delta_reasoning[..end]);
                 }
             }
+            if let Some(chunk_usage) = chunk.usage {
+                let entry = reported_usage.get_or_insert_with(UsageInfo::default);
+                if chunk_usage.prompt_tokens > 0 {
+                    entry.prompt_tokens = chunk_usage.prompt_tokens;
+                }
+                if chunk_usage.completion_tokens > 0 {
+                    entry.completion_tokens = chunk_usage.completion_tokens;
+                }
+                if chunk_usage.total_tokens > 0 {
+                    entry.total_tokens = chunk_usage.total_tokens;
+                }
+                if chunk_usage.cached_input_tokens.is_some() {
+                    entry.cached_input_tokens = chunk_usage.cached_input_tokens;
+                }
+            }
             if !chunk.delta_content.is_empty() {
                 response.content.push_str(&chunk.delta_content);
-                progress.send_replace(OutputProgress {
-                    content: response.content.clone(),
-                    active_tools: Vec::new(),
-                    complete: false,
-                });
+                // 暂缓 `[NO_REPLY]` 前缀并过滤 `[sticker:...]` 标记，避免把控制标记半截泄露到群聊或触发收尾重发。
+                if !crate::run::is_potential_silent_reply_prefix(&response.content) {
+                    let visible =
+                        nuono_app::persona::strip_sticker_tags_for_stream(&response.content);
+                    if !visible.is_empty() {
+                        progress.send_replace(OutputProgress {
+                            content: visible,
+                            active_tools: Vec::new(),
+                            complete: false,
+                        });
+                    }
+                }
             }
         }
         for (_, (id, name, raw_args)) in pending_tools {
@@ -794,18 +839,45 @@ impl AgentRuntime {
         {
             return Err(AiError::ResponseParseFailed("模型文本流未完整结束".into()));
         }
-        // 当前流式分块结构未携带 token 用量统计；此处按字符保守估算以供运行预算扣减，实际账单用量由模型提供方层记录。
-        response.usage.completion_tokens = provider
+        let estimated_completion = provider
             .count_tokens(&response.content)
             .min(u32::MAX as usize) as u32;
-        response.usage.total_tokens =
-            prompt_tokens.saturating_add(response.usage.completion_tokens);
-        if response.tool_calls.is_empty() {
-            progress.send_replace(OutputProgress {
-                content: response.content.clone(),
-                active_tools: Vec::new(),
-                complete: true,
-            });
+        if let Some(reported) = reported_usage {
+            let final_prompt = if reported.prompt_tokens > 0 {
+                reported.prompt_tokens
+            } else {
+                prompt_tokens
+            };
+            let final_completion = if reported.completion_tokens > 0 {
+                reported.completion_tokens
+            } else {
+                estimated_completion
+            };
+            let final_total = if reported.total_tokens > 0 {
+                reported.total_tokens
+            } else {
+                final_prompt.saturating_add(final_completion)
+            };
+            response.usage = UsageInfo {
+                prompt_tokens: final_prompt,
+                completion_tokens: final_completion,
+                total_tokens: final_total,
+                cached_input_tokens: reported.cached_input_tokens,
+            };
+        } else {
+            // 上游未在流式响应中返回用量统计时，按字符保守估算以供运行预算扣减。
+            response.usage.completion_tokens = estimated_completion;
+            response.usage.total_tokens = prompt_tokens.saturating_add(estimated_completion);
+        }
+        if response.tool_calls.is_empty() && !crate::run::is_silent_reply(&response.content) {
+            let visible = nuono_app::persona::strip_sticker_tags_for_stream(&response.content);
+            if !visible.is_empty() {
+                progress.send_replace(OutputProgress {
+                    content: visible,
+                    active_tools: Vec::new(),
+                    complete: true,
+                });
+            }
         }
         Ok(response)
     }
@@ -861,14 +933,10 @@ impl AgentRuntime {
         }
     }
 
-    pub(super) fn tool_compat_prompt(
+    pub(super) fn tool_compat_prompt_for_tools(
         &self,
-        autonomy_level: AutonomyLevel,
         chat_tools: &[nuono_app::ai::ChatTool],
     ) -> Option<String> {
-        if autonomy_level == AutonomyLevel::ReplyOnly {
-            return None;
-        }
         if chat_tools.is_empty() {
             return None;
         }
@@ -1312,15 +1380,7 @@ fn push_model_candidate(
     if !seen.insert(key) {
         return;
     }
-    let Some(api_key) = model
-        .api_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        warn!(model_id = model.id, model = %model.model_id, "Agent provider router skipped model without api key");
-        return;
-    };
+    let api_key = model.api_key.as_deref().map(str::trim).unwrap_or_default();
 
     let mut config = AiConfig {
         provider: model.provider_name.clone(),
@@ -1381,6 +1441,7 @@ fn push_model_candidate(
         label: format!("{}:{}", model.provider_name, model.name),
         model: model.model_id,
         context_window: model.context_window,
+        supports_tools: model.supports_tools,
         provider,
     });
 }

@@ -262,11 +262,14 @@ pub struct ChatResponse {
 }
 
 /// Token 用量信息
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UsageInfo {
     pub prompt_tokens: u32,
     pub completion_tokens: u32,
     pub total_tokens: u32,
+    /// 本次请求命中上游提示词缓存的输入 Token 数（仅在服务商返回该指标时存在）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_input_tokens: Option<u32>,
 }
 
 /// AI 服务 trait — 定义统一的 LLM 调用接口
@@ -301,7 +304,7 @@ pub struct ChatStreamToolCallDelta {
 }
 
 /// 流式聊天响应块
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ChatStreamChunk {
     pub id: String,
     pub model: String,
@@ -312,6 +315,9 @@ pub struct ChatStreamChunk {
     pub finish_reason: Option<String>,
     #[serde(default)]
     pub tool_call_deltas: Vec<ChatStreamToolCallDelta>,
+    /// 流式响应携带的累计 Token 用量快照（通常出现在末尾分块）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<UsageInfo>,
 }
 
 /// 模型信息

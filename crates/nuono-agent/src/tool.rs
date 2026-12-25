@@ -98,11 +98,16 @@ impl ToolRegistry {
     pub(super) fn plan(&self, name: &str, ctx: &AgentContext, input: &Value) -> ToolPlan {
         let tool = self.tools.get(name).map(|entry| entry.value().clone());
         let risk = tool.as_ref().map(|entry| entry.tool.risk_level());
-        let input_error = tool
+        let availability_error = tool
             .as_ref()
-            .and_then(|entry| entry.input.as_ref())
-            .and_then(|schema| schema.validate(input).err())
-            .map(|error| error.to_string());
+            .filter(|entry| !entry.tool.is_available(ctx))
+            .map(|_| format!("工具 {name} 在当前平台或会话中不可用"));
+        let input_error = availability_error.or_else(|| {
+            tool.as_ref()
+                .and_then(|entry| entry.input.as_ref())
+                .and_then(|schema| schema.validate(input).err())
+                .map(|error| error.to_string())
+        });
         let scheduling = tool
             .as_ref()
             .filter(|_| input_error.is_none())
@@ -258,6 +263,38 @@ impl ToolRegistry {
             .into_iter()
             .filter(|tool| memory_tool_rejection(&tool.name, memory_enabled).is_none())
             .collect()
+    }
+
+    /// 生成对当前会话上下文可见的工具列表，同时按自主等级、记忆开关与上下文可用性过滤。
+    pub fn chat_tools_for_context(
+        &self,
+        ctx: &AgentContext,
+        autonomy_level: AutonomyLevel,
+        memory_enabled: bool,
+    ) -> Vec<ChatTool> {
+        // 先克隆出已注册工具列表并释放 DashMap 分片锁，再调用各工具的元数据与可用性判定，避免持锁回调外部代码。
+        let registered: Vec<_> = self
+            .tools
+            .iter()
+            .map(|entry| entry.value().clone())
+            .collect();
+        let mut tools: Vec<_> = registered
+            .into_iter()
+            .filter(|entry| {
+                entry.tool.risk_level().allowed_by(autonomy_level)
+                    && memory_tool_rejection(entry.tool.name(), memory_enabled).is_none()
+                    && entry.tool.is_available(ctx)
+            })
+            .map(|entry| {
+                ChatTool::new(
+                    entry.tool.name().to_string(),
+                    entry.tool.description().to_string(),
+                    entry.schema.clone(),
+                )
+            })
+            .collect();
+        tools.sort_by(|a, b| a.name.cmp(&b.name));
+        tools
     }
 
     pub async fn execute(
@@ -1356,5 +1393,69 @@ mod tests {
         async fn call(&self, _ctx: AgentToolContext, _input: Value) -> Result<Value> {
             Ok(json!({}))
         }
+    }
+
+    #[tokio::test]
+    async fn context_unavailable_tool_is_hidden_and_rejected_on_execution() {
+        struct OneBotOnlyTool;
+
+        #[async_trait]
+        impl AgentTool for OneBotOnlyTool {
+            fn name(&self) -> &str {
+                "interaction.test_onebot_only"
+            }
+
+            fn description(&self) -> &str {
+                "only available on onebot"
+            }
+
+            fn risk_level(&self) -> ToolRiskLevel {
+                ToolRiskLevel::LowRisk
+            }
+
+            fn is_available(&self, ctx: &AgentContext) -> bool {
+                ctx.platform == "onebot"
+            }
+
+            async fn call(&self, _ctx: AgentToolContext, _input: Value) -> Result<Value> {
+                Ok(json!({"ok": true}))
+            }
+        }
+
+        let registry = ToolRegistry::new();
+        registry.register(OneBotOnlyTool).unwrap();
+
+        let onebot_ctx = agent_ctx();
+        let mut feishu_ctx = agent_ctx();
+        feishu_ctx.platform = "feishu".into();
+
+        let onebot_tools =
+            registry.chat_tools_for_context(&onebot_ctx, AutonomyLevel::LowRiskTools, false);
+        assert_eq!(onebot_tools.len(), 1);
+        assert_eq!(onebot_tools[0].name, "interaction.test_onebot_only");
+
+        let feishu_tools =
+            registry.chat_tools_for_context(&feishu_ctx, AutonomyLevel::LowRiskTools, false);
+        assert!(feishu_tools.is_empty());
+
+        let ok = registry
+            .execute(
+                "interaction.test_onebot_only",
+                AutonomyLevel::LowRiskTools,
+                AgentToolContext::new(onebot_ctx),
+                json!({}),
+            )
+            .await;
+        assert_eq!(ok.status, ToolExecutionStatus::Succeeded);
+
+        let rejected = registry
+            .execute(
+                "interaction.test_onebot_only",
+                AutonomyLevel::LowRiskTools,
+                AgentToolContext::new(feishu_ctx),
+                json!({}),
+            )
+            .await;
+        assert_eq!(rejected.status, ToolExecutionStatus::Rejected);
     }
 }

@@ -56,6 +56,7 @@ pub(super) fn table_owner(name: &str) -> TableOwner {
             | "nuono_group_bots"
             | "nuono_plugin_overrides"
             | "nuono_plugin_scope_targets"
+            | "nuono_plugin_subscriptions"
             | "nuono_deployment"
             | "nuono_schema_migrations"
             | "nuono_platform_identities"
@@ -78,6 +79,7 @@ pub(super) fn table_owner(name: &str) -> TableOwner {
             | "nuono_ai_context_messages"
             | "nuono_ai_models"
             | "nuono_ai_providers"
+            | "nuono_ai_reminders"
             | "nuono_ai_runs"
             | "nuono_ai_usage_events"
             | "nuono_activity_daily"
@@ -95,7 +97,6 @@ pub(super) fn table_owner(name: &str) -> TableOwner {
             | "nuono_runtime_secrets"
             | "nuono_scheduled_tasks"
             | "nuono_scheduled_task_runs"
-            | "nuono_feed_subscriptions"
             | "nuono_users"
     ) {
         TableOwner::Core
@@ -288,6 +289,22 @@ fn readable_columns(table: &str) -> &'static [&'static str] {
             "rule",
             "created_at_ms",
         ],
+        "nuono_plugin_subscriptions" => &[
+            "id",
+            "plugin_id",
+            "topic",
+            "subject_key",
+            "subject_label",
+            "group_id",
+            "owner_user_id",
+            "target_kind",
+            "platform",
+            "enabled",
+            "pause_reason",
+            "last_delivered_at_ms",
+            "consecutive_failures",
+            "updated_at_ms",
+        ],
         "nuono_messages" => &[
             "id",
             "conversation_id",
@@ -312,14 +329,6 @@ fn readable_columns(table: &str) -> &'static [&'static str] {
             "starts_at_ms",
             "expires_at_ms",
             "updated_at_ms",
-        ],
-        "nuono_feed_subscriptions" => &[
-            "id",
-            "subscriber_id",
-            "topic",
-            "target_id",
-            "enabled",
-            "created_at",
         ],
         "nuono_scheduled_tasks" => &[
             "id",

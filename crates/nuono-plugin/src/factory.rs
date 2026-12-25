@@ -24,6 +24,7 @@ use crate::plugin::{
     PluginResponse, PluginSecretField, PluginWebPage, PluginWebRoute,
 };
 use crate::status::{PluginStatusMetric, PluginStatusRequest};
+use crate::subscriptions::SubscriptionTopicSpec;
 use crate::web::{ErasedWebRouter, PluginWebRouter};
 use nuono_app::account_merge::AccountMergeParticipant;
 use nuono_app::auth::CapabilityProvider;
@@ -66,6 +67,7 @@ pub struct PluginDescriptor {
     pub message_listener: Option<PluginMessageListener>,
     pub web_pages: Vec<PluginWebPage>,
     pub web_routes: Vec<PluginWebRoute>,
+    pub subscription_topics: Vec<SubscriptionTopicSpec>,
     #[doc(hidden)]
     pub protects_services: bool,
     #[doc(hidden)]
@@ -117,6 +119,7 @@ impl PluginDescriptor {
             message_listener: None,
             web_pages: Vec::new(),
             web_routes: Vec::new(),
+            subscription_topics: Vec::new(),
             protects_services: false,
             capabilities: None,
             account_merge: None,
@@ -241,6 +244,21 @@ impl PluginDescriptor {
 
     pub fn web_routes(mut self, routes: Vec<PluginWebRoute>) -> Self {
         self.web_routes = routes;
+        self
+    }
+
+    /// 声明一个可供管理后台展示与治理的推送订阅主题。
+    pub fn subscription_topic(mut self, topic: SubscriptionTopicSpec) -> Self {
+        self.subscription_topics.push(topic);
+        self
+    }
+
+    /// 批量声明本插件支持的推送订阅主题。
+    pub fn subscription_topics(
+        mut self,
+        topics: impl IntoIterator<Item = SubscriptionTopicSpec>,
+    ) -> Self {
+        self.subscription_topics.extend(topics);
         self
     }
 

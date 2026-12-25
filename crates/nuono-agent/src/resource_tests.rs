@@ -485,6 +485,7 @@ impl AiService for Model {
                 prompt_tokens: 1,
                 completion_tokens: 1,
                 total_tokens: 2,
+                cached_input_tokens: None,
             },
             finish_reason: None,
             tool_calls,
@@ -1133,6 +1134,548 @@ async fn model_admission_wait_does_not_count_as_provider_timeout_or_failure() {
         event.as_str(),
         "agent.provider_failed" | "agent.provider_timeout"
     )));
+}
+
+#[tokio::test]
+async fn system_prefix_orders_static_before_dynamic_and_gates_tool_compat_prompt() {
+    struct CapturingModel(Mutex<Vec<ChatRequest>>);
+
+    #[async_trait::async_trait]
+    impl AiService for CapturingModel {
+        async fn chat(&self, request: ChatRequest) -> std::result::Result<ChatResponse, AiError> {
+            self.0.lock().unwrap().push(request);
+            Ok(ChatResponse {
+                id: "cap".into(),
+                model: "cap-model".into(),
+                content: "收到".into(),
+                reasoning: None,
+                usage: UsageInfo {
+                    prompt_tokens: 1,
+                    completion_tokens: 1,
+                    total_tokens: 2,
+                    cached_input_tokens: None,
+                },
+                finish_reason: Some("stop".into()),
+                tool_calls: Vec::new(),
+                continuation: Vec::new(),
+            })
+        }
+
+        async fn chat_stream(
+            &self,
+            _request: ChatRequest,
+        ) -> std::result::Result<
+            tokio::sync::mpsc::Receiver<std::result::Result<ChatStreamChunk, AiError>>,
+            AiError,
+        > {
+            unimplemented!()
+        }
+
+        fn count_tokens(&self, text: &str) -> usize {
+            text.len()
+        }
+
+        fn service_name(&self) -> &str {
+            "cap-model"
+        }
+    }
+
+    struct CapturingFactory(Arc<CapturingModel>);
+    impl ModelProviderFactory for CapturingFactory {
+        fn create(&self, _config: &AiConfig) -> std::result::Result<Arc<dyn AiService>, AiError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[derive(Debug)]
+    struct PrefixStore {
+        inner: Store,
+        supports_tools: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl AgentStore for PrefixStore {
+        async fn create_agent_run(&self, run: AgentRunRecord) -> Result<()> {
+            self.inner.create_agent_run(run).await
+        }
+        async fn interrupt_agent_run(&self, id: &str, revision: i64, reason: &str) -> Result<bool> {
+            self.inner.interrupt_agent_run(id, revision, reason).await
+        }
+        async fn update_agent_run(
+            &self,
+            run: AgentRunRecord,
+            expected_revision: i64,
+        ) -> Result<bool> {
+            self.inner.update_agent_run(run, expected_revision).await
+        }
+        async fn get_agent_run(&self, id: &str) -> Result<Option<AgentRunRecord>> {
+            self.inner.get_agent_run(id).await
+        }
+        async fn active_agent_run(&self, session_id: &str) -> Result<Option<AgentRunRecord>> {
+            self.inner.active_agent_run(session_id).await
+        }
+        async fn create_agent_children(
+            &self,
+            parent: AgentRunRecord,
+            expected_revision: i64,
+            children: Vec<AgentRunRecord>,
+        ) -> Result<bool> {
+            self.inner
+                .create_agent_children(parent, expected_revision, children)
+                .await
+        }
+        async fn claim_agent_child(
+            &self,
+            child: AgentRunRecord,
+            expected_revision: i64,
+            parent_revision: i64,
+        ) -> Result<bool> {
+            self.inner
+                .claim_agent_child(child, expected_revision, parent_revision)
+                .await
+        }
+        async fn list_agent_runs(
+            &self,
+            status: Option<&str>,
+            limit: u64,
+        ) -> Result<Vec<AgentRunListRecord>> {
+            self.inner.list_agent_runs(status, limit).await
+        }
+        async fn agent_run_for_approval(&self, id: i64) -> Result<Option<AgentRunRecord>> {
+            self.inner.agent_run_for_approval(id).await
+        }
+        async fn complete_agent_tool_approval(
+            &self,
+            id: i64,
+            status: &str,
+            execution_json: String,
+        ) -> Result<Option<ToolApproval>> {
+            self.inner
+                .complete_agent_tool_approval(id, status, execution_json)
+                .await
+        }
+        async fn list_agent_children(&self, parent_id: &str) -> Result<Vec<AgentRunRecord>> {
+            self.inner.list_agent_children(parent_id).await
+        }
+        async fn list_ai_models(&self) -> Result<Vec<ProviderModel>> {
+            Ok(vec![ProviderModel {
+                id: 1,
+                provider_id: 1,
+                provider_name: "fixture".into(),
+                vendor: "openai".into(),
+                protocol: "openai_compatible".into(),
+                reasoning_effort: None,
+                supports_vision: true,
+                supports_audio: false,
+                supports_video: false,
+                supports_tools: self.supports_tools,
+                max_concurrency: None,
+                context_window: Some(32_768),
+                base_url: "https://example.com/v1".into(),
+                api_key: Some("secret".into()),
+                extra_headers: Default::default(),
+                provider_enabled: true,
+                name: "primary".into(),
+                model_id: "gpt-test".into(),
+                capability: nuono_app::model_catalog::ModelCapability::Chat,
+                enabled: true,
+                created_at: None,
+                updated_at: None,
+            }])
+        }
+        async fn recent_ai_conversations(
+            &self,
+            _session_id: &str,
+            _limit: u64,
+        ) -> Result<Vec<ConversationEntry>> {
+            Ok(Vec::new())
+        }
+        async fn save_ai_conversation(
+            &self,
+            _session_id: &str,
+            _role: &str,
+            _content: &str,
+        ) -> Result<()> {
+            Ok(())
+        }
+        async fn save_agent_tool_receipt(&self, _receipt: AgentToolReceiptRecord) -> Result<()> {
+            Ok(())
+        }
+        async fn create_agent_tool_approval(&self, input: AgentToolApprovalRecord) -> Result<i64> {
+            self.inner.create_agent_tool_approval(input).await
+        }
+        async fn decide_agent_tool_approval(
+            &self,
+            id: i64,
+            approved: bool,
+            actor: Option<String>,
+            reason: Option<String>,
+        ) -> Result<Option<ToolApproval>> {
+            self.inner
+                .decide_agent_tool_approval(id, approved, actor, reason)
+                .await
+        }
+        async fn claim_agent_tool_approval_for_execution(
+            &self,
+            id: i64,
+        ) -> Result<Option<ToolApproval>> {
+            self.inner.claim_agent_tool_approval_for_execution(id).await
+        }
+        async fn get_agent_tool_approval(&self, id: i64) -> Result<Option<ToolApproval>> {
+            self.inner.get_agent_tool_approval(id).await
+        }
+        async fn mark_agent_tool_approval_status(
+            &self,
+            id: i64,
+            status: &str,
+        ) -> Result<Option<ToolApproval>> {
+            self.inner.mark_agent_tool_approval_status(id, status).await
+        }
+        async fn list_agent_memories(
+            &self,
+            _scope_type: Option<&str>,
+            _scope_key: Option<&str>,
+            _enabled: Option<bool>,
+            _active_only: bool,
+            _limit: u64,
+        ) -> Result<Vec<MemoryEntry>> {
+            Ok(Vec::new())
+        }
+        async fn list_agent_memories_for_scopes(
+            &self,
+            _scopes: &[(String, String)],
+            _limit: u64,
+        ) -> Result<Vec<MemoryEntry>> {
+            Ok(Vec::new())
+        }
+        async fn list_hot_memories(
+            &self,
+            scopes: &[(String, String)],
+            _limit: u64,
+        ) -> Result<Vec<MemoryEntry>> {
+            let (scope_type, scope_key) = scopes[0].clone();
+            Ok(vec![MemoryEntry {
+                id: 7,
+                scope_type,
+                scope_key,
+                memory_key: "pref".into(),
+                content: "群里喜欢简洁回复".into(),
+                tier: MemoryTier::Hot,
+                tags_json: None,
+                enabled: true,
+                expires_at: None,
+                created_by: None,
+                updated_by: None,
+                created_at: chrono::Utc::now(),
+                updated_at: chrono::Utc::now(),
+            }])
+        }
+        async fn agent_persona_evolution(
+            &self,
+            persona_id: &str,
+            scope_type: &str,
+            scope_key: &str,
+        ) -> Result<Option<PersonaEvolutionRecord>> {
+            Ok(Some(PersonaEvolutionRecord {
+                persona_id: persona_id.to_owned(),
+                scope_type: scope_type.to_owned(),
+                scope_key: scope_key.to_owned(),
+                notes: "群内演化：和大家很熟，语气自然轻松".into(),
+                version: 1,
+                locked: false,
+                history: Vec::new(),
+                source_fingerprint: String::new(),
+                updated_at: chrono::Utc::now(),
+            }))
+        }
+        async fn session_summary(&self, session_id: &str) -> Result<Option<SessionSummaryRecord>> {
+            Ok(Some(SessionSummaryRecord {
+                session_id: session_id.to_owned(),
+                summary: "此前讨论过周末聚餐安排".into(),
+                compacted_through_message_id: 10,
+                compacted_message_count: 10,
+                updated_at: chrono::Utc::now(),
+            }))
+        }
+        async fn upsert_agent_memory(
+            &self,
+            record: AgentMemoryRecord,
+        ) -> Result<(MemoryEntry, bool)> {
+            self.inner.upsert_agent_memory(record).await
+        }
+        async fn update_agent_memory(
+            &self,
+            id: i64,
+            record: AgentMemoryUpdateRecord,
+        ) -> Result<Option<MemoryEntry>> {
+            self.inner.update_agent_memory(id, record).await
+        }
+        async fn get_agent_memory(&self, id: i64) -> Result<Option<MemoryEntry>> {
+            self.inner.get_agent_memory(id).await
+        }
+        async fn delete_agent_memory(&self, id: i64) -> Result<bool> {
+            self.inner.delete_agent_memory(id).await
+        }
+        async fn provider_health(&self, limit: u64) -> Result<Vec<ProviderHealthRecord>> {
+            self.inner.provider_health(limit).await
+        }
+        async fn record_event(
+            &self,
+            event_type: &str,
+            bot_id: Option<&str>,
+            actor: Option<&str>,
+            data: Value,
+        ) -> Result<()> {
+            self.inner
+                .record_event(event_type, bot_id, actor, data)
+                .await
+        }
+    }
+
+    let make_group_ctx = || {
+        let mut ctx = AgentContext::from_runtime_event(
+            10000,
+            &json!({
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 30001,
+                "user_id": 20001,
+                "raw_message": "[CQ:at,qq=10000] 你好",
+                "message": "[CQ:at,qq=10000] 你好",
+            }),
+        )
+        .unwrap();
+        ctx.persona = Some(nuono_app::persona::PersonaRecord {
+            id: "11111111-1111-4111-8111-111111111111".into(),
+            name: "小菲比".into(),
+            description: String::new(),
+            system_prompt: "温柔开朗的群聊助手".into(),
+            enabled: true,
+            avatar_filename: None,
+            portrait_filename: None,
+            reference_audio_filename: None,
+            reference_text: String::new(),
+            language: "zh".into(),
+            tts_provider: None,
+            voice_id: None,
+            scope: nuono_app::persona::PersonaScope::Global,
+            trigger_keywords: Vec::new(),
+            capability_tier: nuono_app::persona::PersonaCapabilityTier::FollowGlobal,
+            output_mode: nuono_app::persona::PersonaOutputMode::FollowGlobal,
+            quote_reply: nuono_app::persona::PersonaQuoteReply::FollowGlobal,
+            expression_style: nuono_app::persona::PersonaExpressionStyle::FollowGlobal,
+            max_output_tokens: None,
+            run_max_tokens: None,
+            quota_day_tokens: None,
+            quota_month_tokens: None,
+            quota_exceeded_reply: None,
+            error_reply: None,
+            stickers: Vec::new(),
+            revision: 1,
+            updated_at: String::new(),
+        });
+        ctx
+    };
+
+    for supports_tools in [true, false] {
+        let captured = Arc::new(CapturingModel(Mutex::new(Vec::new())));
+        let config = Arc::new(Config::default());
+        {
+            let mut cfg = config.0.lock().unwrap();
+            cfg.agent_memory_enabled = true;
+            cfg.agent_autonomy = "low_risk_tools".into();
+        }
+        let runtime = AgentRuntime::with_ports(
+            Arc::new(PrefixStore {
+                inner: Store::default(),
+                supports_tools,
+            }),
+            config,
+            Arc::new(CapturingFactory(captured.clone())),
+            super::tool::BuiltinToolRegistry::read_only(),
+        );
+        runtime
+            .submit_text(make_group_ctx())
+            .await
+            .unwrap()
+            .unwrap()
+            .await
+            .unwrap();
+
+        let requests = captured.0.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let req = &requests[0];
+        let system_msgs: Vec<&str> = req
+            .messages
+            .iter()
+            .filter(|m| m.role == MessageRole::System)
+            .map(|m| m.content.as_str())
+            .collect();
+
+        // 验证系统前缀严格遵循：静态通用/群聊规则 -> 角色卡 -> 演化 -> 热记忆 -> 滚动摘要。
+        assert!(system_msgs[0].contains("时间基准"));
+        assert!(system_msgs[0].contains("下面是同一群聊或频道的近期对话"));
+        assert!(system_msgs[1].contains("当前角色名称：小菲比"));
+        assert!(system_msgs[2].contains("群内演化"));
+        assert!(system_msgs[3].contains("核心热记忆"));
+        assert!(system_msgs[4].contains("滚动摘要"));
+
+        if supports_tools {
+            assert_eq!(system_msgs.len(), 5);
+            assert!(
+                system_msgs
+                    .iter()
+                    .all(|text| !text.contains("Available tools:"))
+            );
+            assert!(
+                req.tools
+                    .iter()
+                    .any(|tool| tool.name == "conversation.describe")
+            );
+        } else {
+            // 不支持原生工具的模型只在系统前缀末尾附加兼容工具清单（绝不插在第 0 位），并清空 tools 数组。
+            assert_eq!(system_msgs.len(), 6);
+            assert!(system_msgs[5].contains("Available tools:"));
+            assert!(system_msgs[5].contains("conversation.describe"));
+            assert!(req.tools.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn group_silent_reply_skips_output_and_records_cache_metrics() {
+    assert!(crate::run::is_silent_reply("[NO_REPLY]"));
+    assert!(crate::run::is_silent_reply("  [no_reply]\n"));
+    assert!(!crate::run::is_silent_reply("[NO_REPLY] 好的"));
+    assert!(crate::run::is_potential_silent_reply_prefix("[NO_"));
+    assert!(crate::run::is_potential_silent_reply_prefix(
+        "  [no_reply] "
+    ));
+    assert!(!crate::run::is_potential_silent_reply_prefix(
+        "[NO_REPLY] 你好"
+    ));
+    assert!(!crate::run::is_potential_silent_reply_prefix("你好"));
+
+    struct StaticReplyModel {
+        reply: String,
+    }
+
+    #[async_trait::async_trait]
+    impl AiService for StaticReplyModel {
+        async fn chat(&self, _request: ChatRequest) -> std::result::Result<ChatResponse, AiError> {
+            Ok(ChatResponse {
+                id: "silent-test".into(),
+                model: "cache-model".into(),
+                content: self.reply.clone(),
+                reasoning: None,
+                usage: UsageInfo {
+                    prompt_tokens: 1000,
+                    completion_tokens: 20,
+                    total_tokens: 1020,
+                    cached_input_tokens: Some(820),
+                },
+                finish_reason: Some("stop".into()),
+                tool_calls: Vec::new(),
+                continuation: Vec::new(),
+            })
+        }
+
+        async fn chat_stream(
+            &self,
+            _request: ChatRequest,
+        ) -> std::result::Result<
+            tokio::sync::mpsc::Receiver<std::result::Result<ChatStreamChunk, AiError>>,
+            AiError,
+        > {
+            unimplemented!()
+        }
+
+        fn count_tokens(&self, text: &str) -> usize {
+            text.len()
+        }
+
+        fn service_name(&self) -> &str {
+            "static-reply"
+        }
+    }
+
+    struct StaticReplyFactory(Arc<StaticReplyModel>);
+    impl ModelProviderFactory for StaticReplyFactory {
+        fn create(&self, _config: &AiConfig) -> std::result::Result<Arc<dyn AiService>, AiError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    let store = Arc::new(Store::default());
+    let model = Arc::new(StaticReplyModel {
+        reply: "  [NO_REPLY]  ".into(),
+    });
+    let runtime = AgentRuntime::with_ports(
+        store.clone(),
+        Arc::new(Config::default()),
+        Arc::new(StaticReplyFactory(model)),
+        super::tool::BuiltinToolRegistry::read_only(),
+    );
+
+    // 1. 群聊输出 `[NO_REPLY]`：静默跳过发送，不污染助理上下文，并记录缓存命中指标。
+    let group_ctx = AgentContext::from_runtime_event(
+        10000,
+        &json!({
+            "post_type": "message",
+            "message_type": "group",
+            "group_id": 30001,
+            "user_id": 20001,
+            "message_id": 77001,
+            "raw_message": "/ai 提到小菲比了",
+            "message": "/ai 提到小菲比了"
+        }),
+    )
+    .unwrap();
+    let group_reply = runtime
+        .submit_text(group_ctx)
+        .await
+        .unwrap()
+        .unwrap()
+        .await
+        .unwrap();
+    assert!(group_reply.content.is_empty());
+
+    let view = runtime.get_run(&group_reply.run_id).await.unwrap().unwrap();
+    assert_eq!(view.status, "completed");
+    assert_eq!(view.prompt_tokens, 1000);
+    assert_eq!(view.cached_tokens, 820);
+    let reply_step = view.trace.iter().find(|s| s.kind == "reply").unwrap();
+    assert_eq!(reply_step.prompt_tokens, Some(1000));
+    assert_eq!(reply_step.cached_tokens, Some(820));
+    assert!(
+        reply_step
+            .output
+            .as_deref()
+            .unwrap_or("")
+            .contains("静默跳过")
+    );
+
+    // 2. 私聊中绝不吞掉 `[NO_REPLY]`，只对群聊/频道生效。
+    let private_ctx = AgentContext::from_runtime_event(
+        10000,
+        &json!({
+            "post_type": "message",
+            "message_type": "private",
+            "user_id": 20002,
+            "message_id": 77002,
+            "raw_message": "测试",
+            "message": "测试"
+        }),
+    )
+    .unwrap();
+    let private_reply = runtime
+        .submit_text(private_ctx)
+        .await
+        .unwrap()
+        .unwrap()
+        .await
+        .unwrap();
+    assert_eq!(private_reply.content.trim(), "[NO_REPLY]");
 }
 
 #[path = "lifecycle_tests.rs"]

@@ -66,9 +66,7 @@ pub async fn rerank_for_protocol_with_usage(
     let mut attempt =
         crate::usage::Attempt::new(tracking, model, nuono_ai::usage::UsageOperation::Rerank);
     let result = async {
-        let mut response = client
-            .post(url)
-            .bearer_auth(api_key)
+        let mut response = crate::with_optional_bearer(client.post(url), api_key)
             .json(&json!({
                 "model": model,
                 "query": query,

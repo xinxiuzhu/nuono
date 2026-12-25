@@ -25,7 +25,7 @@ default-members = ["crates/nuono-cli"]
 exclude = ["adapters/*", "xtask/fixtures/adapter-host"]
 
 [workspace.package]
-version = "0.0.27"
+version = "0.0.28"
 edition = "2024"
 authors = ["Nuono Team"]
 rust-version = "1.100.1"

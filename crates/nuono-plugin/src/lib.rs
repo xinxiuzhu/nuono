@@ -71,6 +71,7 @@ pub mod extract;
 pub mod factory;
 pub mod help;
 pub mod image_output;
+pub mod llm;
 #[cfg(feature = "mcp")]
 pub mod mcp;
 pub mod media;
@@ -178,6 +179,9 @@ pub use crate::help::{
 pub use crate::image_output::{
     ImageOutputFormat, ImageOutputSettings, ImageOutputSettingsSource, PluginImageOutput,
 };
+pub use crate::llm::{
+    PluginLlm, PluginLlmPort, PluginLlmRequest, PluginLlmResponse, PluginLlmSlot,
+};
 pub use crate::localization::{Locale, LocaleContext, LocaleScope, LocaleService, LocaleSource};
 pub use crate::media::ImageSource;
 pub use crate::onebot::Message;
@@ -193,7 +197,11 @@ pub use crate::plugin::{
 pub use crate::render::{RenderLimits, RenderPool};
 pub use crate::schedule::{Schedule, ScheduledTask};
 pub use crate::status::{PluginStatusMetric, PluginStatusRequest};
-pub use crate::subscriptions::{Subscription, Subscriptions};
+pub use crate::subscriptions::{
+    CursorMatch, DeliveryFailureOutcome, DeliveryFailurePolicy, PluginSubscriptionsPort,
+    Subscription, SubscriptionQuery, SubscriptionRequest, SubscriptionScope, SubscriptionTarget,
+    SubscriptionTargetKind, SubscriptionTopicMode, SubscriptionTopicSpec, Subscriptions,
+};
 pub use crate::web::{
     ApiJson, ErasedWebRouter, FromWebRequest, Html, IntoWebResponse, Json, MethodRouter,
     OptionalWebUser, Path, PluginWebRouter, Query, RawQuery, State, WebBody, WebContext,

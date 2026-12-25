@@ -21,7 +21,6 @@ pub struct Model {
     pub voice_id: Option<String>,
     pub scope: String,
     pub trigger_keywords: String,
-    pub poke_enabled: bool,
     pub capability_tier: String,
     pub output_mode: String,
     pub quote_reply: String,

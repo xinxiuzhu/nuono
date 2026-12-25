@@ -162,6 +162,32 @@ pub(crate) fn embedding_usage(value: &Value) -> ReportedUsage {
     }
 }
 
+/// 将传输层解析出的累计用量转换为统一的 [`nuono_ai::UsageInfo`]，保留缓存命中 Token 指标。
+pub(crate) fn usage_info_from_reported(reported: &ReportedUsage) -> Option<nuono_ai::UsageInfo> {
+    if reported.input_tokens.is_none()
+        && reported.output_tokens.is_none()
+        && reported.total_tokens.is_none()
+        && reported.cached_input_tokens.is_none()
+    {
+        return None;
+    }
+    let prompt_tokens = reported.input_tokens.unwrap_or(0).min(u32::MAX as u64) as u32;
+    let completion_tokens = reported.output_tokens.unwrap_or(0).min(u32::MAX as u64) as u32;
+    let total_tokens = reported
+        .total_tokens
+        .unwrap_or_else(|| u64::from(prompt_tokens).saturating_add(u64::from(completion_tokens)))
+        .min(u32::MAX as u64) as u32;
+    let cached_input_tokens = reported
+        .cached_input_tokens
+        .map(|value| value.min(u32::MAX as u64) as u32);
+    Some(nuono_ai::UsageInfo {
+        prompt_tokens,
+        completion_tokens,
+        total_tokens,
+        cached_input_tokens,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,5 +250,9 @@ mod tests {
             chat_usage(&json!({"usage":{"prompt_tokens":100,"cache_read_input_tokens":60}}));
         assert_eq!(relay_cached.input_tokens, Some(100));
         assert_eq!(relay_cached.cached_input_tokens, Some(60));
+        let info = usage_info_from_reported(&relay_cached).expect("usage info");
+        assert_eq!(info.prompt_tokens, 100);
+        assert_eq!(info.cached_input_tokens, Some(60));
+        assert!(usage_info_from_reported(&ReportedUsage::default()).is_none());
     }
 }

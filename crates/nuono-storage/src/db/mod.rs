@@ -10,6 +10,12 @@ pub use ai_models::{
     ModelProfile, UpdateAiModel, UpdateAiProvider,
 };
 mod ai_personas;
+mod ai_reminders;
+pub use ai_reminders::{
+    AiReminderRecord, MAX_PENDING_REMINDERS_PER_GROUP, MAX_PENDING_REMINDERS_PER_USER,
+    NewAiReminder, REMINDER_STATUS_CANCELLED, REMINDER_STATUS_FAILED, REMINDER_STATUS_FIRED,
+    REMINDER_STATUS_PENDING,
+};
 pub(crate) mod assistant;
 mod companion;
 mod companion_data;

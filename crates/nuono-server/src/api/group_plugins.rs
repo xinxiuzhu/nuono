@@ -181,7 +181,15 @@ pub fn router() -> axum::Router<AppState> {
         )
         .route(
             "/{group_id}/subscriptions",
-            axum::routing::get(list_subscriptions).delete(delete_subscription),
+            axum::routing::get(list_subscriptions).post(create_subscription),
+        )
+        .route(
+            "/{group_id}/subscriptions/{subscription_id}/toggle",
+            axum::routing::post(toggle_subscription),
+        )
+        .route(
+            "/{group_id}/subscriptions/{subscription_id}",
+            axum::routing::delete(delete_subscription),
         )
         .route(
             "/{group_id}/authorizations",
@@ -197,31 +205,26 @@ pub fn router() -> axum::Router<AppState> {
         )
 }
 
+/// 群详情页订阅面板返回结构：包含本群当前订阅记录及可供一键开启的开关型主题目录。
 #[derive(Debug, serde::Serialize)]
-pub struct GroupPluginSubscriptionView {
-    pub plugin_id: String,
-    pub key: String,
-    pub topic: String,
-    pub platform: String,
-    pub instance_id: String,
-    pub bot_id: String,
-    pub data: serde_json::Value,
-    pub updated_at_ms: String,
+pub struct GroupSubscriptionsResponse {
+    pub subscriptions: Vec<crate::api::subscriptions::SubscriptionView>,
+    pub available_topics: Vec<crate::api::subscriptions::SubscriptionTopicCatalogItem>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct DeleteGroupSubscriptionBody {
+pub struct CreateGroupToggleSubscriptionBody {
     pub plugin_id: String,
-    pub key: String,
+    pub topic: String,
 }
 
-/// 列出指定群内已开启的插件定时推送订阅（由插件通过 SDK `ctx.subscriptions()` 写入）。
+/// 列出指定群的插件推送订阅记录及支持一键开启的群级订阅主题。
 pub async fn list_subscriptions(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
     crate::api::input::ApiPath(group_id): crate::api::input::ApiPath<i64>,
-) -> ApiReply<Vec<GroupPluginSubscriptionView>> {
+) -> ApiReply<GroupSubscriptionsResponse> {
     let actor = match state
         .manager
         .plugin_host
@@ -240,11 +243,23 @@ pub async fn list_subscriptions(
         Ok(None) => return ApiResponse::not_found("群对象不存在"),
         Err(error) => return ApiResponse::from_err(&error),
     };
-    let rows = match state.db.list_group_plugin_subscriptions(&group).await {
+    let rows = match state
+        .db
+        .list_plugin_subscriptions(
+            &nuono_runtime::db::plugin_subscriptions::SubscriptionFilter {
+                group_id: Some(group.id),
+                limit: Some(500),
+                ..Default::default()
+            },
+        )
+        .await
+    {
         Ok(rows) => rows,
         Err(error) => return ApiResponse::from_err(&error),
     };
-    let mut visible = Vec::with_capacity(rows.len());
+
+    let infos = state.manager.plugin_host.installed_plugin_infos().await;
+    let mut visible_rows = Vec::with_capacity(rows.len());
     for row in rows {
         if state
             .manager
@@ -261,34 +276,72 @@ pub async fn list_subscriptions(
         {
             continue;
         }
-        visible.push(GroupPluginSubscriptionView {
-            plugin_id: row.plugin_id,
-            key: row.key,
-            topic: row.topic,
-            platform: row.platform,
-            instance_id: row.instance_id,
-            bot_id: row.bot_id,
-            data: row.data,
-            updated_at_ms: row.updated_at_ms.to_string(),
-        });
+        visible_rows.push(row);
     }
-    ApiResponse::ok(visible)
+
+    let redact_for = if matches!(
+        actor.mode,
+        nuono_app::configuration::ConfigurationMode::Administrator
+    ) {
+        None
+    } else {
+        Some(caller.user_id)
+    };
+    let subscriptions = match crate::api::subscriptions::hydrate_subscription_views(
+        &state.db,
+        &infos,
+        visible_rows,
+        redact_for,
+    )
+    .await
+    {
+        Ok(views) => views,
+        Err(error) => return ApiResponse::from_err(&error),
+    };
+
+    let (target_kind, _) = crate::api::subscriptions::group_target_parts(&group);
+    let sdk_kind = match target_kind {
+        nuono_runtime::db::plugin_subscriptions::SubscriptionTargetKind::Channel => {
+            nuono_plugin::SubscriptionTargetKind::Channel
+        }
+        _ => nuono_plugin::SubscriptionTargetKind::Group,
+    };
+    let mut available_topics = Vec::new();
+    for item in crate::api::subscriptions::collect_topic_catalog(&infos, false) {
+        if !item.supported_targets.contains(&sdk_kind) {
+            continue;
+        }
+        if svc::ensure_group_settings_writable(&state.db, group_id, Some(&item.plugin_id), &actor)
+            .await
+            .is_err()
+        {
+            continue;
+        }
+        available_topics.push(item);
+    }
+
+    ApiResponse::ok(GroupSubscriptionsResponse {
+        subscriptions,
+        available_topics,
+    })
 }
 
-/// 取消指定群内的一条插件定时推送订阅。
-pub async fn delete_subscription(
+/// 在指定群内直接开启一个无参数开关型（`Toggle`）插件订阅主题。
+pub async fn create_subscription(
     State(state): State<AppState>,
     crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
     crate::api::input::ApiPath(group_id): crate::api::input::ApiPath<i64>,
-    Json(body): Json<DeleteGroupSubscriptionBody>,
-) -> ApiReply<bool> {
-    if body.plugin_id.trim().is_empty() || body.key.trim().is_empty() {
-        return ApiResponse::bad_request("plugin_id 与 key 不能为空");
+    Json(body): Json<CreateGroupToggleSubscriptionBody>,
+) -> ApiReply<crate::api::subscriptions::SubscriptionView> {
+    let plugin_id = body.plugin_id.trim();
+    let topic = body.topic.trim();
+    if plugin_id.is_empty() || topic.is_empty() {
+        return ApiResponse::bad_request("plugin_id 与 topic 不能为空");
     }
     if state
         .manager
         .plugin_host
-        .plugin_role(&body.plugin_id)
+        .plugin_role(plugin_id)
         .await
         .is_service()
     {
@@ -304,8 +357,7 @@ pub async fn delete_subscription(
         Err(error) => return ApiResponse::from_err(&error),
     };
     if let Err(error) =
-        svc::ensure_group_settings_writable(&state.db, group_id, Some(&body.plugin_id), &actor)
-            .await
+        svc::ensure_group_settings_writable(&state.db, group_id, Some(plugin_id), &actor).await
     {
         return ApiResponse::from_err(&error);
     }
@@ -321,9 +373,206 @@ pub async fn delete_subscription(
         Ok(None) => return ApiResponse::not_found("群对象不存在"),
         Err(error) => return ApiResponse::from_err(&error),
     };
+    let infos = state.manager.plugin_host.installed_plugin_infos().await;
+    let Some(spec) = infos
+        .get(plugin_id)
+        .and_then(|info| info.subscription_topics.iter().find(|t| t.topic == topic))
+    else {
+        return ApiResponse::bad_request("指定插件未声明该订阅主题");
+    };
+    if spec.mode != nuono_plugin::SubscriptionTopicMode::Toggle {
+        return ApiResponse::bad_request(
+            "仅开关型订阅主题支持在后台直接开启，监听型主题请在群内发送对应指令创建",
+        );
+    }
+    let (target_kind, native_parent_id) = crate::api::subscriptions::group_target_parts(&group);
+    let sdk_kind = match target_kind {
+        nuono_runtime::db::plugin_subscriptions::SubscriptionTargetKind::Channel => {
+            nuono_plugin::SubscriptionTargetKind::Channel
+        }
+        _ => nuono_plugin::SubscriptionTargetKind::Group,
+    };
+    if !spec.supported_targets.contains(&sdk_kind) {
+        return ApiResponse::bad_request("该订阅主题不支持当前群或频道类型");
+    }
+
+    let created = match state
+        .db
+        .upsert_group_subscription(
+            &nuono_runtime::db::plugin_subscriptions::UpsertGroupSubscription {
+                plugin_id: plugin_id.to_owned(),
+                topic: topic.to_owned(),
+                subject_key: String::new(),
+                subject_label: spec.title.clone(),
+                group_id: group.id,
+                target_kind,
+                platform: group.platform.clone(),
+                namespace: group.namespace.clone(),
+                native_parent_id,
+                native_target_id: group.native_group_id.clone(),
+                preferred_instance_id: None,
+                preferred_bot_id: None,
+                data_json: "{}".to_owned(),
+            },
+        )
+        .await
+    {
+        Ok(row) => row,
+        Err(error) => return ApiResponse::from_err(&error),
+    };
+    match crate::api::subscriptions::hydrate_subscription_views(
+        &state.db,
+        &infos,
+        vec![created],
+        None,
+    )
+    .await
+    {
+        Ok(mut items) => match items.pop() {
+            Some(view) => ApiResponse::ok(view),
+            None => ApiResponse::internal("构造订阅视图失败"),
+        },
+        Err(error) => ApiResponse::from_err(&error),
+    }
+}
+
+/// 暂停或恢复指定群内的一条插件推送订阅。
+pub async fn toggle_subscription(
+    State(state): State<AppState>,
+    crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
+    crate::api::input::ApiPath((group_id, subscription_id)): crate::api::input::ApiPath<(i64, i64)>,
+    Json(body): Json<crate::api::subscriptions::ToggleSubscriptionBody>,
+) -> ApiReply<crate::api::subscriptions::SubscriptionView> {
+    let Some(existing) = (match state.db.plugin_subscription_by_id(subscription_id).await {
+        Ok(row) => row,
+        Err(error) => return ApiResponse::from_err(&error),
+    }) else {
+        return ApiResponse::not_found("订阅记录不存在");
+    };
+    if existing.group_id != Some(group_id) {
+        return ApiResponse::not_found("订阅记录不属于当前群");
+    }
+    if state
+        .manager
+        .plugin_host
+        .plugin_role(&existing.plugin_id)
+        .await
+        .is_service()
+    {
+        return ApiResponse::forbidden("底层服务插件不支持群级推送订阅管理");
+    }
+    let actor = match state
+        .manager
+        .plugin_host
+        .configuration_actor_for_group(&caller, group_id)
+        .await
+    {
+        Ok(actor) => actor,
+        Err(error) => return ApiResponse::from_err(&error),
+    };
+    if let Err(error) =
+        svc::ensure_group_settings_writable(&state.db, group_id, Some(&existing.plugin_id), &actor)
+            .await
+    {
+        return ApiResponse::from_err(&error);
+    }
+    if !matches!(
+        actor.mode,
+        nuono_app::configuration::ConfigurationMode::Administrator
+    ) && !nuono_app::entitlement::is_group_active(group_id).await
+    {
+        return ApiResponse::forbidden("当前群组服务未激活");
+    }
+    let change = if body.enabled {
+        nuono_runtime::db::plugin_subscriptions::SubscriptionStateChange::Enable
+    } else {
+        nuono_runtime::db::plugin_subscriptions::SubscriptionStateChange::Pause {
+            reason: body.reason.or_else(|| Some("群管理手动暂停".into())),
+        }
+    };
+    let updated = match state
+        .db
+        .set_plugin_subscription_state(subscription_id, change)
+        .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return ApiResponse::not_found("订阅记录不存在"),
+        Err(error) => return ApiResponse::from_err(&error),
+    };
+    let infos = state.manager.plugin_host.installed_plugin_infos().await;
+    let redact_for = if matches!(
+        actor.mode,
+        nuono_app::configuration::ConfigurationMode::Administrator
+    ) {
+        None
+    } else {
+        Some(caller.user_id)
+    };
+    match crate::api::subscriptions::hydrate_subscription_views(
+        &state.db,
+        &infos,
+        vec![updated],
+        redact_for,
+    )
+    .await
+    {
+        Ok(mut items) => match items.pop() {
+            Some(view) => ApiResponse::ok(view),
+            None => ApiResponse::internal("构造订阅视图失败"),
+        },
+        Err(error) => ApiResponse::from_err(&error),
+    }
+}
+
+/// 取消指定群内的一条插件推送订阅。
+pub async fn delete_subscription(
+    State(state): State<AppState>,
+    crate::api::input::ApiCaller(caller): crate::api::input::ApiCaller,
+    crate::api::input::ApiPath((group_id, subscription_id)): crate::api::input::ApiPath<(i64, i64)>,
+) -> ApiReply<bool> {
+    let Some(existing) = (match state.db.plugin_subscription_by_id(subscription_id).await {
+        Ok(row) => row,
+        Err(error) => return ApiResponse::from_err(&error),
+    }) else {
+        return ApiResponse::not_found("订阅记录不存在");
+    };
+    if existing.group_id != Some(group_id) {
+        return ApiResponse::not_found("订阅记录不属于当前群");
+    }
+    if state
+        .manager
+        .plugin_host
+        .plugin_role(&existing.plugin_id)
+        .await
+        .is_service()
+    {
+        return ApiResponse::forbidden("底层服务插件不支持群级推送订阅管理");
+    }
+    let actor = match state
+        .manager
+        .plugin_host
+        .configuration_actor_for_group(&caller, group_id)
+        .await
+    {
+        Ok(actor) => actor,
+        Err(error) => return ApiResponse::from_err(&error),
+    };
+    if let Err(error) =
+        svc::ensure_group_settings_writable(&state.db, group_id, Some(&existing.plugin_id), &actor)
+            .await
+    {
+        return ApiResponse::from_err(&error);
+    }
+    if !matches!(
+        actor.mode,
+        nuono_app::configuration::ConfigurationMode::Administrator
+    ) && !nuono_app::entitlement::is_group_active(group_id).await
+    {
+        return ApiResponse::forbidden("当前群组服务未激活");
+    }
     match state
         .db
-        .delete_group_plugin_subscription(&group, &body.plugin_id, &body.key)
+        .delete_plugin_subscription_by_id(subscription_id)
         .await
     {
         Ok(deleted) => ApiResponse::ok(deleted),

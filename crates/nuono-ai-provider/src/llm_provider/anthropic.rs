@@ -1,6 +1,5 @@
 //! Anthropic Messages API (`/v1/messages`) 原生协议传输实现。
 use super::*;
-use nuono_ai::UsageInfo;
 use serde_json::json;
 
 const ANTHROPIC_API_VERSION: &str = "2023-06-01";
@@ -144,32 +143,54 @@ impl OpenAiCompatibleProvider {
                 _ => {}
             }
         }
-        if let Some(prompt) = build_preamble(request, &self.system_prompt) {
-            body["system"] = Value::String(prompt);
+        if let Some(prompt) = build_preamble(request, &self.system_prompt)
+            && !prompt.trim().is_empty()
+        {
+            body["system"] = json!([{
+                "type": "text",
+                "text": prompt,
+                "cache_control": { "type": "ephemeral" },
+            }]);
         }
         if !request.tools.is_empty() {
-            body["tools"] = Value::Array(
-                request
-                    .tools
-                    .iter()
-                    .map(|tool| {
-                        let name = provider_tool_name(&tool.name);
-                        let description = if name == tool.name {
-                            tool.description.clone()
-                        } else {
-                            format!(
-                                "{}\nNuono host tool name: {}. Use the host name when referring to tools in arguments.",
-                                tool.description, tool.name
-                            )
-                        };
-                        json!({
-                            "name": name,
-                            "description": description,
-                            "input_schema": ensure_input_schema(&tool.parameters_schema),
-                        })
+            let mut tools: Vec<Value> = request
+                .tools
+                .iter()
+                .map(|tool| {
+                    let name = provider_tool_name(&tool.name);
+                    let description = if name == tool.name {
+                        tool.description.clone()
+                    } else {
+                        format!(
+                            "{}\nNuono host tool name: {}. Use the host name when referring to tools in arguments.",
+                            tool.description, tool.name
+                        )
+                    };
+                    json!({
+                        "name": name,
+                        "description": description,
+                        "input_schema": ensure_input_schema(&tool.parameters_schema),
                     })
-                    .collect(),
-            );
+                })
+                .collect();
+            // 在最后一个工具定义上打 ephemeral 缓存断点，整段工具 Schema 可跨轮次复用。
+            if let Some(last_tool) = tools.last_mut() {
+                last_tool["cache_control"] = json!({ "type": "ephemeral" });
+            }
+            body["tools"] = Value::Array(tools);
+        }
+        // 在消息列表末尾两条（上一轮历史终点 + 本轮当前消息）各补一个缓存断点：
+        // - 倒数第 2 条保住跨对话轮次的历史前缀命中（即使上轮尾部含临时时间锚点）；
+        // - 最后 1 条保住同一任务内多轮工具调用的前缀命中；
+        // 加上 tools（≤1）与 system（≤1），总断点数严格不超过 Anthropic 规定的 4 个上限。
+        if let Some(items) = body["messages"].as_array_mut() {
+            let len = items.len();
+            if len >= 2 {
+                attach_anthropic_cache_breakpoint(&mut items[len - 2]);
+            }
+            if len >= 1 {
+                attach_anthropic_cache_breakpoint(&mut items[len - 1]);
+            }
         }
 
         Ok(body)
@@ -194,10 +215,12 @@ impl OpenAiCompatibleProvider {
         let result = async {
             let response = self
                 .apply_extra_headers(
-                    self.client
-                        .post(self.anthropic_messages_url())
-                        .header("x-api-key", &self.api_key)
-                        .header("anthropic-version", ANTHROPIC_API_VERSION),
+                    crate::with_optional_auth_header(
+                        self.client.post(self.anthropic_messages_url()),
+                        "x-api-key",
+                        &self.api_key,
+                    )
+                    .header("anthropic-version", ANTHROPIC_API_VERSION),
                     request.session_id.as_deref(),
                 )
                 .json(&body)
@@ -244,10 +267,12 @@ impl OpenAiCompatibleProvider {
         let response = async {
             let response = self
                 .apply_extra_headers(
-                    self.client
-                        .post(self.anthropic_messages_url())
-                        .header("x-api-key", &self.api_key)
-                        .header("anthropic-version", ANTHROPIC_API_VERSION),
+                    crate::with_optional_auth_header(
+                        self.client.post(self.anthropic_messages_url()),
+                        "x-api-key",
+                        &self.api_key,
+                    )
+                    .header("anthropic-version", ANTHROPIC_API_VERSION),
                     request.session_id.as_deref(),
                 )
                 .json(&body)
@@ -301,6 +326,29 @@ fn push_merged_message(messages: &mut Vec<Value>, role: &str, mut blocks: Vec<Va
         "role": role,
         "content": blocks,
     }));
+}
+
+/// 为单条 Anthropic 消息里最后一个可缓存内容块挂上 `cache_control: {"type": "ephemeral"}`。
+/// 跳过空文本块与思考块，避免触发 Anthropic API 参数校验报错。
+fn attach_anthropic_cache_breakpoint(message: &mut Value) -> bool {
+    let Some(blocks) = message.get_mut("content").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    for block in blocks.iter_mut().rev() {
+        let cacheable = match block.get("type").and_then(Value::as_str) {
+            Some("text") => block
+                .get("text")
+                .and_then(Value::as_str)
+                .is_some_and(|text| !text.is_empty()),
+            Some("image" | "tool_use" | "tool_result") => true,
+            _ => false,
+        };
+        if cacheable {
+            block["cache_control"] = json!({ "type": "ephemeral" });
+            return true;
+        }
+    }
+    false
 }
 
 fn anthropic_image_block(source: &str) -> Result<Value, AiError> {
@@ -408,12 +456,7 @@ fn parse_response(
     }
 
     let reported = crate::usage::anthropic_usage(&value["usage"]);
-    let prompt_tokens = reported.input_tokens.unwrap_or(0).min(u32::MAX as u64) as u32;
-    let completion_tokens = reported.output_tokens.unwrap_or(0).min(u32::MAX as u64) as u32;
-    let total_tokens = reported
-        .total_tokens
-        .unwrap_or_else(|| (prompt_tokens as u64).saturating_add(completion_tokens as u64))
-        .min(u32::MAX as u64) as u32;
+    let usage = crate::usage::usage_info_from_reported(&reported).unwrap_or_default();
 
     Ok(ChatResponse {
         id: value["id"].as_str().unwrap_or_default().to_owned(),
@@ -423,11 +466,7 @@ fn parse_response(
         finish_reason: map_stop_reason(value["stop_reason"].as_str(), !tool_calls.is_empty()),
         tool_calls,
         continuation: Vec::new(),
-        usage: UsageInfo {
-            prompt_tokens,
-            completion_tokens,
-            total_tokens,
-        },
+        usage,
     })
 }
 
@@ -435,6 +474,7 @@ struct StreamState {
     id: String,
     model: String,
     input_tokens: Option<u64>,
+    cached_input_tokens: Option<u64>,
     block_to_tool_index: HashMap<usize, usize>,
     next_tool_index: usize,
 }
@@ -445,6 +485,7 @@ impl StreamState {
             id: String::new(),
             model,
             input_tokens: None,
+            cached_input_tokens: None,
             block_to_tool_index: HashMap::new(),
             next_tool_index: 0,
         }
@@ -478,6 +519,9 @@ impl StreamState {
                 if usage.input_tokens.is_some() {
                     self.input_tokens = usage.input_tokens;
                 }
+                if usage.cached_input_tokens.is_some() {
+                    self.cached_input_tokens = usage.cached_input_tokens;
+                }
                 attempt.report(usage);
                 Ok(sse::Event::Ignore)
             }
@@ -509,6 +553,7 @@ impl StreamState {
                             name: Some(name),
                             arguments_delta: String::new(),
                         }],
+                        usage: None,
                     }));
                 }
                 Ok(sse::Event::Ignore)
@@ -528,6 +573,7 @@ impl StreamState {
                             delta_reasoning: String::new(),
                             finish_reason: None,
                             tool_call_deltas: Vec::new(),
+                            usage: None,
                         }))
                     }
                     Some("thinking_delta") => {
@@ -542,6 +588,7 @@ impl StreamState {
                             delta_reasoning: thinking.to_owned(),
                             finish_reason: None,
                             tool_call_deltas: Vec::new(),
+                            usage: None,
                         }))
                     }
                     Some("input_json_delta") => {
@@ -565,6 +612,7 @@ impl StreamState {
                                 name: None,
                                 arguments_delta: partial.to_owned(),
                             }],
+                            usage: None,
                         }))
                     }
                     _ => Ok(sse::Event::Ignore),
@@ -572,11 +620,18 @@ impl StreamState {
             }
             "message_delta" => {
                 let mut usage = crate::usage::anthropic_usage(&value["usage"]);
+                if usage.input_tokens.is_none() {
+                    usage.input_tokens = self.input_tokens;
+                }
+                if usage.cached_input_tokens.is_none() {
+                    usage.cached_input_tokens = self.cached_input_tokens;
+                }
                 if usage.total_tokens.is_none()
-                    && let (Some(input), Some(output)) = (self.input_tokens, usage.output_tokens)
+                    && let (Some(input), Some(output)) = (usage.input_tokens, usage.output_tokens)
                 {
                     usage.total_tokens = Some(input.saturating_add(output));
                 }
+                let chunk_usage = crate::usage::usage_info_from_reported(&usage);
                 attempt.report(usage);
                 if let Some(stop_reason) = value["delta"]["stop_reason"].as_str() {
                     return Ok(sse::Event::Chunk(ChatStreamChunk {
@@ -586,6 +641,18 @@ impl StreamState {
                         delta_reasoning: String::new(),
                         finish_reason: map_stop_reason(Some(stop_reason), self.next_tool_index > 0),
                         tool_call_deltas: Vec::new(),
+                        usage: chunk_usage,
+                    }));
+                }
+                if let Some(usage) = chunk_usage {
+                    return Ok(sse::Event::Chunk(ChatStreamChunk {
+                        id: self.id.clone(),
+                        model: self.model.clone(),
+                        delta_content: String::new(),
+                        delta_reasoning: String::new(),
+                        finish_reason: None,
+                        tool_call_deltas: Vec::new(),
+                        usage: Some(usage),
                     }));
                 }
                 Ok(sse::Event::Ignore)
@@ -664,9 +731,33 @@ mod tests {
         )]);
 
         let body = provider.anthropic_body(&request, false).unwrap();
-        assert_eq!(body["system"], "你是助手");
+        assert_eq!(
+            body["system"],
+            json!([{
+                "type": "text",
+                "text": "你是助手",
+                "cache_control": { "type": "ephemeral" }
+            }])
+        );
+        assert_eq!(
+            body["tools"][0]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
         assert_eq!(body["messages"].as_array().unwrap().len(), 3);
         assert_eq!(body["messages"][0]["role"], "user");
+        assert!(
+            body["messages"][0]["content"][1]
+                .get("cache_control")
+                .is_none()
+        );
+        assert_eq!(
+            body["messages"][1]["content"][1]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+        assert_eq!(
+            body["messages"][2]["content"][1]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
         assert_eq!(
             body["messages"][0]["content"][1]["source"]["type"],
             "base64"
@@ -796,5 +887,49 @@ mod tests {
             panic!("应输出结束原因");
         };
         assert_eq!(done_chunk.finish_reason.as_deref(), Some("tool_calls"));
+    }
+
+    #[test]
+    fn anthropic_cache_breakpoints_never_exceed_four_and_skip_empty_text() {
+        let provider = OpenAiCompatibleProvider::new(
+            "k",
+            "https://api.anthropic.com/v1",
+            ProviderType::Anthropic,
+        )
+        .unwrap();
+        let request = ChatRequest::new(vec![
+            ChatMessage::system("   "),
+            ChatMessage::user("第一轮"),
+            ChatMessage::assistant("第一轮回复"),
+            ChatMessage::user("第二轮"),
+            ChatMessage::assistant("第二轮回复"),
+            ChatMessage::user(""),
+        ])
+        .with_model("claude-sonnet-4-20250514")
+        .with_tools(vec![
+            ChatTool::new("tool.a", "a", json!({"type": "object"})),
+            ChatTool::new("tool.b", "b", json!({"type": "object"})),
+        ]);
+
+        let body = provider.anthropic_body(&request, false).unwrap();
+        // 全空白 system 不得发送带 cache_control 的空文本块。
+        assert!(body.get("system").is_none());
+        // 仅在最后一个工具上打缓存断点，避免浪费断点配额。
+        assert!(body["tools"][0].get("cache_control").is_none());
+        assert_eq!(
+            body["tools"][1]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+        // 倒数第二条（非空文本）有断点，最后一条（空文本）安全跳过不报错。
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(
+            messages[messages.len() - 2]["content"][0]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+        assert!(
+            messages[messages.len() - 1]["content"][0]
+                .get("cache_control")
+                .is_none()
+        );
     }
 }

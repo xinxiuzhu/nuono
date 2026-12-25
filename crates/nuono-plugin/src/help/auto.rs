@@ -8,7 +8,8 @@ use async_trait::async_trait;
 
 use super::{
     CommandHelpOptions, DynamicButtonsFn, DynamicNoteFn, HelpAppearance, HelpCard, HelpColumns,
-    HelpIconSet, HelpSection, HelpTheme, MAX_HELP_BACKDROP_BYTES, format_prefixed_trigger,
+    HelpIcon, HelpIconSet, HelpSection, HelpTheme, MAX_HELP_BACKDROP_BYTES,
+    format_prefixed_trigger,
 };
 #[cfg(feature = "image")]
 use super::{send_help_card, send_help_card_with_buttons};
@@ -44,6 +45,7 @@ pub struct AutoHelpConfig {
     pub dynamic_notes: Vec<DynamicNoteFn>,
     pub buttons: Option<DynamicButtonsFn>,
     pub footer: Option<String>,
+    pub footer_logo: Option<HelpIcon>,
 }
 
 impl fmt::Debug for AutoHelpConfig {
@@ -85,6 +87,7 @@ impl AutoHelpConfig {
             dynamic_notes: Vec::new(),
             buttons: None,
             footer: None,
+            footer_logo: None,
         }
     }
 
@@ -230,6 +233,13 @@ impl AutoHelpConfig {
         self
     }
 
+    /// 设置页脚品牌文字 Logo（例如 `HelpIcon::svg(nuono_plugin::help::brand::NUONO_BRAND_WORDMARK_SVG)`）。
+    #[must_use]
+    pub fn footer_logo(mut self, logo: HelpIcon) -> Self {
+        self.footer_logo = Some(logo);
+        self
+    }
+
     /// 按当前前缀、调用者权限与命令快照构造完整 [`HelpCard`]。
     #[must_use]
     pub fn build_card(
@@ -279,6 +289,9 @@ impl AutoHelpConfig {
         if let Some(footer) = &self.footer {
             card = card.footer(footer.clone());
         }
+        if let Some(footer_logo) = &self.footer_logo {
+            card = card.footer_logo(footer_logo.clone());
+        }
         card
     }
 }
@@ -318,9 +331,7 @@ impl CommandHandler for AutoHelpHandler {
         #[cfg(not(feature = "image"))]
         {
             let text = card.to_plain_text();
-            if buttons.is_empty() {
-                bot.send(text).await?;
-            } else if bot.send_options(text.clone(), buttons).await.is_err() {
+            if buttons.is_empty() || bot.send_options(text.clone(), buttons).await.is_err() {
                 bot.send(text).await?;
             }
         }

@@ -124,53 +124,6 @@ pub(super) async fn send_scheduled_message(
     counts.finish(event)
 }
 
-pub(super) async fn push_scheduled_subscription(
-    db: &Database,
-    event: &SchedulerEvent,
-    topic: &str,
-    message: &str,
-    bot_txs: &BotSenders,
-) -> Result<()> {
-    let senders = recipients(event, bot_txs)?;
-    let subscribers = super::super::pubsub::subscriptions::push(db, topic, None).await?;
-    let mut counts = DeliveryCounts::default();
-
-    for sub in &subscribers {
-        let target = sub.target_id.as_deref().unwrap_or(&sub.subscriber_id);
-        let target_id = match positive_id(target, "订阅目标") {
-            Ok(id) => id,
-            Err(error) => {
-                counts.failed += 1;
-                warn!(task = %event.task_name, subscription_id = sub.id, error = %error, "订阅目标无效，跳过投递");
-                continue;
-            }
-        };
-        // 权限校验与平台发送路由统一使用归一化后的十进制群号字符串，防止 `0100` 或 `+100` 等写法绕过群 `100` 的策略控制。
-        let canonical_target = target_id.to_string();
-        match db.is_group_enabled(&canonical_target).await {
-            Ok(true) => {}
-            Ok(false) => {
-                counts.skipped += 1;
-                continue;
-            }
-            Err(error) => {
-                warn!(task = %event.task_name, enqueued = counts.enqueued, failed = counts.failed, skipped = counts.skipped, error = %error, "订阅权限查询失败，推送中断");
-                return Err(error);
-            }
-        }
-
-        let payload = serde_json::to_string(&serde_json::json!({
-            "action": "send_group_msg",
-            "params": {
-                "group_id": target_id,
-                "message": [{"type": "text", "data": {"text": message}}]
-            }
-        }))?;
-        counts.enqueue(&senders, &payload);
-    }
-    counts.finish(event)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,11 +292,6 @@ mod tests {
         db.shutdown().await.unwrap();
     }
 
-    async fn paid_group(db: &Database, group_id: &str) {
-        db.ensure_group(&nuono_storage::groups::GroupIdentity::onebot(group_id), "")
-            .await
-            .unwrap();
-    }
     async fn disabled_group(db: &Database, group_id: &str) {
         let group = db
             .ensure_group(&nuono_storage::groups::GroupIdentity::onebot(group_id), "")
@@ -383,73 +331,6 @@ mod tests {
                 );
             }
         }
-        assert!(receiver.try_recv().is_err());
-        db.shutdown().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn subscription_numeric_aliases_cannot_bypass_disabled_group() {
-        let db = crate::test_support::test_db(1).await;
-        disabled_group(&db, "100").await;
-        paid_group(&db, "200").await;
-        for target in ["0100", "+100"] {
-            crate::service::pubsub::subscriptions::create(&db, target, "news", None)
-                .await
-                .unwrap();
-            crate::service::pubsub::subscriptions::create(&db, "subscriber", "news", Some(target))
-                .await
-                .unwrap();
-        }
-        crate::service::pubsub::subscriptions::create(&db, "200", "news", None)
-            .await
-            .unwrap();
-        let (sender, mut receiver) = mpsc::channel(8);
-        let senders = DashMap::new();
-        senders.insert(11, sender);
-
-        push_scheduled_subscription(&db, &event(Some("11")), "news", "hi", &senders)
-            .await
-            .unwrap();
-        let TransportFrame::Text(payload) = receiver.try_recv().unwrap() else {
-            panic!("expected text frame")
-        };
-        let payload: Value = serde_json::from_str(&payload).unwrap();
-        assert_eq!(payload["params"]["group_id"], 200);
-        assert!(
-            receiver.try_recv().is_err(),
-            "no alias of disabled group 100 may be enqueued"
-        );
-        db.shutdown().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn subscription_push_reports_partial_failure_and_keeps_healthy_targets() {
-        let db = crate::test_support::test_db(1).await;
-        paid_group(&db, "100").await;
-        disabled_group(&db, "200").await;
-        crate::service::pubsub::subscriptions::create(&db, "invalid", "news", None)
-            .await
-            .unwrap();
-        crate::service::pubsub::subscriptions::create(&db, "100", "news", None)
-            .await
-            .unwrap();
-        crate::service::pubsub::subscriptions::create(&db, "200", "news", None)
-            .await
-            .unwrap();
-        let (sender, mut receiver) = mpsc::channel(8);
-        let senders = DashMap::new();
-        senders.insert(11, sender);
-
-        let error = push_scheduled_subscription(&db, &event(Some("11")), "news", "hi", &senders)
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("已入队 1，失败 1，跳过 1"));
-        let frame = receiver.try_recv().unwrap();
-        let TransportFrame::Text(payload) = frame else {
-            panic!("expected text frame")
-        };
-        let payload: Value = serde_json::from_str(&payload).unwrap();
-        assert_eq!(payload["params"]["group_id"], 100);
         assert!(receiver.try_recv().is_err());
         db.shutdown().await.unwrap();
     }

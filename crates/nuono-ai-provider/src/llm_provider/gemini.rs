@@ -1,6 +1,5 @@
 //! Google Gemini 原生 API (`generateContent` / `streamGenerateContent`) 传输实现。
 use super::*;
-use nuono_ai::UsageInfo;
 use serde_json::json;
 
 impl OpenAiCompatibleProvider {
@@ -174,9 +173,11 @@ impl OpenAiCompatibleProvider {
         let result = async {
             let response = self
                 .apply_extra_headers(
-                    self.client
-                        .post(self.gemini_url(&model, false))
-                        .header("x-goog-api-key", &self.api_key),
+                    crate::with_optional_auth_header(
+                        self.client.post(self.gemini_url(&model, false)),
+                        "x-goog-api-key",
+                        &self.api_key,
+                    ),
                     request.session_id.as_deref(),
                 )
                 .json(&body)
@@ -223,9 +224,11 @@ impl OpenAiCompatibleProvider {
         let response = async {
             let response = self
                 .apply_extra_headers(
-                    self.client
-                        .post(self.gemini_url(&model, true))
-                        .header("x-goog-api-key", &self.api_key),
+                    crate::with_optional_auth_header(
+                        self.client.post(self.gemini_url(&model, true)),
+                        "x-goog-api-key",
+                        &self.api_key,
+                    ),
                     request.session_id.as_deref(),
                 )
                 .json(&body)
@@ -422,12 +425,7 @@ fn parse_response(
     }
 
     let reported = crate::usage::gemini_usage(value);
-    let prompt_tokens = reported.input_tokens.unwrap_or(0).min(u32::MAX as u64) as u32;
-    let completion_tokens = reported.output_tokens.unwrap_or(0).min(u32::MAX as u64) as u32;
-    let total_tokens = reported
-        .total_tokens
-        .unwrap_or_else(|| (prompt_tokens as u64).saturating_add(completion_tokens as u64))
-        .min(u32::MAX as u64) as u32;
+    let usage = crate::usage::usage_info_from_reported(&reported).unwrap_or_default();
 
     Ok(ChatResponse {
         id: value["responseId"].as_str().unwrap_or_default().to_owned(),
@@ -453,11 +451,7 @@ fn parse_response(
         }),
         tool_calls,
         continuation: Vec::new(),
-        usage: UsageInfo {
-            prompt_tokens,
-            completion_tokens,
-            total_tokens,
-        },
+        usage,
     })
 }
 
@@ -491,9 +485,25 @@ impl StreamState {
                 .unwrap_or_else(|| error.to_string());
             return Err(AiError::RequestFailed(format!("Gemini 流失败：{message}")));
         }
-        attempt.report(crate::usage::gemini_usage(&value));
+        let reported = crate::usage::gemini_usage(&value);
+        let chunk_usage = crate::usage::usage_info_from_reported(&reported);
+        attempt.report(reported);
 
         let Some(candidate) = value["candidates"].as_array().and_then(|list| list.first()) else {
+            if let Some(usage) = chunk_usage {
+                return Ok(sse::Event::Chunk(ChatStreamChunk {
+                    id: value["responseId"].as_str().unwrap_or_default().to_owned(),
+                    model: value["modelVersion"]
+                        .as_str()
+                        .unwrap_or(&self.model)
+                        .to_owned(),
+                    delta_content: String::new(),
+                    delta_reasoning: String::new(),
+                    finish_reason: None,
+                    tool_call_deltas: Vec::new(),
+                    usage: Some(usage),
+                }));
+            }
             return Ok(sse::Event::Ignore);
         };
 
@@ -546,6 +556,7 @@ impl StreamState {
             && delta_reasoning.is_empty()
             && tool_call_deltas.is_empty()
             && finish_reason.is_none()
+            && chunk_usage.is_none()
         {
             return Ok(sse::Event::Ignore);
         }
@@ -560,6 +571,7 @@ impl StreamState {
             delta_reasoning,
             finish_reason,
             tool_call_deltas,
+            usage: chunk_usage,
         }))
     }
 }

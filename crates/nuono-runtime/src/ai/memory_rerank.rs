@@ -75,11 +75,7 @@ impl RerankPort for MemoryReranker {
             .map_err(|_| invalid())?;
         let model = self.db.get_ai_model(model_id).await?.ok_or_else(invalid)?;
         let selected = describe(&model)?;
-        let key = model
-            .api_key
-            .as_deref()
-            .filter(|key| !key.trim().is_empty())
-            .ok_or_else(invalid)?;
+        let key = model.api_key.as_deref().map(str::trim).unwrap_or_default();
         let hits = nuono_ai_provider::rerank::rerank_for_protocol_with_usage(
             self.http.as_ref().map_err(|_| invalid())?,
             &model.base_url,

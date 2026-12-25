@@ -40,14 +40,10 @@ impl TtsPort for HostTtsSynthesizer {
             .ok_or_else(|| NuonoError::ConfigValidation("未找到指定的语音合成模型".into()))?;
         if !model.ready_for(crate::db::ModelCapability::Tts) {
             return Err(NuonoError::ConfigValidation(
-                "当前语音合成模型未启用或所属渠道缺少有效密钥".into(),
+                "当前语音合成模型未启用或所属渠道不可用".into(),
             ));
         }
-        let api_key = model
-            .api_key
-            .as_deref()
-            .filter(|k| !k.trim().is_empty())
-            .ok_or_else(|| NuonoError::ConfigValidation("语音合成渠道缺少 API Key".into()))?;
+        let api_key = model.api_key.as_deref().map(str::trim).unwrap_or_default();
         let client = self
             .http
             .as_ref()

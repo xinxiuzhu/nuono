@@ -25,6 +25,11 @@ const FRAMEWORK_MIGRATIONS: &[(&str, &str, &str)] = &[
         include_str!("../../migrations/m0003_plugin_access_scopes.sql"),
         include_str!("../../migrations_sqlite/m0003_plugin_access_scopes.sql"),
     ),
+    (
+        "m0004_plugin_subscriptions",
+        include_str!("../../migrations/m0004_plugin_subscriptions.sql"),
+        include_str!("../../migrations_sqlite/m0004_plugin_subscriptions.sql"),
+    ),
 ];
 const AI_MODULE_MIGRATIONS: &[(&str, &str, &str)] = &[
     (
@@ -78,6 +83,16 @@ const AI_MODULE_MIGRATIONS: &[(&str, &str, &str)] = &[
         "ai_m0010_provider_extra_headers",
         include_str!("../../migrations/ai_m0010_provider_extra_headers.sql"),
         include_str!("../../migrations_sqlite/ai_m0010_provider_extra_headers.sql"),
+    ),
+    (
+        "ai_m0011_drop_persona_poke_enabled",
+        include_str!("../../migrations/ai_m0011_drop_persona_poke_enabled.sql"),
+        include_str!("../../migrations_sqlite/ai_m0011_drop_persona_poke_enabled.sql"),
+    ),
+    (
+        "ai_m0012_agent_reminders",
+        include_str!("../../migrations/ai_m0012_agent_reminders.sql"),
+        include_str!("../../migrations_sqlite/ai_m0012_agent_reminders.sql"),
     ),
 ];
 

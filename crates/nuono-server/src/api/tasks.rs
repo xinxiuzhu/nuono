@@ -121,11 +121,11 @@ fn normalize_task_action(body: &CreateBody) -> Result<(String, Option<String>), 
                 .to_string(),
             ),
         )),
-        "send_message" | "push_subscribe" | "send_native_message" => {
+        "send_message" | "send_native_message" => {
             Ok((body.action_type.clone(), body.action_params.clone()))
         }
         action_type => Err(format!(
-            "不支持的任务动作类型: {}（支持 send_group_message、send_private_message、send_message、send_native_message、push_subscribe）",
+            "不支持的任务动作类型: {}（支持 send_group_message、send_private_message、send_message、send_native_message）",
             action_type
         )),
     }
@@ -247,6 +247,7 @@ mod tests {
             "custom",
             "unknown",
             "run_sop",
+            "push_subscribe",
         ] {
             let error = normalize_task_action(&body(action_type)).unwrap_err();
             assert!(error.contains(action_type));
@@ -262,7 +263,7 @@ mod tests {
         assert_eq!(params["target_id"], "42");
         assert_eq!(params["message"], "hello");
 
-        for action_type in ["send_message", "push_subscribe"] {
+        for action_type in ["send_message", "send_native_message"] {
             assert!(normalize_task_action(&body(action_type)).is_ok());
         }
     }

@@ -110,9 +110,10 @@ pub(super) async fn read_upload(
 
 pub(super) async fn read_sticker_upload(
     mut multipart: Multipart,
-) -> Result<(Vec<u8>, String, String, i64), HttpError> {
+) -> Result<(Vec<u8>, String, String, String, i64), HttpError> {
     let mut upload = None;
     let mut label = None;
+    let mut description = None;
     let mut revision = None;
     while let Some(mut field) = multipart
         .next_field()
@@ -155,6 +156,19 @@ pub(super) async fn read_sticker_upload(
                     .map_err(|error| HttpError(error.status(), "情绪标签无效".into()))?;
                 label = Some(value);
             }
+            Some("description") => {
+                if description.is_some() {
+                    return Err(HttpError(
+                        StatusCode::BAD_REQUEST,
+                        "description 不能重复".into(),
+                    ));
+                }
+                let value = field
+                    .text()
+                    .await
+                    .map_err(|error| HttpError(error.status(), "表情包说明无效".into()))?;
+                description = Some(value);
+            }
             Some("revision") => {
                 if revision.is_some() {
                     return Err(HttpError(
@@ -182,15 +196,15 @@ pub(super) async fn read_sticker_upload(
     }
     let (bytes, mime) =
         upload.ok_or_else(|| HttpError(StatusCode::BAD_REQUEST, "上传表单缺少 file".into()))?;
-    let label = label
-        .ok_or_else(|| HttpError(StatusCode::BAD_REQUEST, "上传表情包必须填写情绪标签".into()))?;
+    let label = label.unwrap_or_default();
+    let description = description.unwrap_or_default();
     let revision = revision.filter(|revision| *revision > 0).ok_or_else(|| {
         HttpError(
             StatusCode::BAD_REQUEST,
             "上传表情包必须携带有效 revision".into(),
         )
     })?;
-    Ok((bytes, mime, label, revision))
+    Ok((bytes, mime, label, description, revision))
 }
 
 pub(super) async fn write_file(path: &std::path::Path, bytes: &[u8]) -> Result<(), HttpError> {
@@ -319,6 +333,48 @@ pub(super) fn normalize_sticker_image(
         .encode_png()
         .map_err(|_| HttpError(StatusCode::INTERNAL_SERVER_ERROR, "表情包转码失败".into()))?;
     Ok((output, "png"))
+}
+
+/// 将已保存的表情包字节转为视觉模型兼容的 Data URI：
+/// GIF 动图解码首帧并缩放到 512px 以内后转 PNG，静态图直接内联。
+pub(super) fn sticker_bytes_to_vision_data_uri(
+    bytes: &[u8],
+    filename: &str,
+) -> Result<String, HttpError> {
+    use base64::Engine as _;
+
+    let mime = content_type(filename)
+        .ok_or_else(|| HttpError(StatusCode::BAD_REQUEST, "表情包格式不支持识别".into()))?;
+    if mime == "image/gif" {
+        let limits = DecodeLimits::new()
+            .max_bytes(MAX_IMAGE_BYTES)
+            .max_dimensions(4096, 4096)
+            .max_pixels(16_000_000);
+        let frame = Image::decode_as(bytes, ImageFormat::Gif, limits)
+            .map_err(|_| HttpError(StatusCode::BAD_REQUEST, "读取 GIF 首帧失败".into()))?;
+        let resized = if frame.width() > 512 || frame.height() > 512 {
+            frame
+                .resize_fit(512, 512, FitMode::Contain, ResizeFilter::Lanczos3)
+                .map_err(|_| {
+                    HttpError(StatusCode::INTERNAL_SERVER_ERROR, "表情包缩放失败".into())
+                })?
+        } else {
+            frame
+        };
+        let png = resized
+            .encode_png()
+            .map_err(|_| HttpError(StatusCode::INTERNAL_SERVER_ERROR, "GIF 转码失败".into()))?;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&png);
+        return Ok(format!("data:image/png;base64,{encoded}"));
+    }
+    if !matches!(mime, "image/png" | "image/jpeg" | "image/webp") {
+        return Err(HttpError(
+            StatusCode::BAD_REQUEST,
+            "表情包格式不支持识别".into(),
+        ));
+    }
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(format!("data:{mime};base64,{encoded}"))
 }
 
 pub(super) fn content_type(filename: &str) -> Option<&'static str> {

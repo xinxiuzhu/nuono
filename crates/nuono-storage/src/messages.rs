@@ -1,10 +1,148 @@
-//! 消息历史记录显示（读取统一多平台消息表 `nuono_messages`）；趋势聚合共享数据库实现。
-use sea_orm::{EntityTrait, PaginatorTrait, QueryOrder, QuerySelect};
+//! 消息历史记录显示与作用域受限检索（读取统一多平台消息表 `nuono_messages`）；趋势聚合共享数据库实现。
+use sea_orm::{ConnectionTrait, EntityTrait, PaginatorTrait, QueryOrder, QuerySelect, Statement};
 
 use crate::db::Database;
 use crate::entity::messages;
 use crate::error::Result;
 pub use crate::statistics::{MessageTrend, MessageTrendRange};
+
+/// 受限历史消息检索的会话作用域（强制隔离不同群聊与私聊，防止跨会话越权检索）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChatHistoryScope {
+    Group { platform: String, group_id: String },
+    Private { platform: String, user_id: String },
+}
+
+/// 作用域受限的聊天历史检索条件。
+#[derive(Debug, Clone)]
+pub struct ChatHistorySearchFilter {
+    pub scope: ChatHistoryScope,
+    pub keyword: Option<String>,
+    pub sender: Option<String>,
+    pub since_ms: Option<i64>,
+    pub until_ms: Option<i64>,
+    pub limit: u64,
+}
+
+/// 作用域受限历史检索命中的单条消息投影。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatHistorySearchHit {
+    pub id: i64,
+    pub message_id: Option<String>,
+    pub sender_id: Option<String>,
+    pub sender_nickname: Option<String>,
+    pub direction: String,
+    pub role: String,
+    pub content: String,
+    pub occurred_at_ms: i64,
+}
+
+/// 转义 SQL `LIKE` 通配符（统一使用 `!` 作为转义符，规避 PostgreSQL 与 SQLite 反斜杠解析差异）。
+fn escape_like_contains(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 2);
+    out.push('%');
+    for ch in raw.to_lowercase().chars() {
+        if matches!(ch, '!' | '%' | '_') {
+            out.push('!');
+        }
+        out.push(ch);
+    }
+    out.push('%');
+    out
+}
+
+/// 在严格锁定的单个群聊或私聊作用域内检索历史消息，按发生时间升序返回。
+pub async fn search_scoped_messages(
+    db: &Database,
+    filter: &ChatHistorySearchFilter,
+) -> Result<Vec<ChatHistorySearchHit>> {
+    let limit = filter.limit.clamp(1, 30) as i64;
+    let mut sql = String::from(
+        "SELECT id, native_message_id, native_sender_id, sender_nickname, direction, role, text_content, occurred_at_ms FROM nuono_messages WHERE ",
+    );
+    let mut params: Vec<sea_orm::Value> = Vec::new();
+    let mut next_param = |val: sea_orm::Value| -> String {
+        params.push(val);
+        format!("${}", params.len())
+    };
+
+    match &filter.scope {
+        ChatHistoryScope::Group { platform, group_id } => {
+            let p_plat = next_param(platform.clone().into());
+            let p_group = next_param(group_id.clone().into());
+            sql.push_str(&format!(
+                "platform = {p_plat} AND native_group_id = {p_group}"
+            ));
+        }
+        ChatHistoryScope::Private { platform, user_id } => {
+            let p_plat = next_param(platform.clone().into());
+            let p_user = next_param(user_id.clone().into());
+            sql.push_str(&format!(
+                "platform = {p_plat} AND native_group_id IS NULL AND native_sender_id = {p_user}"
+            ));
+        }
+    }
+
+    if let Some(keyword) = filter
+        .keyword
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let pattern = escape_like_contains(keyword);
+        let p_kw = next_param(pattern.into());
+        sql.push_str(&format!(" AND LOWER(text_content) LIKE {p_kw} ESCAPE '!'"));
+    }
+
+    if let Some(sender) = filter
+        .sender
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let p_exact = next_param(sender.to_owned().into());
+        let p_nick = next_param(escape_like_contains(sender).into());
+        sql.push_str(&format!(
+            " AND (native_sender_id = {p_exact} OR LOWER(COALESCE(sender_nickname, '')) LIKE {p_nick} ESCAPE '!')"
+        ));
+    }
+
+    if let Some(since_ms) = filter.since_ms {
+        let p_since = next_param(since_ms.into());
+        sql.push_str(&format!(" AND occurred_at_ms >= {p_since}"));
+    }
+
+    if let Some(until_ms) = filter.until_ms {
+        let p_until = next_param(until_ms.into());
+        sql.push_str(&format!(" AND occurred_at_ms <= {p_until}"));
+    }
+
+    let p_limit = next_param(limit.into());
+    sql.push_str(&format!(
+        " ORDER BY occurred_at_ms DESC, id DESC LIMIT {p_limit}"
+    ));
+
+    let rows = db
+        .orm()
+        .query_all_raw(Statement::from_sql_and_values(db.backend(), sql, params))
+        .await?;
+
+    let mut hits = Vec::with_capacity(rows.len());
+    for row in rows {
+        hits.push(ChatHistorySearchHit {
+            id: row.try_get("", "id")?,
+            message_id: row.try_get("", "native_message_id")?,
+            sender_id: row.try_get("", "native_sender_id")?,
+            sender_nickname: row.try_get("", "sender_nickname")?,
+            direction: row.try_get("", "direction")?,
+            role: row.try_get("", "role")?,
+            content: row.try_get("", "text_content")?,
+            occurred_at_ms: row.try_get("", "occurred_at_ms")?,
+        });
+    }
+    hits.reverse();
+    Ok(hits)
+}
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct MessageRecord {
@@ -235,6 +373,126 @@ mod tests {
         assert_eq!(month[29].time, "2026-11-22");
         assert_eq!(month.iter().map(|r| r.received).sum::<i64>(), 3);
         assert_eq!(month.iter().map(|r| r.sent).sum::<i64>(), 3);
+
+        db.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn scoped_message_search_isolates_groups_and_private_chats_and_escapes_wildcards() {
+        let db = crate::test_support::test_db(2).await;
+        let base = 1_795_540_000_000_i64;
+        for (idx, (group_id, sender_id, nickname, content, ts)) in [
+            (
+                Some("1001"),
+                Some("2001"),
+                Some("小菲比粉丝"),
+                "今晚一起打 100% 副本！",
+                base + 1_000,
+            ),
+            (
+                Some("1001"),
+                Some("2002"),
+                Some("漂泊者"),
+                "好呀，八点集合_别迟到",
+                base + 2_000,
+            ),
+            (
+                Some("1002"),
+                Some("2001"),
+                Some("小菲比粉丝"),
+                "隔壁群的 100% 机密消息",
+                base + 3_000,
+            ),
+            (
+                None,
+                Some("2001"),
+                Some("小菲比粉丝"),
+                "私聊的 100% 悄悄话",
+                base + 4_000,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            messages::ActiveModel {
+                platform: Set("onebot".into()),
+                bot_instance_id: Set(Some("bot-1".into())),
+                native_message_id: Set(Some(format!("m-{}", idx + 1))),
+                native_group_id: Set(group_id.map(str::to_owned)),
+                native_sender_id: Set(sender_id.map(str::to_owned)),
+                sender_nickname: Set(nickname.map(str::to_owned)),
+                direction: Set(DIRECTION_INBOUND.into()),
+                role: Set(ROLE_USER.into()),
+                text_content: Set(content.into()),
+                content_blocks_json: Set("[]".into()),
+                occurred_at_ms: Set(ts),
+                created_at_ms: Set(ts),
+                ..Default::default()
+            }
+            .insert(db.orm())
+            .await
+            .unwrap();
+        }
+
+        // 群 1001 按字面量 `100%` 搜索，不得泄露群 1002 或私聊消息，且 `%` 被安全转义。
+        let group_hits = search_scoped_messages(
+            &db,
+            &ChatHistorySearchFilter {
+                scope: ChatHistoryScope::Group {
+                    platform: "onebot".into(),
+                    group_id: "1001".into(),
+                },
+                keyword: Some("100%".into()),
+                sender: None,
+                since_ms: None,
+                until_ms: None,
+                limit: 10,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(group_hits.len(), 1);
+        assert_eq!(group_hits[0].content, "今晚一起打 100% 副本！");
+
+        // 按发言人昵称子串 + 下划线字面量搜索。
+        let nick_hits = search_scoped_messages(
+            &db,
+            &ChatHistorySearchFilter {
+                scope: ChatHistoryScope::Group {
+                    platform: "onebot".into(),
+                    group_id: "1001".into(),
+                },
+                keyword: Some("_别迟到".into()),
+                sender: Some("漂泊".into()),
+                since_ms: Some(base + 1_500),
+                until_ms: Some(base + 2_500),
+                limit: 10,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(nick_hits.len(), 1);
+        assert_eq!(nick_hits[0].sender_id.as_deref(), Some("2002"));
+
+        // 私聊搜索只命中私聊记录，绝不混入群消息。
+        let private_hits = search_scoped_messages(
+            &db,
+            &ChatHistorySearchFilter {
+                scope: ChatHistoryScope::Private {
+                    platform: "onebot".into(),
+                    user_id: "2001".into(),
+                },
+                keyword: Some("100%".into()),
+                sender: None,
+                since_ms: None,
+                until_ms: None,
+                limit: 10,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(private_hits.len(), 1);
+        assert_eq!(private_hits[0].content, "私聊的 100% 悄悄话");
 
         db.shutdown().await.unwrap();
     }

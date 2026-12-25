@@ -159,6 +159,11 @@ pub enum OutboundAction {
         message_id: NativeId,
         reaction: String,
     },
+    /// 向指定目标会话中的用户发送平台原生“戳一戳”（群聊传群会话与目标成员，私聊传对方目标与同一用户）。
+    Poke {
+        target: DeliveryTarget,
+        actor: IdentityRef,
+    },
     Moderate {
         target: DeliveryTarget,
         operation: ModerationOperation,
@@ -202,6 +207,10 @@ enum UncheckedOutboundAction {
         target: DeliveryTarget,
         message_id: NativeId,
         reaction: String,
+    },
+    Poke {
+        target: DeliveryTarget,
+        actor: IdentityRef,
     },
     Moderate {
         target: DeliveryTarget,
@@ -260,6 +269,7 @@ impl From<UncheckedOutboundAction> for OutboundAction {
                 message_id,
                 reaction,
             },
+            UncheckedOutboundAction::Poke { target, actor } => Self::Poke { target, actor },
             UncheckedOutboundAction::Moderate { target, operation } => {
                 Self::Moderate { target, operation }
             }
@@ -288,7 +298,44 @@ impl OutboundAction {
                     expected: "at least one message segment",
                 })
             }
-            Self::React { reaction, .. } => validate_text(reaction, "reaction"),
+            Self::React {
+                target, reaction, ..
+            } => {
+                target.validate()?;
+                validate_text(reaction, "reaction")
+            }
+            Self::Poke { target, actor } => {
+                target.validate()?;
+                if *actor.kind() != IdentityKind::User {
+                    return Err(DomainModelError::InvalidValue {
+                        field: "actor",
+                        expected: "a user identity",
+                    });
+                }
+                if actor.platform() != target.platform() {
+                    return Err(DomainModelError::PlatformMismatch { field: "actor" });
+                }
+                match target {
+                    DeliveryTarget::Actor {
+                        actor: target_actor,
+                    } if target_actor != actor => {
+                        return Err(DomainModelError::InvalidValue {
+                            field: "actor",
+                            expected: "actor matching private target",
+                        });
+                    }
+                    DeliveryTarget::Conversation {
+                        conversation: ConversationRef::Direct { participant, .. },
+                    } if participant != actor => {
+                        return Err(DomainModelError::InvalidValue {
+                            field: "actor",
+                            expected: "actor matching direct conversation participant",
+                        });
+                    }
+                    _ => {}
+                }
+                Ok(())
+            }
             Self::Moderate { target, operation } => {
                 let conversation = match operation {
                     ModerationOperation::Ban { conversation, .. }
@@ -482,6 +529,7 @@ pub enum Capability {
     EditMessage,
     DeleteMessage,
     React,
+    Poke,
     Moderate,
     Query,
     Media,
@@ -655,5 +703,83 @@ mod tests {
             error_bytes < 128,
             "errors must fit below the large-result threshold"
         );
+    }
+
+    #[test]
+    fn poke_action_validates_target_and_actor_invariants() {
+        let user_a = identity(
+            Platform::OneBot,
+            IdentityKind::User,
+            IdentityScheme::Native,
+            "10001",
+            None,
+        );
+        let user_b = identity(
+            Platform::OneBot,
+            IdentityKind::User,
+            IdentityScheme::Native,
+            "10002",
+            None,
+        );
+        let group = identity(
+            Platform::OneBot,
+            IdentityKind::Group,
+            IdentityScheme::Native,
+            "20001",
+            None,
+        );
+        let group_poke = OutboundAction::Poke {
+            target: DeliveryTarget::conversation(ConversationRef::group(group.clone()).unwrap())
+                .unwrap(),
+            actor: user_a.clone(),
+        };
+        assert!(group_poke.validate().is_ok());
+        let decoded: OutboundAction =
+            serde_json::from_str(&serde_json::to_string(&group_poke).unwrap()).unwrap();
+        assert_eq!(decoded, group_poke);
+
+        let private_poke = OutboundAction::Poke {
+            target: DeliveryTarget::actor(user_a.clone()).unwrap(),
+            actor: user_a.clone(),
+        };
+        assert!(private_poke.validate().is_ok());
+
+        // 私聊目标与被戳用户不一致时应被领域校验拒绝。
+        let mismatched_private = OutboundAction::Poke {
+            target: DeliveryTarget::actor(user_a.clone()).unwrap(),
+            actor: user_b,
+        };
+        assert!(matches!(
+            mismatched_private.validate(),
+            Err(DomainModelError::InvalidValue { field: "actor", .. })
+        ));
+
+        // 非用户身份不能作为被戳对象。
+        let non_user = OutboundAction::Poke {
+            target: DeliveryTarget::conversation(ConversationRef::group(group.clone()).unwrap())
+                .unwrap(),
+            actor: group,
+        };
+        assert!(matches!(
+            non_user.validate(),
+            Err(DomainModelError::InvalidValue { field: "actor", .. })
+        ));
+
+        // 跨平台混用目标与用户身份应返回平台不匹配错误。
+        let feishu_user = identity(
+            Platform::Feishu,
+            IdentityKind::User,
+            IdentityScheme::OpenId,
+            "ou_123",
+            Some("cli_app"),
+        );
+        let cross_platform = OutboundAction::Poke {
+            target: DeliveryTarget::actor(user_a).unwrap(),
+            actor: feishu_user,
+        };
+        assert!(matches!(
+            cross_platform.validate(),
+            Err(DomainModelError::PlatformMismatch { field: "actor" })
+        ));
     }
 }

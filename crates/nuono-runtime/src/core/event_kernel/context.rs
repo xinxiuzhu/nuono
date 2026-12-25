@@ -153,9 +153,24 @@ impl RuntimeEventContext<'_> {
     }
 
     pub(crate) async fn send_reply_image(&self, bytes: &[u8], stage: &str) -> bool {
-        use base64::Engine;
         let quote = self.should_quote_reply(stage);
-        let mut action = self.build_text_reply_action_with_quote(String::new(), quote);
+        self.send_reply_image_with_quote(bytes, stage, quote).await
+    }
+
+    /// 按显式引用标志发送回复图片（紧跟正文发出的表情包可关闭引用，避免群聊重复出现引用条）。
+    pub(crate) async fn send_reply_image_with_quote(
+        &self,
+        bytes: &[u8],
+        stage: &str,
+        quote: bool,
+    ) -> bool {
+        use base64::Engine;
+        let is_qq_official = self
+            .domain_event
+            .as_ref()
+            .is_some_and(|event| event.bot.platform() == &crate::domain::Platform::QqOfficial);
+        let effective_quote = quote || is_qq_official;
+        let mut action = self.build_text_reply_action_with_quote(String::new(), effective_quote);
         action["params"]["message"] = serde_json::json!([{
             "type": "image",
             "data": {"file": format!("base64://{}", base64::engine::general_purpose::STANDARD.encode(bytes))}

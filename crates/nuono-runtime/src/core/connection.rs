@@ -13,8 +13,7 @@ use crate::core::plugin_host::PluginHost;
 use crate::core::{RuntimeActionSink, RuntimeBotRoute};
 use crate::core::{
     filter::FilterHandler, framework_control::FrameworkControl, paths::Paths,
-    permission::PermissionManager, subscribe::SubscribeManager, system_monitor::SystemMonitor,
-    task_executor::TaskExecutor,
+    permission::PermissionManager, system_monitor::SystemMonitor, task_executor::TaskExecutor,
 };
 use crate::db::Database;
 use crate::error::Result;
@@ -317,7 +316,6 @@ pub struct ConnectionManager {
     pub event_handler: Arc<EventHandler>,
     pub event_kernel: Arc<EventKernel>,
     pub scheduler: Arc<Scheduler>,
-    pub subscribe_manager: Arc<SubscribeManager>,
     pub system_monitor: Arc<SystemMonitor>,
     pub config: Arc<crate::config::ConfigManager>,
     pub framework_control: FrameworkControl,
@@ -586,7 +584,6 @@ impl ConnectionManager {
         let (scheduler, scheduler_rx) = Scheduler::new(db.clone());
         let scheduler = Arc::new(scheduler.with_business_gate(business_gate.clone()));
 
-        let subscribe_manager = SubscribeManager::new(db.clone());
         let bot_session_manager = Arc::new(BotSessionManager::new());
         let task_executor = Arc::new(TaskExecutor::new(10));
         let config_change_manager = Arc::new(ConfigChangeManager::new(event_bus.clone()));
@@ -637,7 +634,6 @@ impl ConnectionManager {
             event_handler,
             event_kernel,
             scheduler: scheduler.clone(),
-            subscribe_manager,
             system_monitor,
             config,
             framework_control,
@@ -657,8 +653,21 @@ impl ConnectionManager {
 
         // 启动调度器事件处理后台任务
         let cm_weak = Arc::downgrade(&cm);
+        let reminder_stopped = scheduler.shutdown_receiver();
+        let reminder_db = cm.db.clone();
+        let reminder_router = cm.plugin_host.action_router();
+        let reminder_gate = cm.business_gate.clone();
         tokio::spawn(async move {
             Self::scheduler_event_loop(scheduler, scheduler_rx, cm_weak).await;
+        });
+        tokio::spawn(async move {
+            crate::ai::reminder_tools::run_reminder_loop(
+                reminder_db,
+                reminder_router,
+                reminder_gate,
+                reminder_stopped,
+            )
+            .await;
         });
 
         Ok(cm)

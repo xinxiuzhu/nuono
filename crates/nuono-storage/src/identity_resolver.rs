@@ -308,6 +308,36 @@ impl Database {
         resolve_canonical_user_id_on(self.orm(), user_id).await
     }
 
+    /// 只读查找已有平台身份对应的规范根用户（不懒创建占位账号，适合退订与只读查询）。
+    pub async fn find_identity_user(
+        &self,
+        identity: &IdentityRef,
+    ) -> Result<Option<ResolvedIdentity>> {
+        if is_non_human_identity(identity) {
+            return Ok(None);
+        }
+        let (platform, namespace, identity_kind, native_user_id) = identity_parts(identity)?;
+        let cache_key = IdentityCacheKey {
+            platform,
+            namespace,
+            identity_kind,
+            native_user_id,
+        };
+        if let Some(hit) = self.identity_cache.get(&cache_key) {
+            return Ok(Some(hit));
+        }
+        let Some(existing) = identity_query(identity)?.one(self.orm()).await? else {
+            return Ok(None);
+        };
+        let canonical = resolve_canonical_user_id_on(self.orm(), existing.user_id).await?;
+        let resolved = ResolvedIdentity {
+            identity_id: existing.id,
+            user_id: canonical,
+        };
+        self.identity_cache.put(cache_key, resolved);
+        Ok(Some(resolved))
+    }
+
     /// 并发安全的平台身份解析与占位用户懒创建：
     /// 1. 过滤非真人身份；
     /// 2. 命中进程内 LRU 缓存直接返回；

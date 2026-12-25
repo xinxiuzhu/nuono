@@ -44,6 +44,8 @@ fn private_run_diagnostics_keep_usage_without_tasks_or_replies() {
         rounds: 2,
         tool_calls: 0,
         tokens: 71,
+        prompt_tokens: 50,
+        cached_tokens: 40,
         elapsed_ms: 0,
         prep_ms: 0,
         llm_ms: 0,
@@ -67,6 +69,8 @@ fn private_run_diagnostics_keep_usage_without_tasks_or_replies() {
             reasoning: Some("private reasoning".into()),
             elapsed_ms: Some(12),
             tokens: Some(7),
+            prompt_tokens: Some(5),
+            cached_tokens: Some(4),
         }],
         children: vec![ChildRunView {
             id: "child-1".into(),

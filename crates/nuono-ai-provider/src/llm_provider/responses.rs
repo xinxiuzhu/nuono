@@ -1,6 +1,5 @@
 //! 无状态的 OpenAI Responses 协议传输实现，由 Nuono 自行维护对话历史与工具执行流程。
 use super::*;
-use nuono_ai::UsageInfo;
 
 impl OpenAiCompatibleProvider {
     fn responses_url(&self) -> String {
@@ -77,6 +76,9 @@ impl OpenAiCompatibleProvider {
         if let Some(prompt) = build_preamble(request, &self.system_prompt) {
             body["instructions"] = Value::String(prompt);
         }
+        if let Some(cache_key) = responses_prompt_cache_key(request.session_id.as_deref()) {
+            body["prompt_cache_key"] = Value::String(cache_key);
+        }
         if !request.tools.is_empty() {
             body["tools"] = Value::Array(request.tools.iter().map(|tool| serde_json::json!({
                 "type":"function", "name":provider_tool_name(&tool.name),
@@ -106,9 +108,10 @@ impl OpenAiCompatibleProvider {
         let result = async {
             let response = self
                 .apply_extra_headers(
-                    self.client
-                        .post(self.responses_url())
-                        .bearer_auth(&self.api_key),
+                    crate::with_optional_bearer(
+                        self.client.post(self.responses_url()),
+                        &self.api_key,
+                    ),
                     request.session_id.as_deref(),
                 )
                 .json(&body)
@@ -155,9 +158,10 @@ impl OpenAiCompatibleProvider {
         let response = async {
             let response = self
                 .apply_extra_headers(
-                    self.client
-                        .post(self.responses_url())
-                        .bearer_auth(&self.api_key),
+                    crate::with_optional_bearer(
+                        self.client.post(self.responses_url()),
+                        &self.api_key,
+                    ),
                     request.session_id.as_deref(),
                 )
                 .json(&body)
@@ -205,6 +209,17 @@ impl OpenAiCompatibleProvider {
         });
         Ok(rx)
     }
+}
+
+/// 将会话标识归一为 OpenAI Responses API 接受的 `prompt_cache_key`（最长 64 字符），
+/// 让同一会话的连续请求优先粘性路由到同一推理节点，提高前缀缓存命中率。
+fn responses_prompt_cache_key(session_id: Option<&str>) -> Option<String> {
+    let trimmed = session_id.map(str::trim).filter(|s| !s.is_empty())?;
+    if trimmed.len() <= 64 {
+        return Some(trimmed.to_owned());
+    }
+    use sha2::Digest;
+    Some(hex::encode(sha2::Sha256::digest(trimmed.as_bytes())))
 }
 
 fn parse_response(
@@ -283,7 +298,8 @@ fn parse_response(
             _ => {}
         }
     }
-    let usage = &value["usage"];
+    let reported = crate::usage::responses_usage(value);
+    let usage = crate::usage::usage_info_from_reported(&reported).unwrap_or_default();
     Ok(ChatResponse {
         id: value["id"].as_str().unwrap_or_default().into(),
         model: value["model"].as_str().unwrap_or(model).into(),
@@ -299,20 +315,7 @@ fn parse_response(
         ),
         tool_calls: calls,
         continuation,
-        usage: UsageInfo {
-            prompt_tokens: usage["input_tokens"]
-                .as_u64()
-                .unwrap_or(0)
-                .min(u32::MAX as u64) as u32,
-            completion_tokens: usage["output_tokens"]
-                .as_u64()
-                .unwrap_or(0)
-                .min(u32::MAX as u64) as u32,
-            total_tokens: usage["total_tokens"]
-                .as_u64()
-                .unwrap_or(0)
-                .min(u32::MAX as u64) as u32,
-        },
+        usage,
     })
 }
 
@@ -364,6 +367,7 @@ fn parse_event(
                     ),
                     arguments_delta: item["arguments"].as_str().unwrap_or("{}").to_owned(),
                 }],
+                usage: None,
             }))
         }
         "response.reasoning_summary_text.delta" => {
@@ -378,6 +382,7 @@ fn parse_event(
                 delta_reasoning: delta.to_owned(),
                 finish_reason: None,
                 tool_call_deltas: Vec::new(),
+                usage: None,
             }))
         }
         "response.output_text.delta" | "response.refusal.delta" | "response.completed" => {
@@ -387,6 +392,9 @@ fn parse_event(
                         .iter()
                         .any(|item| item["type"].as_str() == Some("function_call"))
                 });
+            let usage = (kind == "response.completed")
+                .then(|| crate::usage::responses_usage(&event["response"]))
+                .and_then(|reported| crate::usage::usage_info_from_reported(&reported));
             Ok(Some(ChatStreamChunk {
                 id: event["response"]["id"].as_str().unwrap_or_default().into(),
                 model: event["response"]["model"].as_str().unwrap_or(model).into(),
@@ -400,6 +408,7 @@ fn parse_event(
                     }
                 }),
                 tool_call_deltas: Vec::new(),
+                usage,
             }))
         }
         _ => Ok(None),
@@ -613,6 +622,44 @@ mod tests {
             .finish_reason
             .as_deref(),
             Some("stop")
+        );
+    }
+
+    #[test]
+    fn responses_body_injects_bounded_prompt_cache_key_from_session_id() {
+        let provider = OpenAiCompatibleProvider::new(
+            "key",
+            "https://api.openai.com/v1",
+            ProviderType::Responses,
+        )
+        .unwrap();
+
+        let no_session = ChatRequest::new(vec![nuono_ai::ChatMessage::user("hi")]);
+        assert!(
+            provider
+                .responses_body(&no_session, false)
+                .unwrap()
+                .get("prompt_cache_key")
+                .is_none()
+        );
+
+        let uuid_session = ChatRequest::new(vec![nuono_ai::ChatMessage::user("hi")])
+            .with_session_id("550e8400-e29b-41d4-a716-446655440000");
+        assert_eq!(
+            provider.responses_body(&uuid_session, false).unwrap()["prompt_cache_key"],
+            "550e8400-e29b-41d4-a716-446655440000"
+        );
+
+        let long_session = ChatRequest::new(vec![nuono_ai::ChatMessage::user("hi")])
+            .with_session_id("x".repeat(96));
+        let hashed = provider.responses_body(&long_session, false).unwrap()["prompt_cache_key"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(hashed.len(), 64);
+        assert_eq!(
+            hashed,
+            provider.responses_body(&long_session, true).unwrap()["prompt_cache_key"]
         );
     }
 }

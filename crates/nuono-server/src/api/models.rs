@@ -1,11 +1,10 @@
 //! AI 模型渠道、模型目录、远端探测与按能力分流的连通性测试 API。
 //!
 //! 返回值始终掩码 API Key，更新请求中的掩码占位符不会覆盖已存密钥。远端模型探测
-//! 只接受 HTTPS 且拒绝显式的本机/私网 IP；生产环境仍应通过出口代理、DNS 策略和网络
-//! ACL 防止域名重绑定或受控域名解析到内部地址。
+//! 支持公网 HTTPS 及本机/局域网 HTTP 自部署服务（如 Ollama、llama.cpp、vLLM），
+//! 同时禁用 HTTP 重定向并禁止将已保存密钥复用至其他服务地址。
 
 use std::collections::BTreeMap;
-use std::net::IpAddr;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -332,14 +331,11 @@ async fn fetch_saved_provider_models(
         Ok(url) => url,
         Err(error) => return ApiResponse::bad_request(error),
     };
-    let Some(api_key) = provider
+    let api_key = provider
         .api_key
         .as_deref()
         .map(str::trim)
-        .filter(|key| !key.is_empty())
-    else {
-        return ApiResponse::from_err(&NuonoError::Validation("该渠道尚未配置 API Key".into()));
-    };
+        .unwrap_or_default();
     fetch_remote_model_list(&base_url, api_key, &provider.protocol).await
 }
 
@@ -608,45 +604,21 @@ pub struct ProviderModelItem {
     pub name: String,
 }
 
-/// 对 provider 探测目标做最小 SSRF 防护。
-///
-/// 检查 URL 语法、HTTPS、userinfo 和字面量 IP；fetch 客户端的每一跳重定向都会
-/// 重新经过这里。域名解析后的地址不在此处复核（DNS rebinding），生产环境仍需出口策略。
+/// 校验渠道服务地址：允许公网 HTTPS 与本地/内网自部署 HTTP 服务，拒绝非法协议或内嵌账号密码。
 fn validate_provider_base_url(base_url: &str) -> Result<String, String> {
-    let url = reqwest::Url::parse(base_url).map_err(|_| "base_url 不是有效 URL".to_string())?;
-    if !matches!(url.scheme(), "https") {
-        return Err("base_url 必须使用 https".to_string());
+    let url =
+        reqwest::Url::parse(base_url.trim()).map_err(|_| "base_url 不是有效 URL".to_string())?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("base_url 仅支持 http:// 或 https:// 协议".to_string());
     }
     if !url.username().is_empty() || url.password().is_some() {
         return Err("base_url 不能包含用户名或密码".to_string());
     }
-
-    let host = url
-        .host_str()
-        .ok_or_else(|| "base_url 缺少 host".to_string())?;
-    if host.eq_ignore_ascii_case("localhost") {
-        return Err("base_url 不能指向 localhost".to_string());
+    if url.host_str().is_none() {
+        return Err("base_url 缺少 host".to_string());
     }
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        let blocked = match ip {
-            IpAddr::V4(v4) => {
-                v4.is_private()
-                    || v4.is_loopback()
-                    || v4.is_link_local()
-                    || v4.is_broadcast()
-                    || v4.is_documentation()
-                    || v4.is_unspecified()
-            }
-            IpAddr::V6(v6) => {
-                v6.is_loopback()
-                    || v6.is_unspecified()
-                    || matches!(v6.segments()[0] & 0xfe00, 0xfc00)
-                    || matches!(v6.segments()[0] & 0xffc0, 0xfe80)
-            }
-        };
-        if blocked {
-            return Err("base_url 不能指向内网、本机或保留地址".to_string());
-        }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err("base_url 不应包含查询参数或锚点".to_string());
     }
 
     Ok(url.as_str().trim_end_matches('/').to_string())
@@ -709,23 +681,16 @@ async fn fetch_remote_model_list(
         ]);
     }
 
-    // 重定向逐跳复检，防止通过 302 把密钥带到内网或本机管理面。
+    // 禁用自动重定向，防止 302 跳转将鉴权密钥转发至第三方地址。
     let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() >= 5 {
-                return attempt.error("重定向次数过多");
-            }
-            if let Err(message) = validate_provider_base_url(attempt.url().as_str()) {
-                return attempt.error(format!("重定向目标被 SSRF 防护拒绝: {message}"));
-            }
-            attempt.follow()
-        }))
+        .redirect(reqwest::redirect::Policy::none())
         .build();
     let client = match client {
         Ok(c) => c,
         Err(e) => return ApiResponse::from_err(&NuonoError::Internal(e.to_string())),
     };
 
+    let api_key = api_key.trim();
     let request = match protocol {
         "anthropic" => {
             let url = if let Ok(parsed) = reqwest::Url::parse(base_url)
@@ -735,15 +700,22 @@ async fn fetch_remote_model_list(
             } else {
                 format!("{base_url}/models")
             };
-            client
-                .get(&url)
-                .header("x-api-key", api_key)
-                .header("anthropic-version", "2023-06-01")
+            let req = client.get(&url).header("anthropic-version", "2023-06-01");
+            if api_key.is_empty() {
+                req
+            } else {
+                req.header("x-api-key", api_key)
+            }
         }
         "gemini" => {
             let base = base_url.strip_suffix("/openai").unwrap_or(base_url);
             let url = format!("{base}/models");
-            client.get(&url).header("x-goog-api-key", api_key)
+            let req = client.get(&url);
+            if api_key.is_empty() {
+                req
+            } else {
+                req.header("x-goog-api-key", api_key)
+            }
         }
         "elevenlabs" => {
             let url = if let Ok(parsed) = reqwest::Url::parse(base_url)
@@ -753,13 +725,21 @@ async fn fetch_remote_model_list(
             } else {
                 format!("{base_url}/models")
             };
-            client.get(&url).header("xi-api-key", api_key)
+            let req = client.get(&url);
+            if api_key.is_empty() {
+                req
+            } else {
+                req.header("xi-api-key", api_key)
+            }
         }
         _ => {
             let url = format!("{base_url}/models");
-            client
-                .get(&url)
-                .header("Authorization", format!("Bearer {api_key}"))
+            let req = client.get(&url);
+            if api_key.is_empty() {
+                req
+            } else {
+                req.header("Authorization", format!("Bearer {api_key}"))
+            }
         }
     };
 
@@ -776,9 +756,17 @@ async fn fetch_remote_model_list(
             };
 
             if !status.is_success() {
-                return ApiResponse::from_err(&NuonoError::Http(format!(
-                    "模型目录上游返回 HTTP {status}"
-                )));
+                let message = if matches!(
+                    status,
+                    reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+                ) {
+                    format!(
+                        "模型目录上游鉴权失败（HTTP {status}），请检查 API Key 是否已填写且有效"
+                    )
+                } else {
+                    format!("模型目录上游返回 HTTP {status}")
+                };
+                return ApiResponse::from_err(&NuonoError::Http(message));
             }
 
             let models = match parse_remote_model_list(&body_text, protocol) {
@@ -900,23 +888,26 @@ async fn resolve_discovery_key(
         return Ok((key.to_owned(), None));
     }
     let Some(provider_id) = body.provider_id else {
-        return Err(NuonoError::Validation("需要提供 API Key".into()));
+        return Ok((String::new(), None));
     };
     let provider = db
         .get_ai_provider(provider_id)
         .await?
         .ok_or_else(|| NuonoError::NotFound("渠道不存在".into()))?;
-    // 复用的密钥只能发给原服务地址；修改地址后必须显式输入密钥。
-    if validate_provider_base_url(&provider.base_url).as_deref() != Ok(base_url) {
+    let saved_key = provider
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default();
+    // 复用的非空密钥只能发给原服务地址；修改地址后必须显式输入密钥，避免密钥泄露。
+    if !saved_key.is_empty()
+        && validate_provider_base_url(&provider.base_url).as_deref() != Ok(base_url)
+    {
         return Err(NuonoError::Validation(
             "服务地址与已保存的渠道不一致，请填写 API Key 后重试".into(),
         ));
     }
-    let key = provider
-        .api_key
-        .filter(|key| !key.trim().is_empty())
-        .ok_or_else(|| NuonoError::Validation("该渠道尚未配置 API Key".into()))?;
-    Ok((key, Some(provider.protocol)))
+    Ok((saved_key.to_owned(), Some(provider.protocol)))
 }
 
 #[cfg(test)]

@@ -5,11 +5,11 @@ use crate::entity::{ai_persona_bindings, ai_personas, global_configs};
 use crate::error::{NuonoError, Result};
 use nuono_app::persona::{
     DEFAULT_ASSISTANT_PERSONA_DESC, DEFAULT_ASSISTANT_PERSONA_ID, DEFAULT_ASSISTANT_PERSONA_NAME,
-    DEFAULT_ASSISTANT_PERSONA_PROMPT, MAX_PERSONA_STICKERS, PersonaAssetKind, PersonaBinding,
-    PersonaBindingKey, PersonaCapabilityTier, PersonaExpressionStyle, PersonaInput,
-    PersonaOutputMode, PersonaQuoteReply, PersonaRecord, PersonaScope, PersonaSticker,
-    normalize_trigger_keywords, validate_asset_filename, validate_persona_id,
-    validate_sticker_label,
+    DEFAULT_ASSISTANT_PERSONA_PROMPT, PersonaAssetKind, PersonaBinding, PersonaBindingKey,
+    PersonaCapabilityTier, PersonaExpressionStyle, PersonaInput, PersonaOutputMode,
+    PersonaQuoteReply, PersonaRecord, PersonaScope, PersonaSticker, normalize_trigger_keywords,
+    validate_asset_filename, validate_optional_sticker_label, validate_persona_id,
+    validate_sticker_description,
 };
 use sea_orm::sea_query::{OnConflict, Query};
 use sea_orm::{
@@ -36,7 +36,6 @@ impl From<ai_personas::Model> for PersonaRecord {
             voice_id: row.voice_id,
             scope: PersonaScope::from_db(&row.scope),
             trigger_keywords: serde_json::from_str(&row.trigger_keywords).unwrap_or_default(),
-            poke_enabled: row.poke_enabled,
             capability_tier: PersonaCapabilityTier::from_db(&row.capability_tier),
             output_mode: PersonaOutputMode::from_db(&row.output_mode),
             quote_reply: PersonaQuoteReply::from_db(&row.quote_reply),
@@ -231,7 +230,6 @@ impl Database {
                     voice_id: Set(None),
                     scope: Set(PersonaScope::Global.as_str().to_owned()),
                     trigger_keywords: Set("[]".to_owned()),
-                    poke_enabled: Set(false),
                     capability_tier: Set(PersonaCapabilityTier::FollowGlobal.as_str().to_owned()),
                     output_mode: Set(PersonaOutputMode::FollowGlobal.as_str().to_owned()),
                     quote_reply: Set(PersonaQuoteReply::FollowGlobal.as_str().to_owned()),
@@ -282,7 +280,6 @@ impl Database {
             voice_id: Set(input.voice_id),
             scope: Set(input.scope.as_str().to_owned()),
             trigger_keywords: Set(keywords_json),
-            poke_enabled: Set(input.poke_enabled),
             capability_tier: Set(input.capability_tier.as_str().to_owned()),
             output_mode: Set(input.output_mode.as_str().to_owned()),
             quote_reply: Set(input.quote_reply.as_str().to_owned()),
@@ -339,7 +336,6 @@ impl Database {
             voice_id: Set(input.voice_id),
             scope: Set(input.scope.as_str().to_owned()),
             trigger_keywords: Set(keywords_json),
-            poke_enabled: Set(input.poke_enabled),
             capability_tier: Set(input.capability_tier.as_str().to_owned()),
             output_mode: Set(input.output_mode.as_str().to_owned()),
             quote_reply: Set(input.quote_reply.as_str().to_owned()),
@@ -439,7 +435,8 @@ impl Database {
     ) -> Result<PersonaRecord> {
         validate_persona_id(id)?;
         validate_persona_id(&sticker.id)?;
-        sticker.label = validate_sticker_label(&sticker.label)?;
+        sticker.label = validate_optional_sticker_label(&sticker.label)?;
+        sticker.description = validate_sticker_description(&sticker.description)?;
         validate_asset_filename(PersonaAssetKind::Sticker, &sticker.filename)?;
         let revision = revision_after(expected_revision)?;
         self.ensure_ai_module().await?;
@@ -450,12 +447,47 @@ impl Database {
         }
         let mut stickers: Vec<PersonaSticker> =
             serde_json::from_str(&current.stickers).unwrap_or_default();
-        if stickers.len() >= MAX_PERSONA_STICKERS {
-            return Err(NuonoError::Validation(format!(
-                "每个角色最多上传 {MAX_PERSONA_STICKERS} 张表情包"
-            )));
-        }
         stickers.push(sticker);
+        let row = ai_personas::ActiveModel {
+            id: Set(id.to_owned()),
+            stickers: Set(serde_json::to_string(&stickers)?),
+            revision: Set(revision),
+            updated_at: Set(crate::clock::store_time(crate::clock::db_now())),
+            ..Default::default()
+        }
+        .update(&tx)
+        .await
+        .map_err(write_error)?;
+        tx.commit().await?;
+        Ok(row.into())
+    }
+
+    pub async fn update_persona_sticker(
+        &self,
+        id: &str,
+        sticker_id: &str,
+        label: &str,
+        description: &str,
+        expected_revision: i64,
+    ) -> Result<PersonaRecord> {
+        validate_persona_id(id)?;
+        validate_persona_id(sticker_id)?;
+        let label = validate_optional_sticker_label(label)?;
+        let description = validate_sticker_description(description)?;
+        let revision = revision_after(expected_revision)?;
+        self.ensure_ai_module().await?;
+        let tx = self.begin_write().await?;
+        let current = self.locked_persona(id, &tx).await?;
+        if current.revision != expected_revision {
+            return Err(NuonoError::Conflict("角色已被修改，请刷新后重试".into()));
+        }
+        let mut stickers: Vec<PersonaSticker> =
+            serde_json::from_str(&current.stickers).unwrap_or_default();
+        let Some(target) = stickers.iter_mut().find(|item| item.id == sticker_id) else {
+            return Err(NuonoError::NotFound("表情包不存在".into()));
+        };
+        target.label = label;
+        target.description = description;
         let row = ai_personas::ActiveModel {
             id: Set(id.to_owned()),
             stickers: Set(serde_json::to_string(&stickers)?),

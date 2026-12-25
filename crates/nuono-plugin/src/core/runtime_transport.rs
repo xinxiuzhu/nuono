@@ -114,12 +114,29 @@ impl SinkTransport {
                 "transport bot identity mismatch",
             ));
         }
+        if matches!(action.action, OutboundAction::Poke { .. })
+            && !self.capabilities().supports(Capability::Poke)
+        {
+            return Err(ActionError::new(
+                ActionErrorKind::UnsupportedCapability,
+                "当前平台不支持戳一戳能力",
+            ));
+        }
+        if matches!(action.action, OutboundAction::React { .. })
+            && !self.capabilities().supports(Capability::React)
+        {
+            return Err(ActionError::new(
+                ActionErrorKind::UnsupportedCapability,
+                "当前平台不支持表情回应能力",
+            ));
+        }
         // 先克隆一份轻量的发送目标（DeliveryTarget），避免后续对 `action.action` 做可变借用编码时产生借用冲突；
         // 真正体积庞大、绝不能被深拷贝的是消息正文（segments / params）。
         let destination = match &action.action {
             OutboundAction::SendMessage { target, .. }
             | OutboundAction::EditMessage { target, .. }
             | OutboundAction::React { target, .. }
+            | OutboundAction::Poke { target, .. }
             | OutboundAction::Moderate { target, .. } => Some(target.clone()),
             OutboundAction::DeleteMessage { target, .. } => target.clone(),
             _ => None,
@@ -137,6 +154,14 @@ impl SinkTransport {
                     };
                     ActionError::new(kind, error.to_string())
                 })?;
+        }
+        if let OutboundAction::Poke { actor, .. } = &action.action {
+            let actor_target = DeliveryTarget::actor(actor.clone()).map_err(rejected_domain)?;
+            validate_target(&actor_target, &self.bot)?;
+            self.sink
+                .validate_native_target(&actor_target)
+                .await
+                .map_err(|error| ActionError::new(ActionErrorKind::Rejected, error.to_string()))?;
         }
         if let OutboundAction::Query {
             query:
@@ -472,6 +497,57 @@ fn encode(action: &mut OutboundAction) -> Result<Value, ActionError> {
             params["message_id"] = id(message_id);
             ("delete_msg".to_string(), params)
         }
+        OutboundAction::React {
+            target: destination,
+            message_id,
+            reaction,
+        } => match destination {
+            DeliveryTarget::Conversation {
+                conversation: ConversationRef::Group { .. } | ConversationRef::Direct { .. },
+            }
+            | DeliveryTarget::Actor { .. } => (
+                "set_msg_emoji_like".into(),
+                json!({
+                    "message_id": id(message_id),
+                    "emoji_id": reaction,
+                }),
+            ),
+            _ => {
+                return Err(ActionError::new(
+                    ActionErrorKind::InvalidTarget,
+                    "表情回应仅支持群聊或私聊消息",
+                ));
+            }
+        },
+        OutboundAction::Poke {
+            target: destination,
+            actor,
+        } => match destination {
+            DeliveryTarget::Conversation {
+                conversation: ConversationRef::Group { group },
+            } => (
+                "group_poke".into(),
+                json!({
+                    "group_id": id(group.value()),
+                    "user_id": id(actor.value()),
+                }),
+            ),
+            DeliveryTarget::Actor { .. }
+            | DeliveryTarget::Conversation {
+                conversation: ConversationRef::Direct { .. },
+            } => (
+                "friend_poke".into(),
+                json!({
+                    "user_id": id(actor.value()),
+                }),
+            ),
+            _ => {
+                return Err(ActionError::new(
+                    ActionErrorKind::InvalidTarget,
+                    "戳一戳仅支持群聊成员或私聊好友目标",
+                ));
+            }
+        },
         OutboundAction::Query { query } => match query {
             QueryOperation::GroupList => ("get_group_list".into(), json!({})),
             QueryOperation::FriendList => ("get_friend_list".into(), json!({})),
@@ -577,7 +653,11 @@ impl ActionTransport for SinkTransport {
             caps.set(Capability::DeleteMessage, CapabilitySupport::Native);
         }
         match self.bot.platform() {
-            Platform::OneBot => caps.set(Capability::Query, CapabilitySupport::Native),
+            Platform::OneBot => {
+                caps.set(Capability::Query, CapabilitySupport::Native);
+                caps.set(Capability::Poke, CapabilitySupport::Native);
+                caps.set(Capability::React, CapabilitySupport::Native);
+            }
             Platform::QqOfficial => caps.set(Capability::Query, CapabilitySupport::Degraded),
             _ => {}
         }
@@ -1011,5 +1091,194 @@ mod tests {
             }
             other => panic!("expected a raw platform action, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn poke_capability_and_encoding_follow_platform_matrix() {
+        let sink = Arc::new(RecordingSink::default());
+        let onebot_route = RuntimeBotRoute::new("onebot", "10000", "10000");
+        let onebot = SinkTransport::new(&onebot_route, 1, sink.clone()).unwrap();
+        assert_eq!(
+            onebot.capabilities().support(Capability::Poke),
+            CapabilitySupport::Native
+        );
+
+        let bot = route_identity(&onebot_route).unwrap();
+        let member = onebot_identity(IdentityKind::User, "20001");
+        let group = ConversationRef::group(onebot_identity(IdentityKind::Group, "30001")).unwrap();
+
+        nuono_app::action::call_action(
+            &onebot,
+            TransportAction::new(
+                bot.clone(),
+                OutboundAction::Poke {
+                    target: DeliveryTarget::conversation(group).unwrap(),
+                    actor: member.clone(),
+                },
+            ),
+        )
+        .await
+        .unwrap();
+        nuono_app::action::call_action(
+            &onebot,
+            TransportAction::new(
+                bot.clone(),
+                OutboundAction::Poke {
+                    target: DeliveryTarget::actor(member.clone()).unwrap(),
+                    actor: member.clone(),
+                },
+            ),
+        )
+        .await
+        .unwrap();
+        let calls = sink.0.lock().unwrap().clone();
+        assert_eq!(
+            calls[0],
+            json!({"action": "group_poke", "params": {"group_id": 30001, "user_id": 20001}})
+        );
+        assert_eq!(
+            calls[1],
+            json!({"action": "friend_poke", "params": {"user_id": 20001}})
+        );
+
+        // 频道目标不支持戳一戳，应明确返回目标非法错误。
+        let channel = onebot_identity(IdentityKind::Channel, "50001");
+        let channel_err = nuono_app::action::call_action(
+            &onebot,
+            TransportAction::new(
+                bot,
+                OutboundAction::Poke {
+                    target: DeliveryTarget::channel(channel, None).unwrap(),
+                    actor: member,
+                },
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(channel_err.kind, ActionErrorKind::InvalidTarget);
+
+        // 官方 QQ、飞书、Telegram 等非 OneBot 平台不得声明 Poke 能力，并拒绝执行。
+        for (platform, instance_id, bot_self_id, actor) in [
+            (
+                "qq_official",
+                "qq-inst",
+                "000700",
+                identity(Platform::QqOfficial, IdentityKind::User, "user_openid"),
+            ),
+            (
+                "feishu",
+                "fs-inst",
+                "cli_app",
+                IdentityRef::new(
+                    Platform::Feishu,
+                    IdentityKind::User,
+                    IdentityScheme::OpenId,
+                    "ou_123",
+                    Some("cli_app"),
+                )
+                .unwrap(),
+            ),
+            (
+                "telegram",
+                "tg-inst",
+                "123456",
+                IdentityRef::new(
+                    Platform::Telegram,
+                    IdentityKind::User,
+                    IdentityScheme::Numeric,
+                    "987654",
+                    None::<String>,
+                )
+                .unwrap(),
+            ),
+        ] {
+            let route = RuntimeBotRoute::new(platform, instance_id, bot_self_id);
+            let transport = SinkTransport::new(&route, 2, sink.clone()).unwrap();
+            assert!(!transport.capabilities().supports(Capability::Poke));
+            let err = nuono_app::action::call_action(
+                &transport,
+                TransportAction::new(
+                    route_identity(&route).unwrap(),
+                    OutboundAction::Poke {
+                        target: DeliveryTarget::actor(actor.clone()).unwrap(),
+                        actor,
+                    },
+                ),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.kind, ActionErrorKind::UnsupportedCapability);
+        }
+    }
+
+    #[tokio::test]
+    async fn react_capability_and_encoding_follow_platform_matrix() {
+        let sink = Arc::new(RecordingSink::default());
+        let onebot_route = RuntimeBotRoute::new("onebot", "10000", "10000");
+        let onebot = SinkTransport::new(&onebot_route, 1, sink.clone()).unwrap();
+        assert_eq!(
+            onebot.capabilities().support(Capability::React),
+            CapabilitySupport::Native
+        );
+
+        let bot = route_identity(&onebot_route).unwrap();
+        let group = ConversationRef::group(onebot_identity(IdentityKind::Group, "30001")).unwrap();
+        nuono_app::action::call_action(
+            &onebot,
+            TransportAction::new(
+                bot.clone(),
+                OutboundAction::React {
+                    target: DeliveryTarget::conversation(group).unwrap(),
+                    message_id: NativeId::new("90001").unwrap(),
+                    reaction: "76".into(),
+                },
+            ),
+        )
+        .await
+        .unwrap();
+        let calls = sink.0.lock().unwrap().clone();
+        assert_eq!(
+            calls[0],
+            json!({"action": "set_msg_emoji_like", "params": {"message_id": 90001, "emoji_id": "76"}})
+        );
+
+        let channel = onebot_identity(IdentityKind::Channel, "50001");
+        let channel_err = nuono_app::action::call_action(
+            &onebot,
+            TransportAction::new(
+                bot,
+                OutboundAction::React {
+                    target: DeliveryTarget::channel(channel, None).unwrap(),
+                    message_id: NativeId::new("90002").unwrap(),
+                    reaction: "76".into(),
+                },
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(channel_err.kind, ActionErrorKind::InvalidTarget);
+
+        let qq_route = RuntimeBotRoute::new("qq_official", "qq-inst", "000700");
+        let qq_transport = SinkTransport::new(&qq_route, 2, sink).unwrap();
+        assert!(!qq_transport.capabilities().supports(Capability::React));
+        let qq_err = nuono_app::action::call_action(
+            &qq_transport,
+            TransportAction::new(
+                route_identity(&qq_route).unwrap(),
+                OutboundAction::React {
+                    target: DeliveryTarget::actor(identity(
+                        Platform::QqOfficial,
+                        IdentityKind::User,
+                        "user_openid",
+                    ))
+                    .unwrap(),
+                    message_id: NativeId::new("msg_1").unwrap(),
+                    reaction: "76".into(),
+                },
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(qq_err.kind, ActionErrorKind::UnsupportedCapability);
     }
 }

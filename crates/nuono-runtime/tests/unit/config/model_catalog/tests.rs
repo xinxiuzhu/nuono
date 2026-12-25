@@ -353,7 +353,7 @@ async fn bindings_enforce_capability_and_protect_model_and_provider_mutations() 
                 .await,
             Err(NuonoError::Conflict(_))
         ));
-        // 停用所属渠道或清空渠道密钥同样会被引用完整性拦截。
+        // 停用所属渠道会被引用完整性拦截。
         assert!(matches!(
             manager
                 .change_ai_provider(
@@ -361,21 +361,6 @@ async fn bindings_enforce_capability_and_protect_model_and_provider_mutations() 
                         id: pid,
                         patch: UpdateAiProvider {
                             enabled: Some(false),
-                            ..Default::default()
-                        }
-                    },
-                    Default::default()
-                )
-                .await,
-            Err(NuonoError::Conflict(_))
-        ));
-        assert!(matches!(
-            manager
-                .change_ai_provider(
-                    ProviderChange::Update {
-                        id: pid,
-                        patch: UpdateAiProvider {
-                            api_key: Some(""),
                             ..Default::default()
                         }
                     },

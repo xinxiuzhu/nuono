@@ -70,6 +70,10 @@ pub struct RunTraceStep {
     pub elapsed_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -86,6 +90,10 @@ pub(crate) struct Checkpoint {
     pub(crate) rounds: u32,
     pub(crate) tool_calls: u32,
     pub(crate) tokens: u64,
+    #[serde(default)]
+    pub(crate) prompt_tokens: u64,
+    #[serde(default)]
+    pub(crate) cached_tokens: u64,
     #[serde(default)]
     pub(crate) prep_ms: u64,
     pub(crate) active_ms: u64,
@@ -128,6 +136,10 @@ pub struct AgentRunView {
     pub rounds: u32,
     pub tool_calls: u32,
     pub tokens: u64,
+    #[serde(default)]
+    pub prompt_tokens: u64,
+    #[serde(default)]
+    pub cached_tokens: u64,
     pub elapsed_ms: u64,
     pub prep_ms: u64,
     pub llm_ms: u64,
@@ -223,6 +235,10 @@ pub struct SessionRunSnapshot {
     pub rounds: u32,
     pub tool_calls: u32,
     pub tokens: u64,
+    #[serde(default)]
+    pub prompt_tokens: u64,
+    #[serde(default)]
+    pub cached_tokens: u64,
     pub elapsed_ms: u64,
     pub prep_ms: u64,
     pub llm_ms: u64,

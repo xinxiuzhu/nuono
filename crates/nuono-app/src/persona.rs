@@ -238,15 +238,23 @@ impl PersonaExpressionStyle {
 /// 单个角色最多允许配置的触发关键词数量。
 pub const MAX_TRIGGER_KEYWORDS: usize = 20;
 
-/// 单个角色最多允许上传的专属表情包数量。
-pub const MAX_PERSONA_STICKERS: usize = 30;
-
-/// 角色专属表情包条目：绑定简短情绪标签与托管图片文件名。
+/// 角色专属表情包条目：绑定情绪标签、可选语境说明与托管图片文件名。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PersonaSticker {
     pub id: String,
+    /// 简短情绪或梗标签；留空表示待打标（不会进入提示词，也不参与发送匹配）。
     pub label: String,
+    /// 可选画面内容或适用语境说明（最多 80 个字符），帮助模型更准确地选图。
+    #[serde(default)]
+    pub description: String,
     pub filename: String,
+}
+
+impl PersonaSticker {
+    /// 判断该表情包是否已完成打标（标签非空）。
+    pub fn is_tagged(&self) -> bool {
+        !self.label.trim().is_empty()
+    }
 }
 
 /// 校验并规整表情包情绪标签（1～24 个字符，不含方括号与控制字符）。
@@ -258,6 +266,29 @@ pub fn validate_sticker_label(raw: &str) -> Result<String> {
     {
         return Err(NuonoError::Validation(
             "情绪标签不能为空，不超过 24 个字符，且不能包含方括号或换行".into(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// 校验可选表情包情绪标签：留空表示待打标，非空时复用标签规则。
+pub fn validate_optional_sticker_label(raw: &str) -> Result<String> {
+    if raw.trim().is_empty() {
+        return Ok(String::new());
+    }
+    validate_sticker_label(raw)
+}
+
+/// 校验并规整表情包语境说明（可留空，最多 80 个字符，不含方括号与控制字符）。
+pub fn validate_sticker_description(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.chars().count() > 80 || trimmed.contains(['\0', '\n', '\r', '[', ']', '【', '】'])
+    {
+        return Err(NuonoError::Validation(
+            "表情包说明不能超过 80 个字符，且不能包含方括号或换行".into(),
         ));
     }
     Ok(trimmed.to_owned())
@@ -300,7 +331,7 @@ pub fn extract_persona_sticker(
         let lower = label.to_lowercase();
         let candidates: Vec<&PersonaSticker> = stickers
             .iter()
-            .filter(|s| s.label.trim().to_lowercase() == lower)
+            .filter(|s| s.is_tagged() && s.label.trim().to_lowercase() == lower)
             .collect();
         if candidates.is_empty() {
             None
@@ -313,6 +344,58 @@ pub fn extract_persona_sticker(
     });
 
     (cleaned.trim().to_owned(), chosen)
+}
+
+/// 在流式输出阶段实时剥离已闭合的 `[sticker:...]` 标记，并暂缓尾部尚未闭合的标记前缀，
+/// 防止中间片段将半截 `[sticker:` 标记推给聊天用户。
+pub fn strip_sticker_tags_for_stream(text: &str) -> String {
+    let mut cleaned = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut stripped = false;
+
+    while let Some((open_idx, open_len, close_char)) = find_sticker_open(rest) {
+        cleaned.push_str(&rest[..open_idx]);
+        let after_open = &rest[open_idx + open_len..];
+        let Some(close_idx) = after_open.find(close_char) else {
+            if is_potential_sticker_tag_prefix(after_open) {
+                stripped = true;
+            } else {
+                cleaned.push_str(&rest[open_idx..]);
+            }
+            rest = "";
+            break;
+        };
+        let inner = after_open[..close_idx].trim();
+        if strip_sticker_prefix(inner).is_some() {
+            stripped = true;
+        } else {
+            cleaned
+                .push_str(&rest[open_idx..open_idx + open_len + close_idx + close_char.len_utf8()]);
+        }
+        rest = &after_open[close_idx + close_char.len_utf8()..];
+    }
+    cleaned.push_str(rest);
+
+    if stripped {
+        cleaned.trim_end().to_owned()
+    } else {
+        cleaned
+    }
+}
+
+fn is_potential_sticker_tag_prefix(after_open: &str) -> bool {
+    let trimmed = after_open.trim_start();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.len() < 7 {
+        return trimmed.is_ascii() && "sticker".starts_with(&trimmed.to_ascii_lowercase());
+    }
+    if !trimmed.is_char_boundary(7) || !trimmed[..7].eq_ignore_ascii_case("sticker") {
+        return false;
+    }
+    let tail = &trimmed[7..];
+    tail.is_empty() || tail.starts_with(':') || tail.starts_with('：')
 }
 
 fn find_sticker_open(s: &str) -> Option<(usize, usize, char)> {
@@ -382,8 +465,6 @@ pub struct PersonaRecord {
     #[serde(default)]
     pub trigger_keywords: Vec<String>,
     #[serde(default)]
-    pub poke_enabled: bool,
-    #[serde(default)]
     pub capability_tier: PersonaCapabilityTier,
     #[serde(default)]
     pub output_mode: PersonaOutputMode,
@@ -439,8 +520,6 @@ pub struct PersonaInput {
     #[serde(default)]
     pub trigger_keywords: Vec<String>,
     #[serde(default)]
-    pub poke_enabled: bool,
-    #[serde(default)]
     pub capability_tier: PersonaCapabilityTier,
     #[serde(default)]
     pub output_mode: PersonaOutputMode,
@@ -480,7 +559,6 @@ impl Default for PersonaInput {
             voice_id: None,
             scope: PersonaScope::AssignedGroups,
             trigger_keywords: Vec::new(),
-            poke_enabled: false,
             capability_tier: PersonaCapabilityTier::FollowGlobal,
             output_mode: PersonaOutputMode::FollowGlobal,
             quote_reply: PersonaQuoteReply::FollowGlobal,
@@ -842,6 +920,14 @@ pub trait PersonaStore: Send + Sync {
         sticker: PersonaSticker,
         expected_revision: i64,
     ) -> Result<PersonaRecord>;
+    async fn update_persona_sticker(
+        &self,
+        id: &str,
+        sticker_id: &str,
+        label: &str,
+        description: &str,
+        expected_revision: i64,
+    ) -> Result<PersonaRecord>;
     async fn remove_persona_sticker(
         &self,
         id: &str,
@@ -899,23 +985,58 @@ impl TtsProvider for UnconfiguredTtsProvider {
     }
 }
 impl PersonaRecord {
-    /// 生成角色专属表情包的使用提示词（无表情包时返回 `None`）。
+    /// 生成角色专属表情包的使用提示词（无已打标表情包时返回 `None`）。
+    ///
+    /// 按标签去重归类，并附带最多两条语境说明；对海量表情包控制总字符上限，避免膨胀系统提示词。
     pub fn sticker_prompt_guidance(&self) -> Option<String> {
-        let mut labels = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+        const MAX_CATALOG_CHARS: usize = 3000;
+        let mut order: Vec<String> = Vec::new();
+        let mut groups: std::collections::HashMap<String, (&str, Vec<&str>)> =
+            std::collections::HashMap::new();
         for sticker in &self.stickers {
+            if !sticker.is_tagged() {
+                continue;
+            }
             let label = sticker.label.trim();
-            if !label.is_empty() && seen.insert(label.to_lowercase()) {
-                labels.push(label);
+            let key = label.to_lowercase();
+            let entry = groups.entry(key.clone()).or_insert_with(|| {
+                order.push(key);
+                (label, Vec::new())
+            });
+            let desc = sticker.description.trim();
+            if !desc.is_empty() && entry.1.len() < 2 && !entry.1.contains(&desc) {
+                entry.1.push(desc);
             }
         }
-        if labels.is_empty() {
+        if order.is_empty() {
             return None;
         }
+        let first_label = groups[&order[0]].0;
+        let mut catalog = String::new();
+        let mut truncated = false;
+        for (idx, key) in order.iter().enumerate() {
+            let (label, descs) = &groups[key];
+            let piece = if descs.is_empty() {
+                (*label).to_owned()
+            } else {
+                format!("{label}（{}）", descs.join("；"))
+            };
+            let sep = if idx == 0 { "" } else { "、" };
+            if !catalog.is_empty()
+                && catalog.chars().count() + sep.chars().count() + piece.chars().count()
+                    > MAX_CATALOG_CHARS
+            {
+                truncated = true;
+                break;
+            }
+            catalog.push_str(sep);
+            catalog.push_str(&piece);
+        }
+        if truncated {
+            catalog.push('等');
+        }
         Some(format!(
-            "你拥有专属表情包（可用标签：{}）。仅在情绪非常贴合时，可在回复末尾附带最多一个 `[sticker:标签]`（例如 `[sticker:{}]`），平时不必每句都发，不要编造列表之外的标签。",
-            labels.join("、"),
-            labels[0]
+            "你拥有专属表情包（可用标签：{catalog}）。仅在情绪或语境非常贴合时，可在回复末尾附带最多一个 `[sticker:标签]`（例如 `[sticker:{first_label}]`），若只想单发表情包也可直接只输出标记。平时不必每句都发，尽量避免连续重复使用同一个表情包，也不要编造列表之外的标签。"
         ))
     }
 
