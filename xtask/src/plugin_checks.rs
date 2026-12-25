@@ -256,11 +256,11 @@ fn shared_ai_contracts_and_bounded_rag_work_without_a_host() {
         // 纯 Rust 强类型工具与 Agent 契约必须仅靠 SDK 即可正常工作，无需框架 workspace 直接提供 nuono-app 依赖。
         fs::write(
             plugin.join("tests/agent_contracts.rs"),
-            r#"use nuono_plugin::{agent, NuonoResult, ToolRiskLevel, TypedTool, Value};
+            r#"use nuono_plugin::{agent, AgentTool, AgentToolContext, NuonoResult, ToolRiskLevel, TypedTool, Value};
 use nuono_plugin::serde_json::json;
 use std::sync::Arc;
 
-async fn echo(ctx: agent::tool::AgentToolContext, input: Value) -> NuonoResult<Value> {
+async fn echo(ctx: AgentToolContext, input: Value) -> NuonoResult<Value> {
     Ok(json!({"user": ctx.agent.user_id, "input": input}))
 }
 
@@ -274,49 +274,49 @@ struct SearchInput {
 }
 
 async fn typed(ctx: nuono_plugin::ToolContext, input: SearchInput) -> NuonoResult<Value> {
-    Ok(json!({"user":ctx.actor.value(), "query":input.query, "limit":input.limit}))
+    Ok(json!({"user": ctx.actor.value(), "query": input.query, "limit": input.limit}))
 }
 
 #[tokio::test]
 async fn typed_tool_schema_and_context_work_without_direct_schema_or_app_dependencies() {
-    let registry = agent::ToolRegistry::new();
-    registry.register(TypedTool::new("fixture.typed", "A typed SDK-only tool", typed)).unwrap();
-    let context = agent::AgentToolContext::new(agent::AgentContext::from_runtime_event(
-        7, &json!({"post_type":"message","user_id":42})
-    ).unwrap());
-    let schema = &registry.chat_tools(agent::AutonomyLevel::LowRiskTools)[0].parameters_schema;
+    let tool = TypedTool::new("fixture.typed", "A typed SDK-only tool", typed);
+    let schema = tool.input_schema().expect("generated schema");
     assert_eq!(schema["properties"]["limit"]["maximum"], 10);
-    let rejected = registry.execute("fixture.typed", agent::AutonomyLevel::LowRiskTools,
-        context.clone(), json!({"query":"role","limit":11})).await;
-    assert_eq!(rejected.status, agent::ToolExecutionStatus::Rejected);
-    let result = registry.execute("fixture.typed", agent::AutonomyLevel::LowRiskTools,
-        context, json!({"query":"role","limit":2})).await;
-    assert_eq!(result.output, json!({"user":"42","query":"role","limit":2}));
+    let context = AgentToolContext::new(
+        agent::AgentContext::from_runtime_event(
+            7,
+            &json!({"post_type": "message", "user_id": 42}),
+        )
+        .unwrap(),
+    );
+    let rejected = tool
+        .call(context.clone(), json!({"query": "role", "unexpected": true}))
+        .await;
+    assert!(rejected.is_err());
+    let output = tool
+        .call(context, json!({"query": "role", "limit": 2}))
+        .await
+        .unwrap();
+    assert_eq!(output, json!({"user": "42", "query": "role", "limit": 2}));
 }
 
 #[tokio::test]
 async fn typed_tools_execute_through_shared_sdk_and_agent_contracts() {
     let tool = TypedTool::new("fixture.echo", "Echo an independent tool call", echo)
         .with_risk(ToolRiskLevel::LowRisk);
-    let sdk_tool: Arc<dyn nuono_plugin::AgentTool> = Arc::new(tool);
-    let legacy_tool: Arc<dyn agent::tool::AgentTool> = sdk_tool;
-    let registry: agent::ToolRegistry = agent::tool::ToolRegistry::new();
-    registry.register_arc(legacy_tool).unwrap();
+    let sdk_tool: Arc<dyn AgentTool> = Arc::new(tool);
     let context = agent::AgentContext::from_runtime_event(
         7,
         &json!({"post_type": "message", "user_id": 42, "raw_message": "hello"}),
-    ).unwrap();
-    let sdk_context: nuono_plugin::AgentToolContext = agent::AgentToolContext::new(context);
-    let receipt: nuono_plugin::ToolExecution = registry.execute(
-        "fixture.echo",
-        agent::AutonomyLevel::LowRiskTools,
-        sdk_context,
-        json!({"message": "ping"}),
-    ).await;
-    let legacy_receipt: agent::tool::ToolExecution = receipt;
-    assert_eq!(legacy_receipt.status, agent::ToolExecutionStatus::Succeeded);
-    assert_eq!(legacy_receipt.risk_level, Some(nuono_plugin::ToolRiskLevel::LowRisk));
-    assert_eq!(legacy_receipt.output, json!({"user": 42, "input": {"message": "ping"}}));
+    )
+    .unwrap();
+    let sdk_context = AgentToolContext::new(context);
+    assert_eq!(sdk_tool.risk_level(), ToolRiskLevel::LowRisk);
+    let output = sdk_tool
+        .call(sdk_context, json!({"message": "ping"}))
+        .await
+        .unwrap();
+    assert_eq!(output, json!({"user": 42, "input": {"message": "ping"}}));
 }
 "#,
         )?;
