@@ -825,8 +825,9 @@ impl AgentRuntime {
                 )
                 .await?;
         }
-        // 显式记忆捕获移到后台异步执行，不再阻塞首轮模型推理启动。
-        if cfg.agent_memory_auto_extract_enabled {
+        // 显式记忆捕获与首轮模型推理并行启动，不阻塞推理首字延迟；
+        // 在本轮运行结束前汇合，确保返回时落库已完成且不遗留孤儿后台任务。
+        let capture_task = cfg.agent_memory_auto_extract_enabled.then(|| {
             let runtime_bg = self.clone();
             let ctx_bg = ctx.clone();
             let text_bg = text.clone();
@@ -835,14 +836,17 @@ impl AgentRuntime {
                 runtime_bg
                     .capture_explicit_memory(&ctx_bg, &text_bg, &sid_bg)
                     .await;
-            });
-        }
+            })
+        });
         let runtime = self.clone();
         Ok(Some(self.lifecycle.manage(Box::pin(async move {
             let id = run.id.clone();
             let result = runtime
                 .drive_run_with_output(run, state, &guard, progress.as_ref())
                 .await;
+            if let Some(task) = capture_task {
+                let _ = task.await;
+            }
             if result.is_ok() {
                 guard.settled();
             }
