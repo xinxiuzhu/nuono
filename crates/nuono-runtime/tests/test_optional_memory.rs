@@ -198,10 +198,21 @@ async fn memory_is_optional_and_auto_capture_is_subordinate_to_the_total_switch(
     let enabled = h.chat("remember: stored-memory-sentinel").await;
     assert!(has_system_memory(&enabled));
     assert!(has_memory_tool(&enabled));
-    let rows =
-        h.db.list_agent_memories(None, None, None, false, 20)
-            .await
-            .unwrap();
+    // 显式记忆捕获在后台异步落库，等待后台任务完成写入后再断言，避免与极速 mock 回复竞争。
+    let rows = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let rows =
+                h.db.list_agent_memories(None, None, None, false, 20)
+                    .await
+                    .unwrap();
+            if rows.len() >= 2 {
+                return rows;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("后台显式记忆捕获未在超时内落库");
     assert_eq!(rows.len(), 2);
     assert_eq!(
         rows.iter()
