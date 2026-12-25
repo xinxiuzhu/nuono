@@ -121,6 +121,11 @@ impl OpenAiCompatibleProvider {
         provider_type: ProviderType,
     ) -> Result<Self, AiError> {
         let api_key = api_key.as_ref().trim().to_string();
+        // 免密钥模式仅允许用于显式指定了自定义接口地址的本地/自建服务；
+        // 密钥和接口地址均为空时直接拒绝，防止未配置的旧字段兜底把请求误发往默认 OpenAI 接口。
+        if api_key.is_empty() && base_url.trim().is_empty() {
+            return Err(AiError::InvalidApiKey);
+        }
 
         Ok(Self {
             client: shared_http_client()?,
