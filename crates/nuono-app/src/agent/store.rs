@@ -470,6 +470,15 @@ pub trait AgentStore: Send + Sync + std::fmt::Debug {
         record: AgentMemoryUpdateRecord,
     ) -> Result<Option<MemoryEntry>>;
     async fn get_agent_memory(&self, id: i64) -> Result<Option<MemoryEntry>>;
+    /// 按作用域与键名精确读取单条记忆（用于按发言人 O(1) 读取关系印象卡等定向条目）。
+    async fn get_agent_memory_by_key(
+        &self,
+        _scope_type: &str,
+        _scope_key: &str,
+        _memory_key: &str,
+    ) -> Result<Option<MemoryEntry>> {
+        Ok(None)
+    }
     async fn delete_agent_memory(&self, id: i64) -> Result<bool>;
     /// 仅当目标记忆所属的作用域在允许列表内时，原子地应用字段更新。
     ///

@@ -1471,6 +1471,7 @@ async fn system_prefix_orders_static_before_dynamic_and_gates_tool_compat_prompt
             quota_exceeded_reply: None,
             error_reply: None,
             stickers: Vec::new(),
+            lorebook: Vec::new(),
             revision: 1,
             updated_at: String::new(),
         });

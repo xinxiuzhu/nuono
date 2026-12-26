@@ -5,9 +5,12 @@
 //! 处理器返回后终止后续调度。处理器错误被记录而不向上传播，返回值只表示是否发生阻断。
 
 use crate::api::Bot;
-use crate::core::command::Command;
+use crate::core::command::{
+    Command, CommandPolicyError, CommandPolicyOverride, CommandPolicyPatch,
+};
 use crate::core::trigger::{CommandOrigin, MatchData, Trigger, TriggerType};
 use dashmap::DashMap;
+use std::collections::HashMap;
 use std::sync::{Arc, RwLock as StdRwLock};
 use tokio::sync::RwLock;
 use tracing::{debug, error, info, warn};
@@ -88,23 +91,17 @@ impl TriggerRegistry {
 
     pub fn toggle_command(&self, name: &str, enabled: bool) -> bool {
         if let Some(mut cmd) = self.commands.get_mut(name) {
-            let cmd_val = Arc::get_mut(&mut *cmd);
-            if let Some(c) = cmd_val {
-                c.enabled = enabled;
-                return true;
-            }
+            Arc::make_mut(cmd.value_mut()).enabled = enabled;
+            return true;
         }
 
         let mut changed = false;
         for mut entry in self.commands.iter_mut() {
-            let cmd = entry.value_mut();
-            if cmd.name != name {
+            if entry.value().name != name {
                 continue;
             }
-            if let Some(command) = Arc::get_mut(cmd) {
-                command.enabled = enabled;
-                changed = true;
-            }
+            Arc::make_mut(entry.value_mut()).enabled = enabled;
+            changed = true;
         }
         changed
     }
@@ -118,29 +115,90 @@ impl TriggerRegistry {
     ) -> bool {
         let key = Self::command_key(plugin_name, group, name);
         if let Some(mut cmd) = self.commands.get_mut(&key) {
-            let cmd_val = Arc::get_mut(&mut *cmd);
-            if let Some(c) = cmd_val {
-                c.enabled = enabled;
-                return true;
-            }
+            Arc::make_mut(cmd.value_mut()).enabled = enabled;
+            return true;
         }
         false
     }
 
+    /// 按作用域热更新单条指令的运行期策略（开关、触发权限、触发场景），
+    /// 严格校验不得突破插件声明的最低权限与锁定场景边界。
+    pub fn update_command_policy_scoped(
+        &self,
+        plugin_name: Option<&str>,
+        group: Option<&str>,
+        name: &str,
+        patch: CommandPolicyPatch,
+    ) -> Result<Arc<Command>, CommandPolicyError> {
+        let key = Self::command_key(plugin_name, group, name);
+        let mut entry = self
+            .commands
+            .get_mut(&key)
+            .ok_or(CommandPolicyError::NotFound)?;
+        let current = entry.value();
+        if let Some(permission) = patch.permission
+            && permission < current.min_permission
+        {
+            return Err(CommandPolicyError::PermissionBelowMinimum {
+                requested: permission,
+                minimum: current.min_permission,
+            });
+        }
+        if let Some(scope) = patch.chat_scope
+            && !current.declared_chat_scope.allows_override(scope)
+        {
+            return Err(CommandPolicyError::ChatScopeLocked {
+                requested: scope,
+                declared: current.declared_chat_scope,
+            });
+        }
+        let command = Arc::make_mut(entry.value_mut());
+        if let Some(enabled) = patch.enabled {
+            command.enabled = enabled;
+        }
+        if let Some(permission) = patch.permission {
+            command.permission = permission;
+        }
+        if let Some(scope) = patch.chat_scope {
+            command.chat_scope = scope;
+        }
+        Ok(entry.value().clone())
+    }
+
     pub fn apply_disabled_commands(&self, plugin_name: &str, disabled_commands: &[String]) {
+        self.apply_command_policies(plugin_name, disabled_commands, &HashMap::new());
+    }
+
+    /// 插件加载或重载后批量恢复持久化的指令开关、权限与场景覆写（自动夹紧至安全下限）。
+    pub fn apply_command_policies(
+        &self,
+        plugin_name: &str,
+        disabled_commands: &[String],
+        overrides: &HashMap<String, CommandPolicyOverride>,
+    ) {
         let disabled: std::collections::HashSet<&str> =
             disabled_commands.iter().map(String::as_str).collect();
 
         for mut entry in self.commands.iter_mut() {
-            let cmd = entry.value_mut();
-            if cmd.plugin_name.as_deref() != Some(plugin_name) {
+            if entry.value().plugin_name.as_deref() != Some(plugin_name) {
                 continue;
             }
-            if let Some(command) = Arc::get_mut(cmd) {
-                let scoped_key = Self::command_config_key(command.group.as_deref(), &command.name);
-                command.enabled = !disabled.contains(command.name.as_str())
-                    && !disabled.contains(scoped_key.as_str());
-            }
+            let command = Arc::make_mut(entry.value_mut());
+            let scoped_key = Self::command_config_key(command.group.as_deref(), &command.name);
+            command.enabled = !disabled.contains(command.name.as_str())
+                && !disabled.contains(scoped_key.as_str());
+
+            let policy = overrides
+                .get(&scoped_key)
+                .or_else(|| overrides.get(&command.name));
+            command.permission = match policy.and_then(|p| p.permission) {
+                Some(level) if level >= command.min_permission => level,
+                _ => command.min_permission,
+            };
+            command.chat_scope = match policy.and_then(|p| p.chat_scope) {
+                Some(scope) if command.declared_chat_scope.allows_override(scope) => scope,
+                _ => command.declared_chat_scope,
+            };
         }
     }
 
@@ -264,8 +322,11 @@ impl TriggerRegistry {
         all_triggers.sort_by_key(|t| t.priority);
 
         let candidate_text = event.command_text();
+        let is_private = event.is_private();
         for trigger in all_triggers {
-            if self.is_trigger_command_disabled(&trigger) {
+            if let Some(command) = self.command_for_trigger(&trigger)
+                && (!command.enabled || !command.chat_scope.allows_event(is_private))
+            {
                 continue;
             }
 
@@ -350,25 +411,38 @@ impl TriggerRegistry {
         all
     }
 
-    pub fn is_trigger_command_disabled(&self, trigger: &Trigger) -> bool {
+    /// 按触发器反查所属结构化指令的最新运行态（支持主指令名与别名）。
+    pub fn command_for_trigger(&self, trigger: &Trigger) -> Option<Arc<Command>> {
+        if let Some(origin) = &trigger.origin_command {
+            let key = Self::command_key(
+                origin.plugin_name.as_deref(),
+                origin.group.as_deref(),
+                &origin.command_name,
+            );
+            if let Some(cmd) = self.commands.get(&key) {
+                return Some(cmd.value().clone());
+            }
+        }
         let key = Self::command_key(
             trigger.plugin_name.as_deref(),
             trigger.group.as_deref(),
             &trigger.pattern,
         );
         if let Some(cmd) = self.commands.get(&key) {
-            return !cmd.enabled;
+            return Some(cmd.value().clone());
         }
-
-        self.commands.iter().any(|entry| {
+        self.commands.iter().find_map(|entry| {
             let cmd = entry.value();
-            let same_plugin = cmd.plugin_name == trigger.plugin_name;
-            let same_group = cmd.group == trigger.group;
-            same_plugin
-                && same_group
-                && cmd.aliases.iter().any(|alias| alias == &trigger.pattern)
-                && !cmd.enabled
+            (cmd.plugin_name == trigger.plugin_name
+                && cmd.group == trigger.group
+                && cmd.aliases.iter().any(|alias| alias == &trigger.pattern))
+            .then(|| cmd.clone())
         })
+    }
+
+    pub fn is_trigger_command_disabled(&self, trigger: &Trigger) -> bool {
+        self.command_for_trigger(trigger)
+            .is_some_and(|cmd| !cmd.enabled)
     }
 
     /// 获取触发器总数
@@ -774,5 +848,124 @@ mod tests {
         registry.clear();
         assert!(registry.get_all_commands().is_empty());
         assert_eq!(registry.count(), 0);
+    }
+
+    #[test]
+    fn command_policy_enforces_security_floor_and_chat_scope_lock() {
+        use crate::core::command::{
+            CommandChatScope, CommandPolicyError, CommandPolicyOverride, CommandPolicyPatch,
+            PermissionLevel,
+        };
+
+        let registry = TriggerRegistry::new();
+        registry.register_command(
+            Command::new("查询", Arc::new(TestHandler))
+                .plugin("wuwann")
+                .group("核心")
+                .alias("查")
+                .permission(PermissionLevel::GroupAdmin)
+                .chat_scope(CommandChatScope::All),
+        );
+        registry.register_command(
+            Command::new("获取token", Arc::new(TestHandler))
+                .plugin("wuwann")
+                .group("账号")
+                .permission(PermissionLevel::Everyone)
+                .chat_scope(CommandChatScope::PrivateOnly),
+        );
+
+        // 允许提高权限与收窄场景。
+        let updated = registry
+            .update_command_policy_scoped(
+                Some("wuwann"),
+                Some("核心"),
+                "查询",
+                CommandPolicyPatch {
+                    enabled: Some(true),
+                    permission: Some(PermissionLevel::BotAdmin),
+                    chat_scope: Some(CommandChatScope::PrivateOnly),
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.permission, PermissionLevel::BotAdmin);
+        assert_eq!(updated.chat_scope, CommandChatScope::PrivateOnly);
+
+        // 通过别名触发器反查也应看到最新策略。
+        let alias_trigger = registry
+            .get_all_triggers()
+            .into_iter()
+            .find(|t| t.pattern == "查")
+            .unwrap();
+        let resolved = registry.command_for_trigger(&alias_trigger).unwrap();
+        assert_eq!(resolved.permission, PermissionLevel::BotAdmin);
+        assert_eq!(resolved.chat_scope, CommandChatScope::PrivateOnly);
+
+        // 禁止低于声明最低权限。
+        let err = registry
+            .update_command_policy_scoped(
+                Some("wuwann"),
+                Some("核心"),
+                "查询",
+                CommandPolicyPatch {
+                    enabled: None,
+                    permission: Some(PermissionLevel::Everyone),
+                    chat_scope: None,
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            CommandPolicyError::PermissionBelowMinimum { .. }
+        ));
+
+        // 禁止放宽插件锁定的 PrivateOnly 场景。
+        let scope_err = registry
+            .update_command_policy_scoped(
+                Some("wuwann"),
+                Some("账号"),
+                "获取token",
+                CommandPolicyPatch {
+                    enabled: None,
+                    permission: None,
+                    chat_scope: Some(CommandChatScope::All),
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(
+            scope_err,
+            CommandPolicyError::ChatScopeLocked { .. }
+        ));
+
+        // 批量恢复持久化覆写时，越界值应自动回退到声明安全下限。
+        let mut overrides = HashMap::new();
+        overrides.insert(
+            "核心::查询".into(),
+            CommandPolicyOverride {
+                permission: Some(PermissionLevel::Everyone),
+                chat_scope: Some(CommandChatScope::GroupOnly),
+            },
+        );
+        overrides.insert(
+            "账号::获取token".into(),
+            CommandPolicyOverride {
+                permission: Some(PermissionLevel::BotOwner),
+                chat_scope: Some(CommandChatScope::GroupOnly),
+            },
+        );
+        registry.apply_command_policies("wuwann", &[], &overrides);
+        let q = registry
+            .get_all_commands()
+            .into_iter()
+            .find(|c| c.name == "查询")
+            .unwrap();
+        assert_eq!(q.permission, PermissionLevel::GroupAdmin);
+        assert_eq!(q.chat_scope, CommandChatScope::GroupOnly);
+        let tok = registry
+            .get_all_commands()
+            .into_iter()
+            .find(|c| c.name == "获取token")
+            .unwrap();
+        assert_eq!(tok.permission, PermissionLevel::BotOwner);
+        assert_eq!(tok.chat_scope, CommandChatScope::PrivateOnly);
     }
 }

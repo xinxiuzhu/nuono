@@ -65,6 +65,7 @@ impl CompanionCard {
             quota_exceeded_reply: None,
             error_reply: None,
             stickers: Vec::new(),
+            lorebook: Vec::new(),
             revision: self.revision,
             updated_at: self.updated_at.clone(),
         }

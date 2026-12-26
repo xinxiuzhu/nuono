@@ -144,6 +144,60 @@ impl AgentRuntime {
     pub fn notify_activity(&self) {
         self.memory_activity.touch();
     }
+    /// 判断该会话当前是否已有正在内存执行中的 Agent 任务（用于连发防抖决定直接走追加/取消还是进入合并窗口）。
+    pub fn has_live_run(&self, ctx: &AgentContext) -> bool {
+        let session = crate::run::run_session(ctx);
+        self.runs.contains_key(&session)
+    }
+
+    /// 预检入站聊天消息是否会触发 AI 回复（含纯 @ 机器人待补发正文的情况），供宿主连发防抖器决定是否开启合并窗口。
+    pub async fn should_start_burst(&self, ctx: &AgentContext) -> bool {
+        if ctx.account_chat.is_some() || self.has_live_run(ctx) {
+            return false;
+        }
+        let cfg = self.config.ai_settings().await;
+        if !ctx.enabled_in(&cfg) || self.load_policy(&cfg).context_rejection(ctx).is_some() {
+            return false;
+        }
+        let platform_key = ctx
+            .native
+            .as_ref()
+            .map(|native| native.bot.platform().as_str())
+            .unwrap_or(ctx.platform.as_str());
+        let private_trigger = cfg.output.private_trigger_mode(platform_key);
+        if let Some(clean) = self.clean_trigger_content(ctx, private_trigger) {
+            let is_cancel = matches!(
+                clean.as_str(),
+                "cancel" | "/cancel" | "/stop" | "取消任务" | "停止任务"
+            );
+            return !is_cancel;
+        }
+        let is_group = matches!(ctx.message_type.as_str(), "group" | "channel");
+        let allow_keyword = is_group
+            || (ctx.message_type == "private"
+                && private_trigger == nuono_app::agent::output::PrivateTriggerMode::TriggerOnly);
+        if allow_keyword
+            && ctx
+                .persona
+                .as_ref()
+                .is_some_and(|persona| persona.matches_trigger_keyword(&ctx.content))
+            && !ctx.content.trim().is_empty()
+        {
+            return true;
+        }
+        // 群聊里单独发了一个 `@机器人`（紧接着补发问题或截图），也允许开启短暂合并窗口等待后续内容。
+        if is_group {
+            let at_pattern = format!("[CQ:at,qq={}]", ctx.bot_id);
+            let mentioned = ctx.native.as_ref().is_some_and(|n| n.mentioned)
+                || ctx.raw_message.contains(&at_pattern)
+                || ctx.content.contains(&at_pattern);
+            if mentioned {
+                return true;
+            }
+        }
+        false
+    }
+
     /// 解析当前上下文对应的完整投递方案（输出方式、引用策略、平台 Markdown 开关）。
     pub async fn delivery_policy(&self, ctx: &AgentContext) -> super::output::ResolvedDelivery {
         self.config.ai_settings().await.output.resolve_delivery(ctx)
@@ -994,7 +1048,13 @@ impl AgentRuntime {
             .trim_start_matches("/ai ")
             .trim()
             .to_string();
-        (!clean.is_empty()).then_some(clean)
+        if !clean.is_empty() {
+            Some(clean)
+        } else if !ctx.images.is_empty() {
+            Some("[发送了图片]".to_owned())
+        } else {
+            None
+        }
     }
 
     pub(super) async fn load_history(&self, session_id: &str) -> Vec<(String, String)> {
@@ -1062,6 +1122,7 @@ impl AgentRuntime {
                 .filter(|memory| {
                     memory.enabled
                         && memory.tier == MemoryTier::Hot
+                        && !crate::sleep::is_relation_memory_key(&memory.memory_key)
                         && memory.expires_at.is_none_or(|expiry| expiry > now)
                         && scopes.iter().any(|(kind, key)| {
                             *kind == memory.scope_type && *key == memory.scope_key

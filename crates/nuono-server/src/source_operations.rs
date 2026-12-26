@@ -2,6 +2,7 @@
 //!
 //! 本模块单向依赖底层的 `source_build` 构建原语；`source_build` 不会反过来读取任务账本或回调本模块。
 pub(crate) mod git;
+pub(crate) mod icon;
 pub(crate) mod jobs;
 pub(crate) mod readme;
 pub(crate) mod update_all;
@@ -341,6 +342,9 @@ pub struct StorePlugin {
     pub running_commit: Option<String>,
     #[serde(default)]
     pub pending_restart: bool,
+    /// 商店卡片与详情弹窗展示的图标代理地址（无可用图标时为空）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_url: Option<String>,
     /// 扩展使用的官方 SDK 层级、依赖 crate 与触达能力画像（本机源码优先，否则取索引预扫结果）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sdk_profile: Option<nuono_tooling::sdk_profile::ExtensionSdkProfile>,
@@ -451,6 +455,7 @@ impl From<crate::plugin_catalog::CatalogPlugin> for StorePlugin {
             running_version: None,
             running_commit: None,
             pending_restart: false,
+            icon_url: None,
             sdk_profile,
         }
     }
@@ -625,7 +630,7 @@ fn merge_installed_into_catalog(
         let compiled = running
             .iter()
             .find(|p| p.kind == plugin.kind && p.id == plugin.id);
-        mark_catalog_state(plugin, &target, compiled, source_available);
+        mark_catalog_state(root, plugin, &target, compiled, source_available);
     }
     plugins
 }
@@ -748,7 +753,53 @@ fn pending_restart_state(
         }
 }
 
+fn resolve_store_icon_url(
+    root: &std::path::Path,
+    plugin: &StorePlugin,
+    target: &std::path::Path,
+) -> Option<String> {
+    let commit_matches = match (&plugin.installed_commit, &plugin.pinned_commit) {
+        (Some(local), Some(pinned)) => local.eq_ignore_ascii_case(pinned),
+        (_, None) => true,
+        (None, Some(_)) => false,
+    };
+    let has_icon_source = if plugin.installed && commit_matches {
+        icon::local_icon_exists(target)
+    } else if readme::parse_github_repo(&plugin.repo_url).is_some() {
+        let reference = plugin.pinned_commit.as_deref().unwrap_or("HEAD");
+        !icon::is_cached_miss(
+            root,
+            &plugin.repo_url,
+            reference,
+            plugin.pinned_commit.is_some(),
+        )
+    } else {
+        false
+    };
+    if !has_icon_source {
+        return None;
+    }
+    let key = source_key(plugin.kind, &plugin.id);
+    let version_tag = plugin
+        .pinned_commit
+        .as_deref()
+        .or(plugin.installed_commit.as_deref())
+        .map(|commit| &commit[..commit.len().min(12)])
+        .filter(|value| !value.is_empty())
+        .unwrap_or(&plugin.version);
+    if version_tag.is_empty() {
+        Some(format!("/api/store/icon/{}", urlencoding::encode(&key)))
+    } else {
+        Some(format!(
+            "/api/store/icon/{}?v={}",
+            urlencoding::encode(&key),
+            urlencoding::encode(version_tag)
+        ))
+    }
+}
+
 fn mark_catalog_state(
+    root: &std::path::Path,
     plugin: &mut StorePlugin,
     target: &std::path::Path,
     running: Option<&nuono_tooling::source_build::SourcePlugin>,
@@ -761,6 +812,7 @@ fn mark_catalog_state(
     }
     plugin.pending_restart =
         pending_restart_state(target, plugin.installed, running, source_available);
+    plugin.icon_url = resolve_store_icon_url(root, plugin, target);
 }
 
 fn mark_installed_extension_state(
@@ -881,6 +933,7 @@ fn empty_catalog_item(id: &str) -> StorePlugin {
         running_version: None,
         running_commit: None,
         pending_restart: false,
+        icon_url: None,
         sdk_profile: None,
     }
 }
@@ -1052,6 +1105,7 @@ fn read_store_plugin(dir: &std::path::Path, id: &str) -> Result<Option<StorePlug
         running_version: None,
         running_commit: None,
         pending_restart: false,
+        icon_url: None,
         sdk_profile: None,
     }))
 }

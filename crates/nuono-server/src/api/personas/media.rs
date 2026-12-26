@@ -39,6 +39,187 @@ struct StickerUpdateRequest {
     revision: i64,
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub(super) struct PersonaImportResponse {
+    persona: PersonaResponse,
+    lorebook_count: usize,
+    avatar_imported: bool,
+    warnings: Vec<String>,
+}
+
+const MAX_CARD_UPLOAD_BYTES: usize = 8 * 1024 * 1024;
+
+async fn read_card_upload(mut multipart: axum::extract::Multipart) -> Result<Vec<u8>, HttpError> {
+    let mut upload: Option<Vec<u8>> = None;
+    while let Some(mut field) = multipart
+        .next_field()
+        .await
+        .map_err(|error| HttpError(error.status(), "上传表单损坏或超过请求大小限制".into()))?
+    {
+        if field.name() != Some("file") {
+            return Err(HttpError(
+                StatusCode::BAD_REQUEST,
+                "角色卡导入表单包含未知字段".into(),
+            ));
+        }
+        if upload.is_some() {
+            return Err(HttpError(
+                StatusCode::BAD_REQUEST,
+                "每次只能导入一张角色卡文件".into(),
+            ));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = field
+            .chunk()
+            .await
+            .map_err(|error| HttpError(error.status(), "读取角色卡文件失败或超过大小限制".into()))?
+        {
+            if chunk.len() > MAX_CARD_UPLOAD_BYTES.saturating_sub(bytes.len()) {
+                return Err(HttpError(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "角色卡文件不能超过 8 MiB".into(),
+                ));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if bytes.is_empty() {
+            return Err(HttpError(StatusCode::BAD_REQUEST, "角色卡文件为空".into()));
+        }
+        upload = Some(bytes);
+    }
+    upload.ok_or_else(|| HttpError(StatusCode::BAD_REQUEST, "上传表单缺少 file".into()))
+}
+
+async fn save_persona_png_asset(
+    state: &AppState,
+    id: &str,
+    kind: PersonaAssetKind,
+    png_bytes: &[u8],
+    revision: i64,
+) -> Result<nuono_app::persona::PersonaRecord, HttpError> {
+    let dir = directory(state, id).await?;
+    tokio::fs::create_dir_all(&dir).await.map_err(|_| {
+        HttpError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "创建角色素材目录失败".into(),
+        )
+    })?;
+    let dir = directory_checked(state, id).await?;
+    let asset_id = uuid::Uuid::new_v4();
+    let filename = format!("{asset_id}.png");
+    let temporary = dir.join(format!("{asset_id}.tmp"));
+    let final_path = dir.join(&filename);
+    if let Err(error) = write_file(&temporary, png_bytes).await {
+        let _ = tokio::fs::remove_file(&temporary).await;
+        return Err(error);
+    }
+    if tokio::fs::rename(&temporary, &final_path).await.is_err() {
+        let _ = tokio::fs::remove_file(&temporary).await;
+        return Err(HttpError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "保存角色卡头像素材失败".into(),
+        ));
+    }
+    match state
+        .db
+        .set_persona_asset(id, kind, Some(filename), revision)
+        .await
+    {
+        Ok(record) => Ok(record),
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&final_path).await;
+            Err(error.into())
+        }
+    }
+}
+
+/// 一键导入 SillyTavern / Chara Card（v1 / v2 / v3）PNG 或 JSON 角色卡：
+/// 自动提取人设、内嵌设定词条，并在导入 PNG 时同时转为头像与立绘落盘。
+pub(super) async fn import_persona_card(
+    State(state): State<AppState>,
+    caller: Option<Extension<CallerIdentity>>,
+    crate::api::input::ApiMultipart(multipart): crate::api::input::ApiMultipart,
+) -> Result<crate::api::ApiReply<PersonaImportResponse>, HttpError> {
+    authorize_request(&state, caller.as_ref().map(|caller| &caller.0)).await?;
+    let uploads = state.asset_uploads.clone();
+    let lease = uploads.admit()?;
+    let bytes = lease.read(read_card_upload(multipart)).await??;
+    uploads
+        .run(lease, move |lease| async move {
+            let mut parsed = nuono_app::persona_card::parse_chara_card_bytes(&bytes)?;
+            let id = uuid::Uuid::new_v4().to_string();
+            let mut record = state.db.create_ai_persona(&id, parsed.input).await?;
+            let mut avatar_imported = false;
+
+            if parsed.is_png {
+                let raw_for_images = bytes;
+                let normalized = lease
+                    .blocking(move || {
+                        let avatar =
+                            normalize_image(&raw_for_images, "image/png", PersonaAssetKind::Avatar);
+                        let portrait = normalize_image(
+                            &raw_for_images,
+                            "image/png",
+                            PersonaAssetKind::Portrait,
+                        );
+                        (avatar, portrait)
+                    })
+                    .await;
+                let _guard = state.identity_assets_lock.lock().await;
+                match normalized {
+                    Ok((avatar_res, portrait_res)) => {
+                        match avatar_res {
+                            Ok(avatar_bytes) => {
+                                if let Ok(updated) = save_persona_png_asset(
+                                    &state,
+                                    &id,
+                                    PersonaAssetKind::Avatar,
+                                    &avatar_bytes,
+                                    record.revision,
+                                )
+                                .await
+                                {
+                                    record = updated;
+                                    avatar_imported = true;
+                                }
+                            }
+                            Err(_) => {
+                                parsed
+                                    .warnings
+                                    .push("角色卡图片未能自动转为头像，可稍后手动上传".into());
+                            }
+                        }
+                        if let Ok(portrait_bytes) = portrait_res
+                            && let Ok(updated) = save_persona_png_asset(
+                                &state,
+                                &id,
+                                PersonaAssetKind::Portrait,
+                                &portrait_bytes,
+                                record.revision,
+                            )
+                            .await
+                        {
+                            record = updated;
+                        }
+                    }
+                    Err(_) => {
+                        parsed
+                            .warnings
+                            .push("角色卡图片转码失败，角色文本与词条已正常导入".into());
+                    }
+                }
+            }
+
+            Ok(ApiResponse::ok(PersonaImportResponse {
+                persona: record.into(),
+                lorebook_count: parsed.lorebook_count,
+                avatar_imported,
+                warnings: parsed.warnings,
+            }))
+        })
+        .await?
+}
+
 pub(super) fn router() -> axum::Router<AppState> {
     axum::Router::new()
         .route(

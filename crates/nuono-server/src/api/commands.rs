@@ -43,9 +43,13 @@ pub struct CommandView {
     pub description: String,
     pub usage: String,
     pub permission: String,
-    /// 系统核心指令不可下调的最低安全权限下限。
+    /// 不可下调的最低安全权限下限。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_permission: Option<String>,
+    /// 当前生效的触发聊天场景（`all` / `group_only` / `private_only`）。
+    pub chat_scope: String,
+    /// 插件声明的触发场景边界。
+    pub declared_chat_scope: String,
     pub priority: i32,
     pub plugin_name: Option<String>,
     pub group: Option<String>,
@@ -195,7 +199,9 @@ pub async fn list_commands(
                 description: c.description.clone(),
                 usage: c.usage.clone(),
                 permission: format!("{:?}", c.permission),
-                min_permission: None,
+                min_permission: Some(format!("{:?}", c.min_permission)),
+                chat_scope: c.chat_scope.as_str().to_string(),
+                declared_chat_scope: c.declared_chat_scope.as_str().to_string(),
                 priority: c.priority,
                 plugin_name: c.plugin_name.clone(),
                 group: c.group.clone(),
@@ -240,6 +246,8 @@ fn append_core_commands(result: &mut Vec<CommandView>, config: &CoreCommandsConf
                 usage: item.usage,
                 permission: item.permission.as_str().into(),
                 min_permission: Some(item.definition.min_permission.as_str().into()),
+                chat_scope: "all".into(),
+                declared_chat_scope: "all".into(),
                 priority: 0,
                 plugin_name: None,
                 group: None,
@@ -504,6 +512,179 @@ pub fn router() -> axum::Router<AppState> {
         )
         .merge(help_card_image_router)
         .route("/{name}/toggle", axum::routing::post(toggle_command))
+        .route(
+            "/{name}/policy",
+            axum::routing::patch(update_command_policy),
+        )
+}
+
+#[derive(serde::Deserialize)]
+pub struct CommandPolicyUpdatePayload {
+    pub plugin_name: String,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub permission: Option<String>,
+    #[serde(default)]
+    pub chat_scope: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+pub struct CommandPolicyUpdatedView {
+    pub name: String,
+    pub enabled: bool,
+    pub permission: String,
+    pub min_permission: String,
+    pub chat_scope: String,
+    pub declared_chat_scope: String,
+}
+
+/// 更新插件单条指令的运行期策略（开关、触发权限、触发场景），立即生效并持久化。
+pub async fn update_command_policy(
+    State(state): State<AppState>,
+    crate::api::input::ApiPath(name): crate::api::input::ApiPath<String>,
+    caller: Option<Extension<CallerIdentity>>,
+    Json(body): Json<CommandPolicyUpdatePayload>,
+) -> crate::api::ApiReply<CommandPolicyUpdatedView> {
+    use nuono_plugin::{
+        CommandChatScope, CommandPolicyError, CommandPolicyOverride, CommandPolicyPatch,
+        PermissionLevel,
+    };
+
+    let permission = match body.permission.as_deref() {
+        Some(raw) => match PermissionLevel::parse(raw) {
+            Some(level) => Some(level),
+            None => return ApiResponse::bad_request("无效的权限等级"),
+        },
+        None => None,
+    };
+    let chat_scope = match body.chat_scope.as_deref() {
+        Some(raw) => match CommandChatScope::parse(raw) {
+            Some(scope) => Some(scope),
+            None => {
+                return ApiResponse::bad_request(
+                    "无效的触发场景，请使用 all、group_only 或 private_only",
+                );
+            }
+        },
+        None => None,
+    };
+    if body.enabled.is_none() && permission.is_none() && chat_scope.is_none() {
+        return ApiResponse::bad_request("请至少提供 enabled、permission 或 chat_scope 中的一项");
+    }
+
+    let registry = &state.manager.event_handler.trigger_registry;
+    let updated = match registry.update_command_policy_scoped(
+        Some(&body.plugin_name),
+        body.group.as_deref(),
+        &name,
+        CommandPolicyPatch {
+            enabled: body.enabled,
+            permission,
+            chat_scope,
+        },
+    ) {
+        Ok(cmd) => cmd,
+        Err(CommandPolicyError::NotFound) => return ApiResponse::not_found("指令不存在"),
+        Err(err) => return ApiResponse::bad_request(err.to_string()),
+    };
+
+    if let Err(e) = state
+        .plugin_config
+        .ensure_service_fields(&body.plugin_name)
+        .await
+    {
+        return ApiResponse::from_err(&e);
+    }
+
+    let mut values = state
+        .plugin_config
+        .get_values(&body.plugin_name)
+        .await
+        .unwrap_or_default();
+
+    let command_key = TriggerRegistry::command_config_key(body.group.as_deref(), &name);
+
+    if let Some(enabled) = body.enabled {
+        let mut disabled = match values.get("disabled_commands") {
+            Some(ConfigValue::ListStr(v)) => v.clone(),
+            _ => Vec::new(),
+        };
+        if enabled {
+            disabled.retain(|item| item != &name && item != &command_key);
+        } else if !disabled.iter().any(|item| item == &command_key) {
+            disabled.push(command_key.clone());
+            disabled.sort();
+        }
+        values.insert(
+            "disabled_commands".to_string(),
+            ConfigValue::ListStr(disabled),
+        );
+    }
+
+    let mut overrides: HashMap<String, CommandPolicyOverride> = match values.get("command_policies")
+    {
+        Some(ConfigValue::String(raw)) if !raw.trim().is_empty() => {
+            serde_json::from_str(raw).unwrap_or_default()
+        }
+        _ => HashMap::new(),
+    };
+    let next_override = CommandPolicyOverride {
+        permission: (updated.permission != updated.min_permission).then_some(updated.permission),
+        chat_scope: (updated.chat_scope != updated.declared_chat_scope)
+            .then_some(updated.chat_scope),
+    };
+    overrides.remove(&name);
+    if next_override.is_empty() {
+        overrides.remove(&command_key);
+    } else {
+        overrides.insert(command_key, next_override);
+    }
+    let serialized = match serde_json::to_string(&overrides) {
+        Ok(json) => json,
+        Err(err) => return ApiResponse::bad_request(format!("序列化指令策略失败: {err}")),
+    };
+    values.insert(
+        "command_policies".to_string(),
+        ConfigValue::String(serialized),
+    );
+
+    if let Err(e) = state
+        .plugin_config
+        .set_values(&body.plugin_name, values)
+        .await
+    {
+        return ApiResponse::from_err(&e);
+    }
+
+    let actor = caller.map(|caller| caller.0.username);
+    let _ = nuono_runtime::audit::record_event(
+        &state.db,
+        "plugin_command.policy_update",
+        None,
+        actor.as_deref(),
+        serde_json::json!({
+            "plugin": body.plugin_name,
+            "group": body.group,
+            "command": name,
+            "enabled": updated.enabled,
+            "permission": updated.permission.as_str(),
+            "chat_scope": updated.chat_scope.as_str(),
+            "source": "dashboard",
+        }),
+    )
+    .await;
+
+    ApiResponse::ok(CommandPolicyUpdatedView {
+        name: updated.name.clone(),
+        enabled: updated.enabled,
+        permission: updated.permission.as_str().to_string(),
+        min_permission: updated.min_permission.as_str().to_string(),
+        chat_scope: updated.chat_scope.as_str().to_string(),
+        declared_chat_scope: updated.declared_chat_scope.as_str().to_string(),
+    })
 }
 
 #[derive(serde::Deserialize)]
@@ -656,7 +837,9 @@ mod tests {
             description: "plugin command".into(),
             usage: key.into(),
             permission: "Everyone".into(),
-            min_permission: None,
+            min_permission: Some("Everyone".into()),
+            chat_scope: "all".into(),
+            declared_chat_scope: "all".into(),
             priority: 1,
             plugin_name: Some("Example".into()),
             group: None,

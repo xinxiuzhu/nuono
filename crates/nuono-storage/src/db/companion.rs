@@ -53,6 +53,7 @@ fn input_model(user_id: i64, id: &str, input: CompanionInput) -> cards::ActiveMo
         quote_reply: Set("follow_global".into()),
         expression_style: Set("follow_global".into()),
         stickers: Set("[]".into()),
+        lorebook: Set("[]".into()),
         revision: Set(1),
         updated_at: Set(crate::clock::store_time(crate::clock::db_now())),
         ..Default::default()

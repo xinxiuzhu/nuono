@@ -7,7 +7,11 @@ pub use crate::source_operations::{
     InstalledExtension, StoreCatalog, StorePlugin, StoreSettingsBody, readme::StorePluginReadme,
 };
 use crate::{AppState, api::ApiResponse};
-use axum::extract::State;
+use axum::{
+    extract::State,
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+};
 use serde::Deserialize;
 
 fn context(state: &AppState) -> OperationContext {
@@ -26,6 +30,7 @@ pub fn router() -> axum::Router<AppState> {
         .route("/store/list", axum::routing::get(list))
         .route("/store/catalog", axum::routing::get(catalog))
         .route("/store/installed", axum::routing::get(installed))
+        .route("/store/icon/{id}", axum::routing::get(icon))
         .route("/store/readme/{id}", axum::routing::get(readme))
         .route("/store/refresh", axum::routing::post(refresh))
         .route("/store/settings", axum::routing::get(settings))
@@ -96,6 +101,26 @@ async fn installed() -> crate::api::ApiReply<Vec<InstalledExtension>> {
     match source_operations::installed_extensions().await {
         Ok(items) => ApiResponse::ok(items),
         Err(error) => ApiResponse::from_err(&error.0),
+    }
+}
+
+async fn icon(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let cfg = state.config.snapshot().await;
+    match source_operations::icon::load_icon(&id, &cfg.plugin_store).await {
+        Ok(Some(asset)) => asset.response(&headers),
+        Ok(None) => {
+            let mut response = StatusCode::NOT_FOUND.into_response();
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, max-age=300"),
+            );
+            response
+        }
+        Err(_) => StatusCode::BAD_GATEWAY.into_response(),
     }
 }
 

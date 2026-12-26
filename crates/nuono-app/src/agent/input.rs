@@ -439,8 +439,16 @@ pub fn strip_leaked_history_metadata(content: &str) -> String {
         "[引用消息信息:",
         "[当前发言人：",
         "[当前发言人:",
+        "[关系印象：",
+        "[关系印象:",
+        "[世界观设定补充：",
+        "[世界观设定补充:",
         "[发送了表情包：",
         "[发送了表情包:",
+        "[戳了戳：",
+        "[戳了戳:",
+        "[贴了表情回应：",
+        "[贴了表情回应:",
     ];
     let mut rest = content;
     let mut stripped_any = false;
@@ -932,6 +940,12 @@ mod tests {
 
         let anchor = "[当前发言人：荧惑（群主，ID: 2609145334）]\n111 怎么啦";
         assert_eq!(strip_leaked_history_metadata(anchor), "111 怎么啦");
+
+        let interaction = "[戳了戳：用户 20001]\n[贴了表情回应：👍]\n已经戳完啦";
+        assert_eq!(strip_leaked_history_metadata(interaction), "已经戳完啦");
+
+        let rp_hints = "[关系印象：Mikoto | 熟悉·损友]\n[世界观设定补充：\n- 隐海修会：拉古那教团]\n好呀，一起去吧";
+        assert_eq!(strip_leaked_history_metadata(rp_hints), "好呀，一起去吧");
     }
 
     #[test]

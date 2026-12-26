@@ -649,14 +649,22 @@ impl RuntimeEventStageHandler for TriggerDispatchRuntimeStage {
     }
 }
 
+struct BurstPayload {
+    reply_context: RuntimeEventContext<'static>,
+    policy: nuono_app::agent::output::OutputPolicy,
+    quote_plan: crate::agent::output::QuoteDeliveryPlan,
+    alert_meta: crate::agent::output::DeliveryAlertMeta,
+}
+
 /// Agent Runtime 阶段。
 ///
 /// 保持原有触发策略：私聊默认触发；群聊需要 @Bot 或 `/ai ` 前缀。
-/// 命中后提交 Agent 任务并释放入站管线；后台任务保留原生回复 transport。
+/// 命中后按平台连发合并窗口或直接提交 Agent 任务并释放入站管线；后台任务保留原生回复 transport。
 pub struct AgentRuntimeStage {
     agent_runtime: AgentRuntime,
     db: Database,
     config: Arc<crate::config::ConfigManager>,
+    debouncer: Arc<crate::agent::debounce::BurstDebouncer<BurstPayload>>,
 }
 
 impl AgentRuntimeStage {
@@ -669,6 +677,7 @@ impl AgentRuntimeStage {
             agent_runtime,
             db,
             config,
+            debouncer: Arc::new(crate::agent::debounce::BurstDebouncer::default()),
         }
     }
     pub fn new(
@@ -680,6 +689,48 @@ impl AgentRuntimeStage {
             AgentRuntime::with_tool_registry(db.clone(), config.clone(), tool_registry);
         Self::with_runtime(agent_runtime, db, config)
     }
+}
+
+fn build_reply_context(
+    ctx: &RuntimeEventContext<'_>,
+    resolved_delivery: &nuono_app::agent::output::ResolvedDelivery,
+    reply_message_type: &str,
+) -> RuntimeEventContext<'static> {
+    let mut reply_context = ctx.reply_context();
+    reply_context.quote_reply =
+        resolved_delivery.quote_reply != nuono_app::agent::output::QuoteReplyMode::Never;
+    reply_context.markdown_reply = resolved_delivery.markdown_enabled;
+    if ctx.is_notice
+        && let Some(obj) = reply_context.event.as_object_mut()
+    {
+        obj.entry("message_type".to_owned())
+            .or_insert_with(|| serde_json::json!(reply_message_type));
+    }
+    reply_context
+}
+
+async fn submit_context_for_delivery(
+    agent_runtime: &AgentRuntime,
+    context: nuono_app::agent::AgentContext,
+    policy: &nuono_app::agent::output::OutputPolicy,
+) -> Result<
+    Option<(
+        nuono_agent::run::AgentRunTask,
+        tokio::sync::watch::Receiver<nuono_app::agent::output::OutputProgress>,
+    )>,
+> {
+    let observe = policy.mode == nuono_app::agent::output::OutputMode::Native
+        && crate::agent::output::supports_native(&context);
+    let (progress, receiver) = tokio::sync::watch::channel(Default::default());
+    let submitted = if observe {
+        agent_runtime
+            .submit_text_with_output(context, progress)
+            .await
+    } else {
+        drop(progress);
+        agent_runtime.submit_text(context).await
+    };
+    Ok(submitted?.map(|task| (task, receiver)))
 }
 
 /// 从入站事件上下文中提取发言人的平台身份，用于映射所属站点账号的 AI 准入状态。
@@ -825,7 +876,7 @@ impl RuntimeEventStageHandler for AgentRuntimeStage {
         context.quota_account_id = resolved_account_id;
         context.quota_group_id = resolved_group_id;
         let resolved_delivery = self.agent_runtime.delivery_policy(&context).await;
-        let policy = resolved_delivery.policy;
+        let policy = resolved_delivery.policy.clone();
         let quote_plan = crate::agent::output::QuoteDeliveryPlan {
             mode: resolved_delivery.quote_reply,
             session_id,
@@ -848,58 +899,167 @@ impl RuntimeEventStageHandler for AgentRuntimeStage {
                 .and_then(|p| p.error_reply_text())
                 .map(ToOwned::to_owned),
         };
-        let observe = policy.mode == nuono_app::agent::output::OutputMode::Segmented
-            || (policy.mode == nuono_app::agent::output::OutputMode::Native
-                && crate::agent::output::supports_native(&context));
-        let (progress, receiver) = tokio::sync::watch::channel(Default::default());
-        let submitted = if observe {
-            self.agent_runtime
-                .submit_text_with_output(context, progress)
-                .await
-        } else {
-            drop(progress);
-            self.agent_runtime.submit_text(context).await
-        };
-        let task = match submitted {
-            Ok(Some(task)) => task,
-            Ok(None) => return Ok(()),
-            Err(nuono_error::NuonoError::PermissionDenied(message)) => {
-                ctx.send_reply_text(message, "AgentRuntime").await;
+        // 同会话同发言人连发防抖：若已有待冲刷窗口，直接把补充消息/图片并入同一轮次并刷新引用锚点。
+        if !ctx.is_notice && context.account_chat.is_none() {
+            let burst_key = crate::agent::debounce::BurstKey::from_context(&context);
+            if self.debouncer.try_merge(&burst_key, &context, |payload| {
+                payload.reply_context =
+                    build_reply_context(ctx, &resolved_delivery, &reply_message_type);
+                payload.quote_plan.trigger_seq = trigger_seq;
+                payload.quote_plan.triggered_at = triggered_at;
+                payload.quote_plan.user_replied_to_history |= user_replied_to_history;
+            }) {
                 ctx.blocked = true;
                 return Ok(());
             }
-            Err(error) => {
-                tracing::warn!(%error, "Agent 任务提交失败");
-                if let Some(fallback) = alert_meta
-                    .error_reply
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                {
-                    ctx.send_reply_text(fallback.to_owned(), "AgentRuntime")
+            if policy.debounce_ms > 0 && self.agent_runtime.should_start_burst(&context).await {
+                let debounce_ms = policy.debounce_ms;
+                let reply_context =
+                    build_reply_context(ctx, &resolved_delivery, &reply_message_type);
+                let payload = BurstPayload {
+                    reply_context,
+                    policy,
+                    quote_plan,
+                    alert_meta: alert_meta.clone(),
+                };
+                if let Some(waiter) = self.debouncer.start_or_merge(
+                    burst_key,
+                    context,
+                    payload,
+                    debounce_ms,
+                    |existing, incoming| {
+                        existing.reply_context = incoming.reply_context;
+                        existing.quote_plan.trigger_seq = incoming.quote_plan.trigger_seq;
+                        existing.quote_plan.triggered_at = incoming.quote_plan.triggered_at;
+                        existing.quote_plan.user_replied_to_history |=
+                            incoming.quote_plan.user_replied_to_history;
+                    },
+                ) {
+                    let agent_runtime = self.agent_runtime.clone();
+                    let db = self.db.clone();
+                    let config = self.config.clone();
+                    let spawn_result = self
+                        .agent_runtime
+                        .spawn_reply(async move {
+                            let Some((merged_context, payload)) = waiter.wait().await else {
+                                return;
+                            };
+                            match submit_context_for_delivery(
+                                &agent_runtime,
+                                merged_context,
+                                &payload.policy,
+                            )
+                            .await
+                            {
+                                Ok(Some((task, receiver))) => {
+                                    crate::agent::output::deliver(
+                                        payload.reply_context,
+                                        task,
+                                        receiver,
+                                        payload.policy,
+                                        payload.quote_plan,
+                                        payload.alert_meta,
+                                    )
+                                    .await;
+                                }
+                                Ok(None) => {}
+                                Err(nuono_error::NuonoError::PermissionDenied(message)) => {
+                                    payload
+                                        .reply_context
+                                        .send_reply_text(message, "AgentRuntime")
+                                        .await;
+                                }
+                                Err(error) => {
+                                    tracing::warn!(%error, "连发合并后 Agent 任务提交失败");
+                                    if let Some(fallback) = payload
+                                        .alert_meta
+                                        .error_reply
+                                        .as_deref()
+                                        .filter(|s| !s.trim().is_empty())
+                                    {
+                                        payload
+                                            .reply_context
+                                            .send_reply_text(fallback.to_owned(), "AgentRuntime")
+                                            .await;
+                                    }
+                                    crate::agent::alerts::notify_owner_ai_error(
+                                        &db,
+                                        &config,
+                                        &payload.reply_context,
+                                        payload.alert_meta.build_alert(
+                                            "failed",
+                                            None,
+                                            format!("Agent 任务提交失败：{error}"),
+                                        ),
+                                    )
+                                    .await;
+                                }
+                            }
+                        })
                         .await;
+                    if let Err(error) = spawn_result {
+                        tracing::warn!(%error, "Agent 连发防抖后台任务派发失败");
+                        if let Some(fallback) = alert_meta
+                            .error_reply
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                        {
+                            ctx.send_reply_text(fallback.to_owned(), "AgentRuntime")
+                                .await;
+                        }
+                        crate::agent::alerts::notify_owner_ai_error(
+                            &self.db,
+                            &self.config,
+                            ctx,
+                            alert_meta.build_alert(
+                                "failed",
+                                None,
+                                format!("Agent 回复任务派发失败：{error}"),
+                            ),
+                        )
+                        .await;
+                    }
                 }
-                crate::agent::alerts::notify_owner_ai_error(
-                    &self.db,
-                    &self.config,
-                    ctx,
-                    alert_meta.build_alert("failed", None, format!("Agent 任务提交失败：{error}")),
-                )
-                .await;
                 ctx.blocked = true;
                 return Ok(());
             }
-        };
-        // 提取并保留原生传输通道或旧版发送端供后台回复任务使用，同时立即释放入站事件循环。
-        let mut reply_context = ctx.reply_context();
-        reply_context.quote_reply =
-            resolved_delivery.quote_reply != nuono_app::agent::output::QuoteReplyMode::Never;
-        reply_context.markdown_reply = resolved_delivery.markdown_enabled;
-        if ctx.is_notice
-            && let Some(obj) = reply_context.event.as_object_mut()
-        {
-            obj.entry("message_type".to_owned())
-                .or_insert_with(|| serde_json::json!(reply_message_type));
         }
+        let (task, receiver) =
+            match submit_context_for_delivery(&self.agent_runtime, context, &policy).await {
+                Ok(Some(submitted)) => submitted,
+                Ok(None) => return Ok(()),
+                Err(nuono_error::NuonoError::PermissionDenied(message)) => {
+                    ctx.send_reply_text(message, "AgentRuntime").await;
+                    ctx.blocked = true;
+                    return Ok(());
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "Agent 任务提交失败");
+                    if let Some(fallback) = alert_meta
+                        .error_reply
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        ctx.send_reply_text(fallback.to_owned(), "AgentRuntime")
+                            .await;
+                    }
+                    crate::agent::alerts::notify_owner_ai_error(
+                        &self.db,
+                        &self.config,
+                        ctx,
+                        alert_meta.build_alert(
+                            "failed",
+                            None,
+                            format!("Agent 任务提交失败：{error}"),
+                        ),
+                    )
+                    .await;
+                    ctx.blocked = true;
+                    return Ok(());
+                }
+            };
+        // 提取并保留原生传输通道或旧版发送端供后台回复任务使用，同时立即释放入站事件循环。
+        let reply_context = build_reply_context(ctx, &resolved_delivery, &reply_message_type);
         let delivery_alert_meta = alert_meta.clone();
         let delivery = self
             .agent_runtime

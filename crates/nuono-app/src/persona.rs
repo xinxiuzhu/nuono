@@ -446,6 +446,101 @@ pub fn normalize_trigger_keywords(keywords: &[String]) -> Result<Vec<String>> {
     Ok(normalized)
 }
 
+/// 单个角色最多配置的设定词条（Lorebook）数量。
+pub const MAX_LOREBOOK_ENTRIES: usize = 64;
+/// 单条设定词条最多配置的触发关键词数量。
+pub const MAX_LOREBOOK_KEYWORDS_PER_ENTRY: usize = 16;
+/// 单条设定词条标题最大字节数。
+pub const MAX_LOREBOOK_TITLE_BYTES: usize = 128;
+/// 单条设定词条正文最大字节数。
+pub const MAX_LOREBOOK_CONTENT_BYTES: usize = 1024;
+/// 单轮对话按关键词命中的设定词条注入上限（仅注入到最后一条用户消息尾部，不伤前缀缓存）。
+pub const MAX_LOREBOOK_PROMPT_HITS: usize = 3;
+/// 单轮对话注入设定词条的总字符上限。
+pub const MAX_LOREBOOK_PROMPT_CHARS: usize = 1200;
+
+/// 角色轻量设定词条（Lorebook）：仅当当前消息命中关键词时才按需注入尾部上下文，零额外推理且不破坏前缀缓存。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PersonaLoreEntry {
+    /// 词条标题（便于后台识别，如「隐海修会」「群内黑话：抽卡歪了」）。
+    #[serde(default)]
+    pub title: String,
+    /// 触发关键词列表（大小写不敏感子串匹配，命中任一即激活）。
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    /// 命中后注入模型的简短世界观设定或群梗说明。
+    #[serde(default)]
+    pub content: String,
+    #[serde(default = "enabled_default")]
+    pub enabled: bool,
+}
+
+/// 规范化并校验角色设定词条列表：裁剪空白、关键词去重、拦截空正文与越界内容。
+pub fn normalize_lorebook(entries: &[PersonaLoreEntry]) -> Result<Vec<PersonaLoreEntry>> {
+    if entries.len() > MAX_LOREBOOK_ENTRIES {
+        return Err(NuonoError::Validation(format!(
+            "设定词条最多配置 {MAX_LOREBOOK_ENTRIES} 条"
+        )));
+    }
+    let mut normalized = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let title = entry.title.trim();
+        let content = entry.content.trim();
+        if title.len() > MAX_LOREBOOK_TITLE_BYTES || title.contains('\0') {
+            return Err(NuonoError::Validation(
+                "设定词条标题过长或包含无效字符".into(),
+            ));
+        }
+        if content.is_empty()
+            || content.len() > MAX_LOREBOOK_CONTENT_BYTES
+            || content.contains('\0')
+        {
+            return Err(NuonoError::Validation(
+                "设定词条内容为空、超过 1024 字节或包含无效字符".into(),
+            ));
+        }
+        let mut keywords = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for raw in &entry.keywords {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.len() > 64 || trimmed.contains('\0') {
+                return Err(NuonoError::Validation(
+                    "设定词条触发词过长或包含无效字符".into(),
+                ));
+            }
+            if seen.insert(trimmed.to_lowercase()) {
+                if keywords.len() >= MAX_LOREBOOK_KEYWORDS_PER_ENTRY {
+                    return Err(NuonoError::Validation(format!(
+                        "单条设定词条最多配置 {MAX_LOREBOOK_KEYWORDS_PER_ENTRY} 个触发词"
+                    )));
+                }
+                keywords.push(trimmed.to_owned());
+            }
+        }
+        if keywords.is_empty() {
+            return Err(NuonoError::Validation(
+                "每条设定词条至少需要填写 1 个触发词".into(),
+            ));
+        }
+        let effective_title = if title.is_empty() {
+            keywords[0].clone()
+        } else {
+            title.to_owned()
+        };
+        normalized.push(PersonaLoreEntry {
+            title: effective_title,
+            keywords,
+            content: content.to_owned(),
+            enabled: entry.enabled,
+        });
+    }
+    Ok(normalized)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PersonaRecord {
     pub id: String,
@@ -492,6 +587,8 @@ pub struct PersonaRecord {
     pub error_reply: Option<String>,
     #[serde(default)]
     pub stickers: Vec<PersonaSticker>,
+    #[serde(default)]
+    pub lorebook: Vec<PersonaLoreEntry>,
     #[serde(with = "nuono_domain::scalar::i64_string")]
     pub revision: i64,
     pub updated_at: String,
@@ -539,6 +636,8 @@ pub struct PersonaInput {
     pub quota_exceeded_reply: Option<String>,
     #[serde(default)]
     pub error_reply: Option<String>,
+    #[serde(default)]
+    pub lorebook: Vec<PersonaLoreEntry>,
 }
 fn enabled_default() -> bool {
     true
@@ -569,6 +668,7 @@ impl Default for PersonaInput {
             quota_month_tokens: None,
             quota_exceeded_reply: None,
             error_reply: None,
+            lorebook: Vec::new(),
         }
     }
 }
@@ -588,6 +688,7 @@ impl PersonaInput {
             }
         }
         normalize_trigger_keywords(&self.trigger_keywords)?;
+        normalize_lorebook(&self.lorebook)?;
         if let Some(limit) = self.max_output_tokens
             && limit == 0
         {
@@ -667,6 +768,74 @@ impl PersonaRecord {
             .as_deref()
             .map(str::trim)
             .filter(|text| !text.is_empty())
+    }
+
+    /// 本地匹配当前消息命中的设定词条（按命中触发词数量优先，次序稳定，纯字符串零开销）。
+    #[must_use]
+    pub fn match_lorebook(&self, text: &str, max_hits: usize) -> Vec<&PersonaLoreEntry> {
+        if self.lorebook.is_empty() || max_hits == 0 || text.trim().is_empty() {
+            return Vec::new();
+        }
+        let haystack = text.to_lowercase();
+        let mut scored: Vec<(usize, usize, &PersonaLoreEntry)> = Vec::new();
+        for (idx, entry) in self.lorebook.iter().enumerate() {
+            if !entry.enabled || entry.content.trim().is_empty() {
+                continue;
+            }
+            let hits = entry
+                .keywords
+                .iter()
+                .filter(|kw| {
+                    let k = kw.trim();
+                    !k.is_empty() && haystack.contains(&k.to_lowercase())
+                })
+                .count();
+            if hits > 0 {
+                scored.push((hits, idx, entry));
+            }
+        }
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        scored
+            .into_iter()
+            .take(max_hits)
+            .map(|(_, _, entry)| entry)
+            .collect()
+    }
+
+    /// 将命中的设定词条格式化为附在最后一条用户消息尾部的动态背景补充（不写入系统前缀，保住前缀缓存）。
+    #[must_use]
+    pub fn format_lorebook_prompt(&self, text: &str) -> Option<String> {
+        let matched = self.match_lorebook(text, MAX_LOREBOOK_PROMPT_HITS);
+        if matched.is_empty() {
+            return None;
+        }
+        let mut lines = Vec::with_capacity(matched.len());
+        let mut used_chars = 0usize;
+        for entry in matched {
+            let title = entry.title.trim();
+            let content = entry
+                .content
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let line = if title.is_empty() {
+                format!("- {content}")
+            } else {
+                format!("- {title}：{content}")
+            };
+            let line_chars = line.chars().count();
+            if !lines.is_empty() && used_chars + line_chars > MAX_LOREBOOK_PROMPT_CHARS {
+                break;
+            }
+            used_chars += line_chars;
+            lines.push(line);
+        }
+        if lines.is_empty() {
+            return None;
+        }
+        Some(format!("[世界观设定补充：\n{}]", lines.join("\n")))
     }
 }
 fn bounded(value: &str, label: &str, max: usize, empty: bool) -> Result<()> {

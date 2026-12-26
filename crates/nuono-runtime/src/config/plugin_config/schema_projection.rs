@@ -215,6 +215,20 @@ pub(super) fn service_schema(service_config: Option<&ServicePolicy>) -> ConfigSc
         );
     }
 
+    if !structured.contains_key("command_policies") {
+        structured.insert(
+            "command_policies".to_string(),
+            StructuredConfigField::String {
+                title: "指令策略覆写".to_string(),
+                desc: "由指令管理自动维护，记录单条指令的触发权限与场景覆写（JSON）".to_string(),
+                data: "{}".to_string(),
+                options: None,
+                section: Some("服务配置".to_string()),
+                widget: None,
+            },
+        );
+    }
+
     let mut schema: ConfigSchema = structured
         .into_iter()
         .map(|(key, field)| (key, field.to_config_field()))

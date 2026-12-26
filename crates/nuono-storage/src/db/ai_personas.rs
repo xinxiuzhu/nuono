@@ -7,9 +7,9 @@ use nuono_app::persona::{
     DEFAULT_ASSISTANT_PERSONA_DESC, DEFAULT_ASSISTANT_PERSONA_ID, DEFAULT_ASSISTANT_PERSONA_NAME,
     DEFAULT_ASSISTANT_PERSONA_PROMPT, PersonaAssetKind, PersonaBinding, PersonaBindingKey,
     PersonaCapabilityTier, PersonaExpressionStyle, PersonaInput, PersonaOutputMode,
-    PersonaQuoteReply, PersonaRecord, PersonaScope, PersonaSticker, normalize_trigger_keywords,
-    validate_asset_filename, validate_optional_sticker_label, validate_persona_id,
-    validate_sticker_description,
+    PersonaQuoteReply, PersonaRecord, PersonaScope, PersonaSticker, normalize_lorebook,
+    normalize_trigger_keywords, validate_asset_filename, validate_optional_sticker_label,
+    validate_persona_id, validate_sticker_description,
 };
 use sea_orm::sea_query::{OnConflict, Query};
 use sea_orm::{
@@ -47,6 +47,7 @@ impl From<ai_personas::Model> for PersonaRecord {
             quota_exceeded_reply: row.quota_exceeded_reply,
             error_reply: row.error_reply,
             stickers: serde_json::from_str(&row.stickers).unwrap_or_default(),
+            lorebook: serde_json::from_str(&row.lorebook).unwrap_or_default(),
             revision: row.revision,
             updated_at: crate::clock::format_wire_ts(row.updated_at),
         }
@@ -241,6 +242,7 @@ impl Database {
                     quota_exceeded_reply: Set(None),
                     error_reply: Set(None),
                     stickers: Set("[]".to_owned()),
+                    lorebook: Set("[]".to_owned()),
                     revision: Set(1),
                     updated_at: Set(crate::clock::store_time(now)),
                 }
@@ -259,6 +261,7 @@ impl Database {
         input.validate()?;
         let keywords_json =
             serde_json::to_string(&normalize_trigger_keywords(&input.trigger_keywords)?)?;
+        let lorebook_json = serde_json::to_string(&normalize_lorebook(&input.lorebook)?)?;
         self.ensure_ai_module().await?;
         let tx = self.begin_write().await?;
         self.demote_conflicting_scopes(&tx, id, input.scope, input.enabled)
@@ -295,6 +298,7 @@ impl Database {
                 input.error_reply.as_deref(),
             )),
             stickers: Set("[]".to_owned()),
+            lorebook: Set(lorebook_json),
             revision: Set(1),
             updated_at: Set(crate::clock::store_time(crate::clock::db_now())),
         }
@@ -315,6 +319,7 @@ impl Database {
         input.validate()?;
         let keywords_json =
             serde_json::to_string(&normalize_trigger_keywords(&input.trigger_keywords)?)?;
+        let lorebook_json = serde_json::to_string(&normalize_lorebook(&input.lorebook)?)?;
         self.ensure_ai_module().await?;
         let revision = revision_after(expected_revision)?;
         let tx = self.begin_write().await?;
@@ -350,6 +355,7 @@ impl Database {
             error_reply: Set(nuono_app::persona::normalize_error_reply(
                 input.error_reply.as_deref(),
             )),
+            lorebook: Set(lorebook_json),
             revision: Set(revision),
             updated_at: Set(crate::clock::store_time(crate::clock::db_now())),
             ..Default::default()

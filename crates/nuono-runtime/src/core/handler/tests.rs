@@ -1307,3 +1307,86 @@ async fn leading_bot_mention_is_stripped_for_command_routing_and_to_me_check() {
 
     h.cleanup().await;
 }
+
+#[tokio::test]
+async fn command_chat_scope_and_live_permission_gate_dispatch() {
+    use nuono_plugin::{CommandChatScope, CommandPolicyPatch};
+
+    let h = NativeHarness::new("cmd_policy").await;
+    h.set_plugin_cfg(|config| config).await;
+    h.register_native("ping", true, false);
+
+    let private_evt = native_private("onebot", "bot", "u-1", "m-1", "ping");
+    let group_evt = json!({
+        "platform": "onebot",
+        "post_type": "message",
+        "message_type": "group",
+        "sub_type": "normal",
+        "self_id": "bot",
+        "group_id": "g-1",
+        "user_id": "u-1",
+        "message_id": "m-2",
+        "raw_message": "ping",
+        "message": [{ "type": "text", "data": { "text": "ping" } }],
+        "sender": { "user_id": "u-1", "nickname": "tester", "role": "member" },
+        "route": { "platform": "onebot", "instance_id": "onebot", "bot_self_id": "bot" },
+        "raw": { "event_id": "m-2", "platform": "onebot" },
+    });
+
+    // 1. 默认 All 场景：群聊和私聊均可触发。
+    assert!(h.dispatch(&private_evt).await.matched);
+    assert!(h.dispatch(&group_evt).await.matched);
+
+    // 2. 运行期热收窄为仅私聊：群聊跳过、私聊放行。
+    h.host
+        .trigger_registry()
+        .update_command_policy_scoped(
+            Some(&h.plugin),
+            None,
+            "ping",
+            CommandPolicyPatch {
+                enabled: None,
+                permission: None,
+                chat_scope: Some(CommandChatScope::PrivateOnly),
+            },
+        )
+        .unwrap();
+    assert!(!h.dispatch(&group_evt).await.matched);
+    assert!(h.dispatch(&private_evt).await.matched);
+
+    // 3. 运行期热切为仅群聊：私聊跳过、群聊放行。
+    h.host
+        .trigger_registry()
+        .update_command_policy_scoped(
+            Some(&h.plugin),
+            None,
+            "ping",
+            CommandPolicyPatch {
+                enabled: None,
+                permission: None,
+                chat_scope: Some(CommandChatScope::GroupOnly),
+            },
+        )
+        .unwrap();
+    assert!(!h.dispatch(&private_evt).await.matched);
+    assert!(h.dispatch(&group_evt).await.matched);
+
+    // 4. 运行期热提升指令权限为 BotAdmin：普通用户群聊也被拦截。
+    h.host
+        .trigger_registry()
+        .update_command_policy_scoped(
+            Some(&h.plugin),
+            None,
+            "ping",
+            CommandPolicyPatch {
+                enabled: None,
+                permission: Some(PermissionLevel::BotAdmin),
+                chat_scope: Some(CommandChatScope::All),
+            },
+        )
+        .unwrap();
+    assert!(!h.dispatch(&private_evt).await.matched);
+    assert!(!h.dispatch(&group_evt).await.matched);
+
+    h.cleanup().await;
+}

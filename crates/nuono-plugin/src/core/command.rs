@@ -14,6 +14,123 @@ pub trait CommandHandler: Send + Sync {
     async fn handle(&self, bot: &Bot, event: &Event<'_>, data: MatchData) -> anyhow::Result<()>;
 }
 
+/// 指令允许触发的聊天场景。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum CommandChatScope {
+    /// 群聊与私聊均可触发（默认）。
+    #[default]
+    All,
+    /// 仅群聊可触发。
+    GroupOnly,
+    /// 仅私聊可触发。
+    PrivateOnly,
+}
+
+impl CommandChatScope {
+    /// 稳定的规范字符串标识。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::GroupOnly => "group_only",
+            Self::PrivateOnly => "private_only",
+        }
+    }
+
+    /// 解析聊天场景字符串。
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "all" => Some(Self::All),
+            "group" | "group_only" => Some(Self::GroupOnly),
+            "private" | "private_only" | "direct" => Some(Self::PrivateOnly),
+            _ => None,
+        }
+    }
+
+    /// 判断当前事件是否允许触发该指令。
+    pub const fn allows_event(self, is_private: bool) -> bool {
+        match self {
+            Self::All => true,
+            Self::GroupOnly => !is_private,
+            Self::PrivateOnly => is_private,
+        }
+    }
+
+    /// 校验运行期策略是否合法：插件声明为 `All` 时允许自由收窄，
+    /// 声明为 `GroupOnly` 或 `PrivateOnly` 时锁定为安全/上下文硬边界，不得放宽。
+    pub const fn allows_override(self, target: Self) -> bool {
+        match self {
+            Self::All => true,
+            Self::GroupOnly => matches!(target, Self::GroupOnly),
+            Self::PrivateOnly => matches!(target, Self::PrivateOnly),
+        }
+    }
+}
+
+/// 持久化保存的单指令运行期策略覆写（仅记录偏离插件声明的字段）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandPolicyOverride {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<PermissionLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_scope: Option<CommandChatScope>,
+}
+
+impl CommandPolicyOverride {
+    pub const fn is_empty(&self) -> bool {
+        self.permission.is_none() && self.chat_scope.is_none()
+    }
+}
+
+/// 单指令运行期策略补丁，未提供的字段保持原值。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CommandPolicyPatch {
+    pub enabled: Option<bool>,
+    pub permission: Option<PermissionLevel>,
+    pub chat_scope: Option<CommandChatScope>,
+}
+
+/// 单指令策略更新失败原因。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CommandPolicyError {
+    NotFound,
+    PermissionBelowMinimum {
+        requested: PermissionLevel,
+        minimum: PermissionLevel,
+    },
+    ChatScopeLocked {
+        requested: CommandChatScope,
+        declared: CommandChatScope,
+    },
+}
+
+impl std::fmt::Display for CommandPolicyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound => write!(f, "指令不存在"),
+            Self::PermissionBelowMinimum { requested, minimum } => write!(
+                f,
+                "指令权限不能低于插件声明的最低要求（请求：{}，最低：{}）",
+                requested.as_str(),
+                minimum.as_str()
+            ),
+            Self::ChatScopeLocked {
+                requested,
+                declared,
+            } => write!(
+                f,
+                "该指令已由插件锁定触发场景为 {}，不允许调整为 {}",
+                declared.as_str(),
+                requested.as_str()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for CommandPolicyError {}
+
 /// 结构化指令定义
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Command {
@@ -26,6 +143,15 @@ pub struct Command {
     pub description: String,
     pub usage: String,
     pub permission: PermissionLevel,
+    /// 插件声明的最低权限下限，运行期覆写不可低于该值。
+    #[serde(default)]
+    pub min_permission: PermissionLevel,
+    /// 当前生效的触发聊天场景。
+    #[serde(default)]
+    pub chat_scope: CommandChatScope,
+    /// 插件声明的触发聊天场景边界（`GroupOnly` / `PrivateOnly` 不得放宽）。
+    #[serde(default)]
+    pub declared_chat_scope: CommandChatScope,
     pub priority: i32,
     #[serde(default = "default_command_block")]
     pub block: bool,
@@ -101,9 +227,17 @@ impl Command {
         self
     }
 
-    /// 设置指令最低权限等级。
+    /// 设置指令最低权限等级（同时作为运行期不可下调的安全下限）。
     pub fn permission(mut self, level: PermissionLevel) -> Self {
         self.permission = level;
+        self.min_permission = level;
+        self
+    }
+
+    /// 设置指令允许触发的聊天场景（`GroupOnly` / `PrivateOnly` 将作为安全/上下文硬边界锁定）。
+    pub fn chat_scope(mut self, scope: CommandChatScope) -> Self {
+        self.chat_scope = scope;
+        self.declared_chat_scope = scope;
         self
     }
 
@@ -193,6 +327,9 @@ impl std::fmt::Debug for Command {
             .field("group", &self.group)
             .field("aliases", &self.aliases)
             .field("permission", &self.permission)
+            .field("min_permission", &self.min_permission)
+            .field("chat_scope", &self.chat_scope)
+            .field("declared_chat_scope", &self.declared_chat_scope)
             .field("enabled", &self.enabled)
             .finish()
     }
@@ -216,6 +353,9 @@ impl Default for Command {
             description: String::new(),
             usage: String::new(),
             permission: PermissionLevel::Everyone,
+            min_permission: PermissionLevel::Everyone,
+            chat_scope: CommandChatScope::All,
+            declared_chat_scope: CommandChatScope::All,
             priority: 0,
             block: true,
             to_me: false,

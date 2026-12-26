@@ -21,8 +21,301 @@ use tokio::{
 };
 
 const MAX_SEGMENTS: usize = 32;
+/// 自然多气泡分段的上限：常规闲聊拆成 2–4 条短气泡更像真人打字，长回复自动合并避免在群里刷屏。
+const MAX_NATURAL_CHAT_BUBBLES: usize = 4;
+/// 单行正文达到该字数后才按句末标点拆分成多条气泡，极短句保持完整不切碎。
+const MIN_PROSE_SPLIT_CHARS: usize = 16;
 /// 群聊智能自动引用兜底阈值：无人插话时正常推理直接自然接话，仅超过该时长才补附引用避免脱节。
 const AUTO_QUOTE_GROUP_SLOW_SECS: u64 = 120;
+
+#[derive(Debug)]
+enum ContentBlock {
+    /// 代码块、列表或表格等结构化内容，保持整体不被句号拆散。
+    Structured(String),
+    /// 常规自然语言段落，可按句末标点拆成拟人短气泡。
+    Prose(String),
+}
+
+fn is_code_fence_line(trimmed: &str) -> bool {
+    trimmed.starts_with("```") || trimmed.starts_with("~~~")
+}
+
+fn is_structured_line(trimmed: &str) -> bool {
+    if trimmed.starts_with("- ")
+        || trimmed.starts_with("* ")
+        || trimmed.starts_with("+ ")
+        || trimmed.starts_with("• ")
+        || trimmed.starts_with("|")
+        || trimmed.starts_with("> ")
+        || trimmed.starts_with('#')
+    {
+        return true;
+    }
+    let digits = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits > 0 && digits <= 3 {
+        let rest = &trimmed[digits..];
+        if rest.starts_with(". ") || rest.starts_with("、") || rest.starts_with(") ") {
+            return true;
+        }
+    }
+    false
+}
+
+fn partition_content_blocks(text: &str) -> Vec<ContentBlock> {
+    let mut blocks = Vec::new();
+    let mut fence_marker: Option<&'static str> = None;
+    let mut fence_buf = Vec::new();
+    let mut structured_buf = Vec::new();
+
+    let flush_structured = |buf: &mut Vec<&str>, out: &mut Vec<ContentBlock>| {
+        if !buf.is_empty() {
+            out.push(ContentBlock::Structured(buf.join("\n")));
+            buf.clear();
+        }
+    };
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(marker) = fence_marker {
+            fence_buf.push(line);
+            if trimmed.starts_with(marker) {
+                blocks.push(ContentBlock::Structured(fence_buf.join("\n")));
+                fence_buf.clear();
+                fence_marker = None;
+            }
+            continue;
+        }
+        if is_code_fence_line(trimmed) {
+            flush_structured(&mut structured_buf, &mut blocks);
+            let marker = if trimmed.starts_with("~~~") {
+                "~~~"
+            } else {
+                "```"
+            };
+            fence_buf.push(line);
+            fence_marker = Some(marker);
+            continue;
+        }
+        if trimmed.is_empty() {
+            flush_structured(&mut structured_buf, &mut blocks);
+            continue;
+        }
+        if is_structured_line(trimmed) {
+            structured_buf.push(trimmed);
+            continue;
+        }
+        flush_structured(&mut structured_buf, &mut blocks);
+        blocks.push(ContentBlock::Prose(trimmed.to_owned()));
+    }
+    if !fence_buf.is_empty() {
+        blocks.push(ContentBlock::Structured(fence_buf.join("\n")));
+    }
+    flush_structured(&mut structured_buf, &mut blocks);
+    blocks
+}
+
+fn is_sentence_terminator(ch: char) -> bool {
+    matches!(ch, '。' | '！' | '？' | '!' | '?' | '…' | '～' | '~')
+}
+
+fn is_sentence_closing(ch: char) -> bool {
+    matches!(
+        ch,
+        '”' | '’' | '」' | '』' | '）' | ')' | '】' | ']' | '"' | '\''
+    )
+}
+
+/// 将单行自然语言按中英文句末标点拆分为自然短句，避开 URL 参数中的 `?` 与重复标点切碎。
+fn split_prose_sentences(line: &str) -> Vec<String> {
+    if line.chars().count() < MIN_PROSE_SPLIT_CHARS {
+        return vec![line.to_owned()];
+    }
+    let chars: Vec<(usize, char)> = line.char_indices().collect();
+    let mut sentences = Vec::new();
+    let mut start = 0usize;
+    let mut idx = 0usize;
+
+    while idx < chars.len() {
+        let (_, ch) = chars[idx];
+        if !is_sentence_terminator(ch) {
+            idx += 1;
+            continue;
+        }
+        // 保护 URL 里的查询符（如 https://example.com/?a=1）以及英文内嵌符号，不在紧跟字母数字/路径符前切句。
+        if matches!(ch, '?' | '!' | '~')
+            && let Some((_, next)) = chars.get(idx + 1)
+            && (next.is_ascii_alphanumeric() || matches!(next, '=' | '&' | '/' | '_' | '-'))
+        {
+            idx += 1;
+            continue;
+        }
+        // 连续句末标点（如 `！？`、`……`、`~~~`）与紧跟的闭合引号/括号归入当前句。
+        let mut end_idx = idx + 1;
+        while let Some((_, next)) = chars.get(end_idx) {
+            if is_sentence_terminator(*next) || is_sentence_closing(*next) {
+                end_idx += 1;
+            } else {
+                break;
+            }
+        }
+        let byte_end = chars
+            .get(end_idx)
+            .map_or(line.len(), |(byte_pos, _)| *byte_pos);
+        let piece = line[start..byte_end].trim();
+        if !piece.is_empty() {
+            sentences.push(piece.to_owned());
+        }
+        start = byte_end;
+        idx = end_idx;
+    }
+
+    if start < line.len() {
+        let tail = line[start..].trim();
+        if !tail.is_empty() {
+            sentences.push(tail.to_owned());
+        }
+    }
+
+    // 合并极短的尾部残片（≤ 4 字），避免出现孤零零的语气助词气泡。
+    if sentences.len() > 1
+        && sentences
+            .last()
+            .is_some_and(|last| last.chars().count() <= 4)
+    {
+        let tail = sentences.pop().unwrap_or_default();
+        if let Some(prev) = sentences.last_mut() {
+            prev.push_str(&tail);
+        }
+    }
+    if sentences.is_empty() {
+        vec![line.to_owned()]
+    } else {
+        sentences
+    }
+}
+
+/// 按字数上限硬切超长段落，优先在换行符处断开以保持阅读整洁。
+fn hard_split_by_chars(text: &str, max_chars: usize) -> Vec<String> {
+    let limit = max_chars.max(1);
+    let mut out = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        if rest.chars().count() <= limit {
+            if !rest.trim().is_empty() {
+                out.push(rest.to_owned());
+            }
+            break;
+        }
+        let hard_end = rest
+            .char_indices()
+            .nth(limit)
+            .map_or(rest.len(), |(index, _)| index);
+        let window = &rest[..hard_end];
+        let cut = window
+            .rfind('\n')
+            .filter(|pos| *pos > hard_end / 3)
+            .map(|pos| pos + 1)
+            .unwrap_or(hard_end);
+        let chunk = rest[..cut].trim_end_matches('\n');
+        if !chunk.trim().is_empty() {
+            out.push(chunk.to_owned());
+        }
+        rest = rest[cut..].trim_start_matches('\n');
+    }
+    out
+}
+
+/// 将完整回复拆分为符合真人聊天习惯的多条气泡：
+/// - 保留代码块、列表、表格等结构化片段完整不被切碎；
+/// - 常规口语回复按段落与句末标点自然拆成 2–4 条短气泡；
+/// - 长文本自动均衡归并至最多 4 个自然气泡，避免群聊刷屏，同时保证任意单条不超过 `max_chars`。
+pub(crate) fn split_chat_bubbles(text: &str, max_chars: usize) -> Vec<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let limit = max_chars.max(1);
+    // (气泡文本, 是否与前一段之间应保留换行)
+    let mut units: Vec<(String, bool)> = Vec::new();
+    for block in partition_content_blocks(trimmed) {
+        match block {
+            ContentBlock::Structured(s) => {
+                units.push((s, true));
+            }
+            ContentBlock::Prose(line) => {
+                for (idx, sentence) in split_prose_sentences(&line).into_iter().enumerate() {
+                    units.push((sentence, idx == 0));
+                }
+            }
+        }
+    }
+
+    // 超过 4 条自然短句时，按均衡长度合并相邻片段，防止长回复拆出十来条消息刷屏。
+    let grouped = if units.len() > MAX_NATURAL_CHAT_BUBBLES {
+        let total_chars: usize = units.iter().map(|(s, _)| s.chars().count()).sum();
+        let target_chars = (total_chars / MAX_NATURAL_CHAT_BUBBLES).max(24).min(limit);
+        let mut merged: Vec<String> = Vec::with_capacity(MAX_NATURAL_CHAT_BUBBLES);
+        let mut current = String::new();
+        for (idx, (unit, newline_before)) in units.into_iter().enumerate() {
+            let cur_len = current.chars().count();
+            let unit_len = unit.chars().count();
+            let sep = if current.is_empty() {
+                ""
+            } else if newline_before {
+                "\n"
+            } else {
+                ""
+            };
+            let would_len = cur_len + sep.chars().count() + unit_len;
+            let remaining_slots = MAX_NATURAL_CHAT_BUBBLES.saturating_sub(merged.len() + 1);
+            let should_break = !current.is_empty()
+                && (would_len > limit
+                    || (remaining_slots > 0 && cur_len >= target_chars && idx > 0));
+            if should_break {
+                merged.push(std::mem::take(&mut current));
+                current.push_str(&unit);
+            } else {
+                current.push_str(sep);
+                current.push_str(&unit);
+            }
+        }
+        if !current.trim().is_empty() {
+            merged.push(current);
+        }
+        merged
+    } else {
+        units.into_iter().map(|(s, _)| s).collect()
+    };
+
+    let mut bubbles = Vec::new();
+    for piece in grouped {
+        bubbles.extend(hard_split_by_chars(&piece, limit));
+    }
+    if bubbles.len() > MAX_SEGMENTS {
+        let tail = bubbles.split_off(MAX_SEGMENTS - 1).join("\n");
+        bubbles.push(tail);
+    }
+    bubbles
+}
+
+/// 根据下一条气泡的字数与平台基准间隔计算拟人打字停顿（毫秒）；首条气泡立即发送。
+pub(crate) fn bubble_delay_ms(bubble: &str, base_interval_ms: u64, index: usize) -> u64 {
+    if index == 0 {
+        return 0;
+    }
+    let min_ms = (base_interval_ms / 2).clamp(300, 1_200);
+    let max_ms = base_interval_ms
+        .saturating_mul(2)
+        .clamp(1_200, 3_200)
+        .max(base_interval_ms);
+    let chars = bubble.chars().count() as u64;
+    let typed_ms = min_ms.saturating_add(chars.saturating_mul(45));
+    // 叠加轻度确定性节拍抖动（±12%），避免连续气泡像节拍器一样机械。
+    let jitter_pct =
+        (((chars.wrapping_mul(17) ^ ((index as u64).wrapping_mul(31))) % 25) as i64) - 12;
+    let adjusted = (typed_ms as i64 * (100 + jitter_pct) / 100).max(0) as u64;
+    adjusted.clamp(min_ms, max_ms)
+}
 
 /// 进程级会话入站活跃序号表：每次收到聊天消息 O(1) 自增，零数据库开销，用于判断 AI 思考期间群内是否有人插话。
 fn session_activity_map() -> &'static DashMap<String, u64> {
@@ -164,7 +457,6 @@ struct Delivery<'a, T> {
     failed: bool,
     sent: String,
     segments: usize,
-    next_send: Instant,
 }
 impl<'a, T: ReplyOutput> Delivery<'a, T> {
     fn new(output: &'a T, mut policy: OutputPolicy, quote_plan: QuoteDeliveryPlan) -> Self {
@@ -186,7 +478,6 @@ impl<'a, T: ReplyOutput> Delivery<'a, T> {
             failed: false,
             sent: String::new(),
             segments: 0,
-            next_send: Instant::now(),
         }
     }
     async fn command(&self, operation: &str, content: Option<&str>) -> Result<Value> {
@@ -224,7 +515,7 @@ impl<'a, T: ReplyOutput> Delivery<'a, T> {
             }
         }
     }
-    async fn flush(&mut self, content: &str, final_segment: bool) -> Result<()> {
+    async fn flush(&mut self, content: &str, _final_segment: bool) -> Result<()> {
         if content.trim().is_empty() || self.failed {
             return Ok(());
         }
@@ -233,52 +524,9 @@ impl<'a, T: ReplyOutput> Delivery<'a, T> {
                 "流式输出不能修改已发送的前缀".into(),
             ));
         }
-        match self.policy.mode {
-            OutputMode::Complete => {}
-            OutputMode::Native => {
-                if content != self.sent && self.open().await {
-                    self.command("update", Some(content)).await?;
-                    self.sent = content.into();
-                }
-            }
-            OutputMode::Segmented => {
-                let remaining = &content[self.sent.len()..];
-                if remaining.trim().is_empty() {
-                    if final_segment {
-                        self.sent.push_str(remaining);
-                    }
-                    return Ok(());
-                }
-                let end = remaining
-                    .char_indices()
-                    .nth(self.policy.segment_chars)
-                    .map(|(index, _)| index);
-                let end = match end {
-                    Some(end) => end,
-                    None if final_segment => remaining.len(),
-                    _ => return Ok(()),
-                };
-                if end == 0 {
-                    return Ok(());
-                }
-                // 纯空白片段不单独发往平台，仅推进源文本游标并继续等待下一段可见内容。
-                if remaining[..end].trim().is_empty() {
-                    self.sent.push_str(&remaining[..end]);
-                    return Ok(());
-                }
-                if self.segments >= MAX_SEGMENTS {
-                    return Err(NuonoError::MessageSend("AI 回复超过 32 段投递上限".into()));
-                }
-                tokio::time::sleep_until(self.next_send).await;
-                // 分段连发时仅首段按实时语境策略决定是否引用，后续段落一律直接连发避免重复刷屏引用条。
-                let quote = self.segments == 0 && self.quote_plan.should_quote_now();
-                if !self.output.text(remaining[..end].into(), quote).await {
-                    return Err(NuonoError::MessageSend("AI 分段回复投递失败".into()));
-                }
-                self.sent.push_str(&remaining[..end]);
-                self.segments += 1;
-                self.next_send = Instant::now() + Duration::from_millis(self.policy.interval_ms);
-            }
+        if self.policy.mode == OutputMode::Native && content != self.sent && self.open().await {
+            self.command("update", Some(content)).await?;
+            self.sent = content.into();
         }
         Ok(())
     }
@@ -405,6 +653,12 @@ async fn deliver_to<T: ReplyOutput>(
         result
     };
     let consume = async {
+        // 仅原生流式模式（如 QQ 官方私聊）在生成期间实时增量刷新；
+        // 分段连发模式等完整正文（含工具轮次与表情包标记剥离）就绪后，按自然句边界与打字节奏逐条投递。
+        if delivery.policy.mode != OutputMode::Native {
+            let _ = finished.wait_for(|done| done.is_some()).await;
+            return;
+        }
         let mut interval =
             tokio::time::interval(Duration::from_millis(delivery.policy.interval_ms));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -481,43 +735,71 @@ async fn deliver_to<T: ReplyOutput>(
             })
         });
     }
+    if delivery.policy.mode == OutputMode::Segmented
+        && run_error.is_none()
+        && !final_content.trim().is_empty()
+    {
+        let bubbles = split_chat_bubbles(&final_content, delivery.policy.segment_chars);
+        for (idx, bubble) in bubbles.into_iter().enumerate() {
+            let delay = bubble_delay_ms(&bubble, delivery.policy.interval_ms, idx);
+            if delay > 0 {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
+            let quote = idx == 0 && delivery.quote_plan.should_quote_now();
+            if !output.text(bubble, quote).await {
+                let error = NuonoError::MessageSend("AI 分段回复投递失败".into());
+                delivery.interrupted(&error).await;
+                if let Some(fallback) = error_reply.filter(|s| !s.trim().is_empty()) {
+                    let quote = delivery.segments == 0 && delivery.quote_plan.should_quote_now();
+                    output.text(fallback.to_owned(), quote).await;
+                }
+                return Some(AgentRunErrorInfo {
+                    status: "delivery_failed".into(),
+                    model: None,
+                    detail: format!("AI 回复投递失败：{error}"),
+                });
+            }
+            delivery.segments += 1;
+        }
+        let sent_any_text = delivery.segments > 0;
+        send_generated_images(output, &generated_images).await;
+        send_generated_audio(output, &generated_audio).await;
+        if sent_any_text && sticker_ref.is_some() {
+            // 表情包紧跟最后一条文字后稍作停顿再发出，更接近真人切图发送的节奏。
+            let beat = (delivery.policy.interval_ms / 2).clamp(350, 850);
+            tokio::time::sleep(Duration::from_millis(beat)).await;
+        }
+        send_persona_sticker(
+            output,
+            sticker_ref,
+            !sent_any_text && delivery.quote_plan.should_quote_now(),
+        )
+        .await;
+        return None;
+    }
     if snapshot.complete
         && final_content == snapshot.content
         && !final_content.trim().is_empty()
-        && delivery.policy.mode != OutputMode::Complete
+        && delivery.policy.mode == OutputMode::Native
     {
-        let result = match delivery.policy.mode {
-            OutputMode::Native => {
-                if delivery.open().await {
-                    delivery
-                        .command("complete", Some(&final_content))
-                        .await
-                        .map(|_| ())
-                } else {
-                    let quote = delivery.quote_plan.should_quote_now();
-                    let sent_text = !final_content.trim().is_empty();
-                    output.text(final_content, quote).await;
-                    send_generated_images(output, &generated_images).await;
-                    send_generated_audio(output, &generated_audio).await;
-                    send_persona_sticker(
-                        output,
-                        sticker_ref,
-                        !sent_text && delivery.quote_plan.should_quote_now(),
-                    )
-                    .await;
-                    return run_error;
-                }
-            }
-            OutputMode::Segmented => {
-                async {
-                    while delivery.sent.len() < final_content.len() {
-                        delivery.flush(&final_content, true).await?;
-                    }
-                    Ok(())
-                }
+        let result = if delivery.open().await {
+            delivery
+                .command("complete", Some(&final_content))
                 .await
-            }
-            OutputMode::Complete => unreachable!("complete delivery handled below"),
+                .map(|_| ())
+        } else {
+            let quote = delivery.quote_plan.should_quote_now();
+            let sent_text = !final_content.trim().is_empty();
+            output.text(final_content, quote).await;
+            send_generated_images(output, &generated_images).await;
+            send_generated_audio(output, &generated_audio).await;
+            send_persona_sticker(
+                output,
+                sticker_ref,
+                !sent_text && delivery.quote_plan.should_quote_now(),
+            )
+            .await;
+            return run_error;
         };
         if let Err(error) = result {
             delivery.interrupted(&error).await;

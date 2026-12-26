@@ -149,7 +149,10 @@ pub use crate::browser::{
 pub use crate::config::{
     ConfigSchema, LiveConfig, PluginConfigSnapshot, PluginConfigUpdatePort, PluginConfigUpdates,
 };
-pub use crate::core::command::{ActorPermission, Command, CommandHandler, PermissionLevel};
+pub use crate::core::command::{
+    ActorPermission, Command, CommandChatScope, CommandHandler, CommandPolicyError,
+    CommandPolicyOverride, CommandPolicyPatch, PermissionLevel,
+};
 pub use crate::core::config_schema::{
     ConfigFieldOption, ConfigFieldOptionsSource, ConfigFieldType, ConfigFieldUi,
     ConfigFieldVisibility, PluginConfigField,
@@ -237,14 +240,14 @@ pub type HttpClient = PluginHttpClient;
 /// 宿主与部署级扩展独立于 `nuono-host-ext` crate。
 pub mod prelude {
     pub use crate::{
-        Args, Bot, CmdState, Command, CommandContext, CommandGroup, CommandGuard, CommandRejection,
-        CommandResult, ConfigSchema, Event, EventSnapshot, FetchedMessage, FromCommandContext,
-        GroupId, LiveConfig, MatchData, MessageBuilder, MessageLookup, MessageSegment,
-        MessageTarget, MountedLifecycle, MountedPlugin, NoticeKind, NuonoError, NuonoResult,
-        OptionalGroupId, ParsedArg, PermissionLevel, Plugin, PluginArea, PluginContext,
-        PluginDescriptor, PluginEventFilter, PluginHelp, PluginResponse, PluginStateScope,
-        PluginStateStore, PluginStateValue, RawArgs, ReplySnapshot, SenderId, ServicePolicy,
-        TriggerType, Value, async_trait, guard_fn, register_plugin,
+        Args, Bot, CmdState, Command, CommandChatScope, CommandContext, CommandGroup, CommandGuard,
+        CommandRejection, CommandResult, ConfigSchema, Event, EventSnapshot, FetchedMessage,
+        FromCommandContext, GroupId, LiveConfig, MatchData, MessageBuilder, MessageLookup,
+        MessageSegment, MessageTarget, MountedLifecycle, MountedPlugin, NoticeKind, NuonoError,
+        NuonoResult, OptionalGroupId, ParsedArg, PermissionLevel, Plugin, PluginArea,
+        PluginContext, PluginDescriptor, PluginEventFilter, PluginHelp, PluginResponse,
+        PluginStateScope, PluginStateStore, PluginStateValue, RawArgs, ReplySnapshot, SenderId,
+        ServicePolicy, TriggerType, Value, async_trait, guard_fn, register_plugin,
     };
 }
 

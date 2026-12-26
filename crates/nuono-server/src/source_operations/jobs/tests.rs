@@ -343,6 +343,7 @@ fn link_install_store_policy_checks_adopted_adapter_kind() {
         running_version: None,
         running_commit: None,
         pending_restart: false,
+        icon_url: None,
         sdk_profile: None,
     };
     assert!(enforce_link_install_store_policy(&job, Some(&official_adapter)).is_err());

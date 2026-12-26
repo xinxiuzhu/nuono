@@ -77,6 +77,7 @@ fn policy(mode: OutputMode) -> OutputPolicy {
         mode,
         interval_ms: 300,
         segment_chars: 80,
+        debounce_ms: 0,
     }
 }
 
@@ -319,4 +320,84 @@ fn auto_quote_adapts_to_group_interruption_slow_reply_and_private_chat() {
         ..private_dm
     };
     assert!(replied_history.should_quote_at(10, now + Duration::from_secs(1)));
+}
+
+#[test]
+fn split_chat_bubbles_respects_sentences_code_blocks_urls_and_bubble_cap() {
+    // 1. 口语短句按自然标点拆成多条气泡，连续标点与引号不切碎。
+    let rp = "才不要呢，猕猴桃自己去戳！休想借我的手去捣乱。不过看在你这么诚恳的份上……还是不行！";
+    assert_eq!(
+        split_chat_bubbles(rp, 400),
+        vec![
+            "才不要呢，猕猴桃自己去戳！",
+            "休想借我的手去捣乱。",
+            "不过看在你这么诚恳的份上……",
+            "还是不行！",
+        ]
+    );
+
+    // 2. 保护 URL 查询符不被 `?` 切开。
+    let url = "你可以看这个页面 https://example.com/search?q=nuono&tab=1 里面有详细说明！";
+    assert_eq!(split_chat_bubbles(url, 400), vec![url]);
+
+    // 3. 代码块完整保留，不被内部换行或标点拆散。
+    let code = "先执行这个命令：\n```sh\necho \"hi!\"\necho \"ok?\"\n```\n完事了直接刷新。";
+    assert_eq!(
+        split_chat_bubbles(code, 400),
+        vec![
+            "先执行这个命令：",
+            "```sh\necho \"hi!\"\necho \"ok?\"\n```",
+            "完事了直接刷新。",
+        ]
+    );
+
+    // 4. 超过 4 句的长回复自动归并，避免群聊刷屏。
+    let long = "第一句先说重点。第二句补充背景。第三句举个例子。第四句说明限制。第五句给出建议。第六句总结收尾。";
+    let bubbles = split_chat_bubbles(long, 400);
+    assert!(bubbles.len() <= MAX_NATURAL_CHAT_BUBBLES);
+    assert_eq!(bubbles.concat(), long);
+}
+
+#[tokio::test(start_paused = true)]
+async fn segmented_delivery_works_for_non_streaming_tool_runs_with_typing_delays() {
+    let output = Output::default();
+    let (_tx, rx) = watch::channel(OutputProgress::default());
+    // 模拟启用工具的多轮任务：progress 从未收到流式更新，但最终回复仍应按自然气泡逐条发送。
+    let tool_run: AgentRunTask = Box::pin(async {
+        Ok(nuono_agent::run::AgentRunReply {
+            run_id: "tool-run".into(),
+            context: nuono_app::agent::AgentContext::from_runtime_event(
+                1,
+                &json!({"post_type":"message","user_id":2,"message":"hi"}),
+            )
+            .unwrap(),
+            content: "哼，刚刚已经帮你们看过了！今天天气不错，出去走走吧。".into(),
+            sticker: None,
+            generated_images: Vec::new(),
+            generated_audio: Vec::new(),
+            error: None,
+        })
+    });
+    let started = Instant::now();
+    deliver_to(
+        &output,
+        tool_run,
+        rx,
+        OutputPolicy {
+            mode: OutputMode::Segmented,
+            interval_ms: 800,
+            segment_chars: 400,
+            debounce_ms: 0,
+        },
+        quote_plan(QuoteReplyMode::Always),
+        None,
+    )
+    .await;
+    assert_eq!(
+        *output.texts.lock().unwrap(),
+        vec!["哼，刚刚已经帮你们看过了！", "今天天气不错，出去走走吧。",]
+    );
+    assert_eq!(*output.quotes.lock().unwrap(), [true, false]);
+    // 第二条气泡前应有拟人打字停顿。
+    assert!(started.elapsed() >= Duration::from_millis(400));
 }

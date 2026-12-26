@@ -56,6 +56,7 @@ fn sample_store_plugin() -> StorePlugin {
         running_version: None,
         running_commit: None,
         pending_restart: false,
+        icon_url: None,
         sdk_profile: None,
     }
 }
@@ -70,13 +71,13 @@ fn precompiled_catalog_keeps_running_plugins_without_source() {
         ..Default::default()
     };
     let mut plugin = sample_store_plugin();
-    mark_catalog_state(&mut plugin, &target, Some(&running), false);
+    mark_catalog_state(root.path(), &mut plugin, &target, Some(&running), false);
     assert!(!plugin.installed);
     assert_eq!(plugin.running_version.as_deref(), Some("1.2.3"));
     assert_eq!(plugin.running_commit.as_deref(), Some("compiled-commit"));
     assert!(!plugin.pending_restart);
 
-    mark_catalog_state(&mut plugin, &target, Some(&running), true);
+    mark_catalog_state(root.path(), &mut plugin, &target, Some(&running), true);
     assert!(
         plugin.pending_restart,
         "source removal still requires a restart"
@@ -97,27 +98,27 @@ fn catalog_compares_local_source_only_for_source_deployments() {
     std::fs::write(&source, "pub const VALUE: u8 = 1;\n").unwrap();
     let running = nuono_tooling::source_build::source_identity(&target).unwrap();
     let mut plugin = sample_store_plugin();
-    mark_catalog_state(&mut plugin, &target, Some(&running), true);
+    mark_catalog_state(root.path(), &mut plugin, &target, Some(&running), true);
     assert!(!plugin.pending_restart);
 
     std::fs::write(&source, "pub const VALUE: u8 = 2;\n").unwrap();
-    mark_catalog_state(&mut plugin, &target, Some(&running), true);
+    mark_catalog_state(root.path(), &mut plugin, &target, Some(&running), true);
     assert!(
         plugin.pending_restart,
         "same-version source edits must be detected"
     );
-    mark_catalog_state(&mut plugin, &target, Some(&running), false);
+    mark_catalog_state(root.path(), &mut plugin, &target, Some(&running), false);
     assert!(
         !plugin.pending_restart,
         "exported programs cannot apply local source edits"
     );
 
-    mark_catalog_state(&mut plugin, &target, None, true);
+    mark_catalog_state(root.path(), &mut plugin, &target, None, true);
     assert!(
         plugin.pending_restart,
         "new source plugins need to be loaded"
     );
-    mark_catalog_state(&mut plugin, &target, None, false);
+    mark_catalog_state(root.path(), &mut plugin, &target, None, false);
     assert!(!plugin.pending_restart);
 }
 

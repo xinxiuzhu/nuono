@@ -22,6 +22,7 @@ pub mod agent;
 pub mod ai;
 pub mod model_catalog;
 pub mod persona;
+pub mod persona_card;
 
 pub mod clock;
 

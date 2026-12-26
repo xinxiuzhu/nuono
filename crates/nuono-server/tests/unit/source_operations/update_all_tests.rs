@@ -344,6 +344,7 @@ async fn apply_and_rollback_restores_framework_and_all_extensions_including_pins
         running_version: None,
         running_commit: None,
         pending_restart: false,
+        icon_url: None,
         sdk_profile: None,
     }];
 
@@ -453,6 +454,7 @@ async fn store_policy_mismatch_and_invalid_manifest_prevent_unsafe_extension_upd
         running_version: None,
         running_commit: None,
         pending_restart: false,
+        icon_url: None,
         sdk_profile: None,
     }];
     let network = source_build::SourceNetwork::default();
@@ -543,6 +545,7 @@ async fn store_pinned_older_commit_never_downgrades_newer_local_extension() {
         running_version: None,
         running_commit: None,
         pending_restart: false,
+        icon_url: None,
         sdk_profile: None,
     }];
     let network = source_build::SourceNetwork::default();

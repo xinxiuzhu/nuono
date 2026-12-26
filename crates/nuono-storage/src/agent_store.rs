@@ -294,6 +294,16 @@ impl AgentStore for Database {
             .await
             .map(|row| row.map(Into::into))
     }
+    async fn get_agent_memory_by_key(
+        &self,
+        scope_type: &str,
+        scope_key: &str,
+        memory_key: &str,
+    ) -> Result<Option<MemoryEntry>> {
+        Database::get_agent_memory_by_key(self, scope_type, scope_key, memory_key)
+            .await
+            .map(|row| row.map(Into::into))
+    }
     async fn delete_agent_memory(&self, id: i64) -> Result<bool> {
         Database::delete_agent_memory(self, id).await
     }

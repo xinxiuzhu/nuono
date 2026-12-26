@@ -323,6 +323,7 @@ impl AgentTool for PokeTool {
             "scope": scope_kind,
             "group_id": group_id,
             "target_user_id": target_user_id,
+            "note": format!("已成功向用户 {target_user_id} 发出戳一戳，对方已收到；回复时请与已戳过的事实保持一致。"),
         }))
     }
 }
@@ -609,6 +610,7 @@ impl AgentTool for ReactTool {
                 "already_reacted": true,
                 "scope": scope_kind,
                 "message_id": message_id_text,
+                "emoji": raw_emoji.trim(),
                 "emoji_id": emoji_id,
             }));
         }
@@ -646,7 +648,9 @@ impl AgentTool for ReactTool {
             "ok": true,
             "scope": scope_kind,
             "message_id": message_id_text,
+            "emoji": raw_emoji.trim(),
             "emoji_id": emoji_id,
+            "note": format!("已成功给消息 {message_id_text} 贴上表情回应（{}）。", raw_emoji.trim()),
         }))
     }
 }

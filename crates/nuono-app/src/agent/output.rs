@@ -102,6 +102,15 @@ fn default_segment_chars() -> usize {
     400
 }
 
+/// 默认连发消息合并防抖窗口（毫秒）；0 表示立即响应不合并。
+pub const DEFAULT_DEBOUNCE_MS: u64 = 1500;
+/// 连发消息合并防抖窗口上限（毫秒）。
+pub const MAX_DEBOUNCE_MS: u64 = 5_000;
+
+fn default_debounce_ms() -> u64 {
+    DEFAULT_DEBOUNCE_MS
+}
+
 fn default_quote_reply() -> QuoteReplyMode {
     QuoteReplyMode::Auto
 }
@@ -130,6 +139,9 @@ pub struct OutputPolicy {
     /// 单个文本分段的 Unicode 标量值上限。
     #[serde(default = "default_segment_chars")]
     pub segment_chars: usize,
+    /// 同人连发消息合并防抖窗口（毫秒；0 表示关闭防抖立即响应）。
+    #[serde(default = "default_debounce_ms")]
+    pub debounce_ms: u64,
 }
 impl Default for OutputPolicy {
     fn default() -> Self {
@@ -137,6 +149,7 @@ impl Default for OutputPolicy {
             mode: OutputMode::Complete,
             interval_ms: default_interval_ms(),
             segment_chars: default_segment_chars(),
+            debounce_ms: default_debounce_ms(),
         }
     }
 }
@@ -150,6 +163,11 @@ impl OutputPolicy {
         {
             return Err(NuonoError::ConfigValidation(
                 "AI 输出间隔须为 300–10000 毫秒，每段须为 80–2000 字符".into(),
+            ));
+        }
+        if self.debounce_ms > MAX_DEBOUNCE_MS {
+            return Err(NuonoError::ConfigValidation(
+                "连发合并防抖窗口须为 0–5000 毫秒".into(),
             ));
         }
         Ok(())
@@ -180,6 +198,9 @@ pub struct PlatformDeliveryPolicy {
     /// 分段模式下单段最大字符数。
     #[serde(default = "default_segment_chars")]
     pub segment_chars: usize,
+    /// 同人连发消息合并防抖窗口（毫秒；0 表示关闭防抖立即响应）。
+    #[serde(default = "default_debounce_ms")]
+    pub debounce_ms: u64,
 }
 
 impl Default for PlatformDeliveryPolicy {
@@ -192,6 +213,7 @@ impl Default for PlatformDeliveryPolicy {
             markdown_enabled: false,
             interval_ms: default_interval_ms(),
             segment_chars: default_segment_chars(),
+            debounce_ms: default_debounce_ms(),
         }
     }
 }
@@ -202,6 +224,11 @@ impl PlatformDeliveryPolicy {
         {
             return Err(NuonoError::ConfigValidation(
                 "平台输出间隔须为 300–10000 毫秒，每段须为 80–2000 字符".into(),
+            ));
+        }
+        if self.debounce_ms > MAX_DEBOUNCE_MS {
+            return Err(NuonoError::ConfigValidation(
+                "平台连发合并防抖窗口须为 0–5000 毫秒".into(),
             ));
         }
         Ok(())
@@ -267,7 +294,7 @@ impl OutputSettings {
         let platform = normalize_platform_key(platform_raw);
         let is_private = !matches!(ctx.message_type.as_str(), "group" | "channel");
 
-        let (mut mode, interval_ms, segment_chars, platform_quote, platform_markdown) =
+        let (mut mode, interval_ms, segment_chars, debounce_ms, platform_quote, platform_markdown) =
             if let Some(plat) = self.find_platform(&platform) {
                 let base_mode = if is_private {
                     plat.private_mode.unwrap_or(plat.mode)
@@ -278,6 +305,7 @@ impl OutputSettings {
                     base_mode,
                     plat.interval_ms,
                     plat.segment_chars,
+                    plat.debounce_ms,
                     plat.quote_reply,
                     plat.markdown_enabled,
                 )
@@ -286,6 +314,7 @@ impl OutputSettings {
                     self.default.mode,
                     self.default.interval_ms,
                     self.default.segment_chars,
+                    self.default.debounce_ms,
                     QuoteReplyMode::Auto,
                     false,
                 )
@@ -315,6 +344,7 @@ impl OutputSettings {
                 mode,
                 interval_ms,
                 segment_chars,
+                debounce_ms,
             },
             quote_reply,
             markdown_enabled,
@@ -395,6 +425,7 @@ mod tests {
             quota_exceeded_reply: None,
             error_reply: None,
             stickers: Vec::new(),
+            lorebook: Vec::new(),
             revision: 1,
             updated_at: String::new(),
         }
@@ -409,6 +440,7 @@ mod tests {
             serde_json::json!({"mode":"typo"}),
             serde_json::json!({"interval_ms":299}),
             serde_json::json!({"segment_chars":0}),
+            serde_json::json!({"debounce_ms":5001}),
         ] {
             assert!(
                 serde_json::from_value::<OutputPolicy>(value)
@@ -431,6 +463,7 @@ mod tests {
                 markdown_enabled: true, // OneBot 不支持原生 MD，解析时必须保持关闭。
                 interval_ms: 800,
                 segment_chars: 260,
+                debounce_ms: 2000,
             },
         );
         settings.platforms.insert(
@@ -443,6 +476,7 @@ mod tests {
                 markdown_enabled: true,
                 interval_ms: 600,
                 segment_chars: 400,
+                debounce_ms: 0,
             },
         );
         settings.validate().unwrap();
@@ -457,6 +491,7 @@ mod tests {
         let d1 = settings.resolve_delivery(&onebot_group);
         assert_eq!(d1.policy.mode, OutputMode::Complete);
         assert_eq!(d1.policy.interval_ms, 800);
+        assert_eq!(d1.policy.debounce_ms, 2000);
         assert_eq!(d1.quote_reply, QuoteReplyMode::Never);
         assert!(!d1.markdown_enabled);
 
@@ -483,6 +518,7 @@ mod tests {
         let d3 = settings.resolve_delivery(&qq_dm);
         assert_eq!(d3.policy.mode, OutputMode::Native);
         assert_eq!(d3.policy.interval_ms, 600);
+        assert_eq!(d3.policy.debounce_ms, 0);
         assert_eq!(d3.quote_reply, QuoteReplyMode::Always);
         assert!(d3.markdown_enabled);
 

@@ -263,9 +263,21 @@ impl EventHandler {
             {
                 continue;
             }
-            if self.trigger_registry.is_trigger_command_disabled(trigger) {
-                debug!(trigger = %trigger.pattern, "命令已禁用，跳过 native/legacy 触发器");
-                continue;
+            let command_state = self.trigger_registry.command_for_trigger(trigger);
+            if let Some(cmd) = command_state.as_deref() {
+                if !cmd.enabled {
+                    debug!(trigger = %trigger.pattern, "命令已禁用，跳过触发器");
+                    continue;
+                }
+                if !cmd.chat_scope.allows_event(runtime_event.is_private()) {
+                    debug!(
+                        trigger = %trigger.pattern,
+                        scope = cmd.chat_scope.as_str(),
+                        is_private = runtime_event.is_private(),
+                        "当前聊天场景不在指令允许范围内，跳过触发器"
+                    );
+                    continue;
+                }
             }
 
             let mut plugin_cfg = None;
@@ -309,7 +321,11 @@ impl EventHandler {
             }
 
             let trigger_ref = trigger.clone();
-            if let Some(required) = trigger_ref.required_permission
+            let effective_required = command_state
+                .as_deref()
+                .map(|cmd| cmd.permission)
+                .or(trigger_ref.required_permission);
+            if let Some(required) = effective_required
                 && !actor_permission.has_permission(required)
             {
                 debug!(

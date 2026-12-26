@@ -115,6 +115,7 @@ fn legacy_character_history_is_isolated_by_bot_and_channel() {
         quota_exceeded_reply: None,
         error_reply: None,
         stickers: Vec::new(),
+        lorebook: Vec::new(),
         revision: 1,
         updated_at: String::new(),
     });
@@ -185,6 +186,7 @@ fn persona_keywords_validation_matching_and_delivery_preferences() {
         quota_exceeded_reply: None,
         error_reply: None,
         stickers: Vec::new(),
+        lorebook: Vec::new(),
         revision: 1,
         updated_at: String::new(),
     };
@@ -341,4 +343,80 @@ fn persona_sticker_label_validation_and_tag_extraction() {
         strip_sticker_tags_for_stream("普通 [方括号未闭合"),
         "普通 [方括号未闭合"
     );
+}
+
+#[test]
+fn lorebook_normalizes_matches_by_keyword_rank_and_formats_tail_hint() {
+    use nuono_app::persona::{PersonaLoreEntry, normalize_lorebook};
+
+    let entries = normalize_lorebook(&[
+        PersonaLoreEntry {
+            title: " 隐海修会 ".into(),
+            keywords: vec!["修会".into(), "拉古那".into(), "修会".into()],
+            content: " 拉古那的教团组织，信奉岁主英白拉多。 ".into(),
+            enabled: true,
+        },
+        PersonaLoreEntry {
+            title: "".into(),
+            keywords: vec!["菲比".into(), "启明之光".into()],
+            content: "共鸣解放会召唤金色星辉法阵。".into(),
+            enabled: true,
+        },
+        PersonaLoreEntry {
+            title: "停用词条".into(),
+            keywords: vec!["修会".into()],
+            content: "停用词条不应被命中".into(),
+            enabled: false,
+        },
+    ])
+    .unwrap();
+    assert_eq!(entries[0].title, "隐海修会");
+    assert_eq!(entries[0].keywords, vec!["修会", "拉古那"]);
+    assert_eq!(entries[1].title, "菲比");
+
+    // 缺少触发词或空正文应报错。
+    assert!(
+        normalize_lorebook(&[PersonaLoreEntry {
+            title: "无效".into(),
+            keywords: vec!["".into()],
+            content: "内容".into(),
+            enabled: true,
+        }])
+        .is_err()
+    );
+
+    let mut persona: PersonaRecord = serde_json::from_value(serde_json::json!({
+        "id": "11111111-1111-4111-8111-111111111111",
+        "name": "菲比",
+        "description": "",
+        "system_prompt": "",
+        "enabled": true,
+        "avatar_filename": null,
+        "portrait_filename": null,
+        "reference_audio_filename": null,
+        "reference_text": "",
+        "language": "zh",
+        "tts_provider": null,
+        "voice_id": null,
+        "revision": 1,
+        "updated_at": "2026-12-25"
+    }))
+    .unwrap();
+    persona.lorebook = entries;
+
+    // 命中两条时，按命中关键词数量降序排列（修会+拉古那 命中 2 个排在 菲比 1 个之前），且忽略停用词条。
+    let matched = persona.match_lorebook("菲比在拉古那的修会里做什么", 3);
+    assert_eq!(matched.len(), 2);
+    assert_eq!(matched[0].title, "隐海修会");
+    assert_eq!(matched[1].title, "菲比");
+
+    let hint = persona
+        .format_lorebook_prompt("菲比在拉古那的修会里做什么")
+        .unwrap();
+    assert!(hint.starts_with("[世界观设定补充："));
+    assert!(hint.contains("隐海修会：拉古那的教团组织"));
+    assert!(hint.contains("菲比：共鸣解放会召唤金色星辉法阵"));
+    assert!(!hint.contains("停用词条"));
+
+    assert!(persona.format_lorebook_prompt("今天晚饭吃啥").is_none());
 }

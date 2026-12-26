@@ -8,8 +8,8 @@ use axum::{
     http::StatusCode,
 };
 use nuono_app::persona::{
-    PersonaBinding, PersonaCapabilityTier, PersonaExpressionStyle, PersonaInput, PersonaOutputMode,
-    PersonaQuotaUsage, PersonaQuoteReply, PersonaRecord, PersonaScope,
+    PersonaBinding, PersonaCapabilityTier, PersonaExpressionStyle, PersonaInput, PersonaLoreEntry,
+    PersonaOutputMode, PersonaQuotaUsage, PersonaQuoteReply, PersonaRecord, PersonaScope,
 };
 use nuono_runtime::Capability;
 use serde::{Deserialize, Serialize};
@@ -75,6 +75,7 @@ pub(super) struct PersonaResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     quota_usage: Option<PersonaQuotaUsage>,
     stickers: Vec<PersonaStickerResponse>,
+    lorebook: Vec<PersonaLoreEntry>,
     #[serde(with = "nuono_domain::scalar::i64_string")]
     revision: i64,
     updated_at: String,
@@ -131,6 +132,7 @@ impl From<PersonaRecord> for PersonaResponse {
             error_reply: record.error_reply,
             quota_usage: None,
             stickers,
+            lorebook: record.lorebook,
             revision: record.revision,
             updated_at: record.updated_at,
         }
@@ -178,6 +180,8 @@ struct PersonaWrite {
     quota_exceeded_reply: Option<String>,
     #[serde(default)]
     error_reply: Option<String>,
+    #[serde(default)]
+    lorebook: Vec<PersonaLoreEntry>,
     /// 更新必填；创建时忽略。素材单独提交，不接受客户端文件路径。
     #[serde(with = "nuono_domain::scalar::optional_i64_string")]
     #[serde(default)]
@@ -214,6 +218,7 @@ impl PersonaWrite {
             quota_month_tokens: self.quota_month_tokens,
             quota_exceeded_reply: self.quota_exceeded_reply,
             error_reply: self.error_reply,
+            lorebook: self.lorebook,
         }
     }
 }
@@ -266,6 +271,10 @@ pub fn router() -> axum::Router<AppState> {
         .route(
             "/personas",
             axum::routing::get(list_personas).post(create_persona),
+        )
+        .route(
+            "/personas/import-card",
+            axum::routing::post(media::import_persona_card),
         )
         .route(
             "/personas/{id}",

@@ -150,6 +150,13 @@ fn validate_service_value(key: &str, value: &Value) -> Result<()> {
         "prefix" | "black_list" | "white_list" | "disabled_commands" => value
             .as_array()
             .is_some_and(|v| v.iter().all(Value::is_string)),
+        "command_policies" => value.as_str().is_some_and(|raw| {
+            raw.trim().is_empty()
+                || serde_json::from_str::<
+                    std::collections::HashMap<String, nuono_plugin::CommandPolicyOverride>,
+                >(raw)
+                .is_ok()
+        }),
         _ => true,
     };
     if valid {

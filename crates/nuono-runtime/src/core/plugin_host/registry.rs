@@ -461,8 +461,12 @@ impl PluginHost {
         drop(registration);
         if result.is_ok() {
             let disabled_commands = self.disabled_commands_from_file(plugin.name()).await;
-            self.trigger_registry
-                .apply_disabled_commands(plugin.name(), &disabled_commands);
+            let command_policies = self.command_policies_from_file(plugin.name()).await;
+            self.trigger_registry.apply_command_policies(
+                plugin.name(),
+                &disabled_commands,
+                &command_policies,
+            );
         }
 
         result

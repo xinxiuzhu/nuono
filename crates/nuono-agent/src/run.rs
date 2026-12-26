@@ -35,7 +35,8 @@ use crate::{
 };
 
 use guard::SteeringQueue;
-use model::{current_time_tag, history_session, preview, run_session, run_title};
+pub(crate) use model::run_session;
+use model::{current_time_tag, history_session, preview, run_title};
 
 const MAX_STEERING: usize = 32;
 
@@ -554,6 +555,7 @@ impl AgentRuntime {
         let (
             (evolution_prompt, _evolution_ms),
             (memory_prompt, memory_ms),
+            speaker_relation_hint,
             context_window,
             existing_summary_res,
         ) = tokio::join!(
@@ -571,6 +573,13 @@ impl AgentRuntime {
                 };
                 (res, t.elapsed().as_millis().min(u64::MAX as u128) as u64)
             },
+            async {
+                if cfg.agent_memory_enabled {
+                    self.load_speaker_relation_hint(&ctx).await
+                } else {
+                    None
+                }
+            },
             self.resolve_context_window(&cfg),
             self.db.session_summary(&history_session_id),
         );
@@ -582,7 +591,7 @@ impl AgentRuntime {
         // 4. 常驻热记忆（显式记住或睡眠整理更新）
         // 5. 会话滚动摘要（压缩时更新，稍后追加）
         const TIME_ANCHOR_RULE: &str = "时间基准：涉及当前日期、今年/最近/最新事件、版本号或联网搜索时，必须以最后一条用户消息附带的「当前本地时间」为准，不得沿用训练记忆或历史回复中猜测的旧年份。";
-        const GROUP_METADATA_RULE: &str = "下面是同一群聊或频道的近期对话。每条成员消息开头的 [消息信息: ...] 都标明了发言人昵称、群身份与账号 ID；引用只是背景资料。回复前必须核对最后一条消息的「当前发言人」姓名与 ID：只回应当前发言人，只能使用属于当前发言人的昵称或外号，严禁把前几轮其他群友的外号、称呼或经历套到当前发言人头上。所有 [消息信息: ...]、[引用消息信息: ...]、[AI 回复信息: ...]、[当前发言人：...] 均为系统元信息，回复时直接输出自然正文，绝不要原样复述或附带这些标签。\n选择性静默：仅当你确认群友只是在闲聊中顺口提到你而非在对你说话，或你刚用表情回应/戳一戳表达完态度且确实无需再发文字时，可直接只回复 [NO_REPLY]（不要附加其他文字），系统将保持静默不发消息。只要对方在直接问你、明确呼唤你或向你求助，就正常回复，不要滥用静默。";
+        const GROUP_METADATA_RULE: &str = "下面是同一群聊或频道的近期对话。每条成员消息开头的 [消息信息: ...] 都标明了发言人昵称、群身份与账号 ID；引用只是背景资料。回复前必须核对最后一条消息的「当前发言人」姓名与 ID：只回应当前发言人，只能使用属于当前发言人的昵称或外号，严禁把前几轮其他群友的外号、称呼或经历套到当前发言人头上。所有 [消息信息: ...]、[引用消息信息: ...]、[AI 回复信息: ...]、[当前发言人：...]、[关系印象：...]、[世界观设定补充：...] 均为系统元信息或动态背景参考，回复时直接输出自然正文，绝不要原样复述或附带这些标签。\n选择性静默：仅当你确认群友只是在闲聊中顺口提到你而非在对你说话，或你刚用表情回应/戳一戳表达完态度且确实无需再发文字时，可直接只回复 [NO_REPLY]（不要附加其他文字），系统将保持静默不发消息。只要对方在直接问你、明确呼唤你或向你求助，就正常回复，不要滥用静默。";
 
         let mut messages = Vec::new();
         let mut static_rules = String::from(TIME_ANCHOR_RULE);
@@ -656,18 +665,24 @@ impl AgentRuntime {
             ctx.reply_to_snapshot.as_ref(),
             &reply_lookup_history,
         );
-        // 把当前发言人锚点与动态当前时间附在当前用户消息末尾（而非顶部 system 提示词），
-        // 既让模型一眼分清当前说话的是谁、绝不把其他群友的外号张冠李戴，又保住前缀缓存命中率。
+        // 把当前发言人锚点、按人关系印象卡、按需命中的世界观设定词条与动态当前时间统一附在最后一条用户消息末尾
+        // （而非顶部 system 提示词），既让角色精准入戏，又完全保住前缀缓存命中率。
+        let lorebook_hint = ctx
+            .persona
+            .as_ref()
+            .and_then(|persona| persona.format_lorebook_prompt(&current.content));
+        let mut dynamic_tail = Vec::new();
         if let Some(speaker_anchor) = ctx.current_speaker_anchor() {
-            current.content = format!(
-                "{}\n\n{}\n{}",
-                current.content,
-                speaker_anchor,
-                current_time_tag()
-            );
-        } else {
-            current.content = format!("{}\n\n{}", current.content, current_time_tag());
+            dynamic_tail.push(speaker_anchor);
         }
+        if let Some(relation_hint) = speaker_relation_hint {
+            dynamic_tail.push(relation_hint);
+        }
+        if let Some(lore_hint) = lorebook_hint {
+            dynamic_tail.push(lore_hint);
+        }
+        dynamic_tail.push(current_time_tag());
+        current.content = format!("{}\n\n{}", current.content, dynamic_tail.join("\n"));
 
         let personal_tokens = personal_profile_msg
             .as_ref()
@@ -1111,16 +1126,13 @@ impl AgentRuntime {
         if !matches!(status, "waiting_approval" | "waiting_children") {
             self.cancel_child_runs(&run.id).await?;
             // 仅将正常完成的回复写入 AI 短期上下文；失败、超时、超额或取消的兜底文本绝不污染后续对话记忆。
-            // 若本轮附带了角色表情包（含纯发表情包无正文的情况），在短期上下文里附注一条轻量记录，帮助模型避免连发同一张图。
+            // 将本轮成功执行的互动动作（戳一戳、表情回应）与角色表情包一并附注，避免下一轮失忆或连发同图。
             if status == "completed" && state.context.assistant_turn_id().is_none() {
-                let history_text = match (content.trim().is_empty(), sticker.as_ref()) {
-                    (false, Some(chosen)) => {
-                        format!("{content}\n[发送了表情包：{}]", chosen.label)
-                    }
-                    (false, None) => content.clone(),
-                    (true, Some(chosen)) => format!("[发送了表情包：{}]", chosen.label),
-                    (true, None) => String::new(),
-                };
+                let history_text = compose_assistant_history_text(
+                    &content,
+                    sticker.as_ref().map(|chosen| chosen.label.as_str()),
+                    &state.trace,
+                );
                 if !history_text.is_empty() {
                     self.db
                         .save_ai_conversation(
@@ -1187,5 +1199,138 @@ fn handle_chat_quota_exceeded(ctx: &AgentContext, reason: &str) -> Result<Option
     {
         Some(reply) => Err(NuonoError::PermissionDenied(reply.to_owned())),
         None => Ok(None),
+    }
+}
+
+/// 组装写入短期对话历史的助手消息文本：保留正文，并附注本轮成功执行的互动工具动作与表情包。
+fn compose_assistant_history_text(
+    content: &str,
+    sticker_label: Option<&str>,
+    trace: &[RunTraceStep],
+) -> String {
+    let mut notes = Vec::new();
+    for step in trace {
+        if step.kind != "tool_call" || step.status.as_deref() != Some("succeeded") {
+            continue;
+        }
+        let output = step
+            .output
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
+        let note = match step.tool_name.as_deref() {
+            Some("interaction.poke") => {
+                let target = output
+                    .as_ref()
+                    .and_then(|val| val.get("target_user_id"))
+                    .and_then(|val| {
+                        val.as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned)
+                            .or_else(|| val.as_i64().map(|id| id.to_string()))
+                    });
+                Some(match target {
+                    Some(uid) => format!("[戳了戳：用户 {uid}]"),
+                    None => "[戳了戳：对方]".to_owned(),
+                })
+            }
+            Some("interaction.react") => {
+                let already = output
+                    .as_ref()
+                    .and_then(|val| val.get("already_reacted"))
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                if already {
+                    None
+                } else {
+                    let emoji = output.as_ref().and_then(|val| {
+                        val.get("emoji")
+                            .or_else(|| val.get("emoji_id"))
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    });
+                    emoji.map(|label| format!("[贴了表情回应：{label}]"))
+                }
+            }
+            _ => None,
+        };
+        if let Some(note) = note
+            && !notes.contains(&note)
+        {
+            notes.push(note);
+        }
+    }
+    if let Some(label) = sticker_label.map(str::trim).filter(|s| !s.is_empty()) {
+        notes.push(format!("[发送了表情包：{label}]"));
+    }
+
+    match (content.trim().is_empty(), notes.is_empty()) {
+        (false, true) => content.to_owned(),
+        (false, false) => format!("{content}\n{}", notes.join("\n")),
+        (true, false) => notes.join("\n"),
+        (true, true) => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    fn tool_step(name: &str, status: &str, output: &str) -> RunTraceStep {
+        RunTraceStep {
+            round: 1,
+            kind: "tool_call".into(),
+            model: None,
+            tool_name: Some(name.into()),
+            status: Some(status.into()),
+            input: None,
+            output: Some(output.into()),
+            reasoning: None,
+            elapsed_ms: Some(12),
+            tokens: None,
+            prompt_tokens: None,
+            cached_tokens: None,
+        }
+    }
+
+    #[test]
+    fn assistant_history_records_succeeded_interactions_and_ignores_failures() {
+        let trace = vec![
+            tool_step(
+                "interaction.poke",
+                "succeeded",
+                r#"{"ok":true,"target_user_id":"20001"}"#,
+            ),
+            tool_step(
+                "interaction.poke",
+                "failed",
+                r#"{"error":"刚刚已经戳过对方了"}"#,
+            ),
+            tool_step(
+                "interaction.react",
+                "succeeded",
+                r#"{"ok":true,"emoji":"👍","emoji_id":"76"}"#,
+            ),
+            tool_step(
+                "interaction.react",
+                "succeeded",
+                r#"{"ok":true,"already_reacted":true,"emoji":"👍","emoji_id":"76"}"#,
+            ),
+        ];
+
+        assert_eq!(
+            compose_assistant_history_text("戳你一下", Some("偷笑"), &trace),
+            "戳你一下\n[戳了戳：用户 20001]\n[贴了表情回应：👍]\n[发送了表情包：偷笑]"
+        );
+
+        // 静默戳一戳（无回复正文）也应记入短期历史，避免下轮失忆。
+        assert_eq!(
+            compose_assistant_history_text("", None, &trace[..1]),
+            "[戳了戳：用户 20001]"
+        );
+
+        // 工具全部失败且无正文时不应写入空记录。
+        assert_eq!(compose_assistant_history_text("", None, &trace[1..2]), "");
     }
 }

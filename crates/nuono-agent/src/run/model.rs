@@ -320,7 +320,7 @@ pub(crate) fn encode(state: &Checkpoint) -> Result<String> {
     Ok(json)
 }
 
-pub(super) fn run_session(ctx: &AgentContext) -> String {
+pub(crate) fn run_session(ctx: &AgentContext) -> String {
     use sha2::Digest;
     let identity = serde_json::to_vec(&(ctx.bot_id, ctx.base_session_id(), &ctx.channel_id))
         .expect("identity serializes");

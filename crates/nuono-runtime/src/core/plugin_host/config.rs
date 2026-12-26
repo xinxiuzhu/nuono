@@ -379,18 +379,32 @@ impl PluginHost {
     }
 
     pub(super) async fn disabled_commands_from_file(&self, name: &str) -> Vec<String> {
-        let values = {
-            let mgr_guard = self.config_manager.read().await;
-            if let Some(mgr) = mgr_guard.as_ref() {
-                mgr.get_values(name).await.unwrap_or_default()
-            } else {
-                HashMap::new()
-            }
-        };
-
+        let values = self.plugin_config_values(name).await;
         match values.get("disabled_commands") {
             Some(ConfigValue::ListStr(v)) => v.clone(),
             _ => Vec::new(),
+        }
+    }
+
+    pub(super) async fn command_policies_from_file(
+        &self,
+        name: &str,
+    ) -> HashMap<String, nuono_plugin::CommandPolicyOverride> {
+        let values = self.plugin_config_values(name).await;
+        match values.get("command_policies") {
+            Some(ConfigValue::String(raw)) if !raw.trim().is_empty() => {
+                serde_json::from_str(raw).unwrap_or_default()
+            }
+            _ => HashMap::new(),
+        }
+    }
+
+    async fn plugin_config_values(&self, name: &str) -> HashMap<String, ConfigValue> {
+        let mgr_guard = self.config_manager.read().await;
+        if let Some(mgr) = mgr_guard.as_ref() {
+            mgr.get_values(name).await.unwrap_or_default()
+        } else {
+            HashMap::new()
         }
     }
 

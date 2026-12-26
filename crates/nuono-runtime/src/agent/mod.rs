@@ -1,5 +1,6 @@
 //! 应用层 Agent 用例的宿主运行时装配适配器。
 pub(crate) mod alerts;
+pub(crate) mod debounce;
 pub(crate) mod output;
 mod replies;
 pub mod tool;
@@ -138,6 +139,12 @@ impl AgentRuntime {
         progress: tokio::sync::watch::Sender<nuono_app::agent::output::OutputProgress>,
     ) -> crate::error::Result<Option<nuono_agent::run::AgentRunTask>> {
         self.inner.submit_text_with_output(ctx, progress).await
+    }
+    pub fn has_live_run(&self, ctx: &AgentContext) -> bool {
+        self.inner.has_live_run(ctx)
+    }
+    pub async fn should_start_burst(&self, ctx: &AgentContext) -> bool {
+        self.inner.should_start_burst(ctx).await
     }
     pub async fn delivery_policy(
         &self,
