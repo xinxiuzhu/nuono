@@ -57,14 +57,16 @@ impl std::fmt::Debug for CommandStatsManager {
 
 impl CommandStatsManager {
     pub fn new() -> Self {
+        // 单进程通常只挂载少量机器人实例，使用 8 分片避免在多核服务器上分配数百个空闲分片锁。
+        const STATS_SHARD_AMOUNT: usize = 8;
         Self {
-            stats: DashMap::new(),
-            hits: DashMap::new(),
+            stats: DashMap::with_shard_amount(STATS_SHARD_AMOUNT),
+            hits: DashMap::with_shard_amount(STATS_SHARD_AMOUNT),
             start_time: Instant::now(),
-            max_qps: DashMap::new(),
-            max_runtime: DashMap::new(),
-            total_time: DashMap::new(),
-            total_count: DashMap::new(),
+            max_qps: DashMap::with_shard_amount(STATS_SHARD_AMOUNT),
+            max_runtime: DashMap::with_shard_amount(STATS_SHARD_AMOUNT),
+            total_time: DashMap::with_shard_amount(STATS_SHARD_AMOUNT),
+            total_count: DashMap::with_shard_amount(STATS_SHARD_AMOUNT),
         }
     }
 

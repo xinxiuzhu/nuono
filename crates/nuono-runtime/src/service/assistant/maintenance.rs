@@ -8,7 +8,7 @@ use crate::core::event_kernel::RuntimeEventContext;
 use crate::error::{NuonoError, Result};
 
 /// 从网页对话或私聊事件中提取图片（支持公网 HTTP(S) 链接与宿主验证后的 `data:image/...;base64,...` 内联图，最多 4 张）。
-pub(super) fn extract_event_images(ctx: &RuntimeEventContext<'_>) -> Vec<String> {
+pub(super) fn extract_event_images(ctx: &RuntimeEventContext) -> Vec<String> {
     const MAX_EVENT_IMAGES: usize = 4;
     let is_supported = |raw: &str| {
         let trimmed = raw.trim();

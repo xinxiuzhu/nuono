@@ -244,6 +244,7 @@ impl Database {
         }
 
         tx.commit().await?;
+        self.invalidate_plugin_control_plane();
         Ok(normalized)
     }
 
@@ -347,6 +348,7 @@ impl Database {
         }
 
         tx.commit().await?;
+        self.invalidate_plugin_control_plane();
         Ok(scope)
     }
 
@@ -395,19 +397,19 @@ impl Database {
         plugin_id: &str,
         ctx: &nuono_app::agent::AgentContext,
     ) -> Result<bool> {
-        let Some(policy) = plugins::Entity::find_by_id(plugin_id)
-            .one(self.orm())
-            .await?
+        let site = self.plugin_site_snapshot().await?;
+        let Some(crate::plugin_control_plane::PluginSiteRecord::Ready(entry)) =
+            site.plugins.get(plugin_id)
         else {
             return Ok(false);
         };
-        if !policy.enabled {
+        if !entry.policy.enabled {
             return Ok(false);
         }
-        if policy.plugin_role == PluginRole::Service.as_str() {
+        if entry.policy.plugin_role == PluginRole::Service.as_str() {
             return Ok(true);
         }
-        let scope = load_plugin_scope_on(self.orm(), &policy).await?;
+        let scope = &entry.scope;
         let is_group = ctx.message_type == "group" || ctx.quota_group_id.is_some();
         if is_group {
             let group_id = match ctx.quota_group_id {
@@ -443,17 +445,24 @@ impl Database {
             if !allowed {
                 return Ok(false);
             }
-            if policy.allow_group_overrides
+            if entry.policy.allow_group_overrides
                 && let Some(gid) = group_id
-                && let Some(row) = self
-                    .plugin_override(
-                        plugin_id,
-                        crate::plugin_overrides::OverrideTarget::Group(gid),
-                    )
-                    .await?
-                && row.enabled == Some(false)
             {
-                return Ok(false);
+                let overrides = self
+                    .plugin_overrides_for_target(crate::plugin_overrides::OverrideTarget::Group(
+                        gid,
+                    ))
+                    .await?;
+                if matches!(
+                    overrides.get(plugin_id),
+                    Some(crate::plugin_control_plane::PluginOverrideRecord::Ready(row))
+                        if row.enabled == Some(false)
+                ) || matches!(
+                    overrides.get(plugin_id),
+                    Some(crate::plugin_control_plane::PluginOverrideRecord::Broken(_))
+                ) {
+                    return Ok(false);
+                }
             }
             return Ok(true);
         }
@@ -462,17 +471,22 @@ impl Database {
         if !scope.allows_direct(user_id) {
             return Ok(false);
         }
-        if policy.allow_user_overrides
+        if entry.policy.allow_user_overrides
             && let Some(uid) = user_id
-            && let Some(row) = self
-                .plugin_override(
-                    plugin_id,
-                    crate::plugin_overrides::OverrideTarget::User(uid),
-                )
-                .await?
-            && row.enabled == Some(false)
         {
-            return Ok(false);
+            let overrides = self
+                .plugin_overrides_for_target(crate::plugin_overrides::OverrideTarget::User(uid))
+                .await?;
+            if matches!(
+                overrides.get(plugin_id),
+                Some(crate::plugin_control_plane::PluginOverrideRecord::Ready(row))
+                    if row.enabled == Some(false)
+            ) || matches!(
+                overrides.get(plugin_id),
+                Some(crate::plugin_control_plane::PluginOverrideRecord::Broken(_))
+            ) {
+                return Ok(false);
+            }
         }
         Ok(true)
     }

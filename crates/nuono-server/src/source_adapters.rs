@@ -108,7 +108,7 @@ impl SourceInstances {
             kernel,
             active: RwLock::new(HashMap::new()),
             legacy: RwLock::new(HashMap::new()),
-            locks: DashMap::new(),
+            locks: DashMap::with_shard_amount(8),
             claims: Mutex::new(()),
         }
     }

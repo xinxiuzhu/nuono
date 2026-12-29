@@ -35,8 +35,11 @@ pub(crate) async fn verify_structure<C: ConnectionTrait>(conn: &C, schema: &Sche
             let actual = postgres_structure(conn, "public").await?;
             conn.execute_unprepared("SET LOCAL search_path TO pg_temp,pg_catalog")
                 .await?;
-            let table_pattern =
-                regex::Regex::new(r"(?i)^CREATE\s+TABLE\s+").map_err(|e| invalid(e.to_string()))?;
+            static CREATE_TABLE_PREFIX_RE: std::sync::LazyLock<regex::Regex> =
+                std::sync::LazyLock::new(|| {
+                    regex::Regex::new(r"(?i)^CREATE\s+TABLE\s+").expect("临时建表前缀正则应有效")
+                });
+            let table_pattern = &*CREATE_TABLE_PREFIX_RE;
             for statement in schema.statements(true)? {
                 let sql = if table_pattern.is_match(&statement) {
                     format!(

@@ -12,7 +12,7 @@ pub struct Model {
     pub model_revision: String,
     pub content_fingerprint: String,
     pub dimensions: i32,
-    pub vector_json: String,
+    pub vector_blob: Vec<u8>,
     pub updated_at: crate::clock::UtcMillis,
 }
 

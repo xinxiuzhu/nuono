@@ -112,13 +112,13 @@ enum DeliveryRoute {
 struct PlatformDelivery {
     identity: nuono_domain::IdentityRef,
     route: DeliveryRoute,
-    reply: RuntimeEventContext<'static>,
+    reply: RuntimeEventContext,
 }
 
 enum AssistantDelivery {
     Platform(PlatformDelivery),
     WebChat {
-        reply: RuntimeEventContext<'static>,
+        reply: RuntimeEventContext,
         done: tokio::sync::oneshot::Sender<()>,
     },
 }
@@ -186,7 +186,7 @@ impl Assistant {
             maintenance: Arc::new(DashSet::new()),
             foreground_waiting: Arc::new(DashSet::new()),
             privacy_blocked: Arc::new(DashSet::new()),
-            streams: Arc::new(DashMap::new()),
+            streams: Arc::new(DashMap::with_shard_amount(8)),
             journal: super::privacy_journal::PrivacyJournal::new(&paths.data),
         }
     }
@@ -861,7 +861,7 @@ impl Assistant {
         false
     }
 
-    pub(crate) async fn handle_event(&self, ctx: &RuntimeEventContext<'_>) -> bool {
+    pub(crate) async fn handle_event(&self, ctx: &RuntimeEventContext) -> bool {
         let Some(event) = &ctx.domain_event else {
             return false;
         };
@@ -1015,7 +1015,7 @@ impl Assistant {
     )]
     async fn platform_message(
         &self,
-        ctx: &RuntimeEventContext<'_>,
+        ctx: &RuntimeEventContext,
         bot: &nuono_domain::BotIdentity,
         account_id: i64,
         sender: nuono_domain::IdentityRef,
@@ -1110,11 +1110,7 @@ impl Assistant {
     }
 
     /// 处理网页对话中未命中插件或系统指令的消息，复用个人助手的角色卡、跨端记忆与额度控制。
-    pub(crate) async fn handle_web_chat_event(
-        &self,
-        ctx: &RuntimeEventContext<'_>,
-        account_id: i64,
-    ) {
+    pub(crate) async fn handle_web_chat_event(&self, ctx: &RuntimeEventContext, account_id: i64) {
         let raw_text = ctx
             .domain_event
             .as_ref()

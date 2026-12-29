@@ -144,6 +144,36 @@ impl Database {
         .await?;
 
         tx.commit().await?;
+        if ordered.iter().any(|table| table == "nuono_filter_rules") {
+            self.invalidate_filter_cache().await;
+        }
+        if !sync.updated_plugins.is_empty()
+            || !sync.reset_plugins.is_empty()
+            || ordered.iter().any(|table| {
+                matches!(
+                    table.as_str(),
+                    "nuono_plugins"
+                        | "nuono_plugin_overrides"
+                        | "nuono_plugin_scope_targets"
+                        | "nuono_runtime_secrets"
+                        | "nuono_global_configs"
+                )
+            })
+        {
+            self.invalidate_plugin_control_plane();
+        }
+        if ordered
+            .iter()
+            .any(|table| matches!(table.as_str(), "nuono_groups" | "nuono_group_bots"))
+        {
+            self.invalidate_group_cache();
+        }
+        if ordered
+            .iter()
+            .any(|table| matches!(table.as_str(), "nuono_users" | "nuono_platform_identities"))
+        {
+            self.identity_cache.invalidate_all();
+        }
 
         Ok(DropTablesResult {
             dropped_tables: ordered,
@@ -240,6 +270,33 @@ impl Database {
         .await?;
 
         tx.commit().await?;
+        if ordered.iter().any(|table| table == "nuono_filter_rules") {
+            self.invalidate_filter_cache().await;
+        }
+        if ordered.iter().any(|table| {
+            matches!(
+                table.as_str(),
+                "nuono_plugins"
+                    | "nuono_plugin_overrides"
+                    | "nuono_plugin_scope_targets"
+                    | "nuono_runtime_secrets"
+                    | "nuono_global_configs"
+            )
+        }) {
+            self.invalidate_plugin_control_plane();
+        }
+        if ordered
+            .iter()
+            .any(|table| matches!(table.as_str(), "nuono_groups" | "nuono_group_bots"))
+        {
+            self.invalidate_group_cache();
+        }
+        if ordered
+            .iter()
+            .any(|table| matches!(table.as_str(), "nuono_users" | "nuono_platform_identities"))
+        {
+            self.identity_cache.invalidate_all();
+        }
 
         Ok(TruncateTablesResult {
             truncated_tables: ordered,

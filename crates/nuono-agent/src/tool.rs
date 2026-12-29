@@ -86,7 +86,7 @@ impl ToolRegistry {
     /// 所有会话和审批共享的工具并发上限，默认 4，范围 1..=64。
     pub fn with_concurrency_limit(limit: usize) -> Result<Self> {
         Ok(Self {
-            tools: DashMap::new(),
+            tools: DashMap::with_shard_amount(8),
             scheduler: ToolScheduler::new(limit)?,
         })
     }

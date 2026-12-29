@@ -264,10 +264,10 @@ CREATE TABLE nuono_agent_memory_embeddings (
     model_revision TEXT NOT NULL CHECK (length(CAST(model_revision AS BLOB)) BETWEEN 1 AND 128),
     content_fingerprint TEXT NOT NULL CHECK (length(content_fingerprint) = 64),
     dimensions INTEGER NOT NULL CHECK (dimensions BETWEEN 1 AND 4096),
-    vector_json TEXT NOT NULL CHECK (length(CAST(vector_json AS BLOB)) <= 65536 AND json_valid(vector_json)),
+    vector_blob BLOB NOT NULL CHECK (length(vector_blob) = dimensions * 4),
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (memory_id, model_id),
-    CHECK (instr(model_name, char(0)) = 0 AND instr(model_revision, char(0)) = 0 AND instr(content_fingerprint, char(0)) = 0 AND instr(vector_json, char(0)) = 0)
+    CHECK (instr(model_name, char(0)) = 0 AND instr(model_revision, char(0)) = 0 AND instr(content_fingerprint, char(0)) = 0)
 ) STRICT;
 
 CREATE TABLE nuono_agent_memory_graphs (

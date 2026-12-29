@@ -40,12 +40,7 @@ mod tests {
             )
             .await
             .unwrap();
-        db.orm()
-            .execute_raw(sea_orm::Statement::from_sql_and_values(
-                db.backend(),
-                "UPDATE nuono_groups SET enabled = $1 WHERE id = $2",
-                [false.into(), group.id.into()],
-            ))
+        nuono_app::groups::GroupStore::toggle_group(&db, group.id, false)
             .await
             .unwrap();
         event["group_id"] = "30003".into();

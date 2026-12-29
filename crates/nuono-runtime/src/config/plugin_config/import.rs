@@ -300,6 +300,7 @@ impl PluginConfigManager {
             .write()
             .await
             .insert(name.into(), saved.config_version);
+        self.invalidate_site_runtime_cache();
         self.migration_candidates.lock().await.remove(name);
         self.load_database(name, &schema).await?;
         let archive = self

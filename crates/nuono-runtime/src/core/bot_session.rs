@@ -332,7 +332,7 @@ impl BotSessionManager {
     /// 创建新的 BotSessionManager
     pub fn new() -> Self {
         Self {
-            sessions: DashMap::new(),
+            sessions: DashMap::with_shard_amount(8),
         }
     }
 

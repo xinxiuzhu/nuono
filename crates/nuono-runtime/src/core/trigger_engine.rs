@@ -101,8 +101,13 @@ pub struct TriggerMatch {
 }
 
 impl TriggerMatch {
-    fn from_trigger(trigger: &BusinessTrigger, event: &Event) -> Self {
-        let (command, text, regex_group, regex_dict) = extract_command(trigger, event);
+    fn from_trigger(
+        trigger: &BusinessTrigger,
+        compiled_regex: Option<&Regex>,
+        event: &Event,
+    ) -> Self {
+        let (command, text, regex_group, regex_dict) =
+            extract_command(trigger, compiled_regex, event);
         Self {
             trigger_id: trigger.id.clone(),
             plugin_name: trigger.plugin_name.clone(),
@@ -120,23 +125,37 @@ impl TriggerMatch {
     }
 }
 
+fn compile_trigger_regex(trigger: &BusinessTrigger) -> Option<Regex> {
+    (trigger.trigger_type == BusinessTriggerType::Regex)
+        .then(|| Regex::new(&trigger.keyword).ok())
+        .flatten()
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct TriggerEngine {
     triggers: Vec<BusinessTrigger>,
+    /// 与 `triggers` 等长的预编译正则缓存，避免每条消息重复编译正则。
+    compiled_regexes: Vec<Option<Regex>>,
 }
 
 impl TriggerEngine {
     pub fn new() -> Self {
         Self {
             triggers: Vec::new(),
+            compiled_regexes: Vec::new(),
         }
     }
 
     pub fn with_triggers(triggers: Vec<BusinessTrigger>) -> Self {
-        Self { triggers }
+        let compiled_regexes = triggers.iter().map(compile_trigger_regex).collect();
+        Self {
+            triggers,
+            compiled_regexes,
+        }
     }
 
     pub fn register(&mut self, trigger: BusinessTrigger) {
+        self.compiled_regexes.push(compile_trigger_regex(&trigger));
         self.triggers.push(trigger);
     }
 
@@ -148,8 +167,11 @@ impl TriggerEngine {
         let mut matches = self
             .triggers
             .iter()
-            .filter(|trigger| check_trigger(trigger, event))
-            .map(|trigger| TriggerMatch::from_trigger(trigger, event))
+            .zip(&self.compiled_regexes)
+            .filter_map(|(trigger, compiled)| {
+                let regex = compiled.as_ref();
+                match_trigger(trigger, regex, event)
+            })
             .collect::<Vec<_>>();
 
         matches.sort_by(|a, b| {
@@ -164,7 +186,66 @@ impl TriggerEngine {
     }
 }
 
+/// 合并检查与提取路径：正则触发器仅执行一次匹配并复用捕获组，非正则路径全程零 `format!` 分配。
+fn match_trigger(
+    trigger: &BusinessTrigger,
+    compiled_regex: Option<&Regex>,
+    event: &Event,
+) -> Option<TriggerMatch> {
+    if trigger.to_me && !event.is_tome {
+        return None;
+    }
+
+    if trigger.trigger_type == BusinessTriggerType::Regex {
+        let msg = event.raw_text.as_str();
+        if msg.is_empty() {
+            return None;
+        }
+        let text_for_match = msg.strip_prefix(&trigger.prefix)?;
+        let regex = compiled_regex?;
+        let captures = regex.captures(text_for_match)?;
+        let mut regex_group = Vec::with_capacity(captures.len().saturating_sub(1));
+        for capture in captures.iter().skip(1) {
+            regex_group.push(capture.map(|m| m.as_str().to_owned()).unwrap_or_default());
+        }
+        let command = regex_group.join("|");
+        let mut regex_dict = HashMap::new();
+        for name in regex.capture_names().flatten() {
+            if let Some(value) = captures.name(name) {
+                regex_dict.insert(name.to_owned(), value.as_str().to_owned());
+            }
+        }
+        let text = regex.split(msg).collect::<Vec<_>>().join("|");
+        return Some(TriggerMatch {
+            trigger_id: trigger.id.clone(),
+            plugin_name: trigger.plugin_name.clone(),
+            service_name: trigger.service_name.clone(),
+            trigger_type: trigger.trigger_type,
+            keyword: trigger.keyword.clone(),
+            prefix: trigger.prefix.clone(),
+            command,
+            text,
+            regex_group,
+            regex_dict,
+            block: trigger.block,
+            priority: trigger.priority,
+        });
+    }
+
+    check_trigger_with_regex(trigger, compiled_regex, event)
+        .then(|| TriggerMatch::from_trigger(trigger, compiled_regex, event))
+}
+
 pub fn check_trigger(trigger: &BusinessTrigger, event: &Event) -> bool {
+    let compiled = compile_trigger_regex(trigger);
+    check_trigger_with_regex(trigger, compiled.as_ref(), event)
+}
+
+fn check_trigger_with_regex(
+    trigger: &BusinessTrigger,
+    compiled_regex: Option<&Regex>,
+    event: &Event,
+) -> bool {
     if trigger.to_me && !event.is_tome {
         return false;
     }
@@ -183,26 +264,27 @@ pub fn check_trigger(trigger: &BusinessTrigger, event: &Event) -> bool {
     }
 
     match trigger.trigger_type {
-        BusinessTriggerType::Prefix => {
-            msg.starts_with(&format!("{}{}", trigger.prefix, trigger.keyword))
-                && !check_fullmatch(&trigger.keyword, &trigger.prefix, msg)
-        }
-        BusinessTriggerType::Command => {
-            let command = format!("{}{}", trigger.prefix, trigger.keyword);
-            msg.starts_with(&command) && msg.get(command.len()..).is_some_and(command_boundary_ok)
-        }
+        BusinessTriggerType::Prefix => msg
+            .strip_prefix(&trigger.prefix)
+            .and_then(|rest| rest.strip_prefix(&trigger.keyword))
+            .is_some_and(|tail| !tail.is_empty()),
+        BusinessTriggerType::Command => msg
+            .strip_prefix(&trigger.prefix)
+            .and_then(|rest| rest.strip_prefix(&trigger.keyword))
+            .is_some_and(command_boundary_ok),
         BusinessTriggerType::Suffix => {
             msg.starts_with(&trigger.prefix)
                 && msg.ends_with(&trigger.keyword)
                 && !check_fullmatch(&trigger.keyword, &trigger.prefix, msg)
         }
         BusinessTriggerType::Keyword => {
-            msg.contains(&trigger.keyword) && msg.starts_with(&trigger.prefix)
+            msg.starts_with(&trigger.prefix) && msg.contains(&trigger.keyword)
         }
         BusinessTriggerType::FullMatch => check_fullmatch(&trigger.keyword, &trigger.prefix, msg),
-        BusinessTriggerType::Regex => {
-            regex_matches_with_prefix(&trigger.keyword, &trigger.prefix, msg)
-        }
+        BusinessTriggerType::Regex => msg
+            .strip_prefix(&trigger.prefix)
+            .zip(compiled_regex)
+            .is_some_and(|(text, regex)| regex.is_match(text)),
         BusinessTriggerType::File | BusinessTriggerType::Message => unreachable!(),
     }
 }
@@ -216,7 +298,7 @@ fn command_boundary_ok(rest: &str) -> bool {
 }
 
 fn check_fullmatch(keyword: &str, prefix: &str, msg: &str) -> bool {
-    msg == format!("{prefix}{keyword}") && msg.starts_with(prefix)
+    msg.strip_prefix(prefix) == Some(keyword)
 }
 
 fn check_file(file_type: &str, event: &Event) -> bool {
@@ -230,6 +312,7 @@ fn check_file(file_type: &str, event: &Event) -> bool {
 
 fn extract_command(
     trigger: &BusinessTrigger,
+    compiled_regex: Option<&Regex>,
     event: &Event,
 ) -> (String, String, Vec<String>, HashMap<String, String>) {
     if trigger.trigger_type != BusinessTriggerType::Regex {
@@ -240,20 +323,25 @@ fn extract_command(
         return (trigger.keyword.clone(), text, Vec::new(), HashMap::new());
     }
 
-    let mut text_for_match = event.raw_text.clone();
-    if !trigger.prefix.is_empty() {
-        text_for_match = text_for_match.replacen(&trigger.prefix, "", 1);
-    }
+    let text_for_match = event
+        .raw_text
+        .strip_prefix(&trigger.prefix)
+        .unwrap_or(event.raw_text.as_str());
 
-    let Some(regex) = Regex::new(&trigger.keyword).ok() else {
-        return (String::new(), text_for_match, Vec::new(), HashMap::new());
+    let Some(regex) = compiled_regex else {
+        return (
+            String::new(),
+            text_for_match.to_owned(),
+            Vec::new(),
+            HashMap::new(),
+        );
     };
 
     let mut regex_group = Vec::new();
     let mut regex_dict = HashMap::new();
     let mut command = String::new();
 
-    if let Some(captures) = regex.captures(&text_for_match) {
+    if let Some(captures) = regex.captures(text_for_match) {
         for capture in captures.iter().skip(1) {
             regex_group.push(capture.map(|m| m.as_str().to_string()).unwrap_or_default());
         }
@@ -266,22 +354,8 @@ fn extract_command(
         }
     }
 
-    let parts = regex
-        .split(&event.raw_text)
-        .map(|s| s.to_string())
-        .collect::<Vec<_>>();
-    (command, parts.join("|"), regex_group, regex_dict)
-}
-
-fn regex_matches_with_prefix(pattern: &str, prefix: &str, msg: &str) -> bool {
-    if !msg.starts_with(prefix) {
-        return false;
-    }
-    let Ok(regex) = Regex::new(pattern) else {
-        return false;
-    };
-    let text = msg.replacen(prefix, "", 1);
-    regex.find(&text).is_some()
+    let text = regex.split(&event.raw_text).collect::<Vec<_>>().join("|");
+    (command, text, regex_group, regex_dict)
 }
 
 #[cfg(test)]

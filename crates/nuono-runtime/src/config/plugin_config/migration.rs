@@ -46,6 +46,7 @@ impl PluginConfigManager {
             }
             self.failed_schemas.write().await.remove(name);
             self.schemas.write().await.insert(name.to_owned(), schema);
+            self.invalidate_site_runtime_cache();
             self.migration_candidates.lock().await.remove(name);
             return Ok(());
         }

@@ -127,7 +127,7 @@ pub(crate) struct BurstDebouncer<P> {
 impl<P> Default for BurstDebouncer<P> {
     fn default() -> Self {
         Self {
-            slots: Arc::new(DashMap::new()),
+            slots: Arc::new(DashMap::with_shard_amount(16)),
             next_generation: AtomicU64::new(1),
         }
     }

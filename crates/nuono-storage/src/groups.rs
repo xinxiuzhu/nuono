@@ -9,11 +9,222 @@ use sea_orm::{
     ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, Set, Statement,
     sea_query::OnConflict,
 };
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{
+    Arc, Mutex, RwLock,
+    atomic::{AtomicU64, Ordering},
+};
 
 pub use crate::group_sync::GroupBotRow;
 pub use groups::Model as Group;
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// 进程内群对象缓存上限（按最近使用淘汰）。
+const GROUP_CACHE_CAPACITY: usize = 8_192;
+/// 进程内「群-机器人存在关系」去重缓存总条目上限，超出时淘汰最旧一半。
+const KNOWN_GROUP_BOTS_CAPACITY: usize = 16_384;
+
+#[derive(Debug, Default)]
+struct GroupLruInner {
+    tick: u64,
+    by_key: HashMap<GroupIdentity, (u64, Group)>,
+    by_tick: BTreeMap<u64, GroupIdentity>,
+}
+
+#[derive(Debug)]
+struct CachedGroupBot {
+    platform: Box<str>,
+    bot_id: Box<str>,
+    seq: u64,
+}
+
+/// 与所有 `Database` 克隆共享的群对象与在群机器人存在关系缓存。
+///
+/// - `groups` 消除入站群消息对 `nuono_groups` 的重复查询；
+/// - `group_bots` 以 `group_id -> Vec<CachedGroupBot>` 存储，热路径只拿共享读锁且零堆分配，
+///   彻底消除每条群消息都触发 SQLite 全局写锁的 `INSERT INTO nuono_group_bots`。
+#[derive(Debug)]
+pub(crate) struct GroupCache {
+    group_epoch: AtomicU64,
+    groups: Mutex<GroupLruInner>,
+    group_bot_epoch: AtomicU64,
+    group_bot_seq: AtomicU64,
+    group_bots: RwLock<HashMap<i64, Vec<CachedGroupBot>>>,
+}
+
+impl GroupCache {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            group_epoch: AtomicU64::new(1),
+            groups: Mutex::new(GroupLruInner::default()),
+            group_bot_epoch: AtomicU64::new(1),
+            group_bot_seq: AtomicU64::new(1),
+            group_bots: RwLock::new(HashMap::new()),
+        })
+    }
+
+    pub(crate) fn group_epoch(&self) -> u64 {
+        self.group_epoch.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn group_bot_epoch(&self) -> u64 {
+        self.group_bot_epoch.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn get_group(&self, identity: &GroupIdentity) -> Option<Group> {
+        let mut guard = self.groups.lock().unwrap_or_else(|e| e.into_inner());
+        let (old_tick, value) = {
+            let entry = guard.by_key.get(identity)?;
+            (entry.0, entry.1.clone())
+        };
+        guard.tick = guard.tick.wrapping_add(1);
+        let new_tick = guard.tick;
+        guard.by_tick.remove(&old_tick);
+        guard.by_tick.insert(new_tick, identity.clone());
+        if let Some(entry) = guard.by_key.get_mut(identity) {
+            entry.0 = new_tick;
+        }
+        Some(value)
+    }
+
+    pub(crate) fn put_group_if_current(
+        &self,
+        epoch_before: u64,
+        identity: GroupIdentity,
+        group: Group,
+    ) {
+        let mut guard = self.groups.lock().unwrap_or_else(|e| e.into_inner());
+        if self.group_epoch.load(Ordering::Acquire) != epoch_before {
+            return;
+        }
+        if let Some((old_tick, _)) = guard.by_key.remove(&identity) {
+            guard.by_tick.remove(&old_tick);
+        }
+        while guard.by_key.len() >= GROUP_CACHE_CAPACITY {
+            if let Some((_, oldest_key)) = guard.by_tick.pop_first() {
+                guard.by_key.remove(&oldest_key);
+            } else {
+                break;
+            }
+        }
+        guard.tick = guard.tick.wrapping_add(1);
+        let tick = guard.tick;
+        guard.by_key.insert(identity.clone(), (tick, group));
+        guard.by_tick.insert(tick, identity);
+    }
+
+    pub(crate) fn invalidate_group_id(&self, group_id: i64) {
+        self.group_epoch.fetch_add(1, Ordering::AcqRel);
+        let mut guard = self.groups.lock().unwrap_or_else(|e| e.into_inner());
+        let victims: Vec<(GroupIdentity, u64)> = guard
+            .by_key
+            .iter()
+            .filter(|(_, (_, group))| group.id == group_id)
+            .map(|(k, (tick, _))| (k.clone(), *tick))
+            .collect();
+        for (key, tick) in victims {
+            guard.by_key.remove(&key);
+            guard.by_tick.remove(&tick);
+        }
+    }
+
+    pub(crate) fn invalidate_group_and_bots(&self, group_id: i64) {
+        self.invalidate_group_id(group_id);
+        self.group_bot_epoch.fetch_add(1, Ordering::AcqRel);
+        self.group_bots
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&group_id);
+    }
+
+    pub(crate) fn invalidate_all(&self) {
+        self.group_epoch.fetch_add(1, Ordering::AcqRel);
+        self.group_bot_epoch.fetch_add(1, Ordering::AcqRel);
+        let mut groups = self.groups.lock().unwrap_or_else(|e| e.into_inner());
+        groups.by_key.clear();
+        groups.by_tick.clear();
+        drop(groups);
+        self.group_bots
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    pub(crate) fn has_group_bot(&self, group_id: i64, platform: &str, bot_id: &str) -> bool {
+        let guard = self.group_bots.read().unwrap_or_else(|e| e.into_inner());
+        guard.get(&group_id).is_some_and(|entries| {
+            entries
+                .iter()
+                .any(|item| item.platform.as_ref() == platform && item.bot_id.as_ref() == bot_id)
+        })
+    }
+
+    pub(crate) fn record_group_bot_if_current(
+        &self,
+        epoch_before: u64,
+        group_id: i64,
+        platform: &str,
+        bot_id: &str,
+    ) {
+        let mut guard = self.group_bots.write().unwrap_or_else(|e| e.into_inner());
+        if self.group_bot_epoch.load(Ordering::Acquire) != epoch_before {
+            return;
+        }
+        let entries = guard.entry(group_id).or_default();
+        if entries
+            .iter()
+            .any(|item| item.platform.as_ref() == platform && item.bot_id.as_ref() == bot_id)
+        {
+            return;
+        }
+        let seq = self.group_bot_seq.fetch_add(1, Ordering::Relaxed);
+        entries.push(CachedGroupBot {
+            platform: Box::from(platform),
+            bot_id: Box::from(bot_id),
+            seq,
+        });
+
+        let total: usize = guard.values().map(Vec::len).sum();
+        if total > KNOWN_GROUP_BOTS_CAPACITY {
+            let mut seqs: Vec<u64> = guard
+                .values()
+                .flat_map(|list| list.iter().map(|item| item.seq))
+                .collect();
+            let mid = seqs.len() / 2;
+            let (_, threshold, _) = seqs.select_nth_unstable(mid);
+            let cutoff = *threshold;
+            guard.retain(|_, list| {
+                list.retain(|item| item.seq > cutoff);
+                !list.is_empty()
+            });
+        }
+    }
+
+    pub(crate) fn remove_group_bot(&self, group_id: i64, platform: &str, bot_id: &str) {
+        self.group_bot_epoch.fetch_add(1, Ordering::AcqRel);
+        let mut guard = self.group_bots.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(entries) = guard.get_mut(&group_id) {
+            entries.retain(|item| {
+                !(item.platform.as_ref() == platform && item.bot_id.as_ref() == bot_id)
+            });
+            if entries.is_empty() {
+                guard.remove(&group_id);
+            }
+        }
+    }
+
+    pub(crate) fn invalidate_bot_groups(&self, platform: &str, bot_id: &str) {
+        self.group_bot_epoch.fetch_add(1, Ordering::AcqRel);
+        let mut guard = self.group_bots.write().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|_, entries| {
+            entries.retain(|item| {
+                !(item.platform.as_ref() == platform && item.bot_id.as_ref() == bot_id)
+            });
+            !entries.is_empty()
+        });
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct GroupIdentity {
     pub platform: String,
     pub namespace: String,
@@ -84,8 +295,8 @@ impl GroupIdentity {
 /// 会话入站准入评估结果，用于区分管理员手动禁用与部署级服务准入策略拒绝。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConversationAccess {
-    /// 允许正常进入事件管线（私聊，或群已开启且服务权益有效）。
-    Allowed,
+    /// 允许正常进入事件管线（私聊 `group_id` 为 `None`，群聊附带已解析的规范群 ID 供后续复用）。
+    Allowed { group_id: Option<i64> },
     /// 群已被管理员手动关闭，必须彻底静默阻断。
     Disabled,
     /// 群本身已开启，但被部署级服务权益策略拒绝（附带完整判定结果）。
@@ -170,6 +381,15 @@ impl Database {
             .await
     }
 
+    /// 主动失效全部群对象与在群机器人缓存。
+    pub fn invalidate_group_cache(&self) {
+        self.group_cache.invalidate_all();
+    }
+
+    pub(crate) fn invalidate_group_cache_for_id(&self, group_id: i64) {
+        self.group_cache.invalidate_group_id(group_id);
+    }
+
     /// 检查会话是否启用，并在群组首次建档或当前名称为空时顺手回填群名与在群机器人归属。
     pub async fn is_conversation_enabled_with_context(
         &self,
@@ -180,7 +400,7 @@ impl Database {
         Ok(matches!(
             self.conversation_access_with_context(conversation, display_name, bot)
                 .await?,
-            ConversationAccess::Allowed
+            ConversationAccess::Allowed { .. }
         ))
     }
 
@@ -192,7 +412,7 @@ impl Database {
         bot: Option<(&str, &str)>,
     ) -> Result<ConversationAccess> {
         let Some(identity) = GroupIdentity::from_conversation(conversation)? else {
-            return Ok(ConversationAccess::Allowed);
+            return Ok(ConversationAccess::Allowed { group_id: None });
         };
         let group = self.ensure_group(&identity, display_name).await?;
         if let Some((platform, bot_id)) = bot {
@@ -202,12 +422,16 @@ impl Database {
             return Ok(ConversationAccess::Disabled);
         }
         if !nuono_app::entitlement::has_entitlement_provider() {
-            return Ok(ConversationAccess::Allowed);
+            return Ok(ConversationAccess::Allowed {
+                group_id: Some(group.id),
+            });
         }
         let query = nuono_app::entitlement::GroupEntitlementQuery::for_group(group.id);
         let decision = nuono_app::entitlement::check_group_entitlement(&query).await;
         if decision.is_allowed() {
-            Ok(ConversationAccess::Allowed)
+            Ok(ConversationAccess::Allowed {
+                group_id: Some(group.id),
+            })
         } else {
             Ok(ConversationAccess::EntitlementDenied {
                 group_id: group.id,
@@ -313,6 +537,8 @@ impl Database {
         ))
         .await?;
         tx.commit().await?;
+        self.group_cache.invalidate_group_and_bots(group_id);
+        self.invalidate_plugin_control_plane();
         Ok(group)
     }
 
@@ -342,6 +568,12 @@ impl Database {
             return Err(NuonoError::Validation("群身份不完整".into()));
         }
         let clean_name = sanitize_group_display_name(display_name);
+        if let Some(cached) = self.group_cache.get_group(identity)
+            && (!cached.display_name.trim().is_empty() || clean_name.is_empty())
+        {
+            return Ok(cached);
+        }
+        let epoch_before = self.group_cache.group_epoch();
         if let Some(existing) = identity.query().one(self.orm()).await? {
             if existing.display_name.trim().is_empty() && !clean_name.is_empty() {
                 let now = chrono::Utc::now().timestamp_millis();
@@ -352,10 +584,13 @@ impl Database {
                         [clean_name.into(), now.into(), existing.id.into()],
                     ))
                     .await?;
+                self.group_cache.invalidate_group_id(existing.id);
                 if let Some(updated) = self.group_by_id(existing.id).await? {
                     return Ok(updated);
                 }
             }
+            self.group_cache
+                .put_group_if_current(epoch_before, identity.clone(), existing.clone());
             return Ok(existing);
         }
         let default_enabled = self.new_group_default_enabled().await?;
@@ -386,11 +621,15 @@ impl Database {
         )
         .exec_without_returning(self.orm())
         .await?;
-        identity
+        let epoch_after_insert = self.group_cache.group_epoch();
+        let group = identity
             .query()
             .one(self.orm())
             .await?
-            .ok_or_else(|| NuonoError::NotFound("群对象初始化失败".into()))
+            .ok_or_else(|| NuonoError::NotFound("群对象初始化失败".into()))?;
+        self.group_cache
+            .put_group_if_current(epoch_after_insert, identity.clone(), group.clone());
+        Ok(group)
     }
 
     pub async fn all_groups(&self) -> Result<Vec<Group>> {
@@ -583,7 +822,12 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(access, ConversationAccess::Allowed);
+        assert_eq!(
+            access,
+            ConversationAccess::Allowed {
+                group_id: Some(existing.id)
+            }
+        );
 
         let updated = db.group_for_onebot("1053444860").await.unwrap().unwrap();
         assert_eq!(updated.display_name, expected);
@@ -742,6 +986,56 @@ mod tests {
         assert_eq!(refreshed.display_name, "测试群");
         assert_eq!(refreshed.member_count, Some(58));
         assert_eq!(refreshed.max_member_count, Some(500));
+
+        db.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn group_and_bot_caches_skip_redundant_writes_and_invalidate_on_mutations() {
+        let db = crate::test_support::test_db(2).await;
+        let identity = GroupIdentity::onebot("88001");
+        let group = db.ensure_group(&identity, "缓存群").await.unwrap();
+        assert!(group.enabled);
+
+        // 首次登记在群机器人写入库并写入去重缓存；移除后应清除缓存并允许再次落库。
+        db.record_group_bot(group.id, "onebot", "bot-1")
+            .await
+            .unwrap();
+        assert!(db.group_cache.has_group_bot(group.id, "onebot", "bot-1"));
+        assert!(
+            db.remove_group_bot(group.id, "onebot", "bot-1")
+                .await
+                .unwrap()
+        );
+        assert!(!db.group_cache.has_group_bot(group.id, "onebot", "bot-1"));
+        db.record_group_bot(group.id, "onebot", "bot-1")
+            .await
+            .unwrap();
+        assert_eq!(
+            db.list_group_bots(&[group.id])
+                .await
+                .unwrap()
+                .get(&group.id)
+                .map(Vec::len),
+            Some(1)
+        );
+
+        // 覆盖同步踢出旧群时，同步清除对应机器人的在群缓存。
+        db.replace_bot_groups("onebot", "bot-1", &[]).await.unwrap();
+        assert!(!db.group_cache.has_group_bot(group.id, "onebot", "bot-1"));
+
+        // 切换群开关与改名均实时失效群缓存。
+        nuono_app::groups::GroupStore::toggle_group(&db, group.id, false)
+            .await
+            .unwrap();
+        let toggled = db.ensure_group(&identity, "").await.unwrap();
+        assert!(!toggled.enabled);
+
+        nuono_app::groups::GroupStore::rename_group(&db, group.id, "已改名")
+            .await
+            .unwrap();
+        let renamed = db.ensure_group(&identity, "").await.unwrap();
+        assert_eq!(renamed.display_name, "已改名");
 
         db.shutdown().await.unwrap();
     }

@@ -463,6 +463,7 @@ impl Database {
         tx.commit().await?;
         self.invalidate_identity_cache_for_user(source.id);
         self.invalidate_identity_cache_for_user(target.id);
+        self.invalidate_plugin_control_plane();
         Ok(receipt.into())
     }
 

@@ -317,16 +317,19 @@ impl AdmissionFixture {
 
     async fn dispatch_rules(&self, text: &str, user: i64) -> crate::core::handler::HandleResult {
         let (sender, _receiver) = mpsc::channel(32);
+        let route = crate::core::RuntimeBotRoute::new("onebot", "42", "42");
+        let sink = Arc::new(crate::core::runtime_transport::OneBotChannelSink::new(
+            sender,
+            Arc::new(crate::core::ApiClient::new()),
+        ));
+        let transport: Arc<dyn crate::core::transport::ActionTransport> =
+            Arc::new(crate::core::runtime_transport::SinkTransport::new(&route, 0, sink).unwrap());
+        let event = Self::message(text, user);
         self.h
             .host
             .test_group_snapshot(
                 Some("100"),
-                self.handler.handle_event(
-                    42,
-                    &Self::message(text, user).to_string(),
-                    Some(sender),
-                    None,
-                ),
+                self.handler.handle_event(42, &event, Some(transport)),
             )
             .await
             .unwrap()

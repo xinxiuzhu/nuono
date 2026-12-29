@@ -681,13 +681,17 @@ async fn fetch_remote_model_list(
         ]);
     }
 
-    // 禁用自动重定向，防止 302 跳转将鉴权密钥转发至第三方地址。
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build();
-    let client = match client {
+    // 禁用自动重定向，防止 302 跳转将鉴权密钥转发至第三方地址，并复用进程内连接池。
+    static NO_REDIRECT_CLIENT: std::sync::LazyLock<std::result::Result<reqwest::Client, String>> =
+        std::sync::LazyLock::new(|| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|e| e.to_string())
+        });
+    let client = match NO_REDIRECT_CLIENT.as_ref() {
         Ok(c) => c,
-        Err(e) => return ApiResponse::from_err(&NuonoError::Internal(e.to_string())),
+        Err(e) => return ApiResponse::from_err(&NuonoError::Internal(e.clone())),
     };
 
     let api_key = api_key.trim();

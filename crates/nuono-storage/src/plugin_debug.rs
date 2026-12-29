@@ -376,6 +376,7 @@ impl Database {
             ))
             .await?;
             tx.commit().await?;
+            self.invalidate_plugin_control_plane();
         }
 
         if purge_config {
@@ -457,6 +458,7 @@ impl Database {
             .await?;
 
             tx.commit().await?;
+            self.invalidate_plugin_control_plane();
         }
 
         Ok(result)

@@ -324,6 +324,7 @@ impl Database {
             }
         }
         tx.commit().await?;
+        self.invalidate_plugin_control_plane();
         Ok(PluginConfigurationUpgradeOutcome {
             upgraded: version_changed,
             pruned_keys: output.pruned_keys,
@@ -474,6 +475,7 @@ impl Database {
         )
         .await?;
         tx.commit().await?;
+        self.invalidate_plugin_control_plane();
         Ok(revision)
     }
 }

@@ -340,8 +340,37 @@ pub(crate) fn rewrite_github_url(url: &str, github_mirror: Option<&str>) -> Stri
     }
 }
 
-/// 构造插件商店与 README 请求专用 HTTPS 客户端；若配置了更新专用代理则仅绑定到该客户端。
+/// 构造插件商店与 README 请求专用 HTTPS 客户端；未配置专用代理时按 `(超时, 重定向提示)` 复用进程内连接池，避免重复初始化 TLS 根证书校验器。
 pub(crate) fn build_store_http_client(
+    timeout: Duration,
+    redirect_error: &'static str,
+    proxy_url: Option<&str>,
+) -> Result<reqwest::Client, String> {
+    let proxy_url = proxy_url.map(str::trim).filter(|value| !value.is_empty());
+    if proxy_url.is_none() {
+        static POOLED: std::sync::LazyLock<
+            std::sync::Mutex<std::collections::HashMap<(Duration, &'static str), reqwest::Client>>,
+        > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+        let key = (timeout, redirect_error);
+        if let Some(client) = POOLED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned()
+        {
+            return Ok(client);
+        }
+        let client = build_store_http_client_uncached(timeout, redirect_error, None)?;
+        POOLED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, client.clone());
+        return Ok(client);
+    }
+    build_store_http_client_uncached(timeout, redirect_error, proxy_url)
+}
+
+fn build_store_http_client_uncached(
     timeout: Duration,
     redirect_error: &'static str,
     proxy_url: Option<&str>,
@@ -358,7 +387,7 @@ pub(crate) fn build_store_http_client(
             }
             attempt.follow()
         }));
-    if let Some(proxy_url) = proxy_url.map(str::trim).filter(|value| !value.is_empty()) {
+    if let Some(proxy_url) = proxy_url {
         let proxy = reqwest::Proxy::all(proxy_url)
             .map_err(|error| format!("无效的更新专用代理地址: {error}"))?;
         builder = builder.proxy(proxy);

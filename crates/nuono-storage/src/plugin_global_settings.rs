@@ -120,6 +120,7 @@ impl Database {
         )
         .await?;
         tx.commit().await?;
+        self.invalidate_plugin_control_plane();
         Ok(row)
     }
     /// 保存插件全局配置（`actor = None` 仅保留给受信任的插件生命周期与 SDK 内部代码调用；HTTP 管理接口必须传入具体管理员账号 ID）。
@@ -251,6 +252,7 @@ impl Database {
         purge_unused_plugin_secrets_on(&tx, plugin).await?;
         crate::db::append_audit_on(&tx,crate::db::AuditEvent{actor_user_id:actor,actor_plugin_id:if actor.is_none(){Some(plugin)}else{None},action:"plugin.config.update",result:"success",subject_user_id:None,group_id:None,operation_id:None,details:serde_json::json!({"plugin_id":plugin,"revision":revision.to_string(),"secret_fields":secret_fields})}).await?;
         tx.commit().await?;
+        self.invalidate_plugin_control_plane();
         Ok(revision)
     }
 }

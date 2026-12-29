@@ -67,6 +67,89 @@ pub async fn resolve_with_scope_target(
     .await
 }
 
+/// 将单条群/个人覆盖补丁叠加到站点默认 JSON 值上，返回最终值以及是否修改了服务配置字段。
+fn apply_override_patch(
+    plugin: &str,
+    schema: &crate::config::schema::ConfigSchema,
+    field_policy: &nuono_storage::plugins::PluginOverrideFieldPolicy,
+    target: Option<OverrideTarget>,
+    values: &mut serde_json::Value,
+    row: &nuono_storage::plugin_overrides::Override,
+) -> Result<bool> {
+    let object = values
+        .as_object_mut()
+        .ok_or_else(|| NuonoError::ConfigValidation("全局配置不是对象".into()))?;
+    let mut has_service_override = false;
+    for (is_service_patch, raw) in [
+        (false, &row.config_patch_json),
+        (true, &row.service_patch_json),
+    ] {
+        if raw.trim().is_empty() || raw == "{}" {
+            continue;
+        }
+        let patch: serde_json::Map<String, serde_json::Value> = serde_json::from_str(raw)?;
+        for (key, value) in patch {
+            let Some(field) = schema.get(&key) else {
+                tracing::warn!(
+                    plugin,
+                    key = %key,
+                    ?target,
+                    "分支覆盖字段已不在当前插件声明中，已忽略并回落到站点默认"
+                );
+                continue;
+            };
+            let scope_permitted = match target {
+                Some(OverrideTarget::User(_)) => {
+                    field.user_scoped() && field_policy.allows_user_field(&key)
+                }
+                Some(OverrideTarget::Group(_)) => {
+                    field.group_scoped() && field_policy.allows_group_field(&key)
+                }
+                None => false,
+            };
+            if !scope_permitted {
+                tracing::warn!(
+                    plugin,
+                    key = %key,
+                    ?target,
+                    "分支覆盖字段已不允许当前对象覆盖，已忽略并回落到站点默认"
+                );
+                continue;
+            }
+            let typed: ConfigValue = match serde_json::from_value(value.clone()) {
+                Ok(typed) => typed,
+                Err(error) => {
+                    tracing::warn!(
+                        plugin,
+                        key = %key,
+                        ?target,
+                        %error,
+                        "分支覆盖字段类型已不兼容，已忽略并回落到站点默认"
+                    );
+                    continue;
+                }
+            };
+            if let Err(error) =
+                crate::config::plugin_config::validate_config_value(&key, &typed, field)
+            {
+                tracing::warn!(
+                    plugin,
+                    key = %key,
+                    ?target,
+                    %error,
+                    "分支覆盖字段值不符合最新校验规则，已忽略并回落到站点默认"
+                );
+                continue;
+            }
+            if is_service_patch {
+                has_service_override = true;
+            }
+            object.insert(key, value);
+        }
+    }
+    Ok(has_service_override)
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "配置快照聚合了策略、字段策略、准入范围与覆盖行"
@@ -110,67 +193,7 @@ pub(crate) async fn resolve_snapshot(
             .get_schema(plugin)
             .await
             .ok_or_else(|| NuonoError::PluginNotFound(plugin.into()))?;
-        let object = values
-            .as_object_mut()
-            .ok_or_else(|| NuonoError::ConfigValidation("全局配置不是对象".into()))?;
-        for raw in [&row.config_patch_json, &row.service_patch_json] {
-            let patch: serde_json::Map<String, serde_json::Value> = serde_json::from_str(raw)?;
-            for (key, value) in patch {
-                let Some(field) = schema.get(&key) else {
-                    tracing::warn!(
-                        plugin,
-                        key = %key,
-                        ?target,
-                        "分支覆盖字段已不在当前插件声明中，已忽略并回落到站点默认"
-                    );
-                    continue;
-                };
-                let scope_permitted = match target {
-                    Some(OverrideTarget::User(_)) => {
-                        field.user_scoped() && field_policy.allows_user_field(&key)
-                    }
-                    Some(OverrideTarget::Group(_)) => {
-                        field.group_scoped() && field_policy.allows_group_field(&key)
-                    }
-                    None => false,
-                };
-                if !scope_permitted {
-                    tracing::warn!(
-                        plugin,
-                        key = %key,
-                        ?target,
-                        "分支覆盖字段已不允许当前对象覆盖，已忽略并回落到站点默认"
-                    );
-                    continue;
-                }
-                let typed: ConfigValue = match serde_json::from_value(value.clone()) {
-                    Ok(typed) => typed,
-                    Err(error) => {
-                        tracing::warn!(
-                            plugin,
-                            key = %key,
-                            ?target,
-                            %error,
-                            "分支覆盖字段类型已不兼容，已忽略并回落到站点默认"
-                        );
-                        continue;
-                    }
-                };
-                if let Err(error) =
-                    crate::config::plugin_config::validate_config_value(&key, &typed, field)
-                {
-                    tracing::warn!(
-                        plugin,
-                        key = %key,
-                        ?target,
-                        %error,
-                        "分支覆盖字段值不符合最新校验规则，已忽略并回落到站点默认"
-                    );
-                    continue;
-                }
-                object.insert(key, value);
-            }
-        }
+        apply_override_patch(plugin, &schema, &field_policy, target, &mut values, &row)?;
     }
     Ok(nuono_plugin::config::RuntimePluginConfiguration {
         values: Arc::new(values),
@@ -266,7 +289,7 @@ pub async fn resolve_event_scope_target(
 
 /// 判断插件在指定会话目标下是否允许对用户展示在帮助目录中。
 ///
-/// 与 `event_configurations` 共用同一套数据库准入范围与覆盖判定，覆盖未声明配置 schema 的插件，
+/// 与 `event_configurations` 共用同一套控制面快照与稀疏覆盖缓存，覆盖未声明配置 schema 的插件，
 /// 并自动过滤底层服务型插件（`PluginRole::Service`），避免把未开放给当前群聊/私聊的插件暴露出去。
 pub async fn is_plugin_visible_for_help(
     db: &Database,
@@ -276,37 +299,57 @@ pub async fn is_plugin_visible_for_help(
     if nuono_plugin::config::runtime_configuration(plugin).is_some_and(|cfg| !cfg.enabled) {
         return false;
     }
-    match db
-        .plugin_configuration_snapshot(plugin, scope_target.override_target())
-        .await
-    {
-        Ok((policy, _field_policy, _saved, scope, row)) => {
-            if policy.plugin_role == nuono_app::plugin_role::PluginRole::Service.as_str() {
-                return false;
-            }
-            if !policy.enabled {
-                return false;
-            }
-            let scope_allowed = match scope_target {
-                ScopeTarget::Group(group_id) => scope.allows_group(group_id),
-                ScopeTarget::Direct(user_id) => scope.allows_direct(user_id),
-                ScopeTarget::System => true,
-            };
-            if !scope_allowed {
-                return false;
-            }
-            let permitted = match scope_target.override_target() {
-                Some(OverrideTarget::User(_)) => policy.allow_user_overrides,
-                Some(OverrideTarget::Group(_)) => policy.allow_group_overrides,
-                None => false,
-            };
-            if permitted {
-                row.and_then(|item| item.enabled).unwrap_or(true)
-            } else {
-                true
-            }
+    let site = match db.plugin_site_snapshot().await {
+        Ok(site) => site,
+        Err(error) => {
+            tracing::warn!(plugin, %error, "核验插件帮助可见性失败，已按默认隐藏处理");
+            return false;
         }
-        Err(NuonoError::PluginNotFound(_)) => true,
+    };
+    let entry = match site.plugins.get(plugin) {
+        Some(nuono_storage::plugin_control_plane::PluginSiteRecord::Ready(entry)) => entry,
+        Some(nuono_storage::plugin_control_plane::PluginSiteRecord::Broken(error)) => {
+            tracing::warn!(plugin, %error, "插件配置快照损坏，帮助目录按默认隐藏处理");
+            return false;
+        }
+        None => return true,
+    };
+    if entry.policy.plugin_role == nuono_app::plugin_role::PluginRole::Service.as_str() {
+        return false;
+    }
+    if !entry.policy.enabled {
+        return false;
+    }
+    let scope_allowed = match scope_target {
+        ScopeTarget::Group(group_id) => entry.scope.allows_group(group_id),
+        ScopeTarget::Direct(user_id) => entry.scope.allows_direct(user_id),
+        ScopeTarget::System => true,
+    };
+    if !scope_allowed {
+        return false;
+    }
+    let permitted = match scope_target.override_target() {
+        Some(OverrideTarget::User(_)) => entry.policy.allow_user_overrides,
+        Some(OverrideTarget::Group(_)) => entry.policy.allow_group_overrides,
+        None => false,
+    };
+    if !permitted {
+        return true;
+    }
+    let Some(target) = scope_target.override_target() else {
+        return true;
+    };
+    match db.plugin_overrides_for_target(target).await {
+        Ok(overrides) => match overrides.get(plugin) {
+            Some(nuono_storage::plugin_control_plane::PluginOverrideRecord::Ready(row)) => {
+                row.enabled.unwrap_or(true)
+            }
+            Some(nuono_storage::plugin_control_plane::PluginOverrideRecord::Broken(error)) => {
+                tracing::warn!(plugin, %error, "插件覆盖记录损坏，帮助目录按默认隐藏处理");
+                false
+            }
+            None => true,
+        },
         Err(error) => {
             tracing::warn!(plugin, %error, "核验插件帮助可见性失败，已按默认隐藏处理");
             false
@@ -318,26 +361,202 @@ pub async fn event_configurations(
     db: &Database,
     manager: &PluginConfigManager,
     event: Option<&nuono_domain::DomainEvent>,
-) -> Result<HashMap<String, nuono_plugin::config::RuntimePluginConfiguration>> {
+) -> Result<nuono_plugin::config::RuntimeConfigurationScope> {
     let scope_target = resolve_event_scope_target(db, event).await?;
-    let mut configurations = HashMap::new();
-    for plugin in manager.list_configs().await {
-        let configuration =
-            match resolve_with_scope_target(db, manager, &plugin, scope_target).await {
-                Ok(value) => value,
-                Err(error) => {
-                    manager
-                        .set_runtime_error(&plugin, Some(error.to_string()))
-                        .await;
+    event_configurations_for_scope(db, manager, scope_target).await
+}
+
+/// 基于已解析的会话目标构建单次事件的插件运行时配置作用域。
+///
+/// 命中全站快照且无受限准入范围和目标覆盖时，直接 O(1) 复用共享 `Arc<HashMap>`，
+/// 零 SQL 查询、零 JSON 解析、零堆分配，并保留宿主前缀路由快路径与 `LiveConfig::snapshot()` 指针命中。
+pub async fn event_configurations_for_scope(
+    db: &Database,
+    manager: &PluginConfigManager,
+    scope_target: ScopeTarget,
+) -> Result<nuono_plugin::config::RuntimeConfigurationScope> {
+    let site = db.plugin_site_snapshot().await?;
+    let compiled = manager.site_runtime_configurations(&site).await;
+    let override_target = scope_target.override_target();
+
+    let need_overrides = match override_target {
+        Some(OverrideTarget::Group(_)) => site.any_group_overrides_allowed,
+        Some(OverrideTarget::User(_)) => site.any_user_overrides_allowed,
+        None => false,
+    };
+    let overrides = if need_overrides && let Some(target) = override_target {
+        Some(db.plugin_overrides_for_target(target).await?)
+    } else {
+        None
+    };
+
+    let has_target_overrides = overrides.as_ref().is_some_and(|map| !map.is_empty());
+    let has_scope_restriction = match scope_target {
+        ScopeTarget::Group(_) => site.any_restricted_group_scope,
+        ScopeTarget::Direct(_) => site.any_restricted_direct_scope,
+        ScopeTarget::System => false,
+    };
+
+    if !has_target_overrides && !has_scope_restriction {
+        return Ok(
+            nuono_plugin::config::RuntimeConfigurationScope::from_shared(
+                Arc::clone(&compiled.unconstrained_map),
+                false,
+            ),
+        );
+    }
+
+    let mut configurations = HashMap::with_capacity(compiled.entries.len());
+    let mut has_service_overrides = false;
+    let empty_json = Arc::new(serde_json::json!({}));
+
+    for (plugin, base) in &compiled.entries {
+        if !base.loaded_ok {
+            configurations.insert(
+                plugin.clone(),
+                nuono_plugin::config::RuntimePluginConfiguration {
+                    values: Arc::clone(&base.values),
+                    enabled: false,
+                },
+            );
+            continue;
+        }
+        let Some(nuono_storage::plugin_control_plane::PluginSiteRecord::Ready(site_entry)) =
+            site.plugins.get(plugin)
+        else {
+            configurations.insert(
+                plugin.clone(),
+                nuono_plugin::config::RuntimePluginConfiguration {
+                    values: Arc::clone(&empty_json),
+                    enabled: false,
+                },
+            );
+            continue;
+        };
+
+        let is_service =
+            site_entry.policy.plugin_role == nuono_app::plugin_role::PluginRole::Service.as_str();
+        let scope_allowed = if is_service {
+            true
+        } else {
+            match scope_target {
+                ScopeTarget::Group(group_id) => site_entry.scope.allows_group(group_id),
+                ScopeTarget::Direct(user_id) => site_entry.scope.allows_direct(user_id),
+                ScopeTarget::System => true,
+            }
+        };
+        let permitted = if is_service {
+            false
+        } else {
+            match override_target {
+                Some(OverrideTarget::User(_)) => site_entry.policy.allow_user_overrides,
+                Some(OverrideTarget::Group(_)) => site_entry.policy.allow_group_overrides,
+                None => false,
+            }
+        };
+
+        let override_record = if permitted {
+            overrides.as_ref().and_then(|map| map.get(plugin))
+        } else {
+            None
+        };
+
+        match override_record {
+            None => {
+                configurations.insert(
+                    plugin.clone(),
                     nuono_plugin::config::RuntimePluginConfiguration {
-                        values: Arc::new(serde_json::json!({})),
+                        values: Arc::clone(&base.values),
+                        enabled: base.site_enabled && scope_allowed,
+                    },
+                );
+            }
+            Some(nuono_storage::plugin_control_plane::PluginOverrideRecord::Broken(message)) => {
+                manager
+                    .set_runtime_error(plugin, Some(message.clone()))
+                    .await;
+                configurations.insert(
+                    plugin.clone(),
+                    nuono_plugin::config::RuntimePluginConfiguration {
+                        values: Arc::clone(&empty_json),
                         enabled: false,
+                    },
+                );
+            }
+            Some(nuono_storage::plugin_control_plane::PluginOverrideRecord::Ready(row)) => {
+                let enabled = base.site_enabled && scope_allowed && row.enabled.unwrap_or(true);
+                let has_patch = (row.config_patch_json != "{}"
+                    && !row.config_patch_json.trim().is_empty())
+                    || (row.service_patch_json != "{}"
+                        && !row.service_patch_json.trim().is_empty());
+                if !has_patch {
+                    configurations.insert(
+                        plugin.clone(),
+                        nuono_plugin::config::RuntimePluginConfiguration {
+                            values: Arc::clone(&base.values),
+                            enabled,
+                        },
+                    );
+                    continue;
+                }
+                let Some(schema) = manager.get_schema(plugin).await else {
+                    manager
+                        .set_runtime_error(
+                            plugin,
+                            Some(NuonoError::PluginNotFound(plugin.clone()).to_string()),
+                        )
+                        .await;
+                    configurations.insert(
+                        plugin.clone(),
+                        nuono_plugin::config::RuntimePluginConfiguration {
+                            values: Arc::clone(&empty_json),
+                            enabled: false,
+                        },
+                    );
+                    continue;
+                };
+                let mut merged = base.values.as_ref().clone();
+                match apply_override_patch(
+                    plugin,
+                    &schema,
+                    &site_entry.field_policy,
+                    override_target,
+                    &mut merged,
+                    row,
+                ) {
+                    Ok(service_modified) => {
+                        has_service_overrides |= service_modified;
+                        configurations.insert(
+                            plugin.clone(),
+                            nuono_plugin::config::RuntimePluginConfiguration {
+                                values: Arc::new(merged),
+                                enabled,
+                            },
+                        );
+                    }
+                    Err(error) => {
+                        manager
+                            .set_runtime_error(plugin, Some(error.to_string()))
+                            .await;
+                        configurations.insert(
+                            plugin.clone(),
+                            nuono_plugin::config::RuntimePluginConfiguration {
+                                values: Arc::clone(&empty_json),
+                                enabled: false,
+                            },
+                        );
                     }
                 }
-            };
-        configurations.insert(plugin, configuration);
+            }
+        }
     }
-    Ok(configurations)
+
+    Ok(
+        nuono_plugin::config::RuntimeConfigurationScope::from_shared(
+            Arc::new(configurations),
+            has_service_overrides,
+        ),
+    )
 }
 
 #[cfg(test)]
@@ -658,6 +877,170 @@ mod tests {
         )
         .await
         .unwrap();
+
+        db.shutdown().await.unwrap();
+        let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+
+    #[tokio::test]
+    async fn event_configurations_reuses_shared_snapshot_and_invalidates_on_writes() {
+        let db = nuono_storage::test_support::test_db(2).await;
+        let dir = std::env::temp_dir().join(format!("nuono-cp-scope-{}", uuid::Uuid::new_v4()));
+        let manager = PluginConfigManager::with_database(dir.clone(), db.clone());
+        let schema = plugin_fields_to_schema(&[PluginConfigField::text(
+            "greeting",
+            "问候语",
+            "",
+            "site-default",
+        )
+        .group_scoped()])
+        .unwrap();
+        manager
+            .register_with_service_config(
+                "alpha",
+                schema.clone(),
+                Some(
+                    &crate::core::plugin_service::ServicePolicy::new("alpha")
+                        .auto_listen_enabled(true),
+                ),
+            )
+            .await
+            .unwrap();
+        manager.register("beta", schema).await.unwrap();
+
+        let owner = db
+            .create_user(crate::db::NewUser {
+                username: "scope_owner".into(),
+                email: None,
+                password: "a-valid-password-123".into(),
+                role: "owner".into(),
+                status: "active".into(),
+                email_verified: false,
+            })
+            .await
+            .unwrap()
+            .id;
+        let group = db
+            .ensure_group(
+                &nuono_storage::groups::GroupIdentity::onebot("99001"),
+                "群A",
+            )
+            .await
+            .unwrap();
+        let other_group = db
+            .ensure_group(
+                &nuono_storage::groups::GroupIdentity::onebot("99002"),
+                "群B",
+            )
+            .await
+            .unwrap();
+
+        // 热路径连续两次解析：共享同一底层配置映射与 `Arc<Value>`，且无服务前缀覆盖。
+        let first = event_configurations_for_scope(&db, &manager, ScopeTarget::Group(group.id))
+            .await
+            .unwrap();
+        let second =
+            event_configurations_for_scope(&db, &manager, ScopeTarget::Group(other_group.id))
+                .await
+                .unwrap();
+        assert!(!first.has_service_overrides());
+        assert!(!second.has_service_overrides());
+        assert!(
+            Arc::ptr_eq(first.entries(), second.entries()),
+            "无覆盖且无受限准入范围时应直接复用全站共享映射"
+        );
+        assert!(Arc::ptr_eq(
+            &first.get("alpha").unwrap().values,
+            &second.get("alpha").unwrap().values
+        ));
+
+        // 开放群覆盖并在群 A 写入业务字段与服务字段覆盖，写后立即生效且仅影响群 A。
+        let policy = db.plugin_policy("alpha").await.unwrap();
+        db.save_plugin_policy(
+            owner,
+            "alpha",
+            nuono_storage::plugin_global_settings::PluginPolicyPatch {
+                expected_revision: policy.revision,
+                allow_group_overrides: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let admin = ConfigurationActor {
+            user_id: owner,
+            mode: nuono_app::configuration::ConfigurationMode::Administrator,
+        };
+        save(
+            &db,
+            &manager,
+            &admin,
+            "alpha",
+            OverrideTarget::Group(group.id),
+            OverridePatch {
+                config_version: 1,
+                set_config: serde_json::json!({ "greeting": "group-a-hi" })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                set_service: serde_json::json!({ "auto_listen_enabled": false })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let group_a_scope =
+            event_configurations_for_scope(&db, &manager, ScopeTarget::Group(group.id))
+                .await
+                .unwrap();
+        assert!(group_a_scope.has_service_overrides());
+        assert_eq!(
+            group_a_scope.get("alpha").unwrap().values["greeting"],
+            "group-a-hi"
+        );
+        assert_eq!(
+            group_a_scope.get("alpha").unwrap().values["auto_listen_enabled"],
+            false
+        );
+        assert_eq!(
+            group_a_scope.get("beta").unwrap().values["greeting"],
+            "site-default"
+        );
+
+        // 群 B 仍无覆盖，应继续走全站零分配共享映射且 `has_service_overrides == false`。
+        let group_b_scope =
+            event_configurations_for_scope(&db, &manager, ScopeTarget::Group(other_group.id))
+                .await
+                .unwrap();
+        assert!(!group_b_scope.has_service_overrides());
+        assert_eq!(
+            group_b_scope.get("alpha").unwrap().values["greeting"],
+            "site-default"
+        );
+
+        // 模拟单插件 `beta` 的库中配置结构损坏（合法 JSON 但非对象）：仅禁用 `beta`，不影响健康的 `alpha`。
+        use sea_orm::{ConnectionTrait, Statement};
+        db.orm()
+            .execute_raw(Statement::from_string(
+                db.backend(),
+                "UPDATE nuono_plugins SET config_json = '[]' WHERE plugin_id = 'beta'",
+            ))
+            .await
+            .unwrap();
+        db.invalidate_plugin_control_plane();
+
+        let isolated =
+            event_configurations_for_scope(&db, &manager, ScopeTarget::Group(other_group.id))
+                .await
+                .unwrap();
+        assert!(isolated.get("alpha").unwrap().enabled);
+        assert!(!isolated.get("beta").unwrap().enabled);
+        assert!(manager.status("beta").await.runtime_error.is_some());
 
         db.shutdown().await.unwrap();
         let _ = tokio::fs::remove_dir_all(dir).await;

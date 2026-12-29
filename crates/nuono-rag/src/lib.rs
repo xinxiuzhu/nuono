@@ -39,7 +39,7 @@ pub use cache::{
 pub use chunk::{Chunk, Document, append_document, split_text};
 pub use hybrid::{HybridHit, HybridOptions, HybridScore, hybrid_rank, hybrid_rank_optional};
 pub use lexical::{Bm25Index, LexicalBudget, LexicalScore};
-pub use vector::{SearchHit, cosine_scores, cosine_search};
+pub use vector::{NormalizedFlatVectors, SearchHit, cosine_scores, cosine_search};
 
 /// 索引全局配额限制（含每个分块向量化输入中拼接的元数据头部）。
 #[derive(Clone, Copy, Debug)]

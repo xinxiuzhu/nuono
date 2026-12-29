@@ -179,6 +179,8 @@ impl PluginDataStore for Database {
             issuer_plugin_id: None,
             configuration_checks: Default::default(),
             administrator_checks: Default::default(),
+            plugin_control_plane: std::sync::Arc::clone(&self.plugin_control_plane),
+            control_plane_dirty: std::sync::atomic::AtomicBool::new(false),
         }))
     }
     async fn begin_for_plugin(&self, plugin_id: &str) -> Result<Box<dyn PluginDataTransaction>> {
@@ -188,6 +190,8 @@ impl PluginDataStore for Database {
             issuer_plugin_id: Some(plugin_id.to_owned()),
             configuration_checks: Default::default(),
             administrator_checks: Default::default(),
+            plugin_control_plane: std::sync::Arc::clone(&self.plugin_control_plane),
+            control_plane_dirty: std::sync::atomic::AtomicBool::new(false),
         }))
     }
     async fn get_secret(&self, key: &str) -> Result<Option<String>> {
@@ -348,6 +352,8 @@ struct PluginTransaction {
         )>,
     >,
     administrator_checks: tokio::sync::Mutex<Vec<nuono_app::plugin_identity::IdentityAccess>>,
+    plugin_control_plane: std::sync::Arc<crate::plugin_control_plane::PluginControlPlaneCache>,
+    control_plane_dirty: std::sync::atomic::AtomicBool,
 }
 impl PluginTransaction {
     fn require_collection(&self, collection: &PluginStateCollection) -> Result<()> {
@@ -390,7 +396,10 @@ impl PluginDataTransaction for PluginTransaction {
             .issuer_plugin_id
             .as_deref()
             .ok_or_else(|| NuonoError::PermissionDenied("事务未绑定插件配置身份".into()))?;
-        crate::configuration_resources::save_on(&self.transaction, plugin, write).await
+        let res = crate::configuration_resources::save_on(&self.transaction, plugin, write).await?;
+        self.control_plane_dirty
+            .store(true, std::sync::atomic::Ordering::Release);
+        Ok(res)
     }
 
     async fn require_administrator(
@@ -658,7 +667,12 @@ impl PluginDataTransaction for PluginTransaction {
         Ok(value.filter(|value| !value.trim().is_empty()))
     }
     async fn set_secret(&self, key: &str, value: &str) -> Result<()> {
-        crate::db::set_secret_on(&self.transaction, key, value).await
+        crate::db::set_secret_on(&self.transaction, key, value).await?;
+        if key.starts_with("plugin.") {
+            self.control_plane_dirty
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        Ok(())
     }
     async fn orm_execute(
         &self,
@@ -731,7 +745,15 @@ impl PluginDataTransaction for PluginTransaction {
             )
             .await?;
         }
-        self.transaction.commit().await.map_err(Into::into)
+        let dirty = self
+            .control_plane_dirty
+            .load(std::sync::atomic::Ordering::Acquire);
+        let control_plane = self.plugin_control_plane;
+        self.transaction.commit().await?;
+        if dirty {
+            control_plane.invalidate_all();
+        }
+        Ok(())
     }
     async fn rollback(self: Box<Self>) -> Result<()> {
         self.transaction.rollback().await.map_err(Into::into)

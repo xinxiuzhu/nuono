@@ -1,7 +1,7 @@
 //! 插件托管 HTTP 客户端与构造器。
 
 use anyhow::Result;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 /// 插件 HTTP 客户端
 ///
@@ -178,9 +178,13 @@ impl PluginHttpClientBuilder {
     }
 }
 
+/// 进程内共享的默认插件 HTTP 客户端，复用统一的 TLS 根证书校验器与连接池。
+static DEFAULT_PLUGIN_HTTP_CLIENT: LazyLock<PluginHttpClient> =
+    LazyLock::new(|| PluginHttpClient::builder().build());
+
 impl PluginHttpClient {
     pub fn new() -> Self {
-        Self::builder().build()
+        DEFAULT_PLUGIN_HTTP_CLIENT.clone()
     }
 
     pub fn builder() -> PluginHttpClientBuilder {

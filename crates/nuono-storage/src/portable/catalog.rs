@@ -92,15 +92,19 @@ fn remove_tables_from_manifest(
 }
 
 fn filter_schema_sql(sql: &str, dropped: &BTreeSet<String>) -> Result<String> {
+    static CREATE_TABLE_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?i)^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?\"?([a-z][a-z0-9_]*)\"?\s*\("#,
+        )
+        .expect("建表声明正则应有效")
+    });
+    static CREATE_INDEX_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?i)^CREATE\s+(?:UNIQUE\s+)?INDEX\s+\"?([a-z][a-z0-9_]*)\"?\s+ON\s+\"?([a-z][a-z0-9_]*)\"?\s*(?:USING\s+[a-z]+\s*)?\("#,
+        )
+        .expect("建索引声明正则应有效")
+    });
     let cleaned = super::schema::strip_line_comments(sql);
-    let table_re = regex::Regex::new(
-        r#"(?i)^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?\"?([a-z][a-z0-9_]*)\"?\s*\("#,
-    )
-    .map_err(|e| invalid(e.to_string()))?;
-    let index_re = regex::Regex::new(
-        r#"(?i)^CREATE\s+(?:UNIQUE\s+)?INDEX\s+\"?([a-z][a-z0-9_]*)\"?\s+ON\s+\"?([a-z][a-z0-9_]*)\"?\s*(?:USING\s+[a-z]+\s*)?\("#,
-    )
-    .map_err(|e| invalid(e.to_string()))?;
 
     let mut kept = Vec::new();
     for statement in super::schema::split_sql(&cleaned, ';')? {
@@ -108,12 +112,12 @@ fn filter_schema_sql(sql: &str, dropped: &BTreeSet<String>) -> Result<String> {
         if trimmed.is_empty() {
             continue;
         }
-        if let Some(caps) = table_re.captures(trimmed)
+        if let Some(caps) = CREATE_TABLE_RE.captures(trimmed)
             && dropped.contains(&caps[1])
         {
             continue;
         }
-        if let Some(caps) = index_re.captures(trimmed)
+        if let Some(caps) = CREATE_INDEX_RE.captures(trimmed)
             && dropped.contains(&caps[2])
         {
             continue;
@@ -222,7 +226,12 @@ pub fn manifest_tables(manifest: &PortableManifest) -> Result<BTreeSet<String>> 
             return Err(invalid(format!("{} 不属于声明前缀", table.name)));
         }
     }
-    let index=regex::Regex::new(r#"(?i)^CREATE\s+(?:UNIQUE\s+)?INDEX\s+\"?([a-z][a-z0-9_]*)\"?\s+ON\s+\"?([a-z][a-z0-9_]*)\"?\s*(?:USING\s+[a-z]+\s*)?\("#).map_err(|e|invalid(e.to_string()))?;
+    static MANIFEST_INDEX_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?i)^CREATE\s+(?:UNIQUE\s+)?INDEX\s+\"?([a-z][a-z0-9_]*)\"?\s+ON\s+\"?([a-z][a-z0-9_]*)\"?\s*(?:USING\s+[a-z]+\s*)?\("#,
+        )
+        .expect("清单索引正则应有效")
+    });
     for script in [&manifest.postgres_schema, &manifest.sqlite_schema] {
         let clean = super::schema::strip_line_comments(script);
         for statement in super::schema::split_sql(&clean, ';')? {
@@ -235,7 +244,7 @@ pub fn manifest_tables(manifest: &PortableManifest) -> Result<BTreeSet<String>> 
                     .to_ascii_uppercase()
                     .starts_with("CREATE UNIQUE INDEX")
             {
-                let capture = index
+                let capture = MANIFEST_INDEX_RE
                     .captures(statement.trim())
                     .ok_or_else(|| invalid("索引声明必须有准确名称及所属表"))?;
                 if !capture[1].starts_with(&manifest.table_prefix)
@@ -281,21 +290,24 @@ pub fn manifest_tables(manifest: &PortableManifest) -> Result<BTreeSet<String>> 
 }
 
 fn core_foreign_keys(sql: &str, target: &str) -> Result<BTreeSet<(String, String)>> {
+    static FK_TABLE_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?i)^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?\"?([a-z][a-z0-9_]*)\"?\s*\("#,
+        )
+        .expect("外键扫描建表正则应有效")
+    });
+    static FOREIGN_KEY_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)FOREIGN\s+KEY\s*\(([^)]+)\)").expect("外键列正则应有效")
+    });
     let cleaned = super::schema::strip_line_comments(sql);
-    let table_re = regex::Regex::new(
-        r#"(?i)^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?\"?([a-z][a-z0-9_]*)\"?\s*\("#,
-    )
-    .map_err(|e| invalid(e.to_string()))?;
     let reference_re = regex::Regex::new(&format!(
         r#"(?i)REFERENCES\s+\"?{}\"?\s*\("#,
         regex::escape(target)
     ))
     .map_err(|e| invalid(e.to_string()))?;
-    let foreign_re = regex::Regex::new(r"(?i)FOREIGN\s+KEY\s*\(([^)]+)\)")
-        .map_err(|e| invalid(e.to_string()))?;
     let mut result = BTreeSet::new();
     for statement in super::schema::split_sql(&cleaned, ';')? {
-        let Some(caps) = table_re.captures(statement.trim()) else {
+        let Some(caps) = FK_TABLE_RE.captures(statement.trim()) else {
             continue;
         };
         let whole = caps.get(0).ok_or_else(|| invalid("表声明无效"))?;
@@ -307,7 +319,7 @@ fn core_foreign_keys(sql: &str, target: &str) -> Result<BTreeSet<(String, String
             if !reference_re.is_match(field) {
                 continue;
             }
-            let columns = if let Some(foreign) = foreign_re.captures(field) {
+            let columns = if let Some(foreign) = FOREIGN_KEY_RE.captures(field) {
                 foreign[1]
                     .split(',')
                     .map(|v| v.trim().trim_matches('"').to_owned())
@@ -610,6 +622,9 @@ impl Database {
             }
         }
         tx.commit().await?;
+        if !absent.is_empty() {
+            self.invalidate_plugin_control_plane();
+        }
         Ok(absent)
     }
 }

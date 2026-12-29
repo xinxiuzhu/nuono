@@ -197,7 +197,7 @@ impl Default for EventBus {
 impl EventBus {
     pub fn new() -> Self {
         Self {
-            subscribers: DashMap::new(),
+            subscribers: DashMap::with_shard_amount(8),
             scope: None,
         }
     }
@@ -205,7 +205,7 @@ impl EventBus {
     #[doc(hidden)]
     pub fn for_plugin(parent: Arc<Self>, tasks: &Arc<crate::plugin::PluginTaskScope>) -> Self {
         Self {
-            subscribers: DashMap::new(),
+            subscribers: DashMap::with_shard_amount(8),
             scope: Some((parent, Arc::downgrade(tasks))),
         }
     }

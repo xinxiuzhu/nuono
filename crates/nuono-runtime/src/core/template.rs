@@ -176,9 +176,11 @@ impl TemplateManager {
             .to_string();
 
         // 提取模板参数 `{{param_name}}`
-        let re = regex::Regex::new(r"\{\{([^\n{}]+)\}\}").map_err(|e| e.to_string())?;
+        static PARAM_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"\{\{([^\n{}]+)\}\}").expect("模板参数占位符正则应有效")
+        });
 
-        let params: Vec<String> = re
+        let params: Vec<String> = PARAM_RE
             .captures_iter(&content)
             .map(|cap| cap[1].trim().to_string())
             .collect();

@@ -91,7 +91,11 @@ impl Database {
         self.timed("set_secret", "nuono_runtime_secrets", async {
             set_secret_on(self.orm(), key, value).await
         })
-        .await
+        .await?;
+        if key.starts_with("plugin.") {
+            self.invalidate_plugin_control_plane();
+        }
+        Ok(())
     }
 
     /// 删除 secret。不存在时视为成功。
@@ -100,9 +104,13 @@ impl Database {
             runtime_secrets::Entity::delete_by_id(key)
                 .exec(self.orm())
                 .await?;
-            Ok(())
+            Ok::<(), crate::error::NuonoError>(())
         })
-        .await
+        .await?;
+        if key.starts_with("plugin.") {
+            self.invalidate_plugin_control_plane();
+        }
+        Ok(())
     }
 
     /// 列出已配置的 secret 键名。

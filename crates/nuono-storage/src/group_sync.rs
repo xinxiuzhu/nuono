@@ -138,10 +138,11 @@ impl Database {
                 ],
             ))
             .await?;
+        self.invalidate_group_cache_for_id(group_id);
         Ok(true)
     }
 
-    /// 幂等记录某机器人存在于指定群中（供入站群事件热路径使用，已存在时不重复写盘）。
+    /// 幂等记录某机器人存在于指定群中（供入站群事件热路径使用，命中进程内去重缓存时零写库、零写锁）。
     pub async fn record_group_bot(
         &self,
         group_id: i64,
@@ -153,6 +154,10 @@ impl Database {
         if platform.is_empty() || bot_id.is_empty() {
             return Ok(());
         }
+        if self.group_cache.has_group_bot(group_id, platform, bot_id) {
+            return Ok(());
+        }
+        let epoch_before = self.group_cache.group_bot_epoch();
         let now = chrono::Utc::now().timestamp_millis();
         self.orm()
             .execute_raw(Statement::from_sql_and_values(
@@ -163,6 +168,8 @@ impl Database {
                 [group_id.into(), platform.into(), bot_id.into(), now.into()],
             ))
             .await?;
+        self.group_cache
+            .record_group_bot_if_current(epoch_before, group_id, platform, bot_id);
         Ok(())
     }
 
@@ -186,6 +193,8 @@ impl Database {
                 [group_id.into(), platform.into(), bot_id.into()],
             ))
             .await?;
+        self.group_cache
+            .remove_group_bot(group_id, platform, bot_id);
         Ok(result.rows_affected() > 0)
     }
 
@@ -252,6 +261,7 @@ impl Database {
             .await?;
         }
         tx.commit().await?;
+        self.group_cache.invalidate_bot_groups(platform, bot_id);
         Ok(())
     }
 

@@ -80,7 +80,7 @@ mod renderer;
 pub use renderer::{
     clear_help_card_cache, default_font_book, encode_help_card_cached, render_help_card,
     render_help_card_with_fonts, send_help_card, send_help_card_with_buttons,
-    validate_help_backdrop_image,
+    validate_help_backdrop_image, with_default_text_context,
 };
 
 mod auto;

@@ -30,10 +30,16 @@ fn prepare_startup_at(current: &Path, config_path: &Path) -> Result<StartupPrepa
     crate::source_operations::recover_before_build(&root).map_err(anyhow::Error::msg)?;
     let lock = application_lock(&root)?;
     let requires_build = !extensions(&root)?.is_empty()
-        || read_publication(&target_dir(&root)?, env!("NUONO_BUILD_PROFILE"))?.is_some();
+        || read_publication(&target_dir(&root)?, nuono_build_meta::build_profile())?.is_some();
     preparation.finish();
     prepare_known_source_startup(requires_build, || {
-        build_locked(&root, env!("NUONO_BUILD_PROFILE"), None, &lock, config_path)
+        build_locked(
+            &root,
+            nuono_build_meta::build_profile(),
+            None,
+            &lock,
+            config_path,
+        )
     })
 }
 
@@ -84,7 +90,7 @@ pub(crate) fn validate_source_startup() -> Result<()> {
     );
     let target = target.canonicalize().unwrap_or(target);
     crate::source_operations::recover_before_build(&root).map_err(anyhow::Error::msg)?;
-    if let Some(publication) = read_publication(&target, env!("NUONO_BUILD_PROFILE"))? {
+    if let Some(publication) = read_publication(&target, nuono_build_meta::build_profile())? {
         ensure!(
             !publication.deferred_binary,
             "新版本构建尚未写入程序入口，请通过源码启动器重新启动"
@@ -101,7 +107,10 @@ pub(crate) fn validate_source_startup() -> Result<()> {
     } else {
         ensure!(
             running_binary_sha256()
-                == Some(hash_file(&public_binary(&target, env!("NUONO_BUILD_PROFILE"))?)?.as_str()),
+                == Some(
+                    hash_file(&public_binary(&target, nuono_build_meta::build_profile())?)?
+                        .as_str()
+                ),
             "当前程序没有有效发布凭据，且公开程序已变化，请重新运行源码启动器"
         );
         ensure!(

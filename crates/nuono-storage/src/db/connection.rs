@@ -194,10 +194,18 @@ async fn connect_sqlite(cfg: &DatabaseConfig) -> Result<DbHandles> {
         if default_wal {
             options = options.pragma("journal_mode", "WAL");
         }
+        if !in_memory {
+            // 文件库启用 16 MiB 页缓存与 64 MiB mmap，加速高频读取并减少系统调用；
+            // 内存测试库保持轻量配置以免并发单测占用过多物理内存。
+            options = options
+                .pragma("cache_size", "-16000")
+                .pragma("mmap_size", "67108864");
+        }
         options
             .foreign_keys(true)
             .busy_timeout(Duration::from_secs(15))
             .pragma("synchronous", "NORMAL")
+            .pragma("temp_store", "MEMORY")
     });
     // 将文件锁句柄交由底层连接池的 after_connect 回调持有：
     // 若仅挂在顶层 Database 结构体上，当调用方保留了 orm().clone() 而丢弃 Database 时会过早释放文件锁。
@@ -455,6 +463,8 @@ mod tests {
             ("foreign_keys", "foreign_keys", 1_i64),
             ("busy_timeout", "timeout", 15_000),
             ("synchronous", "synchronous", 1),
+            ("temp_store", "temp_store", 2),
+            ("cache_size", "cache_size", -16_000),
         ] {
             let row = db_a
                 .orm()

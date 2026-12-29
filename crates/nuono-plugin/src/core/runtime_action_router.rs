@@ -174,7 +174,7 @@ impl Default for RuntimeActionRouter {
         Self {
             registration: std::sync::Mutex::new(()),
             next_generation: AtomicU64::new(1),
-            routes: DashMap::new(),
+            routes: DashMap::with_shard_amount(8),
             host_log: HostLogBridge::capture_current(),
             audit: None,
             typed_connections: nuono_app::transport::ConnectionRegistry::new(),

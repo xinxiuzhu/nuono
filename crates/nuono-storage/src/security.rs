@@ -70,6 +70,7 @@ pub async fn add_blacklist(
     .exec(db.orm())
     .await?
     .last_insert_id;
+    db.invalidate_filter_cache().await;
     Ok(id)
 }
 
@@ -79,6 +80,7 @@ pub async fn delete_blacklist(db: &Database, id: i64) -> Result<()> {
         .filter(filter_rules::Column::FilterType.is_in([BLACKLIST_USER_TYPE, BLACKLIST_GROUP_TYPE]))
         .exec(db.orm())
         .await?;
+    db.invalidate_filter_cache().await;
     Ok(())
 }
 
@@ -136,6 +138,7 @@ pub async fn add_filter_rule(
     .exec(db.orm())
     .await?
     .last_insert_id;
+    db.invalidate_filter_cache().await;
     Ok(id)
 }
 
@@ -145,6 +148,7 @@ pub async fn toggle_filter_rule(db: &Database, id: i64, enabled: bool) -> Result
         .filter(filter_rules::Column::Id.eq(id))
         .exec(db.orm())
         .await?;
+    db.invalidate_filter_cache().await;
     Ok(())
 }
 
@@ -152,6 +156,7 @@ pub async fn delete_filter_rule(db: &Database, id: i64) -> Result<()> {
     filter_rules::Entity::delete_by_id(id)
         .exec(db.orm())
         .await?;
+    db.invalidate_filter_cache().await;
     Ok(())
 }
 

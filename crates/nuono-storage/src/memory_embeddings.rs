@@ -16,8 +16,35 @@ use sha2::{Digest, Sha256};
 
 const MAX_RECORDS: usize = 4096;
 const READ_BATCH: usize = 128;
-const MAX_VECTOR_JSON_BYTES: usize = 64 * 1024;
-const MAX_WRITE_JSON_BYTES: usize = 16 * 1024 * 1024;
+const MAX_VECTOR_BLOB_BYTES: usize = 4096 * std::mem::size_of::<f32>();
+const MAX_WRITE_BLOB_BYTES: usize = 16 * 1024 * 1024;
+
+fn encode_vector_blob(vector: &[f32]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(std::mem::size_of_val(vector));
+    for &value in vector {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
+fn decode_vector_blob(bytes: &[u8], dimensions: i32) -> Option<Vec<f32>> {
+    if !(1..=4096).contains(&dimensions) {
+        return None;
+    }
+    let expected = (dimensions as usize).checked_mul(std::mem::size_of::<f32>())?;
+    if bytes.len() != expected || bytes.len() > MAX_VECTOR_BLOB_BYTES {
+        return None;
+    }
+    let (chunks, remainder) = bytes.as_chunks::<{ std::mem::size_of::<f32>() }>();
+    if !remainder.is_empty() {
+        return None;
+    }
+    let mut vector = Vec::with_capacity(dimensions as usize);
+    for &chunk in chunks {
+        vector.push(f32::from_le_bytes(chunk));
+    }
+    Some(vector)
+}
 
 fn validate_model(model: &EmbeddingModel) -> Result<()> {
     if model.id <= 0
@@ -84,18 +111,14 @@ impl Database {
                 .await?;
             for (cached, memory) in rows {
                 let Some(memory) = memory else { continue };
-                if cached.vector_json.len() > MAX_VECTOR_JSON_BYTES
-                    || !(1..=4096).contains(&cached.dimensions)
-                    || content_fingerprint(&memory.content) != cached.content_fingerprint
-                {
+                if content_fingerprint(&memory.content) != cached.content_fingerprint {
                     continue;
                 }
-                let Ok(vector) = serde_json::from_str::<Vec<f32>>(&cached.vector_json) else {
+                let Some(vector) = decode_vector_blob(&cached.vector_blob, cached.dimensions)
+                else {
                     continue;
                 };
-                if vector.len() != cached.dimensions as usize
-                    || validate_vectors(std::slice::from_ref(&vector), 1).is_err()
-                {
+                if validate_vectors(std::slice::from_ref(&vector), 1).is_err() {
                     continue;
                 }
                 result.push(MemoryEmbeddingRecord {
@@ -122,8 +145,8 @@ impl Database {
         }
         let mut identities = BTreeSet::new();
         let mut dimensions = BTreeMap::new();
-        let mut serialized = Vec::with_capacity(records.len());
-        let mut json_bytes = 0;
+        let mut encoded = Vec::with_capacity(records.len());
+        let mut total_bytes = 0usize;
         for record in records {
             validate_model(&record.model)?;
             if record.memory_id <= 0
@@ -148,14 +171,14 @@ impl Database {
                     "Memory embeddings for the same model have inconsistent dimensions".into(),
                 ));
             }
-            let json = serde_json::to_string(&record.vector)?;
-            json_bytes += json.len();
-            if json.len() > MAX_VECTOR_JSON_BYTES || json_bytes > MAX_WRITE_JSON_BYTES {
+            let blob = encode_vector_blob(&record.vector);
+            total_bytes += blob.len();
+            if blob.len() > MAX_VECTOR_BLOB_BYTES || total_bytes > MAX_WRITE_BLOB_BYTES {
                 return Err(NuonoError::Validation(
-                    "Memory embedding JSON exceeds the bounded cache contract".into(),
+                    "Memory embedding blob exceeds the bounded cache contract".into(),
                 ));
             }
-            serialized.push(json);
+            encoded.push(blob);
         }
 
         if !self.is_ai_module_installed().await? {
@@ -164,9 +187,9 @@ impl Database {
         let tx = self.begin_write().await?;
         let mut saved = 0;
         // 按 (memory_id, model_id) 升序加锁，避免多个并发写入批次涵盖重叠记忆时发生死锁。
-        let mut ordered: Vec<_> = records.iter().zip(serialized).collect();
+        let mut ordered: Vec<_> = records.iter().zip(encoded).collect();
         ordered.sort_by_key(|(record, _)| (record.memory_id, record.model.id));
-        for (record, vector_json) in ordered {
+        for (record, vector_blob) in ordered {
             let mut query = memories::Entity::find_by_id(record.memory_id);
             if self.backend() == DbBackend::Postgres {
                 query = query.lock_exclusive();
@@ -188,7 +211,7 @@ impl Database {
                 model_revision: Set(record.model.revision.clone()),
                 content_fingerprint: Set(record.content_fingerprint.clone()),
                 dimensions: Set(record.vector.len() as i32),
-                vector_json: Set(vector_json),
+                vector_blob: Set(vector_blob),
                 updated_at: Set(crate::clock::store_time(now)),
             })
             .on_conflict(
@@ -198,7 +221,7 @@ impl Database {
                         embeddings::Column::ModelRevision,
                         embeddings::Column::ContentFingerprint,
                         embeddings::Column::Dimensions,
-                        embeddings::Column::VectorJson,
+                        embeddings::Column::VectorBlob,
                         embeddings::Column::UpdatedAt,
                     ])
                     .to_owned(),

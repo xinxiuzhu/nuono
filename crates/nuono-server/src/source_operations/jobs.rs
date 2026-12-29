@@ -368,7 +368,7 @@ pub(super) async fn reconcile_locked(state: &OperationContext) -> Result<(), Str
             let publication = build_lock
                 .as_ref()
                 .and_then(|lock| {
-                    source_build::read_publication(&lock.target, env!("NUONO_BUILD_PROFILE"))
+                    source_build::read_publication(&lock.target, nuono_build_meta::build_profile())
                         .ok()
                         .flatten()
                 })
@@ -596,9 +596,10 @@ pub(crate) async fn restart(state: OperationContext, id: String) -> OpResult<Str
         if job.phase != "awaiting_restart" {
             return Err(OpError::conflict("该任务尚未构建完成，暂时不能重启"));
         }
-        let publication = source_build::read_publication(&lock.target, env!("NUONO_BUILD_PROFILE"))
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| OpError::conflict("该任务缺少已提交构建凭据，请重新构建"))?;
+        let publication =
+            source_build::read_publication(&lock.target, nuono_build_meta::build_profile())
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| OpError::conflict("该任务缺少已提交构建凭据，请重新构建"))?;
         if job.artifact.is_none()
             || !publication_authorized(&publication, &read_jobs(&jobs_directory)?)
             || !job_is_applied(&job, &publication.artifact.sources)
@@ -640,7 +641,7 @@ pub(crate) fn health_attention(data: &FsPath) -> Result<Vec<(String, String, Str
         .ok()
         .and_then(|root| source_build::target_dir(&root).ok())
         .and_then(|target| {
-            source_build::read_publication(&target, env!("NUONO_BUILD_PROFILE"))
+            source_build::read_publication(&target, nuono_build_meta::build_profile())
                 .ok()
                 .flatten()
         })

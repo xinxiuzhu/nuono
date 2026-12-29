@@ -151,6 +151,11 @@ impl TextContext {
         let layout = layout_buffer(&mut self.font_system, text, style);
         layout.metrics
     }
+
+    /// 清空已光栅化的字形位图缓存，但保留已解析的字体库，避免长期复用导致常驻内存膨胀。
+    pub fn clear_glyph_cache(&mut self) {
+        self.swash_cache = SwashCache::new();
+    }
 }
 
 /// 字体粗细。

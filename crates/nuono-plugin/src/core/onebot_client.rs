@@ -170,7 +170,7 @@ impl ApiClient {
 
     fn with_limits(capacity: usize, timeout: Duration) -> Self {
         Self {
-            pending: Arc::new(DashMap::new()),
+            pending: Arc::new(DashMap::with_shard_amount(16)),
             admission: Mutex::new(()),
             maintenance: Mutex::new(None),
             executor: crate::runtime::RuntimeExecutor::current(),

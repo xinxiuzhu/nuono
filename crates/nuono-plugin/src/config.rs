@@ -223,17 +223,78 @@ pub struct RuntimePluginConfiguration {
     pub enabled: bool,
 }
 
+/// 任务级只读插件配置作用域：通过 `Arc` 共享映射表，跨任务继承 O(1) 克隆。
+#[derive(Clone, Debug, Default)]
+pub struct RuntimeConfigurationScope {
+    entries: Arc<std::collections::HashMap<String, RuntimePluginConfiguration>>,
+    /// 当前作用域是否存在偏离宿主全局 `ServicePolicy` 的服务配置覆盖（如前缀覆盖）。
+    /// 为 `false` 时，宿主前缀路由可直接走预编译 `PrefixRouteTable` 快路径。
+    has_service_overrides: bool,
+}
+
+impl RuntimeConfigurationScope {
+    /// 以独立映射构建作用域（默认标记可能包含服务覆盖，保守回退线性前缀解析）。
+    #[must_use]
+    pub fn new(entries: std::collections::HashMap<String, RuntimePluginConfiguration>) -> Self {
+        let has_service_overrides = !entries.is_empty();
+        Self {
+            entries: Arc::new(entries),
+            has_service_overrides,
+        }
+    }
+
+    /// 以共享不可变配置快照构建作用域，并显式标明是否存在偏离全局服务配置的覆盖。
+    #[must_use]
+    pub fn from_shared(
+        entries: Arc<std::collections::HashMap<String, RuntimePluginConfiguration>>,
+        has_service_overrides: bool,
+    ) -> Self {
+        Self {
+            entries,
+            has_service_overrides,
+        }
+    }
+
+    #[must_use]
+    pub fn get(&self, plugin_id: &str) -> Option<&RuntimePluginConfiguration> {
+        self.entries.get(plugin_id)
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[must_use]
+    pub fn has_service_overrides(&self) -> bool {
+        self.has_service_overrides
+    }
+
+    #[must_use]
+    pub fn entries(&self) -> &Arc<std::collections::HashMap<String, RuntimePluginConfiguration>> {
+        &self.entries
+    }
+}
+
+impl From<std::collections::HashMap<String, RuntimePluginConfiguration>>
+    for RuntimeConfigurationScope
+{
+    fn from(entries: std::collections::HashMap<String, RuntimePluginConfiguration>) -> Self {
+        Self::new(entries)
+    }
+}
+
 tokio::task_local! {
-    static RUNTIME_CONFIGURATIONS: std::cell::RefCell<std::collections::HashMap<String, RuntimePluginConfiguration>>;
+    static RUNTIME_CONFIGURATIONS: std::cell::RefCell<RuntimeConfigurationScope>;
 }
 
 /// 由宿主为单次事件注入的只读插件配置作用域（并发事件之间互不共享）。
 pub async fn with_runtime_configurations<F: std::future::Future>(
-    values: std::collections::HashMap<String, RuntimePluginConfiguration>,
+    values: impl Into<RuntimeConfigurationScope>,
     future: F,
 ) -> F::Output {
     RUNTIME_CONFIGURATIONS
-        .scope(std::cell::RefCell::new(values), future)
+        .scope(std::cell::RefCell::new(values.into()), future)
         .await
 }
 
@@ -244,15 +305,22 @@ pub fn runtime_configuration(plugin_id: &str) -> Option<RuntimePluginConfigurati
         .flatten()
 }
 
-pub(crate) fn capture_runtime_configurations()
--> Option<std::collections::HashMap<String, RuntimePluginConfiguration>> {
+/// 检查当前任务作用域是否包含可能偏离宿主全局 `ServicePolicy` 的服务覆盖。
+#[must_use]
+pub fn has_runtime_service_overrides() -> bool {
+    RUNTIME_CONFIGURATIONS
+        .try_with(|values| values.borrow().has_service_overrides())
+        .unwrap_or(false)
+}
+
+pub(crate) fn capture_runtime_configurations() -> Option<RuntimeConfigurationScope> {
     RUNTIME_CONFIGURATIONS
         .try_with(|values| values.borrow().clone())
         .ok()
 }
 
 pub(crate) async fn inherit_runtime_configurations<F: std::future::Future>(
-    values: Option<std::collections::HashMap<String, RuntimePluginConfiguration>>,
+    values: Option<RuntimeConfigurationScope>,
     future: F,
 ) -> F::Output {
     match values {
@@ -298,15 +366,13 @@ impl PluginConfigHandle {
 }
 
 /// 宿主在校验完按钮交互令牌后，用经过认证的原始会话配置替换合成交互事件上的临时配置。
-pub fn replace_runtime_configurations(
-    values: std::collections::HashMap<String, RuntimePluginConfiguration>,
-) -> bool {
+pub fn replace_runtime_configurations(values: impl Into<RuntimeConfigurationScope>) -> bool {
     RUNTIME_CONFIGURATIONS
-        .try_with(|current| *current.borrow_mut() = values)
+        .try_with(|current| *current.borrow_mut() = values.into())
         .is_ok()
 }
 pub(crate) fn inherit_blocking_configurations<T>(
-    values: Option<std::collections::HashMap<String, RuntimePluginConfiguration>>,
+    values: Option<RuntimeConfigurationScope>,
     job: impl FnOnce() -> T,
 ) -> T {
     match values {

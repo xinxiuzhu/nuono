@@ -149,6 +149,12 @@ pub struct Database {
     password_work: Arc<password_work::PasswordWorkPool>,
     /// 进程内有界 LRU 平台身份解析缓存，与所有 Database 克隆共享并在合并/转正/解绑后实时失效。
     pub(crate) identity_cache: Arc<crate::identity_resolver::IdentityCache>,
+    /// 进程内入站过滤规则与黑名单预编译快照缓存，写操作提交后主动失效。
+    pub(crate) filter_cache: Arc<crate::filter_store::FilterCache>,
+    /// 进程内插件控制面全站快照与稀疏目标覆盖缓存，写操作提交后主动失效。
+    pub(crate) plugin_control_plane: Arc<crate::plugin_control_plane::PluginControlPlaneCache>,
+    /// 进程内群对象与在群机器人存在关系缓存，写操作提交后主动失效。
+    pub(crate) group_cache: Arc<crate::groups::GroupCache>,
     shutdown_completed: Arc<tokio::sync::Mutex<bool>>,
     /// 测试基建专用：PG 时为测试数据库名（shutdown 时 DROP），SQLite 时为数据库
     /// 文件路径（shutdown 时删除文件）。
@@ -227,6 +233,9 @@ impl Database {
             history: message_history::HistoryWriter::start(handles.conn.clone()),
             password_work: password_work::PasswordWorkPool::new(),
             identity_cache: crate::identity_resolver::IdentityCache::new(),
+            filter_cache: crate::filter_store::FilterCache::new(),
+            plugin_control_plane: crate::plugin_control_plane::PluginControlPlaneCache::new(),
+            group_cache: crate::groups::GroupCache::new(),
             ai_module_ready,
             conn: handles.conn,
             backend: handles.backend,
@@ -263,7 +272,7 @@ impl Database {
         Ok(count as u64)
     }
 
-    async fn timed<T>(
+    pub(crate) async fn timed<T>(
         &self,
         op: &'static str,
         table: &'static str,
@@ -443,17 +452,8 @@ impl Database {
 
     #[tracing::instrument(skip(self), fields(target_type, target_id), err(Debug))]
     pub async fn is_blacklisted(&self, target_type: &str, target_id: &str) -> Result<bool> {
-        self.timed("is_blacklisted", "nuono_filter_rules", async {
-            let filter_type = crate::security::blacklist_filter_type(target_type);
-            let count = entity::filter_rules::Entity::find()
-                .filter(entity::filter_rules::Column::FilterType.eq(filter_type))
-                .filter(entity::filter_rules::Column::TargetId.eq(target_id))
-                .filter(entity::filter_rules::Column::Enabled.eq(true))
-                .count(self.orm())
-                .await?;
-            Ok(count > 0)
-        })
-        .await
+        let snapshot = self.filter_snapshot().await?;
+        Ok(snapshot.is_blacklisted(target_type, target_id))
     }
 
     #[tracing::instrument(skip(self), err(Debug))]
@@ -477,9 +477,13 @@ impl Database {
                 .filter(entity::global_configs::Column::Key.eq(key))
                 .exec(self.orm())
                 .await?;
-            Ok(())
+            Ok::<(), NuonoError>(())
         })
-        .await
+        .await?;
+        if key.starts_with("plugin.override_field_policy.") {
+            self.invalidate_plugin_control_plane();
+        }
+        Ok(())
     }
 
     #[tracing::instrument(skip(self, value), err(Debug))]
@@ -489,7 +493,11 @@ impl Database {
             "nuono_global_configs",
             set_global_config_on(self.orm(), key, &value),
         )
-        .await
+        .await?;
+        if key.starts_with("plugin.override_field_policy.") {
+            self.invalidate_plugin_control_plane();
+        }
+        Ok(())
     }
 
     /// 检查是否已设置任何管理 Token
@@ -526,24 +534,17 @@ impl Database {
 
     #[tracing::instrument(skip(self), fields(filter_type), err(Debug))]
     pub async fn get_filter_rules(&self, filter_type: &str) -> Result<Vec<serde_json::Value>> {
-        self.timed("get_filter_rules", "nuono_filter_rules", async {
-            let rows = entity::filter_rules::Entity::find()
-                .filter(entity::filter_rules::Column::FilterType.eq(filter_type))
-                .filter(entity::filter_rules::Column::Enabled.eq(true))
-                .all(self.orm())
-                .await?;
-
-            Ok(rows
-                .into_iter()
-                .map(|r| {
-                    serde_json::json!({
-                        "pattern": r.pattern,
-                        "match_mode": r.match_mode,
-                    })
+        let snapshot = self.filter_snapshot().await?;
+        Ok(snapshot
+            .rules_for_type(filter_type)
+            .iter()
+            .map(|rule| {
+                serde_json::json!({
+                    "pattern": rule.pattern,
+                    "match_mode": rule.match_mode,
                 })
-                .collect())
-        })
-        .await
+            })
+            .collect())
     }
 
     /// 统一格式化时间戳为字符串
@@ -576,6 +577,10 @@ impl Database {
         self.activity.shutdown().await?;
         self.history.shutdown().await?;
 
+        if self.backend == DbBackend::Sqlite {
+            // 停机前让 SQLite 更新查询计划统计信息，耗时极短且失败不影响正常退出。
+            let _ = self.conn.execute_unprepared("PRAGMA optimize").await;
+        }
         self.conn.close_by_ref().await?;
         if let Some(lock) = &self.sqlite_lock {
             lock.release()?;

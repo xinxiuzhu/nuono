@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 
 pub use plugin_overrides::Model as Override;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OverrideTarget {
     User(i64),
     Group(i64),
@@ -344,6 +344,7 @@ impl Database {
             operation_id:None, details:serde_json::json!({"plugin_id":plugin,"previous_revision":patch.expected_revision.to_string(),"revision":saved.as_ref().map(|row|row.revision.to_string())}),
         }).await?;
         tx.commit().await?;
+        self.invalidate_plugin_overrides_for(target);
         Ok(saved)
     }
 }

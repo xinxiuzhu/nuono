@@ -8,6 +8,37 @@ use crate::db::{AiModelRecord, Database, ModelCapability};
 use crate::error::{NuonoError, Result};
 use nuono_ai::{AiService, ChatMessage, ChatRequest};
 
+/// 进程内共享的模型探测 HTTP 客户端（禁用自动重定向，防止 302 泄露 API Key）。
+fn model_probe_client_5s() -> Result<&'static reqwest::Client> {
+    static CLIENT: std::sync::LazyLock<std::result::Result<reqwest::Client, String>> =
+        std::sync::LazyLock::new(|| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(5))
+                .build()
+                .map_err(|error| error.to_string())
+        });
+    CLIENT
+        .as_ref()
+        .map_err(|error| NuonoError::Internal(error.clone()))
+}
+
+/// 进程内共享的媒体/语音模型探测 HTTP 客户端（禁重定向、禁自动重试、10 秒建连超时）。
+fn model_probe_client_10s_no_retry() -> Result<&'static reqwest::Client> {
+    static CLIENT: std::sync::LazyLock<std::result::Result<reqwest::Client, String>> =
+        std::sync::LazyLock::new(|| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .connect_timeout(Duration::from_secs(10))
+                .build()
+                .map_err(|error| error.to_string())
+        });
+    CLIENT
+        .as_ref()
+        .map_err(|error| NuonoError::Internal(error.clone()))
+}
+
 /// 单次模型连通性测试结果。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ModelTestOutcome {
@@ -205,13 +236,9 @@ pub async fn test_model_connection(db: &Database, model_id: i64) -> Result<Model
         }
         ModelCapability::Embedding => {
             let api_key = model.api_key.as_deref().map(str::trim).unwrap_or_default();
-            let client = reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(Duration::from_secs(5))
-                .build()
-                .map_err(|error| NuonoError::Internal(error.to_string()))?;
+            let client = model_probe_client_5s()?;
             let vectors = nuono_ai_provider::embedding::embed_for_protocol_with_usage(
-                &client,
+                client,
                 &model.base_url,
                 &model.protocol,
                 &model.model_id,
@@ -236,13 +263,9 @@ pub async fn test_model_connection(db: &Database, model_id: i64) -> Result<Model
         }
         ModelCapability::Rerank => {
             let api_key = model.api_key.as_deref().map(str::trim).unwrap_or_default();
-            let client = reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(Duration::from_secs(5))
-                .build()
-                .map_err(|error| NuonoError::Internal(error.to_string()))?;
+            let client = model_probe_client_5s()?;
             let hits = nuono_ai_provider::rerank::rerank_for_protocol_with_usage(
-                &client,
+                client,
                 &model.base_url,
                 &model.protocol,
                 &model.model_id,
@@ -268,11 +291,7 @@ pub async fn test_model_connection(db: &Database, model_id: i64) -> Result<Model
         }
         ModelCapability::Decision => {
             let api_key = model.api_key.as_deref().map(str::trim).unwrap_or_default();
-            let client = reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(Duration::from_secs(5))
-                .build()
-                .map_err(|error| NuonoError::Internal(error.to_string()))?;
+            let client = model_probe_client_5s()?;
             let mut questions = std::collections::BTreeMap::new();
             questions.insert(
                 "connectivity_check".to_string(),
@@ -281,7 +300,7 @@ pub async fn test_model_connection(db: &Database, model_id: i64) -> Result<Model
                 },
             );
             let answers = nuono_ai_provider::decision::decide_for_protocol_with_usage(
-                &client,
+                client,
                 &model.base_url,
                 &model.protocol,
                 &model.model_id,
@@ -317,14 +336,9 @@ pub async fn test_model_connection(db: &Database, model_id: i64) -> Result<Model
                     "图像生成仅支持 OpenAI 兼容或 Google Gemini 原生协议渠道".into(),
                 ));
             }
-            let client = reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .retry(reqwest::retry::never())
-                .connect_timeout(Duration::from_secs(10))
-                .build()
-                .map_err(|error| NuonoError::Internal(error.to_string()))?;
+            let client = model_probe_client_10s_no_retry()?;
             let generated = nuono_ai_provider::image_gen::generate_for_protocol_with_usage(
-                &client,
+                client,
                 &model.base_url,
                 &model.protocol,
                 &model.model_id,
@@ -364,12 +378,7 @@ pub async fn test_model_connection(db: &Database, model_id: i64) -> Result<Model
                 ));
             }
             // 为避免测试按钮触发高额且长耗时的视频渲染计费，仅探测服务地址与密钥鉴权是否可用。
-            let client = reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .retry(reqwest::retry::never())
-                .connect_timeout(Duration::from_secs(10))
-                .build()
-                .map_err(|error| NuonoError::Internal(error.to_string()))?;
+            let client = model_probe_client_10s_no_retry()?;
             let base = model.base_url.trim().trim_end_matches('/');
             let response = match model.protocol.as_str() {
                 "gemini" => {
@@ -410,14 +419,9 @@ pub async fn test_model_connection(db: &Database, model_id: i64) -> Result<Model
         }
         ModelCapability::Tts => {
             let api_key = model.api_key.as_deref().map(str::trim).unwrap_or_default();
-            let client = reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .retry(reqwest::retry::never())
-                .connect_timeout(Duration::from_secs(10))
-                .build()
-                .map_err(|error| NuonoError::Internal(error.to_string()))?;
+            let client = model_probe_client_10s_no_retry()?;
             let audio = nuono_ai_provider::tts::synthesize_for_protocol_with_usage(
-                &client,
+                client,
                 &model.base_url,
                 &model.protocol,
                 &model.model_id,

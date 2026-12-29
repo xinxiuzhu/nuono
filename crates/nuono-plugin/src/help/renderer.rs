@@ -5,7 +5,7 @@
 //! 内置基于 SHA-256 内容指纹的有界成品缓存。
 
 use std::collections::VecDeque;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use base64::Engine;
@@ -52,6 +52,8 @@ const MAX_TOTAL_ITEMS: usize = 120;
 const MAX_NOTES: usize = 6;
 const MAX_CACHE_ENTRIES: usize = 32;
 const MAX_CACHE_BYTES: usize = 24 * 1024 * 1024;
+/// 共享排版上下文每渲染多少次清理一次字形光栅化缓存，兼顾复用速度与常驻内存上限。
+const TEXT_CONTEXT_CACHE_RESET_STRIDE: u32 = 64;
 
 const DEFAULT_FONT_REGULAR_BYTES: &[u8] = include_bytes!("../../assets/fonts/NuonoStatusSans.ttf");
 const DEFAULT_FONT_BOLD_BYTES: &[u8] = include_bytes!("../../assets/fonts/NuonoStatusSansBold.ttf");
@@ -63,9 +65,21 @@ static DEFAULT_FONTS: LazyLock<FontBook> = LazyLock::new(|| {
     fonts
 });
 
+struct ManagedTextContext {
+    ctx: TextContext,
+    renders_since_reset: u32,
+}
+
+static DEFAULT_TEXT_CONTEXT: LazyLock<Mutex<ManagedTextContext>> = LazyLock::new(|| {
+    Mutex::new(ManagedTextContext {
+        ctx: DEFAULT_FONTS.create_context(),
+        renders_since_reset: 0,
+    })
+});
+
 struct CacheEntry {
     key: [u8; 32],
-    bytes: Vec<u8>,
+    bytes: Arc<[u8]>,
 }
 
 #[derive(Default)]
@@ -75,15 +89,15 @@ struct HelpCardCache {
 }
 
 impl HelpCardCache {
-    fn get(&mut self, key: &[u8; 32]) -> Option<Vec<u8>> {
+    fn get(&mut self, key: &[u8; 32]) -> Option<Arc<[u8]>> {
         let pos = self.entries.iter().position(|entry| &entry.key == key)?;
         let entry = self.entries.remove(pos)?;
-        let bytes = entry.bytes.clone();
+        let bytes = Arc::clone(&entry.bytes);
         self.entries.push_back(entry);
         Some(bytes)
     }
 
-    fn insert(&mut self, key: [u8; 32], bytes: Vec<u8>) {
+    fn insert(&mut self, key: [u8; 32], bytes: Arc<[u8]>) {
         if bytes.len() > MAX_CACHE_BYTES / 2 {
             return;
         }
@@ -117,6 +131,21 @@ static HELP_CARD_CACHE: LazyLock<Mutex<HelpCardCache>> =
 #[must_use]
 pub fn default_font_book() -> &'static FontBook {
     &DEFAULT_FONTS
+}
+
+/// 借用全局复用的默认文字排版上下文执行渲染，避免每次出图重新解析 4.6 MiB 字体表，
+/// 并按周期清空字形光栅缓存以防止常驻内存持续增长。
+pub fn with_default_text_context<R>(render: impl FnOnce(&mut TextContext) -> R) -> R {
+    let mut guard = DEFAULT_TEXT_CONTEXT
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let output = render(&mut guard.ctx);
+    guard.renders_since_reset = guard.renders_since_reset.saturating_add(1);
+    if guard.renders_since_reset >= TEXT_CONTEXT_CACHE_RESET_STRIDE {
+        guard.ctx.clear_glyph_cache();
+        guard.renders_since_reset = 0;
+    }
+    output
 }
 
 /// 清空进程内帮助卡片成品缓存（外观图或主题切换后可主动触发立即失效）。
@@ -172,7 +201,7 @@ pub fn render_help_card(card: &HelpCard) -> NuonoResult<Image> {
 pub fn encode_help_card_cached(
     card: &HelpCard,
     settings: &ImageOutputSettings,
-) -> NuonoResult<Vec<u8>> {
+) -> NuonoResult<Arc<[u8]>> {
     let key = card.content_fingerprint(settings);
     if let Ok(mut cache) = HELP_CARD_CACHE.lock()
         && let Some(hit) = cache.get(&key)
@@ -180,9 +209,9 @@ pub fn encode_help_card_cached(
         return Ok(hit);
     }
     let image = render_help_card(card)?;
-    let encoded = crate::image_output::encode(&image, settings)?;
+    let encoded: Arc<[u8]> = crate::image_output::encode(&image, settings)?.into();
     if let Ok(mut cache) = HELP_CARD_CACHE.lock() {
-        cache.insert(key, encoded.clone());
+        cache.insert(key, Arc::clone(&encoded));
     }
     Ok(encoded)
 }
@@ -192,6 +221,18 @@ pub fn encode_help_card_cached(
 /// # Errors
 /// 当画布分配失败时返回错误。
 pub fn render_help_card_with_fonts(card: &HelpCard, fonts: &FontBook) -> NuonoResult<Image> {
+    if std::ptr::eq(fonts, default_font_book()) {
+        with_default_text_context(|text_ctx| render_help_card_with_context(card, text_ctx))
+    } else {
+        let mut text_ctx = fonts.create_context();
+        render_help_card_with_context(card, &mut text_ctx)
+    }
+}
+
+fn render_help_card_with_context(
+    card: &HelpCard,
+    text_ctx: &mut TextContext,
+) -> NuonoResult<Image> {
     let plan = LayoutPlan::new(card);
     let initial_bg = match card.appearance {
         HelpAppearance::Light => Color::rgb(243, 243, 240),
@@ -199,7 +240,6 @@ pub fn render_help_card_with_fonts(card: &HelpCard, fonts: &FontBook) -> NuonoRe
     };
     let mut canvas = NuonoCanvas::new(plan.width, plan.height, initial_bg)
         .map_err(|err| NuonoError::Internal(format!("创建帮助卡片画布失败: {err}")))?;
-    let mut text_ctx = fonts.create_context();
 
     let has_background = card.background.as_deref().is_some_and(|bg_bytes| {
         draw_background_image(&mut canvas, bg_bytes, card.appearance, card.background_blur)
@@ -209,20 +249,13 @@ pub fn render_help_card_with_fonts(card: &HelpCard, fonts: &FontBook) -> NuonoRe
         draw_ambient_canvas_gradient(&mut canvas, card.appearance, &palette);
     }
 
-    draw_hero_header(
-        &mut canvas,
-        &mut text_ctx,
-        card,
-        &plan,
-        &palette,
-        has_background,
-    );
+    draw_hero_header(&mut canvas, text_ctx, card, &plan, &palette, has_background);
 
     for (sec_order, planned) in plan.sections.iter().enumerate() {
         let section = &card.sections[planned.section_index];
         draw_section_header(
             &mut canvas,
-            &mut text_ctx,
+            text_ctx,
             planned.y,
             plan.panel_width,
             sec_order + 1,
@@ -247,7 +280,7 @@ pub fn render_help_card_with_fonts(card: &HelpCard, fonts: &FontBook) -> NuonoRe
                     }
                     draw_single_row(
                         &mut canvas,
-                        &mut text_ctx,
+                        text_ctx,
                         MARGIN,
                         y,
                         plan.panel_width,
@@ -281,7 +314,7 @@ pub fn render_help_card_with_fonts(card: &HelpCard, fonts: &FontBook) -> NuonoRe
                     let row = index / 2;
                     let x = MARGIN + col as f32 * col_w;
                     let y = sheet_y + row as f32 * DOUBLE_ROW_HEIGHT;
-                    draw_double_cell(&mut canvas, &mut text_ctx, x, y, col_w, item, &palette);
+                    draw_double_cell(&mut canvas, text_ctx, x, y, col_w, item, &palette);
                 }
             }
             cols => {
@@ -309,7 +342,7 @@ pub fn render_help_card_with_fonts(card: &HelpCard, fonts: &FontBook) -> NuonoRe
                     let row = index / cols_usize;
                     let x = MARGIN + col as f32 * col_w;
                     let y = sheet_y + row as f32 * GRID_ROW_HEIGHT;
-                    draw_grid_cell(&mut canvas, &mut text_ctx, x, y, col_w, item, &palette);
+                    draw_grid_cell(&mut canvas, text_ctx, x, y, col_w, item, &palette);
                 }
             }
         }
@@ -324,7 +357,7 @@ pub fn render_help_card_with_fonts(card: &HelpCard, fonts: &FontBook) -> NuonoRe
             );
             draw_line(
                 &mut canvas,
-                &mut text_ctx,
+                text_ctx,
                 MARGIN + px(14.0),
                 y,
                 px(12.5),
@@ -337,7 +370,7 @@ pub fn render_help_card_with_fonts(card: &HelpCard, fonts: &FontBook) -> NuonoRe
     }
 
     if plan.has_footer {
-        draw_footer(&mut canvas, &mut text_ctx, card, &plan, &palette);
+        draw_footer(&mut canvas, text_ctx, card, &plan, &palette);
     }
 
     Ok(canvas.into_image())
@@ -393,14 +426,18 @@ pub async fn send_help_card_with_buttons(
         // 仅在目标平台与策略真正支持原生交互按钮时才挂载快捷按钮；
         // 不支持原生按钮的平台（如标准 OneBot v11）直接发纯图，避免在图片上方拼接多余的「可选操作」文字。
         if !buttons.is_empty() && bot.supports_native_buttons().await {
-            let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            let encoded = base64::engine::general_purpose::STANDARD.encode(bytes.as_ref());
             let msg = MessageBuilder::new().image(format!("base64://{encoded}"));
             if bot.send_options(msg, buttons).await.is_ok() {
                 return Ok(());
             }
             tracing::warn!("带按钮的帮助卡片发送失败，尝试仅发送图片");
         }
-        if bot.send_image(ImageSource::Bytes(bytes)).await.is_ok() {
+        if bot
+            .send_image(ImageSource::shared_bytes(bytes))
+            .await
+            .is_ok()
+        {
             return Ok(());
         }
         tracing::warn!("帮助卡片图片发送失败，已自动回退纯文本");
@@ -1757,6 +1794,10 @@ mod tests {
         let first = encode_help_card_cached(&card, &settings).unwrap();
         let second = encode_help_card_cached(&card, &settings).unwrap();
         assert_eq!(first, second);
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "命中帮助卡缓存应零拷贝复用同一份字节切片"
+        );
 
         let decoded = Image::decode(&first).unwrap();
         assert_eq!(decoded.width(), WIDE_WIDTH);

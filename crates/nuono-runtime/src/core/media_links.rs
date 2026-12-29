@@ -31,7 +31,8 @@ pub(crate) const TOKEN_PREFIX: &str = "/media/";
 static GLOBAL: OnceLock<Arc<HostMediaLinks>> = OnceLock::new();
 /// 各 bot 路由到达本宿主时使用的 Base URL，从 WebSocket 升级请求中学习得到。
 /// generation 保证旧连接无法清掉新连接写入的条目。
-static ROUTE_BASES: LazyLock<DashMap<RuntimeBotRoute, (u64, String)>> = LazyLock::new(DashMap::new);
+static ROUTE_BASES: LazyLock<DashMap<RuntimeBotRoute, (u64, String)>> =
+    LazyLock::new(|| DashMap::with_shard_amount(8));
 
 /// 记住某条 bot 路由对外可见的 Base URL。
 pub fn remember_route_base(route: &RuntimeBotRoute, generation: u64, base: impl Into<String>) {

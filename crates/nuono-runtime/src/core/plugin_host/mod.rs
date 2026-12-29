@@ -227,6 +227,8 @@ pub struct PluginHost {
     inventory_reconciliation_started: std::sync::atomic::AtomicBool,
     trigger_registry: Arc<TriggerRegistry>,
     plugin_registry: RwLock<HashMap<String, Arc<ServicePolicy>>>,
+    /// 按前缀长度降序预构建的只读路由快照，在无作用域配置覆盖时供 `message_route` 零锁等待查表。
+    prefix_route_table: std::sync::RwLock<Arc<message_route::PrefixRouteTable>>,
     pub cooldown_tracker: Arc<CooldownTracker>,
     pub command_stats: Arc<CommandStatsManager>,
     pub wait_manager: Arc<WaitManager>,

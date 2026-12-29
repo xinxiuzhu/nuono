@@ -28,7 +28,7 @@ pub struct RateLimiter {
 impl RateLimiter {
     pub fn new() -> Self {
         Self {
-            counters: Arc::new(dashmap::DashMap::new()),
+            counters: Arc::new(dashmap::DashMap::with_shard_amount(16)),
         }
     }
 
@@ -38,15 +38,16 @@ impl RateLimiter {
         }
         let now = Instant::now();
         if self.counters.len() >= 10_000 {
-            self.counters
-                .retain(|_, (_, start)| now.duration_since(*start) <= Duration::from_secs(120));
+            self.counters.retain(|_, (_, start)| {
+                now.saturating_duration_since(*start) <= Duration::from_secs(120)
+            });
             if self.counters.len() >= 10_000 {
                 self.evict_oldest();
             }
         }
         let mut entry = self.counters.entry(ip.to_string()).or_insert((0, now));
         let (count, start) = entry.value_mut();
-        if now.duration_since(*start) > Duration::from_secs(60) {
+        if now.saturating_duration_since(*start) > Duration::from_secs(60) {
             *count = 1;
             *start = now;
         } else {

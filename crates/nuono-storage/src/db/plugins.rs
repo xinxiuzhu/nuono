@@ -145,6 +145,7 @@ impl Database {
         if result.rows_affected == 0 {
             return Err(NuonoError::PluginNotFound(name.into()));
         }
+        self.invalidate_plugin_control_plane();
         Ok(())
     }
 
@@ -162,7 +163,9 @@ impl Database {
             PluginRole::Feature,
             (PluginScopeMode::All, PluginScopeMode::All),
         )
-        .await
+        .await?;
+        self.invalidate_plugin_control_plane();
+        Ok(())
     }
 
     /// 整批同步在同一事务内提交，失败时不会留下半启用状态。
@@ -182,6 +185,7 @@ impl Database {
             .await?;
         }
         tx.commit().await?;
+        self.invalidate_plugin_control_plane();
         Ok(())
     }
 
@@ -202,6 +206,7 @@ impl Database {
             .await?;
         }
         tx.commit().await?;
+        self.invalidate_plugin_control_plane();
         Ok(())
     }
 
@@ -222,6 +227,7 @@ impl Database {
             .await?;
         }
         tx.commit().await?;
+        self.invalidate_plugin_control_plane();
         Ok(())
     }
 
@@ -243,6 +249,7 @@ impl Database {
             sync_plugin(&tx, name, *enabled, *role, (*group_scope, *direct_scope)).await?;
         }
         tx.commit().await?;
+        self.invalidate_plugin_control_plane();
         Ok(())
     }
 
@@ -273,6 +280,7 @@ impl Database {
                     "INSERT INTO nuono_plugins (plugin_id, created_at_ms, updated_at_ms) VALUES ($1, $2, $2) ON CONFLICT(plugin_id) DO NOTHING",
                     [name.into(), chrono::Utc::now().timestamp_millis().into()],
                 )).await?;
+                self.invalidate_plugin_control_plane();
                 self.orm()
                     .query_one_raw(select)
                     .await?
@@ -317,6 +325,7 @@ impl Database {
             .filter(plugins::Column::PluginId.eq(name))
             .exec(self.orm())
             .await?;
+        self.invalidate_plugin_control_plane();
         Ok(())
     }
 
@@ -349,6 +358,9 @@ impl Database {
             .filter(plugins::Column::PluginId.eq(name))
             .exec(self.orm())
             .await?;
+        if result.rows_affected > 0 {
+            self.invalidate_plugin_control_plane();
+        }
         Ok(result.rows_affected > 0)
     }
 
@@ -393,6 +405,9 @@ impl Database {
             .filter(plugins::Column::PluginId.eq(name))
             .exec(self.orm())
             .await?;
+        if result.rows_affected > 0 {
+            self.invalidate_plugin_control_plane();
+        }
         Ok(result.rows_affected > 0)
     }
 }

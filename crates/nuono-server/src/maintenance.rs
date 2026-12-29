@@ -230,7 +230,7 @@ impl ServerRestartService {
         tokio::task::spawn_blocking(move || {
             source_build::needs_prebuild_locked(
                 &root,
-                env!("NUONO_BUILD_PROFILE"),
+                nuono_build_meta::build_profile(),
                 &build,
                 &config_path,
             )
@@ -459,7 +459,7 @@ async fn run_restart_prebuild(
     let result = tokio::task::spawn_blocking(move || {
         source_build::prebuild_for_restart_locked(
             &root,
-            env!("NUONO_BUILD_PROFILE"),
+            nuono_build_meta::build_profile(),
             Some(output),
             &lock,
             &config_path,

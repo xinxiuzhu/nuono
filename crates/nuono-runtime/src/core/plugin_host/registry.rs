@@ -153,6 +153,9 @@ impl PluginHost {
             inventory_reconciliation_started: std::sync::atomic::AtomicBool::new(false),
             trigger_registry: Arc::new(TriggerRegistry::new()),
             plugin_registry: RwLock::new(HashMap::new()),
+            prefix_route_table: std::sync::RwLock::new(Arc::new(
+                super::message_route::PrefixRouteTable::default(),
+            )),
             cooldown_tracker: Arc::new(CooldownTracker::new()),
             command_stats: Arc::new(CommandStatsManager::new()),
             wait_manager,
@@ -195,7 +198,9 @@ impl PluginHost {
             self.interactions.revoke(&name);
         }
         let arc = Arc::new(plugin_cfg);
-        self.plugin_registry.write().await.insert(name, arc);
+        let mut reg = self.plugin_registry.write().await;
+        reg.insert(name, arc);
+        self.refresh_prefix_route_table(&reg);
     }
 
     /// 注册插件的 secret schema，并在加载阶段校验声明合法性。
@@ -561,6 +566,7 @@ impl PluginHost {
             let mut new_cfg = cfg.as_ref().clone();
             new_cfg.enabled = enabled;
             reg.insert(name.to_string(), Arc::new(new_cfg));
+            self.refresh_prefix_route_table(&reg);
         }
     }
 

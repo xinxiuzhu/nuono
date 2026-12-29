@@ -1,14 +1,195 @@
 //! 入站消息过滤策略（黑名单、关键词与正则过滤）及存储层抽象接口。
 
 use nuono_error::{NuonoError, Result};
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
 use serde_json::Value;
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::sync::Arc;
 use tracing::{error, info, warn};
+
+/// 过滤正则的最大编译状态机体积（1 MiB），与数据库表管理校验上限保持一致。
+const MAX_FILTER_REGEX_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilterResponse {
     Continue,
     Stop,
+}
+
+/// 单条已启用的消息内容过滤规则原始描述。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilterRuleSpec {
+    pub pattern: String,
+    pub match_mode: String,
+}
+
+#[derive(Debug)]
+enum LogicMatcher {
+    All(Vec<String>),
+    Any(Vec<String>),
+    Contains(String),
+}
+
+impl LogicMatcher {
+    fn compile(pattern: &str) -> Self {
+        if pattern.contains('+') {
+            Self::All(
+                pattern
+                    .split('+')
+                    .map(|part| part.trim().to_owned())
+                    .collect(),
+            )
+        } else if pattern.contains('|') {
+            Self::Any(
+                pattern
+                    .split('|')
+                    .map(|part| part.trim().to_owned())
+                    .collect(),
+            )
+        } else {
+            Self::Contains(pattern.to_owned())
+        }
+    }
+
+    fn is_match(&self, text: &str) -> bool {
+        match self {
+            Self::All(parts) => parts.iter().all(|part| text.contains(part.as_str())),
+            Self::Any(parts) => parts.iter().any(|part| text.contains(part.as_str())),
+            Self::Contains(needle) => text.contains(needle.as_str()),
+        }
+    }
+}
+
+#[derive(Debug)]
+enum CompiledReceiveRule {
+    Simple {
+        pattern: String,
+    },
+    Logic {
+        pattern: String,
+        matcher: LogicMatcher,
+    },
+    Regex {
+        pattern: String,
+        compiled: std::result::Result<Regex, String>,
+    },
+}
+
+impl CompiledReceiveRule {
+    fn compile(spec: FilterRuleSpec) -> Self {
+        match spec.match_mode.as_str() {
+            "regex" => {
+                let compiled = RegexBuilder::new(&spec.pattern)
+                    .size_limit(MAX_FILTER_REGEX_BYTES)
+                    .build()
+                    .map_err(|err| err.to_string());
+                Self::Regex {
+                    pattern: spec.pattern,
+                    compiled,
+                }
+            }
+            "logic" => {
+                let matcher = LogicMatcher::compile(&spec.pattern);
+                Self::Logic {
+                    pattern: spec.pattern,
+                    matcher,
+                }
+            }
+            _ => Self::Simple {
+                pattern: spec.pattern,
+            },
+        }
+    }
+
+    fn pattern(&self) -> &str {
+        match self {
+            Self::Simple { pattern }
+            | Self::Logic { pattern, .. }
+            | Self::Regex { pattern, .. } => pattern,
+        }
+    }
+
+    fn is_match(&self, text: &str) -> Result<bool> {
+        match self {
+            Self::Simple { pattern } => Ok(text.contains(pattern.as_str())),
+            Self::Logic { matcher, .. } => Ok(matcher.is_match(text)),
+            Self::Regex { compiled, .. } => match compiled {
+                Ok(regex) => Ok(regex.is_match(text)),
+                Err(message) => Err(NuonoError::EventProcessing(format!(
+                    "过滤正则表达式无效：{message}"
+                ))),
+            },
+        }
+    }
+}
+
+/// 已编译的入站过滤规则与黑名单不可变快照，供消息热路径零分配复用。
+#[derive(Debug, Default)]
+pub struct CompiledFilterSnapshot {
+    user_blacklist: HashSet<String>,
+    group_blacklist: HashSet<String>,
+    other_blacklists: HashSet<(String, String)>,
+    receive_rules: Vec<CompiledReceiveRule>,
+    raw_rules_by_type: std::collections::HashMap<String, Vec<FilterRuleSpec>>,
+}
+
+impl CompiledFilterSnapshot {
+    /// 从原始数据库启用行一次性构造不可变快照，并预编译所有 `receive` 过滤规则。
+    #[must_use]
+    pub fn build(
+        user_blacklist: HashSet<String>,
+        group_blacklist: HashSet<String>,
+        other_blacklists: HashSet<(String, String)>,
+        raw_rules_by_type: std::collections::HashMap<String, Vec<FilterRuleSpec>>,
+    ) -> Self {
+        let receive_rules = raw_rules_by_type
+            .get("receive")
+            .into_iter()
+            .flatten()
+            .cloned()
+            .map(CompiledReceiveRule::compile)
+            .collect();
+        Self {
+            user_blacklist,
+            group_blacklist,
+            other_blacklists,
+            receive_rules,
+            raw_rules_by_type,
+        }
+    }
+
+    /// 检查指定类型与目标 ID 是否命中黑名单。
+    #[must_use]
+    pub fn is_blacklisted(&self, kind: &str, id: &str) -> bool {
+        match kind {
+            "user" => self.user_blacklist.contains(id),
+            "group" => self.group_blacklist.contains(id),
+            other => self
+                .other_blacklists
+                .iter()
+                .any(|(stored_kind, stored_id)| stored_kind == other && stored_id == id),
+        }
+    }
+
+    /// 按类型读取已启用的原始过滤规则列表。
+    #[must_use]
+    pub fn rules_for_type(&self, filter_type: &str) -> &[FilterRuleSpec] {
+        self.raw_rules_by_type
+            .get(filter_type)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// 依次评估预编译入站过滤规则，命中时返回对应规则文本。
+    pub fn match_receive(&self, text: &str) -> Result<Option<&str>> {
+        for rule in &self.receive_rules {
+            if rule.is_match(text)? {
+                return Ok(Some(rule.pattern()));
+            }
+        }
+        Ok(None)
+    }
 }
 
 /// 校验消息过滤规则的合法性，避免非法正则或未知模式入库后导致全站入站消息被 fail-closed 拦截。
@@ -24,7 +205,9 @@ pub fn validate_filter_rule(filter_type: &str, pattern: &str, match_mode: &str) 
     match match_mode {
         "simple" | "logic" => Ok(()),
         "regex" => {
-            Regex::new(pattern)
+            RegexBuilder::new(pattern)
+                .size_limit(MAX_FILTER_REGEX_BYTES)
+                .build()
                 .map_err(|err| NuonoError::InvalidInput(format!("正则表达式语法无效：{err}")))?;
             Ok(())
         }
@@ -35,34 +218,22 @@ pub fn validate_filter_rule(filter_type: &str, pattern: &str, match_mode: &str) 
 }
 
 pub struct FilterHandler {
-    db: std::sync::Arc<dyn FilterStore>,
+    db: Arc<dyn FilterStore>,
 }
 
 impl FilterHandler {
     pub fn new(db: impl FilterStore + 'static) -> Self {
-        Self {
-            db: std::sync::Arc::new(db),
-        }
+        Self { db: Arc::new(db) }
     }
 
-    fn check_logic_match(&self, text: &str, pattern: &str) -> bool {
-        if pattern.contains('+') {
-            pattern.split('+').all(|part| text.contains(part.trim()))
-        } else if pattern.contains('|') {
-            pattern.split('|').any(|part| text.contains(part.trim()))
-        } else {
-            text.contains(pattern)
-        }
-    }
-
-    fn apply_prefix_protection(&self, text: String) -> String {
-        let protected_prefixes = ["rt", "/"];
-        for prefix in protected_prefixes {
+    fn apply_prefix_protection<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        const PROTECTED_PREFIXES: [&str; 2] = ["rt", "/"];
+        for prefix in PROTECTED_PREFIXES {
             if text.starts_with(prefix) {
-                return format!("[禁止诱导触发] {}", text);
+                return Cow::Owned(format!("[禁止诱导触发] {text}"));
             }
         }
-        text
+        Cow::Borrowed(text)
     }
 
     /// 供事件运行时调用的过滤入口：当过滤评估出现内部错误时，统一按拦截（`Stop`）处理以确保安全
@@ -119,8 +290,10 @@ impl FilterHandler {
         };
         let group_id = optional_identity_string(event, "group_id")?;
 
+        let snapshot = self.db.filter_snapshot().await?;
+
         if let Some(uid) = &user_id
-            && self.db.is_blacklisted("user", uid).await?
+            && snapshot.is_blacklisted("user", uid)
         {
             warn!("Blocked blacklisted user: {}", uid);
             let _ = self
@@ -131,7 +304,7 @@ impl FilterHandler {
         }
 
         if let Some(gid) = &group_id {
-            if self.db.is_blacklisted("group", gid).await? {
+            if snapshot.is_blacklisted("group", gid) {
                 warn!("Blocked blacklisted group: {}", gid);
                 let _ = self
                     .db
@@ -170,36 +343,20 @@ impl FilterHandler {
         let raw_text = event
             .get("raw_message")
             .and_then(|m| m.as_str())
-            .unwrap_or("")
-            .to_string();
+            .unwrap_or("");
         let message_text = self.apply_prefix_protection(raw_text);
 
-        let rules = self.db.get_filter_rules("receive").await?;
-        for rule in rules {
-            let pattern = rule.get("pattern").and_then(|v| v.as_str()).unwrap_or("");
-            let mode = rule
-                .get("match_mode")
-                .and_then(|v| v.as_str())
-                .unwrap_or("simple");
-
-            let matched = match mode {
-                "regex" => Regex::new(pattern)?.is_match(&message_text),
-                "logic" => self.check_logic_match(&message_text, pattern),
-                _ => message_text.contains(pattern),
-            };
-
-            if matched {
-                info!("Message filtered by rule: {}", pattern);
-                let _ = self
-                    .db
-                    .add_log(
-                        "INFO",
-                        &bot_id,
-                        &format!("🔇 消息被过滤规则拦截: {}", pattern),
-                    )
-                    .await;
-                return Ok(FilterResponse::Stop);
-            }
+        if let Some(pattern) = snapshot.match_receive(&message_text)? {
+            info!("Message filtered by rule: {}", pattern);
+            let _ = self
+                .db
+                .add_log(
+                    "INFO",
+                    &bot_id,
+                    &format!("🔇 消息被过滤规则拦截: {}", pattern),
+                )
+                .await;
+            return Ok(FilterResponse::Stop);
         }
 
         Ok(FilterResponse::Continue)
@@ -228,13 +385,12 @@ fn optional_identity_string(event: &Value, key: &str) -> Result<Option<String>> 
 
 #[async_trait::async_trait]
 pub trait FilterStore: Send + Sync {
-    async fn is_blacklisted(&self, kind: &str, id: &str) -> Result<bool>;
+    async fn filter_snapshot(&self) -> Result<Arc<CompiledFilterSnapshot>>;
     async fn is_group_enabled(&self, group: &str) -> Result<bool>;
     /// 仅检查群组是否未被管理员手动禁用（不校验部署级服务准入策略）。
     async fn is_group_manually_enabled(&self, group: &str) -> Result<bool> {
         self.is_group_enabled(group).await
     }
-    async fn get_filter_rules(&self, kind: &str) -> Result<Vec<Value>>;
     async fn add_log(&self, level: &str, bot: &str, message: &str) -> Result<()>;
 }
 
@@ -268,5 +424,74 @@ mod tests {
         assert!(validate_filter_rule("send", "广告", "simple").is_err());
         assert!(validate_filter_rule("receive", "广告", "glob").is_err());
         assert!(validate_filter_rule("receive", "[unclosed", "regex").is_err());
+    }
+
+    #[test]
+    fn compiled_filter_snapshot_matches_blacklists_and_precompiled_rules() {
+        let mut rules = std::collections::HashMap::new();
+        rules.insert(
+            "receive".to_owned(),
+            vec![
+                FilterRuleSpec {
+                    pattern: "违禁词".to_owned(),
+                    match_mode: "simple".to_owned(),
+                },
+                FilterRuleSpec {
+                    pattern: "加群 + 返利".to_owned(),
+                    match_mode: "logic".to_owned(),
+                },
+                FilterRuleSpec {
+                    pattern: "代充|刷钻".to_owned(),
+                    match_mode: "logic".to_owned(),
+                },
+                FilterRuleSpec {
+                    pattern: r"(?i)^promo-\d{3}$".to_owned(),
+                    match_mode: "regex".to_owned(),
+                },
+            ],
+        );
+        let snapshot = CompiledFilterSnapshot::build(
+            HashSet::from(["u1".to_owned()]),
+            HashSet::from(["g1".to_owned()]),
+            HashSet::from([("channel".to_owned(), "c1".to_owned())]),
+            rules,
+        );
+        assert!(snapshot.is_blacklisted("user", "u1"));
+        assert!(!snapshot.is_blacklisted("user", "u2"));
+        assert!(snapshot.is_blacklisted("group", "g1"));
+        assert!(snapshot.is_blacklisted("channel", "c1"));
+        assert_eq!(
+            snapshot.match_receive("包含违禁词").unwrap(),
+            Some("违禁词")
+        );
+        assert_eq!(
+            snapshot.match_receive("现在加群就有返利").unwrap(),
+            Some("加群 + 返利")
+        );
+        assert_eq!(
+            snapshot.match_receive("低价刷钻").unwrap(),
+            Some("代充|刷钻")
+        );
+        assert_eq!(
+            snapshot.match_receive("PROMO-123").unwrap(),
+            Some(r"(?i)^promo-\d{3}$")
+        );
+        assert_eq!(snapshot.match_receive("普通聊天内容").unwrap(), None);
+
+        let mut bad_rules = std::collections::HashMap::new();
+        bad_rules.insert(
+            "receive".to_owned(),
+            vec![FilterRuleSpec {
+                pattern: "[invalid".to_owned(),
+                match_mode: "regex".to_owned(),
+            }],
+        );
+        let broken = CompiledFilterSnapshot::build(
+            HashSet::new(),
+            HashSet::new(),
+            HashSet::new(),
+            bad_rules,
+        );
+        assert!(broken.match_receive("hello").is_err());
     }
 }

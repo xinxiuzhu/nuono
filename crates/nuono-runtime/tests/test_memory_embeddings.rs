@@ -278,26 +278,43 @@ async fn malformed_dimensions_and_vectors_are_cache_misses() {
     db.save_memory_embeddings(&[record(id, "Unchanged fact")])
         .await
         .unwrap();
-    embeddings::Entity::update_many()
-        .set(embeddings::ActiveModel {
-            dimensions: Set(1),
-            ..Default::default()
-        })
-        .filter(embeddings::Column::MemoryId.eq(id))
-        .exec(db.orm())
-        .await
-        .unwrap();
+    // 维度与二进制字节长度不匹配时，数据库 CHECK 约束必须直接拦截写入。
     assert!(
-        db.memory_embeddings(&[id], &model())
+        embeddings::Entity::update_many()
+            .set(embeddings::ActiveModel {
+                dimensions: Set(1),
+                ..Default::default()
+            })
+            .filter(embeddings::Column::MemoryId.eq(id))
+            .exec(db.orm())
             .await
-            .unwrap()
-            .is_empty()
+            .is_err(),
+        "维度与 vector_blob 字节数不匹配必须被数据库约束拒绝"
     );
-    for invalid in ["[0,0]", "[1,null]"] {
+    assert!(
+        embeddings::Entity::update_many()
+            .set(embeddings::ActiveModel {
+                vector_blob: Set(vec![1, 2, 3]),
+                ..Default::default()
+            })
+            .filter(embeddings::Column::MemoryId.eq(id))
+            .exec(db.orm())
+            .await
+            .is_err(),
+        "字节长度非 dimensions * 4 的损坏向量必须被数据库约束拒绝"
+    );
+    // 长度合法但包含零范数、NaN 或 Inf 的向量，在读取时必须被视为缓存未命中。
+    let encode =
+        |values: &[f32]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
+    for invalid in [
+        encode(&[0.0, 0.0]),
+        encode(&[1.0, f32::NAN]),
+        encode(&[1.0, f32::INFINITY]),
+    ] {
         embeddings::Entity::update_many()
             .set(embeddings::ActiveModel {
                 dimensions: Set(2),
-                vector_json: Set(invalid.into()),
+                vector_blob: Set(invalid),
                 ..Default::default()
             })
             .filter(embeddings::Column::MemoryId.eq(id))
@@ -311,18 +328,6 @@ async fn malformed_dimensions_and_vectors_are_cache_misses() {
                 .is_empty()
         );
     }
-    assert!(
-        embeddings::Entity::update_many()
-            .set(embeddings::ActiveModel {
-                vector_json: Set("{malformed}".into()),
-                ..Default::default()
-            })
-            .filter(embeddings::Column::MemoryId.eq(id))
-            .exec(db.orm())
-            .await
-            .is_err(),
-        "invalid JSON must be rejected before it enters the portable database"
-    );
     db.shutdown().await.unwrap();
 }
 

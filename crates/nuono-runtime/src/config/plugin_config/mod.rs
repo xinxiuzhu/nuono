@@ -10,7 +10,10 @@ use super::plugin_files::{
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use tokio::sync::{Mutex, RwLock};
 use tracing::{debug, warn};
 
@@ -59,6 +62,24 @@ pub struct PluginImportRequest {
     pub fields: HashMap<String, PluginImportChoice>,
 }
 
+/// 站点级已编译插件运行时配置缓存条目。
+#[derive(Debug, Clone)]
+pub(crate) struct SiteRuntimeEntry {
+    pub values: Arc<serde_json::Value>,
+    pub site_enabled: bool,
+    pub loaded_ok: bool,
+}
+
+/// 按 `(site_version, schema_epoch)` 编译缓存的全站默认插件运行时配置。
+#[derive(Debug)]
+pub(crate) struct CachedSiteRuntimeConfigurations {
+    pub site_version: u64,
+    pub schema_epoch: u64,
+    pub entries: HashMap<String, SiteRuntimeEntry>,
+    /// 当当前会话无受限准入范围且无目标覆盖时，可直接零分配共享注入的任务作用域映射。
+    pub unconstrained_map: Arc<HashMap<String, nuono_plugin::config::RuntimePluginConfiguration>>,
+}
+
 /// 以数据库为权威来源并维护不可变运行时快照的插件配置管理器；
 /// 未挂载数据库的独立调用方仍可使用基于本地文件的嵌入模式。
 #[derive(Debug)]
@@ -74,6 +95,9 @@ pub struct PluginConfigManager {
     migration_candidates: Mutex<HashMap<String, ConfigSchema>>,
     // 启动校验冲突的插件仅保留修复态 schema，供管理面板展示冲突、单字段重置与覆盖保存，不参与运行期派发。
     failed_schemas: RwLock<HashMap<String, ConfigSchema>>,
+    // schema 或已声明版本变动时递增，用于校验站点级编译配置缓存是否仍新鲜。
+    runtime_schema_epoch: AtomicU64,
+    site_runtime_cache: std::sync::RwLock<Option<Arc<CachedSiteRuntimeConfigurations>>>,
     config_dir: PathBuf,
     database: Option<crate::db::Database>,
     files: PluginFiles,
@@ -90,11 +114,140 @@ impl PluginConfigManager {
             import_secret_declarations: RwLock::new(HashMap::new()),
             migration_candidates: Mutex::new(HashMap::new()),
             failed_schemas: RwLock::new(HashMap::new()),
+            runtime_schema_epoch: AtomicU64::new(1),
+            site_runtime_cache: std::sync::RwLock::new(None),
             config_dir,
             database: None,
             files: PluginFiles::default(),
             writes: Mutex::new(()),
         }
+    }
+
+    /// schema 或版本变更后递增代次并清空站点级运行时配置缓存。
+    pub(super) fn invalidate_site_runtime_cache(&self) {
+        self.runtime_schema_epoch.fetch_add(1, Ordering::AcqRel);
+        *self
+            .site_runtime_cache
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// 按站点控制面快照编译或复用全站默认运行时配置表；命中缓存时零分配、零 JSON 校验。
+    pub(crate) async fn site_runtime_configurations(
+        &self,
+        site: &nuono_storage::plugin_control_plane::PluginSiteSnapshot,
+    ) -> Arc<CachedSiteRuntimeConfigurations> {
+        let epoch_before = self.runtime_schema_epoch.load(Ordering::Acquire);
+        if let Some(cached) = self
+            .site_runtime_cache
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            && cached.site_version == site.version
+            && cached.schema_epoch == epoch_before
+        {
+            return Arc::clone(cached);
+        }
+
+        let empty_json = Arc::new(serde_json::json!({}));
+        let mut entries = HashMap::new();
+        let mut unconstrained = HashMap::new();
+        let mut errors_to_record: Vec<(String, String)> = Vec::new();
+
+        {
+            let schemas = self.schemas.read().await;
+            let versions = self.versions.read().await;
+            entries.reserve(schemas.len());
+            unconstrained.reserve(schemas.len());
+
+            for (plugin, schema) in schemas.iter() {
+                let compiled = match site.plugins.get(plugin) {
+                    Some(nuono_storage::plugin_control_plane::PluginSiteRecord::Ready(record)) => {
+                        if versions.get(plugin).copied()
+                            != Some(record.configuration.config_version)
+                        {
+                            Err("插件配置版本与当前代码不一致".to_owned())
+                        } else {
+                            database_values(schema, &record.configuration)
+                                .and_then(|structured| {
+                                    structured
+                                        .into_iter()
+                                        .map(|(key, value)| {
+                                            serde_json::to_value(value.data_value())
+                                                .map(|val| (key, val))
+                                        })
+                                        .collect::<std::result::Result<serde_json::Map<_, _>, _>>()
+                                        .map(serde_json::Value::Object)
+                                        .map_err(Into::into)
+                                })
+                                .map(|val| (Arc::new(val), record.policy.enabled))
+                                .map_err(|err| err.to_string())
+                        }
+                    }
+                    Some(nuono_storage::plugin_control_plane::PluginSiteRecord::Broken(msg)) => {
+                        Err(msg.clone())
+                    }
+                    None => Err(NuonoError::PluginNotFound(plugin.clone()).to_string()),
+                };
+
+                match compiled {
+                    Ok((values, site_enabled)) => {
+                        unconstrained.insert(
+                            plugin.clone(),
+                            nuono_plugin::config::RuntimePluginConfiguration {
+                                values: Arc::clone(&values),
+                                enabled: site_enabled,
+                            },
+                        );
+                        entries.insert(
+                            plugin.clone(),
+                            SiteRuntimeEntry {
+                                values,
+                                site_enabled,
+                                loaded_ok: true,
+                            },
+                        );
+                    }
+                    Err(message) => {
+                        errors_to_record.push((plugin.clone(), message));
+                        unconstrained.insert(
+                            plugin.clone(),
+                            nuono_plugin::config::RuntimePluginConfiguration {
+                                values: Arc::clone(&empty_json),
+                                enabled: false,
+                            },
+                        );
+                        entries.insert(
+                            plugin.clone(),
+                            SiteRuntimeEntry {
+                                values: Arc::clone(&empty_json),
+                                site_enabled: false,
+                                loaded_ok: false,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+
+        for (plugin, message) in errors_to_record {
+            self.set_runtime_error(&plugin, Some(message)).await;
+        }
+
+        let compiled = Arc::new(CachedSiteRuntimeConfigurations {
+            site_version: site.version,
+            schema_epoch: epoch_before,
+            entries,
+            unconstrained_map: Arc::new(unconstrained),
+        });
+        let mut cache = self
+            .site_runtime_cache
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if self.runtime_schema_epoch.load(Ordering::Acquire) == epoch_before {
+            *cache = Some(Arc::clone(&compiled));
+        }
+        compiled
     }
 
     /// 创建基于数据库的运行时插件配置管理器，由源码插件声明提供默认值。
@@ -332,6 +485,7 @@ impl PluginConfigManager {
                     self.versions.write().await.insert(name.into(), version);
                     self.load_database(name, &schema).await?;
                     self.schemas.write().await.insert(name.to_owned(), schema);
+                    self.invalidate_site_runtime_cache();
                     return Ok(());
                 }
                 Err(error) => {
@@ -370,6 +524,7 @@ impl PluginConfigManager {
 
         // 文件和迁移通过候选声明校验后才发布；失败注册保留原有声明和有效快照。
         self.schemas.write().await.insert(name.to_string(), schema);
+        self.invalidate_site_runtime_cache();
         debug!("已为插件 {} 初始化配置: {}/config.toml", name, name);
         Ok(())
     }
@@ -1144,6 +1299,7 @@ impl PluginConfigManager {
                 .write()
                 .await
                 .insert(name.to_owned(), schema.clone());
+            self.invalidate_site_runtime_cache();
             self.files
                 .publish_database(
                     name,

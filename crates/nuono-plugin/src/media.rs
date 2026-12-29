@@ -1,5 +1,6 @@
 //! 图片来源与有大小限制的读取。插件传字节、文件或 URL，平台上传由宿主完成。
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -16,6 +17,8 @@ pub use nuono_app::media::{MAX_FILE_BYTES, MAX_IMAGE_BYTES};
 #[non_exhaustive]
 pub enum ImageSource {
     Bytes(Vec<u8>),
+    /// 共享只读字节切片（供缓存图片零拷贝发送）。
+    SharedBytes(Arc<[u8]>),
     Path(PathBuf),
     Url(String),
     /// 平台已上传文件的标识，只能在对应平台使用。
@@ -26,6 +29,10 @@ impl std::fmt::Debug for ImageSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Bytes(bytes) => f.debug_struct("Bytes").field("len", &bytes.len()).finish(),
+            Self::SharedBytes(bytes) => f
+                .debug_struct("SharedBytes")
+                .field("len", &bytes.len())
+                .finish(),
             Self::Path(path) => f.debug_tuple("Path").field(path).finish(),
             Self::Url(url) => f.debug_tuple("Url").field(url).finish(),
             Self::FileId(id) => f.debug_tuple("FileId").field(id).finish(),
@@ -36,6 +43,11 @@ impl std::fmt::Debug for ImageSource {
 impl ImageSource {
     pub fn bytes(bytes: impl Into<Vec<u8>>) -> Self {
         Self::Bytes(bytes.into())
+    }
+
+    /// 以共享只读切片构造图片来源，避免发送缓存图片时重复拷贝字节缓冲。
+    pub fn shared_bytes(bytes: Arc<[u8]>) -> Self {
+        Self::SharedBytes(bytes)
     }
 
     pub fn path(path: impl Into<PathBuf>) -> Self {
@@ -74,9 +86,22 @@ impl ImageSource {
     }
 
     async fn into_source(self) -> Result<String> {
+        enum RawBytes {
+            Owned(Vec<u8>),
+            Shared(Arc<[u8]>),
+        }
+        impl AsRef<[u8]> for RawBytes {
+            fn as_ref(&self) -> &[u8] {
+                match self {
+                    Self::Owned(bytes) => bytes.as_slice(),
+                    Self::Shared(bytes) => bytes.as_ref(),
+                }
+            }
+        }
         let bytes = match self {
-            Self::Bytes(bytes) => bytes,
-            Self::Path(path) => read_file_limited(&path, MAX_IMAGE_BYTES).await?,
+            Self::Bytes(bytes) => RawBytes::Owned(bytes),
+            Self::SharedBytes(bytes) => RawBytes::Shared(bytes),
+            Self::Path(path) => RawBytes::Owned(read_file_limited(&path, MAX_IMAGE_BYTES).await?),
             Self::Url(url) => {
                 validate_http_url(&url)?;
                 return Ok(url);
@@ -86,9 +111,10 @@ impl ImageSource {
                 return Ok(id);
             }
         };
-        ensure!(bytes.len() <= MAX_IMAGE_BYTES, "图片超过 SDK 大小上限");
-        image_format(&bytes)?;
-        Ok(format!("base64://{}", STANDARD.encode(bytes)))
+        let slice = bytes.as_ref();
+        ensure!(slice.len() <= MAX_IMAGE_BYTES, "图片超过 SDK 大小上限");
+        image_format(slice)?;
+        Ok(format!("base64://{}", STANDARD.encode(slice)))
     }
 }
 
@@ -99,6 +125,12 @@ mod tests;
 impl From<Vec<u8>> for ImageSource {
     fn from(bytes: Vec<u8>) -> Self {
         Self::Bytes(bytes)
+    }
+}
+
+impl From<Arc<[u8]>> for ImageSource {
+    fn from(bytes: Arc<[u8]>) -> Self {
+        Self::SharedBytes(bytes)
     }
 }
 

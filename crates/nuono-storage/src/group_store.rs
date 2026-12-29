@@ -131,6 +131,7 @@ impl GroupStore for Database {
         if result.rows_affected == 0 {
             return Err(NuonoError::NotFound("群不存在".into()));
         }
+        self.invalidate_group_cache_for_id(group);
         Ok(())
     }
     async fn rename_group(&self, group: i64, display_name: &str) -> Result<()> {
@@ -157,6 +158,7 @@ impl GroupStore for Database {
         if result.rows_affected == 0 {
             return Err(NuonoError::NotFound("群不存在".into()));
         }
+        self.invalidate_group_cache_for_id(group);
         Ok(())
     }
 }

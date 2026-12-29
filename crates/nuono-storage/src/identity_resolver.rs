@@ -7,7 +7,10 @@
 //! 4. 事务内插入 `shadow` 占位账号与平台身份，若命中四元组唯一约束冲突则立即回滚并重查胜出记录，确保零孤儿占位账号。
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+};
 
 use nuono_domain::{IdentityKind, IdentityRef};
 use sea_orm::{ConnectionTrait, DatabaseTransaction, EntityTrait, Set};
@@ -27,11 +30,12 @@ const IDENTITY_CACHE_CAPACITY: usize = 16_384;
 /// 合并重定向链最大跳数（防止异常数据成环导致死循环）。
 pub const MAX_CANONICAL_USER_HOPS: usize = 5;
 
-/// 解析后的规范身份锚点。
+/// 解析后的规范身份锚点（附带账号是否处于 `active` 状态，供热路径跳过二次查用户表）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResolvedIdentity {
     pub identity_id: i64,
     pub user_id: i64,
+    pub is_active: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -49,10 +53,11 @@ struct LruInner {
     by_tick: BTreeMap<u64, IdentityCacheKey>,
 }
 
-/// 线程安全的进程内有界 LRU 身份缓存，支持按 `user_id` 精准剔除（合并、转正、解绑后调用）。
+/// 线程安全的进程内有界 LRU 身份缓存，支持按 `user_id` 精准剔除（合并、转正、解绑、封禁后调用）。
 #[derive(Debug)]
 pub(crate) struct IdentityCache {
     capacity: usize,
+    epoch: AtomicU64,
     inner: Mutex<LruInner>,
 }
 
@@ -60,8 +65,13 @@ impl IdentityCache {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             capacity: IDENTITY_CACHE_CAPACITY,
+            epoch: AtomicU64::new(1),
             inner: Mutex::new(LruInner::default()),
         })
+    }
+
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Acquire)
     }
 
     pub(crate) fn get(&self, key: &IdentityCacheKey) -> Option<ResolvedIdentity> {
@@ -77,8 +87,16 @@ impl IdentityCache {
         Some(value)
     }
 
-    pub(crate) fn put(&self, key: IdentityCacheKey, value: ResolvedIdentity) {
+    pub(crate) fn put_if_current(
+        &self,
+        epoch_before: u64,
+        key: IdentityCacheKey,
+        value: ResolvedIdentity,
+    ) {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if self.epoch.load(Ordering::Acquire) != epoch_before {
+            return;
+        }
         if let Some((old_tick, _)) = guard.by_key.remove(&key) {
             guard.by_tick.remove(&old_tick);
         }
@@ -95,8 +113,9 @@ impl IdentityCache {
         guard.by_tick.insert(tick, key);
     }
 
-    /// 清除所有映射到指定 `user_id` 的缓存条目（账号合并或解绑提交后立即调用）。
+    /// 清除所有映射到指定 `user_id` 的缓存条目（账号合并、状态变更或解绑提交后立即调用）。
     pub(crate) fn invalidate_user(&self, user_id: i64) {
+        self.epoch.fetch_add(1, Ordering::AcqRel);
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let victims: Vec<(IdentityCacheKey, u64)> = guard
             .by_key
@@ -112,10 +131,19 @@ impl IdentityCache {
 
     /// 按平台身份四元组清除单条缓存。
     pub(crate) fn invalidate_key(&self, key: &IdentityCacheKey) {
+        self.epoch.fetch_add(1, Ordering::AcqRel);
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((tick, _)) = guard.by_key.remove(key) {
             guard.by_tick.remove(&tick);
         }
+    }
+
+    /// 清空全部身份解析缓存（用于后台直接编辑用户/平台身份表后的统一失效）。
+    pub(crate) fn invalidate_all(&self) {
+        self.epoch.fetch_add(1, Ordering::AcqRel);
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.by_key.clear();
+        guard.by_tick.clear();
     }
 
     #[cfg(test)]
@@ -149,11 +177,11 @@ pub fn is_non_human_identity(identity: &IdentityRef) -> bool {
         || lower.starts_with("bot:")
 }
 
-/// 沿 `nuono_users.merged_into_user_id` 解析当前有效的规范根用户 ID（带最大跳数限制防环）。
-pub async fn resolve_canonical_user_id_on<C: ConnectionTrait>(
+/// 沿 `nuono_users.merged_into_user_id` 解析当前有效的规范根用户 ID 及活跃状态（带最大跳数限制防环）。
+async fn resolve_canonical_user_state_on<C: ConnectionTrait>(
     conn: &C,
     user_id: i64,
-) -> Result<i64> {
+) -> Result<(i64, bool)> {
     if user_id <= 0 {
         return Err(NuonoError::Validation("用户 ID 须为正整数".into()));
     }
@@ -169,7 +197,7 @@ pub async fn resolve_canonical_user_id_on<C: ConnectionTrait>(
             .await?
             .ok_or_else(|| NuonoError::NotFound(format!("账号不存在: {current}")))?;
         if row.status != "merged" {
-            return Ok(row.id);
+            return Ok((row.id, row.status == "active"));
         }
         let next = row
             .merged_into_user_id
@@ -182,6 +210,16 @@ pub async fn resolve_canonical_user_id_on<C: ConnectionTrait>(
         current = next;
     }
     unreachable!()
+}
+
+/// 沿 `nuono_users.merged_into_user_id` 解析当前有效的规范根用户 ID（带最大跳数限制防环）。
+pub async fn resolve_canonical_user_id_on<C: ConnectionTrait>(
+    conn: &C,
+    user_id: i64,
+) -> Result<i64> {
+    resolve_canonical_user_state_on(conn, user_id)
+        .await
+        .map(|(id, _)| id)
 }
 
 fn is_unique_violation(error: &sea_orm::DbErr) -> bool {
@@ -212,10 +250,11 @@ pub(crate) async fn resolve_or_provision_on_tx(
     }
     let (platform, namespace, kind, native) = identity_parts(identity)?;
     if let Some(existing) = identity_query(identity)?.one(tx).await? {
-        let canonical = resolve_canonical_user_id_on(tx, existing.user_id).await?;
+        let (canonical, is_active) = resolve_canonical_user_state_on(tx, existing.user_id).await?;
         return Ok(ResolvedIdentity {
             identity_id: existing.id,
             user_id: canonical,
+            is_active,
         });
     }
     let now = crate::clock::db_now().timestamp_millis();
@@ -244,6 +283,7 @@ pub(crate) async fn resolve_or_provision_on_tx(
     Ok(ResolvedIdentity {
         identity_id,
         user_id,
+        is_active: true,
     })
 }
 
@@ -326,22 +366,26 @@ impl Database {
         if let Some(hit) = self.identity_cache.get(&cache_key) {
             return Ok(Some(hit));
         }
+        let epoch_before = self.identity_cache.epoch();
         let Some(existing) = identity_query(identity)?.one(self.orm()).await? else {
             return Ok(None);
         };
-        let canonical = resolve_canonical_user_id_on(self.orm(), existing.user_id).await?;
+        let (canonical, is_active) =
+            resolve_canonical_user_state_on(self.orm(), existing.user_id).await?;
         let resolved = ResolvedIdentity {
             identity_id: existing.id,
             user_id: canonical,
+            is_active,
         };
-        self.identity_cache.put(cache_key, resolved);
+        self.identity_cache
+            .put_if_current(epoch_before, cache_key, resolved);
         Ok(Some(resolved))
     }
 
     /// 并发安全的平台身份解析与占位用户懒创建：
     /// 1. 过滤非真人身份；
     /// 2. 命中进程内 LRU 缓存直接返回；
-    /// 3. 只读查询 `nuono_platform_identities` 并解析规范根 `user_id`；
+    /// 3. 只读查询 `nuono_platform_identities` 并解析规范根 `user_id` 与活跃状态；
     /// 4. 开启写事务创建 `shadow` 占位账号与平台身份，若命中四元组唯一冲突则立即回滚当前事务（零孤儿用户）并重查返回胜出记录。
     pub async fn resolve_or_provision_identity(
         &self,
@@ -367,26 +411,34 @@ impl Database {
         }
 
         // 2. 数据库只读查询
+        let epoch_before = self.identity_cache.epoch();
         if let Some(existing) = identity_query(identity)?.one(self.orm()).await? {
-            let canonical = resolve_canonical_user_id_on(self.orm(), existing.user_id).await?;
+            let (canonical, is_active) =
+                resolve_canonical_user_state_on(self.orm(), existing.user_id).await?;
             let resolved = ResolvedIdentity {
                 identity_id: existing.id,
                 user_id: canonical,
+                is_active,
             };
-            self.identity_cache.put(cache_key, resolved);
+            self.identity_cache
+                .put_if_current(epoch_before, cache_key, resolved);
             return Ok(resolved);
         }
 
         // 3. 事务内创建 + 唯一冲突回滚重试（防止并发产生孤儿占位用户）
         let tx = self.begin_write().await?;
+        let epoch_tx = self.identity_cache.epoch();
         if let Some(existing) = identity_query(identity)?.one(&tx).await? {
-            let canonical = resolve_canonical_user_id_on(&tx, existing.user_id).await?;
+            let (canonical, is_active) =
+                resolve_canonical_user_state_on(&tx, existing.user_id).await?;
             tx.rollback().await?;
             let resolved = ResolvedIdentity {
                 identity_id: existing.id,
                 user_id: canonical,
+                is_active,
             };
-            self.identity_cache.put(cache_key, resolved);
+            self.identity_cache
+                .put_if_current(epoch_tx, cache_key, resolved);
             return Ok(resolved);
         }
 
@@ -420,25 +472,31 @@ impl Database {
                 let resolved = ResolvedIdentity {
                     identity_id: inserted.last_insert_id,
                     user_id: new_user_id,
+                    is_active: true,
                 };
-                self.identity_cache.put(cache_key, resolved);
+                self.identity_cache
+                    .put_if_current(epoch_tx, cache_key, resolved);
                 Ok(resolved)
             }
             Err(error) if is_unique_violation(&error) => {
                 // 并发竞态败出方立即回滚，将刚刚插入的多余 shadow 用户一并回滚，确保零孤儿记录。
                 tx.rollback().await?;
+                let epoch_retry = self.identity_cache.epoch();
                 let winner = identity_query(identity)?
                     .one(self.orm())
                     .await?
                     .ok_or_else(|| {
                         NuonoError::DatabaseQuery("平台身份唯一冲突后重查未命中胜出记录".into())
                     })?;
-                let canonical = resolve_canonical_user_id_on(self.orm(), winner.user_id).await?;
+                let (canonical, is_active) =
+                    resolve_canonical_user_state_on(self.orm(), winner.user_id).await?;
                 let resolved = ResolvedIdentity {
                     identity_id: winner.id,
                     user_id: canonical,
+                    is_active,
                 };
-                self.identity_cache.put(cache_key, resolved);
+                self.identity_cache
+                    .put_if_current(epoch_retry, cache_key, resolved);
                 Ok(resolved)
             }
             Err(error) => {
@@ -604,6 +662,46 @@ mod tests {
             db.resolve_canonical_user_id(a.user_id).await.unwrap(),
             c.user_id
         );
+        db.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn identity_cache_tracks_active_status_and_invalidates_on_account_ban() {
+        use nuono_app::accounts::{AccountMutation, AccountStore};
+        let db = crate::test_support::test_db(2).await;
+        let owner = db
+            .create_user(crate::db::NewUser {
+                username: "ban_owner".into(),
+                email: None,
+                password: "a-valid-password-123".into(),
+                role: "owner".into(),
+                status: "active".into(),
+                email_verified: false,
+            })
+            .await
+            .unwrap();
+        let identity = qq_user("77001");
+        let resolved = db
+            .resolve_or_provision_identity(&identity, Some("测试用户"))
+            .await
+            .unwrap();
+        assert!(resolved.is_active);
+
+        db.mutate_account(
+            owner.id,
+            resolved.user_id,
+            AccountMutation::Status("disabled".into()),
+        )
+        .await
+        .unwrap();
+
+        let after_ban = db
+            .resolve_or_provision_identity(&identity, Some("测试用户"))
+            .await
+            .unwrap();
+        assert_eq!(after_ban.user_id, resolved.user_id);
+        assert!(!after_ban.is_active, "封禁后缓存应立即失效并返回非活跃状态");
+
         db.shutdown().await.unwrap();
     }
 }

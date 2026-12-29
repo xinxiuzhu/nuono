@@ -399,7 +399,7 @@ fn build_archive(
     if files.iter().map(|f| f.size).sum::<u64>() > MAX_EXPANDED {
         return Err("未压缩数据超过 2 GiB".into());
     }
-    let manifest=Manifest{format:FORMAT,schema_fingerprint:env!("NUONO_STORAGE_FINGERPRINT").into(),framework_fingerprint:env!("NUONO_FRAMEWORK_FINGERPRINT").into(),framework:env!("CARGO_PKG_VERSION").into(),created_at:now(),backend:backend(url).into(),plugin_fingerprint:nuono_tooling::source_build::running_fingerprint(),sources:nuono_tooling::source_build::running_manifest(),plugins,roots,files,notes:vec!["数据库为一致性快照；文件在复制时逐项校验，运行中的数据库与文件不构成同一时点快照。关键业务建议停止外部操作后备份。".into(),"含数据库密钥和启动配置原文。启动配置仅供参考，恢复不覆盖本机监听地址或数据库连接。".into(),"不包含程序、插件源码、构建缓存、日志、历史备份及 data 目录之外的业务文件；目标机器需准备相同版本的框架和插件。".into()]};
+    let manifest=Manifest{format:FORMAT,schema_fingerprint:nuono_build_meta::storage_fingerprint().into(),framework_fingerprint:nuono_build_meta::framework_fingerprint().into(),framework:env!("CARGO_PKG_VERSION").into(),created_at:now(),backend:backend(url).into(),plugin_fingerprint:nuono_tooling::source_build::running_fingerprint(),sources:nuono_tooling::source_build::running_manifest(),plugins,roots,files,notes:vec!["数据库为一致性快照；文件在复制时逐项校验，运行中的数据库与文件不构成同一时点快照。关键业务建议停止外部操作后备份。".into(),"含数据库密钥和启动配置原文。启动配置仅供参考，恢复不覆盖本机监听地址或数据库连接。".into(),"不包含程序、插件源码、构建缓存、日志、历史备份及 data 目录之外的业务文件；目标机器需准备相同版本的框架和插件。".into()]};
     write_json(&work.join("manifest.json"), &manifest)?;
     let archive = File::create(work.join("archive.nuono.tar.gz")).map_err(ioerr)?;
     let encoder = GzEncoder::new(archive, Compression::fast());
@@ -659,7 +659,7 @@ pub fn preview(
     if work.join("rollback").exists() {
         blockers.push("此迁移包已用于恢复，原数据正在留存。若要再次恢复，请重新上传下载的归档，创建新的恢复记录。".into());
     }
-    if manifest.schema_fingerprint != env!("NUONO_STORAGE_FINGERPRINT") {
+    if manifest.schema_fingerprint != nuono_build_meta::storage_fingerprint() {
         blockers.push("数据库迁移结构不同，请先运行与迁移包相同的框架提交版本。".into());
     }
     if manifest.plugin_fingerprint != nuono_tooling::source_build::running_fingerprint() {
@@ -702,7 +702,7 @@ pub fn preview(
     }
     let total_bytes = manifest.files.iter().map(|f| f.size).sum();
     let mut warnings = manifest.notes.clone();
-    if manifest.framework_fingerprint != env!("NUONO_FRAMEWORK_FINGERPRINT") {
+    if manifest.framework_fingerprint != nuono_build_meta::framework_fingerprint() {
         warnings.push("框架源码构建指纹不同，但数据库迁移结构一致。无法代替业务兼容性保证；建议先使用源机提交版本恢复，再升级。".into());
     }
     warnings.push("将替换清单中的整个数据目录，目录内现有文件也会被替换；未列出的本机目录保留。恢复会回退账号和登录会话，请准备备份时使用的密码。".into());
@@ -896,7 +896,7 @@ pub async fn apply_pending(
     let preparation = (|| {
         verify_stage(&work, &m)?;
         protect_database_roots(url, data, &j.roots)?;
-        if m.schema_fingerprint != env!("NUONO_STORAGE_FINGERPRINT")
+        if m.schema_fingerprint != nuono_build_meta::storage_fingerprint()
             || m.framework != env!("CARGO_PKG_VERSION")
             || m.backend != backend(url)
             || m.plugin_fingerprint != nuono_tooling::source_build::running_fingerprint()
@@ -1147,7 +1147,7 @@ mod tests {
                 .is_empty()
         );
         assert!(schedule(&data, &url, &p.id, &BTreeMap::new()).is_err());
-        m.schema_fingerprint = env!("NUONO_STORAGE_FINGERPRINT").into();
+        m.schema_fingerprint = nuono_build_meta::storage_fingerprint().into();
         write_json(&w.join("manifest.json"), &m).unwrap();
         fs::write(w.join("stage/data/Plugin/config.toml"), "changed").unwrap();
         assert!(

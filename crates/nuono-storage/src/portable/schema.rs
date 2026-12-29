@@ -269,9 +269,11 @@ fn validate_declarative_functions(sql: &str, _tables: &BTreeMap<String, Table>) 
             code.push(ch);
         }
     }
+    static SQL_CALLS_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"([a-z_][a-z0-9_]*)\s*\(").expect("SQL 函数调用正则应有效")
+    });
     let code = code.to_ascii_lowercase();
-    let calls = Regex::new(r"([a-z_][a-z0-9_]*)\s*\(").map_err(|e| invalid(e.to_string()))?;
-    for call in calls.captures_iter(&code) {
+    for call in SQL_CALLS_RE.captures_iter(&code) {
         let name = &call[1];
         let offset = call.get(0).ok_or_else(|| invalid("函数声明无效"))?.start();
         let prefix = code[..offset].trim_end();
@@ -426,32 +428,48 @@ fn parse_column(table_name: &str, field: &str, pg: bool) -> Result<(Column, bool
 }
 
 fn parse(sql: &str, pg: bool) -> Result<ParsedMigration> {
+    static QUALIFIED_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r#"(?i)\b(?:REFERENCES|ON|TABLE)\s+\"?[a-z][a-z0-9_]*\"?\s*\."#)
+            .expect("带 schema 限定的表名正则应有效")
+    });
+    static TABLE_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r#"(?i)^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?\"?([a-z][a-z0-9_]*)\"?\s*\("#)
+            .expect("建表正则应有效")
+    });
+    static ALTER_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r#"(?is)^ALTER\s+TABLE\s+\"?([a-z][a-z0-9_]*)\"?\s+(.+)$"#)
+            .expect("改表正则应有效")
+    });
+    static ADD_COL_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"(?is)^ADD\s+COLUMN\s+(.+)$").expect("加列正则应有效")
+    });
+    static DROP_COL_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r#"(?is)^DROP\s+COLUMN\s+(IF\s+EXISTS\s+)?\"?([a-z][a-z0-9_]*)\"?$"#)
+            .expect("删列正则应有效")
+    });
+    static DROP_TABLE_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r#"(?is)^DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?\"?([a-z][a-z0-9_]*)\"?$"#)
+            .expect("删表正则应有效")
+    });
+    static INDEX_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"(?i)^CREATE\s+(UNIQUE\s+)?INDEX\s").expect("建索引正则应有效")
+    });
+    static PK_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"(?i)PRIMARY\s+KEY\s*\(([^)]*)\)").expect("主键正则应有效")
+    });
     let cleaned = strip_line_comments(sql);
-    let qualified = Regex::new(r#"(?i)\b(?:REFERENCES|ON|TABLE)\s+\"?[a-z][a-z0-9_]*\"?\s*\."#)
-        .map_err(|e| invalid(e.to_string()))?;
-    if qualified.is_match(&cleaned) {
+    if QUALIFIED_RE.is_match(&cleaned) {
         return Err(invalid(
             "完整声明必须使用不带 schema 的准确表名，不能绕过同一登记空间",
         ));
     }
-    let table_re = Regex::new(
-        r#"(?i)^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?\"?([a-z][a-z0-9_]*)\"?\s*\("#,
-    )
-    .map_err(|e| invalid(e.to_string()))?;
-    let alter_re = Regex::new(r#"(?is)^ALTER\s+TABLE\s+\"?([a-z][a-z0-9_]*)\"?\s+(.+)$"#)
-        .map_err(|e| invalid(e.to_string()))?;
-    let add_col_re =
-        Regex::new(r"(?is)^ADD\s+COLUMN\s+(.+)$").map_err(|e| invalid(e.to_string()))?;
-    let drop_col_re =
-        Regex::new(r#"(?is)^DROP\s+COLUMN\s+(IF\s+EXISTS\s+)?\"?([a-z][a-z0-9_]*)\"?$"#)
-            .map_err(|e| invalid(e.to_string()))?;
-    let drop_table_re =
-        Regex::new(r#"(?is)^DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?\"?([a-z][a-z0-9_]*)\"?$"#)
-            .map_err(|e| invalid(e.to_string()))?;
-    let index_re =
-        Regex::new(r"(?i)^CREATE\s+(UNIQUE\s+)?INDEX\s").map_err(|e| invalid(e.to_string()))?;
-    let pk_re =
-        Regex::new(r"(?i)PRIMARY\s+KEY\s*\(([^)]*)\)").map_err(|e| invalid(e.to_string()))?;
+    let table_re = &*TABLE_RE;
+    let alter_re = &*ALTER_RE;
+    let add_col_re = &*ADD_COL_RE;
+    let drop_col_re = &*DROP_COL_RE;
+    let drop_table_re = &*DROP_TABLE_RE;
+    let index_re = &*INDEX_RE;
+    let pk_re = &*PK_RE;
     let mut tables = BTreeMap::new();
     let mut added_columns: BTreeMap<String, Vec<Column>> = BTreeMap::new();
     let mut dropped_columns: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -665,12 +683,18 @@ pub(super) fn split_sql(input: &str, separator: char) -> Result<Vec<&str>> {
 impl Schema {
     /// 按跨表/跨插件的外键拓扑依赖顺序排列所有 `CREATE TABLE` 语句，最后追加所有 `CREATE INDEX` 语句。
     pub(super) fn statements(&self, postgres: bool) -> Result<Vec<String>> {
-        let table = Regex::new(
-            r#"(?i)^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?\"?([a-z][a-z0-9_]*)\"?\s*\("#,
-        )
-        .map_err(|e| invalid(e.to_string()))?;
-        let references = Regex::new(r#"(?i)REFERENCES\s+\"?([a-z][a-z0-9_]*)\"?\s*\("#)
-            .map_err(|e| invalid(e.to_string()))?;
+        static STMT_TABLE_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+            Regex::new(
+                r#"(?i)^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?\"?([a-z][a-z0-9_]*)\"?\s*\("#,
+            )
+            .expect("建表声明正则应有效")
+        });
+        static REFERENCES_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+            Regex::new(r#"(?i)REFERENCES\s+\"?([a-z][a-z0-9_]*)\"?\s*\("#)
+                .expect("外键引用正则应有效")
+        });
+        let table = &*STMT_TABLE_RE;
+        let references = &*REFERENCES_RE;
         let mut pending = BTreeMap::new();
         let mut indexes = Vec::new();
         for migration in &self.migrations {

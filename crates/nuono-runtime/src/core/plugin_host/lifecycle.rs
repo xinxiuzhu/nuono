@@ -419,7 +419,11 @@ impl PluginHost {
         self.secret_schemas.write().await.remove(name);
         self.config_declarations.write().await.remove(name);
         self.config_revisions.write().await.remove(name);
-        self.plugin_registry.write().await.remove(name);
+        {
+            let mut reg = self.plugin_registry.write().await;
+            reg.remove(name);
+            self.refresh_prefix_route_table(&reg);
+        }
         self.purge_pending_wait_callbacks(name).await;
         if !self.extensions.holds_service_policy(name)
             && let Err(e) = self.db.set_plugin_enabled(name, false).await
@@ -554,7 +558,11 @@ impl PluginHost {
         self.web_pages.write().await.clear();
         self.config_declarations.write().await.clear();
         self.config_revisions.write().await.clear();
-        self.plugin_registry.write().await.clear();
+        {
+            let mut reg = self.plugin_registry.write().await;
+            reg.clear();
+            self.refresh_prefix_route_table(&reg);
+        }
         self.pending_wait_callbacks.write().await.clear();
         self.wait_manager.clear();
         self.trigger_registry.clear();

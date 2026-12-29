@@ -388,7 +388,7 @@ pub(super) async fn run_job(
     let build_outcome = tokio::task::spawn_blocking(move || {
         match source_build::build_candidate_locked(
             &root_build,
-            env!("NUONO_BUILD_PROFILE"),
+            nuono_build_meta::build_profile(),
             Some(output),
             &candidate_lock,
             &config_path,

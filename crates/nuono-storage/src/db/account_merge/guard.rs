@@ -151,9 +151,10 @@ pub(super) fn allowed_statement(
         return Err(rejected("合并参与者不允许跨表引用"));
     }
     // 拒绝任意 SQL 函数调用（防止调用带副作用的 PostgreSQL 内置函数）。
-    let function = regex::Regex::new(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(")
-        .map_err(|e| NuonoError::Internal(e.to_string()))?;
-    for item in function.captures_iter(sql) {
+    static SQL_FUNCTION_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(").expect("合并 SQL 函数正则应有效")
+    });
+    for item in SQL_FUNCTION_RE.captures_iter(sql) {
         let name = &item[1];
         if !matches!(
             name.to_ascii_uppercase().as_str(),

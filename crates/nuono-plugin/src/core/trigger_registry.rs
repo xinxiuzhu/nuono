@@ -40,8 +40,8 @@ impl TriggerRegistry {
     /// 创建新的触发器注册表
     pub fn new() -> Self {
         Self {
-            triggers: DashMap::new(),
-            commands: DashMap::new(),
+            triggers: DashMap::with_shard_amount(8),
+            commands: DashMap::with_shard_amount(8),
             registration_scope: StdRwLock::new(None),
             trigger_count: RwLock::new(0),
         }

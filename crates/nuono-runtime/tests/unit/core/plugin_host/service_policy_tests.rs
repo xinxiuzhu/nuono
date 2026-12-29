@@ -330,7 +330,6 @@ async fn entitlement_reply_deny_user_gate_and_service_plugin_bypass_in_pipeline(
         Bot, CommandGroup, CommandResult, MountedPlugin, NuonoResult, Plugin, PluginDescriptor,
         ServicePolicy,
     };
-    use sea_orm::ConnectionTrait;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct AccessPolicyEntitlement;
@@ -523,12 +522,7 @@ async fn entitlement_reply_deny_user_gate_and_service_plugin_bypass_in_pipeline(
 
     // 4. 管理员手动关闭的群：即使发 /service 申请 也必须静默拦死。
     let group = db.group_for_onebot("888").await.unwrap().unwrap();
-    db.orm()
-        .execute_raw(sea_orm::Statement::from_sql_and_values(
-            db.backend(),
-            "UPDATE nuono_groups SET enabled = $1 WHERE id = $2",
-            [false.into(), group.id.into()],
-        ))
+    nuono_app::groups::GroupStore::toggle_group(&db, group.id, false)
         .await
         .unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::channel(4);

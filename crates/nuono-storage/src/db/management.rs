@@ -775,6 +775,25 @@ impl Database {
         tx.commit().await.map_err(|_| {
             NuonoError::DatabaseQuery("提交结果尚未确认，请保留原操作编号重试确认结果".into())
         })?;
+        if table == "nuono_filter_rules" {
+            self.invalidate_filter_cache().await;
+        }
+        if matches!(
+            table,
+            "nuono_plugins"
+                | "nuono_plugin_overrides"
+                | "nuono_plugin_scope_targets"
+                | "nuono_runtime_secrets"
+                | "nuono_global_configs"
+        ) {
+            self.invalidate_plugin_control_plane();
+        }
+        if matches!(table, "nuono_groups" | "nuono_group_bots") {
+            self.invalidate_group_cache();
+        }
+        if matches!(table, "nuono_users" | "nuono_platform_identities") {
+            self.identity_cache.invalidate_all();
+        }
         Ok(result)
     }
 
@@ -1003,6 +1022,25 @@ impl Database {
         tx.commit().await.map_err(|_| {
             NuonoError::DatabaseQuery("批量提交结果尚未确认，请刷新数据核对".into())
         })?;
+        if table == "nuono_filter_rules" {
+            self.invalidate_filter_cache().await;
+        }
+        if matches!(
+            table,
+            "nuono_plugins"
+                | "nuono_plugin_overrides"
+                | "nuono_plugin_scope_targets"
+                | "nuono_runtime_secrets"
+                | "nuono_global_configs"
+        ) {
+            self.invalidate_plugin_control_plane();
+        }
+        if matches!(table, "nuono_groups" | "nuono_group_bots") {
+            self.invalidate_group_cache();
+        }
+        if matches!(table, "nuono_users" | "nuono_platform_identities") {
+            self.identity_cache.invalidate_all();
+        }
         Ok(BatchMutationResult {
             table: table.into(),
             created,
