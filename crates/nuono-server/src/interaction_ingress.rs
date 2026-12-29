@@ -9,8 +9,73 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::Semaphore;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
+/// 单个平台适配器允许同时在途执行的事件总数上限。
 const MAX_IN_FLIGHT: usize = 32;
+/// 专留给交互回调、私聊、@机器人或显式指令等高优事件的并发槽位，避免被群聊刷屏与普通通知饿死。
+const RESERVED_INTERACTIVE_SLOTS: usize = 8;
+/// 普通群聊与非交互通知等背景事件可占用的最大并发槽位。
+const MAX_BACKGROUND_IN_FLIGHT: usize = MAX_IN_FLIGHT - RESERVED_INTERACTIVE_SLOTS;
 const ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// 入站事件并发分级：高优交互独享预留槽位，背景事件受限于较低上限，防止刷屏拖垮交互体验。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IngressPriority {
+    Interactive,
+    Background,
+}
+
+impl IngressPriority {
+    fn as_label(self) -> &'static str {
+        match self {
+            Self::Interactive => "interactive",
+            Self::Background => "background",
+        }
+    }
+}
+
+fn classify_priority(event: &UnifiedEvent, bot_self_id: Option<&str>) -> IngressPriority {
+    match event {
+        UnifiedEvent::Notice(notice) => {
+            if notice.notice_type == "interaction" {
+                IngressPriority::Interactive
+            } else {
+                IngressPriority::Background
+            }
+        }
+        UnifiedEvent::Request(_) => IngressPriority::Interactive,
+        UnifiedEvent::Meta(_) => IngressPriority::Background,
+        UnifiedEvent::Message(message) => {
+            if message.is_private()
+                || mentions_bot(message, bot_self_id)
+                || starts_with_command_prefix(&message.content)
+            {
+                IngressPriority::Interactive
+            } else {
+                IngressPriority::Background
+            }
+        }
+    }
+}
+
+fn mentions_bot(message: &nuono_app::platform::UnifiedMessage, bot_self_id: Option<&str>) -> bool {
+    use nuono_app::platform::UnifiedSegment;
+
+    message.segments.iter().any(|segment| match segment {
+        UnifiedSegment::At { user_id } => message.self_id != 0 && *user_id == message.self_id,
+        UnifiedSegment::AtUser { user_id } => {
+            bot_self_id.is_some_and(|self_id| !self_id.is_empty() && user_id == self_id)
+                || (message.self_id != 0 && user_id == &message.self_id.to_string())
+        }
+        _ => false,
+    })
+}
+
+fn starts_with_command_prefix(content: &str) -> bool {
+    matches!(
+        content.trim_start().chars().next(),
+        Some('/' | '!' | '！' | '.' | '。' | '#')
+    )
+}
 
 #[derive(Clone)]
 pub(crate) struct RuntimeIngress {
@@ -29,6 +94,7 @@ impl Drop for IngressGuard {
 
 struct IngressTasks {
     slots: Arc<Semaphore>,
+    background_slots: Arc<Semaphore>,
     tracker: TaskTracker,
     cancelled: CancellationToken,
     registration: Mutex<()>,
@@ -39,6 +105,7 @@ impl Drop for IngressTasks {
         // 入站消费者停止或销毁时立即触发取消令牌，防止后台已 spawn 的插件事件处理任务继续孤立运行。
         self.cancelled.cancel();
         self.slots.close();
+        self.background_slots.close();
         self.tracker.close();
     }
 }
@@ -114,6 +181,7 @@ impl RuntimeIngress {
         Self {
             inner: Arc::new(IngressTasks {
                 slots: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
+                background_slots: Arc::new(Semaphore::new(MAX_BACKGROUND_IN_FLIGHT)),
                 tracker: TaskTracker::new(),
                 cancelled: CancellationToken::new(),
                 registration: Mutex::new(()),
@@ -134,13 +202,15 @@ impl RuntimeIngress {
         sink: Option<Arc<dyn RuntimeActionSink>>,
         route: Option<RuntimeBotRoute>,
     ) -> Result<IngressOutcome> {
+        let bot_self_id = route.as_ref().map(|route| route.bot_self_id.clone());
         let dispatch = Arc::new(KernelDispatch {
             platform: platform.into(),
             kernel,
             sink: sink.clone(),
             route,
         });
-        self.submit_with(platform, dispatch, event, sink).await
+        self.submit_with(platform, dispatch, event, sink, bot_self_id.as_deref())
+            .await
     }
 
     async fn submit_with(
@@ -149,6 +219,7 @@ impl RuntimeIngress {
         dispatch: Arc<dyn Dispatch>,
         event: UnifiedEvent,
         sink: Option<Arc<dyn RuntimeActionSink>>,
+        bot_self_id: Option<&str>,
     ) -> Result<IngressOutcome> {
         if self.inner.cancelled.is_cancelled() {
             return Err(NuonoError::Conflict("平台入站处理已关闭".into()));
@@ -181,12 +252,39 @@ impl RuntimeIngress {
         if delivered {
             return Ok(IngressOutcome::WaitingDelivered);
         }
-        let permit = self
-            .inner
-            .slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| NuonoError::Conflict("平台入站并发已达上限，请稍后重试".into()))?;
+        let priority = classify_priority(&event, bot_self_id);
+        let background_permit = if priority == IngressPriority::Background {
+            match self.inner.background_slots.clone().try_acquire_owned() {
+                Ok(permit) => Some(permit),
+                Err(_) => {
+                    metrics::counter!(
+                        "nuono_ingress_shed_total",
+                        "platform" => platform.to_owned(),
+                        "priority" => priority.as_label(),
+                    )
+                    .increment(1);
+                    return Err(NuonoError::Conflict(
+                        "平台普通入站并发已达上限，已保留高优交互容量".into(),
+                    ));
+                }
+            }
+        } else {
+            None
+        };
+        let total_permit = match self.inner.slots.clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => {
+                metrics::counter!(
+                    "nuono_ingress_shed_total",
+                    "platform" => platform.to_owned(),
+                    "priority" => priority.as_label(),
+                )
+                .increment(1);
+                return Err(NuonoError::Conflict(
+                    "平台入站并发已达上限，请稍后重试".into(),
+                ));
+            }
+        };
         // 用同一把互斥锁串行化任务 spawn 与停机关闭，确保停机等待不会漏掉刚派发的任务。
         let _registration = self.inner.registration.lock().unwrap();
         if self.inner.cancelled.is_cancelled() {
@@ -195,7 +293,7 @@ impl RuntimeIngress {
         let cancelled = self.inner.cancelled.clone();
         let platform = platform.to_owned();
         self.inner.tracker.spawn(async move {
-            let _permit = permit;
+            let _permits = (background_permit, total_permit);
             tokio::select! {
                 biased;
                 _ = cancelled.cancelled() => {},
@@ -213,6 +311,7 @@ impl RuntimeIngress {
         let _registration = self.inner.registration.lock().unwrap();
         self.inner.cancelled.cancel();
         self.inner.slots.close();
+        self.inner.background_slots.close();
         self.inner.tracker.close();
     }
 

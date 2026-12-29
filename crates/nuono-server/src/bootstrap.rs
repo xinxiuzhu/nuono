@@ -127,9 +127,9 @@ pub(crate) async fn async_main(cli: Cli) -> anyhow::Result<i32> {
     api::theme::initialize(&db, &paths).await?;
     info!(target: "nuono_storage", "数据库就绪：{}（连接及迁移完成，耗时 {:.2} 秒）",
         match db.backend() {
-            nuono_plugin::orm::DbBackend::Postgres => "PostgreSQL",
-            nuono_plugin::orm::DbBackend::Sqlite => "SQLite",
-            nuono_plugin::orm::DbBackend::MySql => "MySQL",
+            sea_orm::DbBackend::Postgres => "PostgreSQL",
+            sea_orm::DbBackend::Sqlite => "SQLite",
+            sea_orm::DbBackend::MySql => "MySQL",
             _ => "其他后端",
         }, database_started.elapsed().as_secs_f64());
     if let Some(name) = restored_backup.as_deref() {
@@ -352,6 +352,7 @@ pub(crate) async fn async_main(cli: Cli) -> anyhow::Result<i32> {
         config: cfg_arc.clone(),
         listen_port: runtime_listen_port.clone(),
         rate_limiter: rate_limiter.clone(),
+        login_throttle: Arc::new(crate::api::auth::LoginThrottle::new()),
         plugin_config: plugin_config_manager.clone(),
         adapter_manager: adapter_manager.clone(),
         bot_instances: bot_instances.clone(),
@@ -365,15 +366,25 @@ pub(crate) async fn async_main(cli: Cli) -> anyhow::Result<i32> {
         prometheus: prom_handle,
     };
 
-    let operations_monitor = crate::operations::start(app_state.clone());
-
     let database_backup_lock = app_state.restore_lock.clone();
     let database_operations = app_state.database_operations.clone();
     let asset_uploads = app_state.asset_uploads.clone();
+    let operations_state = app_state.clone();
     let app = http_server::router(app_state);
     adapters_stage.finish();
 
     let mut background_tasks = crate::background_tasks::HostBackgroundTasks::new();
+    background_tasks.spawn(
+        "operations-monitor",
+        crate::operations::run(operations_state, background_tasks.token()),
+    );
+    background_tasks.spawn(
+        "plugin-config-monitor",
+        manager
+            .plugin_host
+            .clone()
+            .run_config_monitor(background_tasks.token()),
+    );
     crate::business_startup::register(
         &mut background_tasks,
         business_startup.clone(),
@@ -410,7 +421,6 @@ pub(crate) async fn async_main(cli: Cli) -> anyhow::Result<i32> {
 
     // 将端口监听与 HTTP 服务运行包在 `run_http_phase` 内：一旦绑定或运行出错，
     // 会先触发后台维护任务的取消令牌，确保在关闭底层依赖前优雅退出所有后台任务。
-    let mut config_monitor = None;
     let mut artifact_maintenance = None;
     let serve_result = run_http_phase(&background_tasks, async {
         // 12. 启动 HTTP + WS 服务（支持优雅关闭）
@@ -438,7 +448,6 @@ pub(crate) async fn async_main(cli: Cli) -> anyhow::Result<i32> {
         if setup_required {
             startup::print_setup_required_banner(&bound_addr);
         }
-        config_monitor = Some(manager.plugin_host.start_config_monitor());
         artifact_maintenance = crate::maintenance::start_artifact_maintenance(&paths);
         let maintenance_cancellation = artifact_maintenance
             .as_ref()
@@ -522,12 +531,6 @@ pub(crate) async fn async_main(cli: Cli) -> anyhow::Result<i32> {
         }
         nuono_tooling::source_build::shutdown_operations();
     }
-    operations_monitor.abort();
-    let _ = operations_monitor.await;
-    if let Some(monitor) = config_monitor {
-        monitor.abort();
-        let _ = monitor.await;
-    }
     if let Some(maintenance) = artifact_maintenance {
         maintenance.stop().await;
     }
@@ -552,6 +555,8 @@ pub(crate) async fn async_main(cli: Cli) -> anyhow::Result<i32> {
         if let Err(e) = manager.plugin_host.shutdown().await {
             warn!(error = %e, "停止插件宿主时部分插件生命周期清理失败");
         }
+        // 在关闭数据库连接池前先排空所有运行时后台任务（含调度事件循环、提醒循环与上下线状态写库）。
+        manager.shutdown_background_tasks().await;
         if let Err(e) = db.shutdown().await {
             warn!(error = %e, "刷新数据库消息历史失败");
         }

@@ -187,78 +187,87 @@ impl OperationsMonitor {
     }
 }
 
-pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut loaded_notices = false;
-        while !state.readiness.load(std::sync::atomic::Ordering::Acquire) {
-            tokio::time::sleep(Duration::from_millis(250)).await;
+/// 在宿主统一后台任务跟踪器下运行周期性运维健康采集与站内故障通知循环。
+pub async fn run(state: AppState, stop: tokio_util::sync::CancellationToken) {
+    let mut loaded_notices = false;
+    while !state.readiness.load(std::sync::atomic::Ordering::Acquire) {
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => return,
+            _ = tokio::time::sleep(Duration::from_millis(250)) => {}
         }
-        let mut confirmed_online = BTreeSet::new();
-        let mut interval = tokio::time::interval(Duration::from_secs(30));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            tokio::select! {
-                _ = interval.tick() => {}
-                () = state.operations.refresh.notified() => {}
+    }
+    let mut confirmed_online = BTreeSet::new();
+    let mut interval = tokio::time::interval(Duration::from_secs(30));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => return,
+            _ = interval.tick() => {}
+            () = state.operations.refresh.notified() => {}
+        }
+        if !state.readiness.load(std::sync::atomic::Ordering::Acquire) {
+            continue;
+        }
+        let previous = state.operations.snapshot().await;
+        let collected = tokio::select! {
+            biased;
+            _ = stop.cancelled() => return,
+            result = tokio::time::timeout(Duration::from_secs(20), collect(&state)) => result,
+        };
+        let (mut snapshot, mut connections) = match collected {
+            Ok(health) => (health.snapshot, health.connections),
+            Err(_) => {
+                let mut previous = previous.clone();
+                previous.status = "degraded".into();
+                previous.issues.retain(|item| item.id != "health-timeout");
+                previous.issues.push(issue(
+                    "health-timeout",
+                    "system",
+                    "warning",
+                    "运行检查超时",
+                    "部分状态暂时无法确认，请检查运行日志。",
+                    "/logs",
+                ));
+                (previous, ConnectionChecks::default())
             }
-            if !state.readiness.load(std::sync::atomic::Ordering::Acquire) {
-                continue;
-            }
-            let previous = state.operations.snapshot().await;
-            let result = tokio::time::timeout(Duration::from_secs(20), collect(&state)).await;
-            let (mut snapshot, mut connections) = match result {
-                Ok(health) => (health.snapshot, health.connections),
-                Err(_) => {
-                    let mut previous = previous.clone();
-                    previous.status = "degraded".into();
-                    previous.issues.retain(|item| item.id != "health-timeout");
-                    previous.issues.push(issue(
-                        "health-timeout",
-                        "system",
-                        "warning",
-                        "运行检查超时",
-                        "部分状态暂时无法确认，请检查运行日志。",
-                        "/logs",
-                    ));
-                    (previous, ConnectionChecks::default())
-                }
-            };
-            defer_initial_connections(&mut connections, &snapshot.issues, &mut confirmed_online);
-            prepare_issues(
-                &mut snapshot.issues,
-                &previous.issues,
-                &chrono::Utc::now().to_rfc3339(),
-            );
-            *state.operations.snapshot.write().await = snapshot.clone();
-            // 数据库离线时仍发布内存故障快照；恢复后再补站内通知。
-            if snapshot.db_connected {
-                if !loaded_notices {
-                    match load_notice_state(&state.db).await {
-                        Ok(mut saved) => {
-                            let mut notices = state.operations.notices.lock().await;
-                            // 首次读库前已经观测到的数据库故障仍需保留。
-                            if let Some(database) = notices.get("database") {
-                                saved.insert("database".into(), database.clone());
-                            }
-                            *notices = saved;
-                            loaded_notices = true;
+        };
+        defer_initial_connections(&mut connections, &snapshot.issues, &mut confirmed_online);
+        prepare_issues(
+            &mut snapshot.issues,
+            &previous.issues,
+            &chrono::Utc::now().to_rfc3339(),
+        );
+        *state.operations.snapshot.write().await = snapshot.clone();
+        // 数据库离线时仍发布内存故障快照；恢复后再补站内通知。
+        if snapshot.db_connected {
+            if !loaded_notices {
+                match load_notice_state(&state.db).await {
+                    Ok(mut saved) => {
+                        let mut notices = state.operations.notices.lock().await;
+                        // 首次读库前已经观测到的数据库故障仍需保留。
+                        if let Some(database) = notices.get("database") {
+                            saved.insert("database".into(), database.clone());
                         }
-                        Err(error) => {
-                            tracing::warn!(%error, "读取运行通知状态失败，稍后重试");
-                            continue;
-                        }
+                        *notices = saved;
+                        loaded_notices = true;
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "读取运行通知状态失败，稍后重试");
+                        continue;
                     }
                 }
-                publish_changes(&state, &snapshot.issues, &connections).await;
-            } else if snapshot.issues.iter().any(|issue| issue.id == "database") {
-                let mut notices = state.operations.notices.lock().await;
-                let entry = notices.entry("database".into()).or_default();
-                entry.active = true;
-                entry.title = "数据库连接失败".into();
-                entry.link = "/system/database".into();
             }
+            publish_changes(&state, &snapshot.issues, &connections).await;
+        } else if snapshot.issues.iter().any(|issue| issue.id == "database") {
+            let mut notices = state.operations.notices.lock().await;
+            let entry = notices.entry("database".into()).or_default();
+            entry.active = true;
+            entry.title = "数据库连接失败".into();
+            entry.link = "/system/database".into();
         }
-    })
+    }
 }
 
 async fn load_notice_state(db: &Database) -> anyhow::Result<BTreeMap<String, NoticeState>> {

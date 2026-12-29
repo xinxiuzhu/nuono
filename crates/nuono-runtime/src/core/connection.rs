@@ -32,6 +32,83 @@ use tracing::{debug, info, warn};
 
 const MSG_CHANNEL_SIZE: usize = 64;
 const EVENT_CHANNEL_SIZE: usize = 64;
+/// 入站事件积压达到该软水位后，低优先级事件（心跳与非交互通知）会优先被丢弃，
+/// 为私聊、群消息与交互请求保留高水位空间，避免普通风暴直接触发整条 WebSocket 断连。
+const EVENT_SOFT_SHED_WATERMARK: usize = 48;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum OneBotEventPriority {
+    Meta = 0,
+    Notice = 1,
+    High = 2,
+}
+
+impl OneBotEventPriority {
+    fn as_label(self) -> &'static str {
+        match self {
+            Self::Meta => "meta_event",
+            Self::Notice => "notice",
+            Self::High => "high",
+        }
+    }
+}
+
+fn classify_onebot_event_priority(event: &serde_json::Value) -> OneBotEventPriority {
+    match event.get("post_type").and_then(serde_json::Value::as_str) {
+        Some("meta_event") => OneBotEventPriority::Meta,
+        Some("notice")
+            if event.get("notice_type").and_then(serde_json::Value::as_str)
+                != Some("interaction") =>
+        {
+            OneBotEventPriority::Notice
+        }
+        _ => OneBotEventPriority::High,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingAdmission {
+    Queued,
+    ShedIncoming(OneBotEventPriority),
+    EvictedQueued(OneBotEventPriority),
+    Overloaded,
+}
+
+/// 按优先级接纳 OneBot 业务积压事件：健康水位内全量保留（含心跳事件，兼容订阅 `META_EVENTS` 的插件）；
+/// 超过软水位后主动丢弃新到低优事件；满载时优先淘汰队列里最早的低优积压以接纳高优消息。
+fn admit_pending_event(
+    pending: &mut std::collections::VecDeque<InboundPostEvent>,
+    event: InboundPostEvent,
+) -> PendingAdmission {
+    let priority = classify_onebot_event_priority(&event.event);
+    if pending.len() >= EVENT_SOFT_SHED_WATERMARK && priority < OneBotEventPriority::High {
+        return PendingAdmission::ShedIncoming(priority);
+    }
+    if pending.len() < EVENT_CHANNEL_SIZE {
+        pending.push_back(event);
+        return PendingAdmission::Queued;
+    }
+    // 仅当高优事件遇到满队时，按先心跳后普通通知的顺序淘汰最旧低优积压。
+    let victim = pending
+        .iter()
+        .position(|queued| {
+            classify_onebot_event_priority(&queued.event) == OneBotEventPriority::Meta
+        })
+        .or_else(|| {
+            pending.iter().position(|queued| {
+                classify_onebot_event_priority(&queued.event) == OneBotEventPriority::Notice
+            })
+        });
+    if let Some(index) = victim {
+        let evicted = pending
+            .remove(index)
+            .expect("待淘汰索引必定指向队列内已有元素");
+        let evicted_priority = classify_onebot_event_priority(&evicted.event);
+        pending.push_back(event);
+        return PendingAdmission::EvictedQueued(evicted_priority);
+    }
+    PendingAdmission::Overloaded
+}
 
 #[path = "connection_status.rs"]
 mod status;
@@ -276,12 +353,45 @@ async fn run_ordered_events(
                 next = events.recv() => {
                     let Some(event) = next else { return "event_channel_closed"; };
                     if deliver_waiting(&kernel, &event).await { continue; }
-                    if pending.len() >= EVENT_CHANNEL_SIZE {
-                        metrics::counter!("nuono_ws_event_queue_overloads_total", "bot_id" => event.bot_id.to_string()).increment(1);
-                        warn!(capacity = EVENT_CHANNEL_SIZE, "业务入站等待队列已满，关闭连接");
-                        return "event_backlog_full";
+                    let event_bot_id = event.bot_id;
+                    match admit_pending_event(&mut pending, event) {
+                        PendingAdmission::Queued => {}
+                        PendingAdmission::ShedIncoming(priority) => {
+                            metrics::counter!(
+                                "nuono_ws_event_shed_total",
+                                "bot_id" => event_bot_id.to_string(),
+                                "priority" => priority.as_label(),
+                                "stage" => "backlog",
+                            )
+                            .increment(1);
+                            debug!(
+                                bot_id = event_bot_id,
+                                priority = priority.as_label(),
+                                queued = pending.len(),
+                                "业务积压超过软水位，丢弃新到低优先级事件"
+                            );
+                        }
+                        PendingAdmission::EvictedQueued(evicted) => {
+                            metrics::counter!(
+                                "nuono_ws_event_shed_total",
+                                "bot_id" => event_bot_id.to_string(),
+                                "priority" => evicted.as_label(),
+                                "stage" => "backlog_evict",
+                            )
+                            .increment(1);
+                            warn!(
+                                bot_id = event_bot_id,
+                                evicted = evicted.as_label(),
+                                capacity = EVENT_CHANNEL_SIZE,
+                                "业务积压达到上限，已淘汰低优先级事件以接纳高优消息"
+                            );
+                        }
+                        PendingAdmission::Overloaded => {
+                            metrics::counter!("nuono_ws_event_queue_overloads_total", "bot_id" => event_bot_id.to_string()).increment(1);
+                            warn!(bot_id = event_bot_id, capacity = EVENT_CHANNEL_SIZE, "高优先级业务入站等待队列已满，关闭连接");
+                            return "event_backlog_full";
+                        }
                     }
-                    pending.push_back(event);
                 }
             }
         }
@@ -323,6 +433,7 @@ pub struct ConnectionManager {
     pub bot_session_manager: Arc<BotSessionManager>,
     pub task_executor: Arc<TaskExecutor>,
     pub config_change_manager: Arc<ConfigChangeManager>,
+    pub background_tasks: crate::core::RuntimeTasks,
 }
 
 type AvatarSource =
@@ -543,7 +654,8 @@ impl ConnectionManager {
         plugin_config_manager: Arc<crate::config::PluginConfigManager>,
     ) -> Result<Arc<Self>> {
         let business_gate = nuono_app::business_runtime::BusinessGate::paused();
-        let system_monitor = crate::core::system_monitor::init_global_monitor();
+        let system_monitor = SystemMonitor::new();
+        let background_tasks = crate::core::RuntimeTasks::new();
 
         let permission_manager = Arc::new(PermissionManager::new(db.clone()));
         let filter_handler = Arc::new(FilterHandler::new(db.clone()));
@@ -577,7 +689,8 @@ impl ConnectionManager {
             event_bus.clone(),
             wait_manager.clone(),
             api_client.clone(),
-        );
+        )
+        .with_background_tasks(background_tasks.clone());
         event_handler.set_plugin_host(plugin_host.clone());
         let event_handler = Arc::new(event_handler);
 
@@ -594,6 +707,7 @@ impl ConnectionManager {
                 permission_manager.clone(),
                 system_monitor.clone(),
             )
+            .with_background_tasks(background_tasks.clone())
             .with_action_router(plugin_host.action_router())
             .with_status_source(db.clone(), plugin_host.clone(), paths.data.clone()),
         );
@@ -617,7 +731,7 @@ impl ConnectionManager {
             .with_business_gate(business_gate.clone()),
         );
         let cm = Arc::new(Self {
-            bot_txs: Arc::new(DashMap::new()),
+            bot_txs: Arc::new(DashMap::with_shard_amount(8)),
             bot_states: Arc::new(crate::core::bot_state::BotStateRegistry::new()),
             lifecycle: Arc::new(tokio::sync::Mutex::new(())),
             business_gate,
@@ -641,6 +755,7 @@ impl ConnectionManager {
             bot_session_manager,
             task_executor,
             config_change_manager,
+            background_tasks: background_tasks.clone(),
         });
         cm.plugin_host
             .register_platform_role_verifier(Arc::new(
@@ -651,16 +766,17 @@ impl ConnectionManager {
             ))
             .await;
 
-        // 启动调度器事件处理后台任务
+        // 调度器事件循环与主动提醒循环纳入实例级后台任务跟踪器，停机时统一优雅退出。
         let cm_weak = Arc::downgrade(&cm);
         let reminder_stopped = scheduler.shutdown_receiver();
         let reminder_db = cm.db.clone();
         let reminder_router = cm.plugin_host.action_router();
         let reminder_gate = cm.business_gate.clone();
-        tokio::spawn(async move {
-            Self::scheduler_event_loop(scheduler, scheduler_rx, cm_weak).await;
-        });
-        tokio::spawn(async move {
+        cm.background_tasks
+            .spawn("scheduler-event-loop", async move {
+                Self::scheduler_event_loop(scheduler, scheduler_rx, cm_weak).await;
+            });
+        cm.background_tasks.spawn("reminder-loop", async move {
             crate::ai::reminder_tools::run_reminder_loop(
                 reminder_db,
                 reminder_router,
@@ -671,6 +787,13 @@ impl ConnectionManager {
         });
 
         Ok(cm)
+    }
+
+    /// 优雅停止本连接管理器持有的系统监控与全部后台任务（须在 `db.shutdown()` 前调用）。
+    pub async fn shutdown_background_tasks(&self) {
+        self.system_monitor.shutdown();
+        self.scheduler.request_shutdown();
+        self.background_tasks.shutdown().await;
     }
 
     /// 管理入口与账号准备完成后启动业务；重复调用不会重复启用插件。
@@ -864,6 +987,7 @@ impl ConnectionManager {
             self.config.snapshot().await.upstream.heartbeat_timeout_secs,
         );
         let db = self.db.clone();
+        let background_tasks = self.background_tasks.clone();
         let adapter = self.adapter.clone();
         let api_client = self.api_client.clone();
         let session_registration = ConnectionSessionGuard::new(
@@ -995,7 +1119,7 @@ impl ConnectionManager {
                         let bid = bot_id.to_string();
                         let platform = connection_platform.clone();
                         let ip = ip_clone.clone();
-                        tokio::spawn(async move {
+                        background_tasks.spawn("bot-online-status", async move {
                             let _ = db2.update_bot_status(&bid, "online").await;
                             let _ = db2
                                 .add_log(
@@ -1067,8 +1191,31 @@ impl ConnectionManager {
                         );
                     }
 
+                    // 通道接近高水位时，优先丢弃低优事件（心跳与非交互通知），
+                    // 避免非核心风暴抢光队列触发整条连接断开；心跳本身已在上方刷新 bot_states 活性。
+                    let event_priority = classify_onebot_event_priority(&v);
+                    let channel_queued = EVENT_CHANNEL_SIZE.saturating_sub(event_tx.capacity());
+                    if channel_queued >= EVENT_SOFT_SHED_WATERMARK
+                        && event_priority < OneBotEventPriority::High
+                    {
+                        metrics::counter!(
+                            "nuono_ws_event_shed_total",
+                            "bot_id" => bot_id_str,
+                            "priority" => event_priority.as_label(),
+                            "stage" => "channel",
+                        )
+                        .increment(1);
+                        debug!(
+                            bot_id = %bot_id,
+                            post_type,
+                            queued = channel_queued,
+                            "入站通道接近高水位，主动丢弃低优先级事件以保留消息容量"
+                        );
+                        continue;
+                    }
+
                     // 若在队列满时阻塞等待，会导致读取协程卡住而无法接收后续的 API 回执（echo）。
-                    // 因此当事件队列过载时直接主动断开连接，既不静默丢弃事件，也不无限制生成后台任务导致内存膨胀。
+                    // 因此当高优先级事件队列仍过载时直接主动断开连接，既不静默丢失核心消息，也不无限制生成后台任务导致内存膨胀。
                     let received_at = std::time::Instant::now();
                     let receipt = event_kernel.retain_queued_receipt(received_at);
                     if let Err(error) = session_registration_recv.enqueue_event(&event_tx, InboundPostEvent {
@@ -1116,9 +1263,10 @@ impl ConnectionManager {
 
             let db2 = self.db.clone();
             let bid = bot_id.to_string();
-            tokio::spawn(async move {
-                let _ = db2.update_bot_status(&bid, "offline").await;
-            });
+            self.background_tasks
+                .spawn("bot-offline-status", async move {
+                    let _ = db2.update_bot_status(&bid, "offline").await;
+                });
 
             info!(bot_id = %bot_id, self_id = %bot_id, reason, "[BotDisconnected] Bot 连接已断开");
         }

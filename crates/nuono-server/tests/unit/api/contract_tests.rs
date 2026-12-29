@@ -107,6 +107,7 @@ impl Fixture {
             config,
             plugin_config,
             rate_limiter: Arc::new(crate::middleware::RateLimiter::new()),
+            login_throttle: Arc::new(crate::api::auth::LoginThrottle::new()),
             listen_port: Arc::new(OnceLock::new()),
             bot_instances: Arc::new(crate::bot_instances::BotInstanceRuntimeManager::new(
                 db,

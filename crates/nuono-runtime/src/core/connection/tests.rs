@@ -277,3 +277,77 @@ mod scheduler_loop_tests {
         db.shutdown().await.unwrap();
     }
 }
+
+fn inbound_post(event: serde_json::Value) -> InboundPostEvent {
+    InboundPostEvent {
+        received_at: std::time::Instant::now(),
+        receipt: None,
+        bot_id: 42,
+        text: event.to_string(),
+        event,
+        route: None,
+    }
+}
+
+#[test]
+fn onebot_pending_backlog_sheds_low_priority_and_evicts_before_overload() {
+    let mut pending = std::collections::VecDeque::new();
+    let meta = || serde_json::json!({"post_type": "meta_event", "meta_event_type": "heartbeat"});
+    let notice = || serde_json::json!({"post_type": "notice", "notice_type": "group_increase"});
+    let interaction = || serde_json::json!({"post_type": "notice", "notice_type": "interaction"});
+    let message = |id: usize| serde_json::json!({"post_type": "message", "message_type": "group", "message_id": id});
+
+    // 健康水位以下全量接纳，保留心跳与普通通知。
+    assert_eq!(
+        admit_pending_event(&mut pending, inbound_post(meta())),
+        PendingAdmission::Queued
+    );
+    assert_eq!(
+        admit_pending_event(&mut pending, inbound_post(notice())),
+        PendingAdmission::Queued
+    );
+    for id in 0..(EVENT_SOFT_SHED_WATERMARK - 2) {
+        assert_eq!(
+            admit_pending_event(&mut pending, inbound_post(message(id))),
+            PendingAdmission::Queued
+        );
+    }
+    assert_eq!(pending.len(), EVENT_SOFT_SHED_WATERMARK);
+
+    // 达到软水位后，新到的心跳与普通通知被主动丢弃，而消息与交互通知继续进入高水位空间。
+    assert_eq!(
+        admit_pending_event(&mut pending, inbound_post(meta())),
+        PendingAdmission::ShedIncoming(OneBotEventPriority::Meta)
+    );
+    assert_eq!(
+        admit_pending_event(&mut pending, inbound_post(notice())),
+        PendingAdmission::ShedIncoming(OneBotEventPriority::Notice)
+    );
+    assert_eq!(
+        admit_pending_event(&mut pending, inbound_post(interaction())),
+        PendingAdmission::Queued
+    );
+    for id in 0..(EVENT_CHANNEL_SIZE - pending.len()) {
+        assert_eq!(
+            admit_pending_event(&mut pending, inbound_post(message(1000 + id))),
+            PendingAdmission::Queued
+        );
+    }
+    assert_eq!(pending.len(), EVENT_CHANNEL_SIZE);
+
+    // 满载时收到高优消息，优先淘汰最早的心跳，其次淘汰最早的普通通知。
+    assert_eq!(
+        admit_pending_event(&mut pending, inbound_post(message(2001))),
+        PendingAdmission::EvictedQueued(OneBotEventPriority::Meta)
+    );
+    assert_eq!(
+        admit_pending_event(&mut pending, inbound_post(message(2002))),
+        PendingAdmission::EvictedQueued(OneBotEventPriority::Notice)
+    );
+    // 队列中全部为高优事件后再次满载，才判定过载。
+    assert_eq!(
+        admit_pending_event(&mut pending, inbound_post(message(2003))),
+        PendingAdmission::Overloaded
+    );
+    assert_eq!(pending.len(), EVENT_CHANNEL_SIZE);
+}

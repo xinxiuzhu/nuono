@@ -1,5 +1,5 @@
 use super::*;
-use nuono_app::platform::UnifiedNotice;
+use nuono_app::platform::{MessageType, SenderInfo, UnifiedMessage, UnifiedNotice, UnifiedSegment};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::Notify;
@@ -169,10 +169,43 @@ fn event(interaction: bool, answer: bool) -> UnifiedEvent {
             "interaction_context":{"token":"native-credential"},"answer":answer}),
     ))
 }
+fn message_event(
+    message_type: MessageType,
+    content: &str,
+    segments: Vec<UnifiedSegment>,
+) -> UnifiedEvent {
+    UnifiedEvent::Message(UnifiedMessage {
+        message_id: "msg-1".into(),
+        self_id: 9,
+        user_id: 100,
+        group_id: matches!(message_type, MessageType::Group).then_some(200),
+        content: content.into(),
+        message_type,
+        sub_type: "normal".into(),
+        sender: SenderInfo {
+            user_id: "100".into(),
+            nickname: Some("tester".into()),
+            card: None,
+            role: None,
+        },
+        time: 0,
+        raw: json!({}),
+        segments,
+    })
+}
+
 async fn fill(pool: &RuntimeIngress, dispatch: &Arc<Controlled>) {
-    for _ in 0..MAX_IN_FLIGHT {
+    for _ in 0..MAX_BACKGROUND_IN_FLIGHT {
         assert_eq!(
-            pool.submit_with("test", dispatch.clone(), event(false, false), None)
+            pool.submit_with("test", dispatch.clone(), event(false, false), None, None)
+                .await
+                .unwrap(),
+            IngressOutcome::Accepted
+        );
+    }
+    for _ in 0..RESERVED_INTERACTIVE_SLOTS {
+        assert_eq!(
+            pool.submit_with("test", dispatch.clone(), event(true, false), None, None)
                 .await
                 .unwrap(),
             IngressOutcome::Accepted
@@ -180,6 +213,103 @@ async fn fill(pool: &RuntimeIngress, dispatch: &Arc<Controlled>) {
     }
     dispatch.started(MAX_IN_FLIGHT).await;
     assert_eq!(dispatch.calls.active.load(Ordering::SeqCst), MAX_IN_FLIGHT);
+}
+
+#[tokio::test]
+async fn background_burst_sheds_without_starving_reserved_interactive_slots() {
+    let pool = RuntimeIngress::new();
+    let dispatch = Controlled::new();
+
+    // 24 个被动群聊消息占满背景槽位后，第 25 条背景消息立即被限流拒绝。
+    for _ in 0..MAX_BACKGROUND_IN_FLIGHT {
+        let passive = message_event(MessageType::Group, "群里普通闲聊", vec![]);
+        assert_eq!(
+            pool.submit_with("discord", dispatch.clone(), passive, None, Some("bot-1"))
+                .await
+                .unwrap(),
+            IngressOutcome::Accepted
+        );
+    }
+    dispatch.started(MAX_BACKGROUND_IN_FLIGHT).await;
+
+    let extra_passive = message_event(MessageType::Group, "继续刷屏", vec![]);
+    assert!(matches!(
+        pool.submit_with(
+            "discord",
+            dispatch.clone(),
+            extra_passive,
+            None,
+            Some("bot-1")
+        )
+        .await,
+        Err(NuonoError::Conflict(_))
+    ));
+    let extra_notice = event(false, false);
+    assert!(matches!(
+        pool.submit_with(
+            "discord",
+            dispatch.clone(),
+            extra_notice,
+            None,
+            Some("bot-1")
+        )
+        .await,
+        Err(NuonoError::Conflict(_))
+    ));
+
+    // 私聊、显式指令、@机器人（含原生字符串 ID）与交互回调均属于高优事件，可使用全部预留槽位。
+    let interactive_events = [
+        message_event(MessageType::Private, "私聊消息", vec![]),
+        message_event(MessageType::Group, "/status", vec![]),
+        message_event(
+            MessageType::Group,
+            "帮我看看",
+            vec![UnifiedSegment::At { user_id: 9 }],
+        ),
+        message_event(
+            MessageType::Group,
+            "原生艾特",
+            vec![UnifiedSegment::AtUser {
+                user_id: "bot-1".into(),
+            }],
+        ),
+        event(true, false),
+        message_event(MessageType::Group, "!help", vec![]),
+        message_event(MessageType::Group, "！签到", vec![]),
+        message_event(MessageType::Private, "最后一条预留", vec![]),
+    ];
+    assert_eq!(interactive_events.len(), RESERVED_INTERACTIVE_SLOTS);
+    for high_priority in interactive_events {
+        assert_eq!(
+            pool.submit_with(
+                "discord",
+                dispatch.clone(),
+                high_priority,
+                None,
+                Some("bot-1")
+            )
+            .await
+            .unwrap(),
+            IngressOutcome::Accepted
+        );
+    }
+    dispatch.started(MAX_IN_FLIGHT).await;
+
+    // 当 32 个总槽位全部占满后，第 9 条高优交互才会被拒绝。
+    assert!(matches!(
+        pool.submit_with(
+            "discord",
+            dispatch.clone(),
+            event(true, false),
+            None,
+            Some("bot-1")
+        )
+        .await,
+        Err(NuonoError::Conflict(_))
+    ));
+
+    pool.shutdown().await;
+    assert_eq!(dispatch.calls.active.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -195,6 +325,7 @@ async fn full_pool_still_acknowledges_click_promptly_and_rejects_extra_business(
             dispatch.clone(),
             event(true, false),
             Some(acknowledgements.clone()),
+            None,
         ),
     )
     .await
@@ -224,7 +355,8 @@ async fn ordinary_and_button_waiting_answers_bypass_all_busy_slots_without_extra
                 "test",
                 dispatch.clone(),
                 event(interaction, true),
-                Some(acknowledgements.clone())
+                Some(acknowledgements.clone()),
+                None,
             )
             .await
             .unwrap(),
@@ -242,7 +374,7 @@ async fn ordinary_and_button_waiting_answers_bypass_all_busy_slots_without_extra
 async fn aborted_consumer_cancels_and_joins_dispatches_and_closed_pool_never_acks_new_events() {
     let pool = RuntimeIngress::new();
     let dispatch = Controlled::new();
-    pool.submit_with("test", dispatch.clone(), event(false, false), None)
+    pool.submit_with("test", dispatch.clone(), event(false, false), None, None)
         .await
         .unwrap();
     dispatch.started(1).await;
@@ -265,7 +397,8 @@ async fn aborted_consumer_cancels_and_joins_dispatches_and_closed_pool_never_ack
             "test",
             dispatch,
             event(true, false),
-            Some(acknowledgements.clone())
+            Some(acknowledgements.clone()),
+            None,
         )
         .await
         .is_err()
@@ -286,7 +419,8 @@ async fn acknowledgement_error_is_attempted_once_and_does_not_resend_or_drop_acc
             "test",
             dispatch.clone(),
             event(true, false),
-            Some(acknowledgements.clone())
+            Some(acknowledgements.clone()),
+            None,
         )
         .await
         .unwrap(),

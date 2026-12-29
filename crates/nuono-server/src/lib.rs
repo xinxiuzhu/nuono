@@ -83,6 +83,7 @@ pub struct AppState {
     /// 在完成 bind 后发布，使运行时信息反映 CLI 覆盖与实际分配端口。
     pub(crate) listen_port: Arc<OnceLock<u16>>,
     pub rate_limiter: Arc<RateLimiter>,
+    pub login_throttle: Arc<api::auth::LoginThrottle>,
     pub plugin_config: Arc<nuono_runtime::config::PluginConfigManager>,
     pub adapter_manager: Arc<nuono_app::adapter::AdapterManager>,
     pub bot_instances: Arc<bot_instances::BotInstanceRuntimeManager>,

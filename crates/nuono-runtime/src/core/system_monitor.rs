@@ -1,5 +1,5 @@
-use std::sync::Arc;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock, Weak};
+use tokio_util::sync::CancellationToken;
 
 /// 仅静态操作系统详情；无需进程枚举或监视器刷新。
 pub fn operating_system_info() -> (Option<String>, Option<String>) {
@@ -73,36 +73,41 @@ impl Default for SystemStatus {
     }
 }
 
-static GLOBAL_MONITOR: std::sync::OnceLock<Arc<SystemMonitor>> = std::sync::OnceLock::new();
-
-/// 初始化全局系统监控（应在程序启动时调用一次）
-pub fn init_global_monitor() -> Arc<SystemMonitor> {
-    let monitor = SystemMonitor::new();
-    let _ = GLOBAL_MONITOR.set(monitor.clone());
-    monitor
-}
-
-/// 获取全局系统监控实例（host function / API 共用）
-pub fn global_monitor() -> Option<Arc<SystemMonitor>> {
-    GLOBAL_MONITOR.get().cloned()
-}
-
 /// 系统监控服务 — 后台定期刷新，供前端仪表盘和插件共用。
+///
+/// 后台刷新任务仅持有状态弱引用与取消令牌：当所有 [`Arc<SystemMonitor>`] 释放或显式调用
+/// [`Self::shutdown`] 时，刷新循环自动退出，不会在测试或优雅停机后泄漏后台任务。
 pub struct SystemMonitor {
     status: Arc<RwLock<SystemStatus>>,
+    shutdown: CancellationToken,
+}
+
+impl Drop for SystemMonitor {
+    fn drop(&mut self) {
+        self.shutdown.cancel();
+    }
 }
 
 impl SystemMonitor {
     pub fn new() -> Arc<Self> {
         let status = Arc::new(RwLock::new(SystemStatus::default()));
+        let shutdown = CancellationToken::new();
         let monitor = Arc::new(Self {
             status: status.clone(),
+            shutdown: shutdown.clone(),
         });
 
-        // 启动后台刷新任务（每 1 秒）
-        tokio::spawn(Self::refresh_loop(status));
+        // 仅在异步运行时中启动后台每秒采集循环；使用弱引用配合取消令牌，确保析构即退出。
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(Self::refresh_loop(Arc::downgrade(&status), shutdown));
+        }
 
         monitor
+    }
+
+    /// 显式通知后台系统资源刷新循环停止。
+    pub fn shutdown(&self) {
+        self.shutdown.cancel();
     }
 
     pub fn get_status(&self) -> SystemStatus {
@@ -122,7 +127,7 @@ impl SystemMonitor {
         .to_string()
     }
 
-    async fn refresh_loop(status: Arc<RwLock<SystemStatus>>) {
+    async fn refresh_loop(status: Weak<RwLock<SystemStatus>>, shutdown: CancellationToken) {
         // 仅需系统 CPU/内存及当前进程 RSS，避免读取并长期保留其它进程的
         // 命令行、环境变量、路径等信息。
         let mut sys = match sysinfo::System::new() {
@@ -138,7 +143,15 @@ impl SystemMonitor {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
-            interval.tick().await;
+            tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => return,
+                _ = interval.tick() => {}
+            }
+
+            let Some(status) = status.upgrade() else {
+                return;
+            };
 
             sys.refresh_cpu_all();
             sys.refresh_memory();
@@ -228,5 +241,37 @@ mod tests {
     #[test]
     fn unsupported_system_does_not_substitute_rss() {
         assert_eq!(process_physical_memory_bytes(), None);
+    }
+
+    #[tokio::test]
+    async fn shutdown_and_drop_cancel_background_refresh_and_isolate_instances() {
+        let first = SystemMonitor::new();
+        let second = SystemMonitor::new();
+        assert_eq!(Arc::weak_count(&first.status), 1);
+        assert_eq!(Arc::weak_count(&second.status), 1);
+
+        first.shutdown();
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while Arc::weak_count(&first.status) > 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("显式 shutdown 后后台刷新循环应立即退出");
+        assert_eq!(
+            Arc::weak_count(&second.status),
+            1,
+            "关闭一个监控实例不得影响另一个独立实例"
+        );
+
+        let second_status = second.status.clone();
+        drop(second);
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while Arc::weak_count(&second_status) > 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("释放监控实例后后台刷新循环应通过 Drop 自动退出");
     }
 }

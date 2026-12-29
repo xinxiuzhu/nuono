@@ -275,32 +275,48 @@ impl PluginHost {
         })
     }
 
-    pub fn start_config_monitor(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
-        let host = Arc::downgrade(self);
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let mut reported = HashMap::<String, String>::new();
-            loop {
-                interval.tick().await;
-                let Some(host) = host.upgrade() else {
-                    break;
-                };
-                let Some(mgr) = host.config_manager.read().await.as_ref().cloned() else {
-                    continue;
-                };
-                for name in mgr.list_configs().await {
-                    if let Err(error) = host.refresh_plugin_config(&name).await {
-                        let message = error.to_string();
-                        if reported.get(&name) != Some(&message) {
-                            warn!(plugin=%name,error=%message,"插件配置刷新失败，保留有效配置；请检查配置状态");
-                            reported.insert(name, message);
-                        }
-                    } else {
-                        reported.remove(&name);
+    /// 在给定的取消令牌生效前持续轮询刷新各已挂载插件的本地配置文件。
+    pub async fn run_config_monitor(self: Arc<Self>, stop: tokio_util::sync::CancellationToken) {
+        let host = Arc::downgrade(&self);
+        drop(self);
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut reported = HashMap::<String, String>::new();
+        loop {
+            tokio::select! {
+                biased;
+                _ = stop.cancelled() => break,
+                _ = interval.tick() => {}
+            }
+            let Some(host) = host.upgrade() else {
+                break;
+            };
+            let Some(mgr) = host.config_manager.read().await.as_ref().cloned() else {
+                continue;
+            };
+            for name in mgr.list_configs().await {
+                if stop.is_cancelled() {
+                    return;
+                }
+                if let Err(error) = host.refresh_plugin_config(&name).await {
+                    let message = error.to_string();
+                    if reported.get(&name) != Some(&message) {
+                        warn!(plugin=%name,error=%message,"插件配置刷新失败，保留有效配置；请检查配置状态");
+                        reported.insert(name, message);
                     }
+                } else {
+                    reported.remove(&name);
                 }
             }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_config_monitor(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        let host = self.clone();
+        tokio::spawn(async move {
+            host.run_config_monitor(tokio_util::sync::CancellationToken::new())
+                .await;
         })
     }
 
@@ -352,18 +368,73 @@ impl PluginHost {
         let Some(scoped) = nuono_plugin::config::runtime_configuration(&config.name) else {
             return config;
         };
-        let values =
-            serde_json::from_value::<HashMap<String, ConfigValue>>(scoped.values.as_ref().clone())
-                .unwrap_or_default();
-        let mut config = Self::apply_service_values(config.as_ref().clone(), values);
-        config.enabled &= scoped.enabled;
-        Arc::new(config)
+        let mut next_prefix: Option<Vec<String>> = None;
+        let mut next_min_permission = None;
+        let mut next_auto_listen = None;
+
+        if let Some(obj) = scoped.values.as_object() {
+            if let Some(arr) = obj.get("prefix").and_then(serde_json::Value::as_array)
+                && arr.iter().all(serde_json::Value::is_string)
+            {
+                let same = arr.len() == config.prefix.len()
+                    && arr
+                        .iter()
+                        .zip(&config.prefix)
+                        .all(|(item, existing)| item.as_str() == Some(existing.as_str()));
+                if !same {
+                    next_prefix = Some(
+                        arr.iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .map(str::to_owned)
+                            .collect(),
+                    );
+                }
+            }
+            if let Some(raw) = obj
+                .get("min_permission")
+                .and_then(serde_json::Value::as_str)
+                && let Some(level) = crate::core::permission::PermissionLevel::parse(raw)
+                && level != config.min_permission
+            {
+                next_min_permission = Some(level);
+            }
+            if config.auto_listen_enabled.is_some()
+                && let Some(v) = obj
+                    .get("auto_listen_enabled")
+                    .and_then(serde_json::Value::as_bool)
+                && config.auto_listen_enabled != Some(v)
+            {
+                next_auto_listen = Some(v);
+            }
+        }
+
+        let next_enabled = config.enabled && scoped.enabled;
+        if next_enabled == config.enabled
+            && next_prefix.is_none()
+            && next_min_permission.is_none()
+            && next_auto_listen.is_none()
+        {
+            return config;
+        }
+
+        let mut updated = config.as_ref().clone();
+        updated.enabled = next_enabled;
+        if let Some(prefix) = next_prefix {
+            updated.prefix = prefix;
+        }
+        if let Some(level) = next_min_permission {
+            updated.min_permission = level;
+        }
+        if let Some(auto_listen) = next_auto_listen {
+            updated.auto_listen_enabled = Some(auto_listen);
+        }
+        Arc::new(updated)
     }
 
     pub(crate) async fn event_configuration_scope(
         &self,
         event: Option<&crate::domain::DomainEvent>,
-    ) -> Result<HashMap<String, nuono_plugin::config::RuntimePluginConfiguration>> {
+    ) -> Result<nuono_plugin::config::RuntimeConfigurationScope> {
         let manager = self
             .config_manager
             .read()
@@ -375,6 +446,27 @@ impl PluginHost {
         Box::pin(crate::service::plugin_configuration::event_configurations(
             &self.db, &manager, event,
         ))
+        .await
+    }
+
+    pub(crate) async fn event_configuration_scope_for_target(
+        &self,
+        scope_target: crate::service::plugin_configuration::ScopeTarget,
+    ) -> Result<nuono_plugin::config::RuntimeConfigurationScope> {
+        let manager = self
+            .config_manager
+            .read()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| crate::error::NuonoError::ConfigLoad("插件配置管理器不可用".into()))?;
+        Box::pin(
+            crate::service::plugin_configuration::event_configurations_for_scope(
+                &self.db,
+                &manager,
+                scope_target,
+            ),
+        )
         .await
     }
 

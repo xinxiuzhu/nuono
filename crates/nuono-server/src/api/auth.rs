@@ -16,18 +16,8 @@ use nuono_runtime::auth::{CallerIdentity, Capability};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::net::IpAddr;
-use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-static LOGIN_ATTEMPTS: LazyLock<dashmap::DashMap<IpAddr, LoginAttempt>> =
-    LazyLock::new(dashmap::DashMap::new);
-/// 按账号（规范化后的登录名）维度的失败计数，与 IP 维度并行生效。
-///
-/// 只按 IP 锁定时，攻击者轮换源 IP（或藏在大 NAT 后面）就能对同一账号持续慢速
-/// 暴破；账号维度补上这条边。代价是知悉用户名的攻击者可故意把他人账号锁满
-/// ban 时长，这是标准权衡：窗口短（默认 15 分钟）、成功登录即清零。
-static ACCOUNT_LOGIN_ATTEMPTS: LazyLock<dashmap::DashMap<String, LoginAttempt>> =
-    LazyLock::new(dashmap::DashMap::new);
 const MAX_LOGIN_ATTEMPT_ENTRIES: usize = 10_000;
 /// 登录名超出此长度不进账号锁定表：真实用户名/邮箱远到不了这个量级（RFC 5321
 /// 邮箱上限 254），而没有上限的话攻击者可用超长随机名白嫖内存。
@@ -38,6 +28,71 @@ struct LoginAttempt {
     failures: u32,
     first_failure: Instant,
     banned_until: Option<Instant>,
+}
+
+/// 实例级登录防暴破限流器（同时按源 IP 与归一化登录名两个维度计数），
+/// 挂载于 [`AppState`]，避免进程全局单例在多实例或并发测试间串扰。
+#[derive(Debug)]
+pub struct LoginThrottle {
+    ip_attempts: dashmap::DashMap<IpAddr, LoginAttempt>,
+    /// 按账号（规范化后的登录名）维度的失败计数，与 IP 维度并行生效。
+    ///
+    /// 只按 IP 锁定时，攻击者轮换源 IP（或藏在大 NAT 后面）就能对同一账号持续慢速
+    /// 暴破；账号维度补上这条边。代价是知悉用户名的攻击者可故意把他人账号锁满
+    /// ban 时长，这是标准权衡：窗口短（默认 15 分钟）、成功登录即清零。
+    account_attempts: dashmap::DashMap<String, LoginAttempt>,
+}
+
+impl Default for LoginThrottle {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LoginThrottle {
+    pub fn new() -> Self {
+        Self {
+            ip_attempts: dashmap::DashMap::with_shard_amount(16),
+            account_attempts: dashmap::DashMap::with_shard_amount(16),
+        }
+    }
+
+    pub(crate) fn is_blocked(&self, ip: IpAddr, account: &str) -> bool {
+        attempt_is_blocked(&self.ip_attempts, &ip) || self.account_is_blocked(account)
+    }
+
+    fn account_is_blocked(&self, account: &str) -> bool {
+        attempt_is_blocked(&self.account_attempts, &account.to_owned())
+    }
+
+    pub(crate) fn record_failure(
+        &self,
+        ip: IpAddr,
+        account: &str,
+        max_failures: u32,
+        ban_minutes: u32,
+    ) {
+        record_attempt_failure(&self.ip_attempts, ip, max_failures, ban_minutes);
+        self.record_account_failure(account, max_failures, ban_minutes);
+    }
+
+    /// 失败同时计入账号维度。不存在的账号名也照记（校验层无法区分「不存在」与
+    /// 「密码错」），垃圾名的量由表容量兜底；过长的不可能对应真实账号，直接跳过。
+    fn record_account_failure(&self, account: &str, max_failures: u32, ban_minutes: u32) {
+        if account.len() <= MAX_ACCOUNT_LOCKOUT_KEY_LEN {
+            record_attempt_failure(
+                &self.account_attempts,
+                account.to_owned(),
+                max_failures,
+                ban_minutes,
+            );
+        }
+    }
+
+    pub(crate) fn clear_success(&self, ip: IpAddr, account: &str) {
+        self.ip_attempts.remove(&ip);
+        self.account_attempts.remove(account);
+    }
 }
 
 pub fn router() -> axum::Router<AppState> {
@@ -271,14 +326,6 @@ fn attempt_is_blocked<K: std::hash::Hash + Eq>(
     false
 }
 
-fn login_is_blocked(ip: IpAddr) -> bool {
-    attempt_is_blocked(&LOGIN_ATTEMPTS, &ip)
-}
-
-fn account_login_is_blocked(account: &str) -> bool {
-    attempt_is_blocked(&ACCOUNT_LOGIN_ATTEMPTS, &account.to_owned())
-}
-
 /// 账号锁定键：提交的登录名 trim + 小写，让 `Admin`/`admin`/邮箱大小写落到同一桶。
 fn account_lockout_key(username: &str) -> String {
     username.trim().to_lowercase()
@@ -345,23 +392,6 @@ fn record_attempt_failure<K: std::hash::Hash + Eq + Clone>(
     }
 }
 
-fn record_login_failure(ip: IpAddr, max_failures: u32, ban_minutes: u32) {
-    record_attempt_failure(&LOGIN_ATTEMPTS, ip, max_failures, ban_minutes);
-}
-
-/// 失败同时计入账号维度。不存在的账号名也照记（校验层无法区分「不存在」与
-/// 「密码错」），垃圾名的量由表容量兜底；过长的不可能对应真实账号，直接跳过。
-fn record_account_login_failure(account: &str, max_failures: u32, ban_minutes: u32) {
-    if account.len() <= MAX_ACCOUNT_LOCKOUT_KEY_LEN {
-        record_attempt_failure(
-            &ACCOUNT_LOGIN_ATTEMPTS,
-            account.to_owned(),
-            max_failures,
-            ban_minutes,
-        );
-    }
-}
-
 /// 审计载荷里的登录名按此截断：它来自未验证的请求体，不设上限等于允许攻击者
 /// 借失败登录向 event_logs 灌任意长度的字符串。
 fn audit_username(username: &str) -> String {
@@ -377,7 +407,7 @@ async fn login(
     // 两个维度独立判锁：IP 维度挡单点暴破，账号维度挡换 IP 的慢速暴破。
     // 响应保持同一文案，不泄露是被哪个维度拦下的。
     let account_key = account_lockout_key(&req.username);
-    if login_is_blocked(connection.ip) || account_login_is_blocked(&account_key) {
+    if state.login_throttle.is_blocked(connection.ip, &account_key) {
         metrics::counter!("nuono_auth_login_rejected_total", "reason" => "banned").increment(1);
         let body = ApiResponse::<LoginResponse>::bad_request("登录失败次数过多，请稍后再试");
         let mut response = body.into_response();
@@ -396,12 +426,8 @@ async fn login(
         Ok(Some(user)) => user,
         Ok(None) => {
             let cfg = state.config.get().await;
-            record_login_failure(
+            state.login_throttle.record_failure(
                 connection.ip,
-                cfg.security.max_failed_attempts,
-                cfg.security.ban_duration_minutes,
-            );
-            record_account_login_failure(
                 &account_key,
                 cfg.security.max_failed_attempts,
                 cfg.security.ban_duration_minutes,
@@ -481,12 +507,8 @@ async fn login(
 
         if !code_ok && !recovery_ok {
             let cfg = state.config.get().await;
-            record_login_failure(
+            state.login_throttle.record_failure(
                 connection.ip,
-                cfg.security.max_failed_attempts,
-                cfg.security.ban_duration_minutes,
-            );
-            record_account_login_failure(
                 &account_key,
                 cfg.security.max_failed_attempts,
                 cfg.security.ban_duration_minutes,
@@ -541,8 +563,9 @@ async fn login(
                 return response;
             }
         }
-        LOGIN_ATTEMPTS.remove(&connection.ip);
-        ACCOUNT_LOGIN_ATTEMPTS.remove(&account_key);
+        state
+            .login_throttle
+            .clear_success(connection.ip, &account_key);
         let _ = nuono_runtime::audit::record_event(
             &state.db,
             "auth.login_succeeded",
@@ -804,38 +827,39 @@ fn bad_password_request(message: impl Into<String>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::{
-        ACCOUNT_LOGIN_ATTEMPTS, MAX_ACCOUNT_LOCKOUT_KEY_LEN, account_lockout_key,
-        account_login_is_blocked, audit_username, authenticated_user, authenticated_with,
-        record_account_login_failure, session_key, session_ttl,
+        LoginThrottle, MAX_ACCOUNT_LOCKOUT_KEY_LEN, account_lockout_key, audit_username,
+        authenticated_user, authenticated_with, session_key, session_ttl,
     };
     use nuono_runtime::Database;
     use nuono_runtime::auth::Capability;
 
     #[test]
-    fn account_lockout_blocks_across_ips_and_ignores_oversized_names() {
-        ACCOUNT_LOGIN_ATTEMPTS.clear();
+    fn account_lockout_blocks_across_ips_ignores_oversized_names_and_isolates_instances() {
+        let throttle = LoginThrottle::new();
+        let other_instance = LoginThrottle::new();
         let key = account_lockout_key("  Victim@Example.COM ");
         assert_eq!(key, "victim@example.com", "登录名归一化到同一锁定桶");
 
         // 连续失败达到阈值即封账号——锁定挂在账号上，换源 IP 拦不住的慢速暴破
-        // 也会在这里被拦。
+        // 也会在这里被拦，且不会串扰另一个独立实例。
         for _ in 0..5 {
-            record_account_login_failure(&key, 5, 15);
+            throttle.record_account_failure(&key, 5, 15);
         }
-        assert!(account_login_is_blocked(&key));
-        assert!(!account_login_is_blocked("bystander"));
+        assert!(throttle.account_is_blocked(&key));
+        assert!(!throttle.account_is_blocked("bystander"));
+        assert!(!other_instance.account_is_blocked(&key));
 
         // 成功登录清零。
-        ACCOUNT_LOGIN_ATTEMPTS.remove(&key);
-        assert!(!account_login_is_blocked(&key));
+        throttle.account_attempts.remove(&key);
+        assert!(!throttle.account_is_blocked(&key));
 
         // 超长登录名不可能对应真实账号，不进表：防止攻击者借垃圾名灌内存。
         let oversized = "a".repeat(MAX_ACCOUNT_LOCKOUT_KEY_LEN + 1);
         for _ in 0..10 {
-            record_account_login_failure(&oversized, 5, 15);
+            throttle.record_account_failure(&oversized, 5, 15);
         }
-        assert!(!account_login_is_blocked(&oversized.to_lowercase()));
-        assert!(ACCOUNT_LOGIN_ATTEMPTS.is_empty());
+        assert!(!throttle.account_is_blocked(&oversized.to_lowercase()));
+        assert!(throttle.account_attempts.is_empty());
     }
 
     #[test]
