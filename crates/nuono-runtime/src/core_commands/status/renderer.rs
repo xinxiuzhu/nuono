@@ -14,7 +14,7 @@ use nuono_canvas::{
 };
 use nuono_plugin::help::{
     DEFAULT_HELP_BACKGROUND_BLUR, HelpAppearance, MAX_HELP_BACKGROUND_BLUR, NUONO_BRAND_LOGO_SVG,
-    NUONO_BRAND_WORDMARK_SVG, default_font_book,
+    NUONO_BRAND_WORDMARK_SVG, with_default_text_context,
 };
 
 #[derive(Clone, Debug)]
@@ -400,7 +400,6 @@ pub(super) fn render(card: &StatusCard) -> Result<Image> {
 
     let mut canvas = NuonoCanvas::new(WIDTH, layout.height, Color::rgb(12, 13, 16))
         .context("初始化状态卡片画布失败")?;
-    let mut text_ctx = default_font_book().create_context();
 
     draw_backdrop(
         &mut canvas,
@@ -412,25 +411,27 @@ pub(super) fn render(card: &StatusCard) -> Result<Image> {
         draw_corner_crosshairs(&mut canvas, layout.height, palette.tick);
     }
 
-    draw_header(&mut canvas, &mut text_ctx, card, &palette);
-    draw_row1_activity_hero(&mut canvas, &mut text_ctx, card, &palette);
-    draw_row1_performance_scope(&mut canvas, &mut text_ctx, card, &palette);
-    draw_row2_host_dials(&mut canvas, &mut text_ctx, card, &palette);
-    draw_row2_runtime_engine(&mut canvas, &mut text_ctx, card, &palette);
+    with_default_text_context(|text_ctx| {
+        draw_header(&mut canvas, text_ctx, card, &palette);
+        draw_row1_activity_hero(&mut canvas, text_ctx, card, &palette);
+        draw_row1_performance_scope(&mut canvas, text_ctx, card, &palette);
+        draw_row2_host_dials(&mut canvas, text_ctx, card, &palette);
+        draw_row2_runtime_engine(&mut canvas, text_ctx, card, &palette);
 
-    if let Some(plugins_y) = layout.plugins_y {
-        draw_row3_plugins_sheet(
-            &mut canvas,
-            &mut text_ctx,
-            plugins_y,
-            layout.plugins_h,
-            card,
-            layout.plugin_count,
-            &palette,
-        );
-    }
+        if let Some(plugins_y) = layout.plugins_y {
+            draw_row3_plugins_sheet(
+                &mut canvas,
+                text_ctx,
+                plugins_y,
+                layout.plugins_h,
+                card,
+                layout.plugin_count,
+                &palette,
+            );
+        }
 
-    draw_footer(&mut canvas, &mut text_ctx, layout.footer_y, card, &palette);
+        draw_footer(&mut canvas, text_ctx, layout.footer_y, card, &palette);
+    });
 
     Ok(canvas.into_image())
 }

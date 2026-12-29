@@ -40,7 +40,7 @@ impl EventKernel {
     }
     pub(super) async fn dispatch_runtime_interaction(
         &self,
-        ctx: &mut RuntimeEventContext<'_>,
+        ctx: &mut RuntimeEventContext,
     ) -> InteractionDispatch {
         let denied = || {
             InteractionDispatch::Finished(RuntimeEventProcessResult {
@@ -89,7 +89,6 @@ impl EventKernel {
                 }
                 ctx.event = claimed.message;
                 ctx.domain_event = domain;
-                ctx.unified_event = None;
                 ctx.is_message = true;
                 InteractionDispatch::Command(claimed.plugin, claimed.epoch)
             }
@@ -122,7 +121,6 @@ impl EventKernel {
                 };
                 ctx.event = claimed.message;
                 ctx.domain_event = domain;
-                ctx.unified_event = None;
                 let result = crate::core::plugin_host::trigger_control::with_message_admission(
                     self.plugin_host.dispatch_interaction(
                         &claimed.plugin,

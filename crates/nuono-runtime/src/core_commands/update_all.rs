@@ -4,7 +4,7 @@ use crate::error::{NuonoError, Result};
 
 pub(super) async fn handle(
     service: Option<&dyn UpdateAllService>,
-    ctx: &RuntimeEventContext<'_>,
+    ctx: &RuntimeEventContext,
 ) -> Result<()> {
     let locale = ctx.locale.locale;
     let Some(service) = service else {

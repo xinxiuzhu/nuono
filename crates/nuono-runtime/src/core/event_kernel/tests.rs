@@ -17,7 +17,7 @@ impl RuntimeEventStageHandler for RecordingRuntimeStage {
         self.stage
     }
 
-    async fn handle(&self, _: &mut RuntimeEventContext<'_>) -> Result<()> {
+    async fn handle(&self, _: &mut RuntimeEventContext) -> Result<()> {
         self.entered
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(())
@@ -198,34 +198,51 @@ impl RuntimeActionSink for RecordingActionSink {
 }
 
 #[tokio::test]
-async fn wait_reply_callback_uses_non_onebot_action_sink() {
+async fn wait_reply_callback_uses_action_transport() {
     let sink = Arc::new(RecordingActionSink {
         actions: Mutex::new(Vec::new()),
     });
+    let route = nuono_plugin::RuntimeBotRoute::new("telegram", "tg-1", "42");
+    let transport: Arc<dyn ActionTransport> = Arc::new(
+        crate::core::runtime_transport::SinkTransport::new(&route, 0, sink.clone()).unwrap(),
+    );
+    let event = serde_json::json!({
+        "platform": "telegram",
+        "message_type": "private",
+        "user_id": 7,
+        "self_id": 42,
+        "route": route,
+    });
     let action = serde_json::json!({
         "action": "send_msg",
-        "params": {"message": "second reply"},
+        "params": {"message_type": "private", "user_id": 7, "message": "second reply"},
     });
-    let action_sink: Arc<dyn RuntimeActionSink> = sink.clone();
 
     assert!(
         send_runtime_action(
             42,
+            Some(&transport),
             None,
-            Some(&action_sink),
-            None,
-            None,
-            action.clone(),
+            &event,
+            action,
             "PluginHostWaitReply",
         )
         .await
     );
-    assert_eq!(sink.actions.lock().unwrap().as_slice(), &[action]);
+    let actions = sink.actions.lock().unwrap();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0]["action"], "send_msg");
+    assert_eq!(actions[0]["params"]["user_id"], 7);
+    assert_eq!(
+        actions[0]["params"]["message"][0]["data"]["text"],
+        "second reply"
+    );
 }
 
 #[test]
 fn explicit_target_is_not_overwritten_by_reply_context() {
     let event = serde_json::json!({
+        "platform": "qq_official",
         "message_type": "group",
         "user_id": "user-a",
         "group_id": "group-a",
@@ -234,41 +251,66 @@ fn explicit_target_is_not_overwritten_by_reply_context() {
         "message_id": "message-a",
         "event_id": "event-a"
     });
-    let mut action = serde_json::json!({
+    let route = nuono_plugin::RuntimeBotRoute::new("qq_official", "qq-1", "app-1");
+    let bot = crate::core::runtime_transport::route_identity(&route).unwrap();
+    let actor = crate::domain::IdentityRef::new(
+        crate::domain::Platform::QqOfficial,
+        crate::domain::IdentityKind::User,
+        crate::domain::IdentityScheme::OpenId,
+        "user-a",
+        Some("app-1"),
+    )
+    .unwrap();
+    let group = crate::domain::ConversationRef::group(
+        crate::domain::IdentityRef::new(
+            crate::domain::Platform::QqOfficial,
+            crate::domain::IdentityKind::Group,
+            crate::domain::IdentityScheme::OpenId,
+            "group-a",
+            Some("app-1"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let domain = crate::domain::DomainEvent::new(
+        "evt-1",
+        crate::clock::db_now(),
+        crate::clock::db_now(),
+        bot,
+        Some(actor.clone()),
+        Some(group),
+        crate::domain::DomainEventKind::Message(
+            crate::domain::DomainMessage::new(
+                "message-a",
+                vec![crate::domain::MessageSegment::text("hi")],
+                actor,
+                event,
+            )
+            .unwrap(),
+        ),
+        serde_json::Value::Null,
+    )
+    .unwrap();
+    let action = serde_json::json!({
         "action": "send_private_msg",
         "params": {
             "user_id": "user-b",
             "message": "private"
         }
     });
-    let context = RuntimeEventContext {
-        locale: nuono_app::localization::LocaleContext::default(),
-        bot_id: 1,
-        raw_text: "",
-        event,
-        bot_sender: None,
-        action_sink: None,
-        action_transport: None,
-        domain_event: None,
-        unified_event: None,
-        resolved_user_id: None,
-        resolved_identity_id: None,
-        web_chat_account_id: None,
-        blocked: false,
-        is_message: true,
-        is_notice: false,
-        service_only: false,
-        quote_reply: true,
-        command_quote_reply: false,
-        markdown_reply: false,
-        reply_attempts: std::sync::atomic::AtomicUsize::new(0),
-        reply_ok: std::sync::atomic::AtomicUsize::new(0),
+    let outbound =
+        crate::core::runtime_outbound::runtime_action_to_outbound(&action, Some(&domain)).unwrap();
+    let crate::domain::OutboundAction::SendMessage {
+        target, reply_to, ..
+    } = outbound
+    else {
+        panic!("应翻译为 SendMessage");
     };
-    context.apply_reply_context(&mut action);
-    assert_eq!(action["params"]["user_id"], "user-b");
-    assert!(action["params"].get("openid").is_none());
-    assert!(action["params"].get("group_openid").is_none());
-    assert!(action["params"].get("message_id").is_none());
+    let crate::domain::DeliveryTarget::Actor { actor } = target else {
+        panic!("显式私聊目标不应被当前群会话覆盖");
+    };
+    assert_eq!(actor.value().as_str(), "user-b");
+    assert!(reply_to.is_none());
 }
 
 #[test]

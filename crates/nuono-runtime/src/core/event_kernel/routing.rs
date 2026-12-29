@@ -6,6 +6,22 @@ use crate::domain::DomainEvent;
 use tracing::warn;
 
 impl EventKernel {
+    /// 获取当前事件在作用域配置下的插件前缀路由，同一事件内多次阶段检查复用缓存。
+    pub(super) async fn scoped_message_route(
+        &self,
+        ctx: &mut RuntimeEventContext,
+    ) -> PluginMessageRoute {
+        if let Some(cached) = ctx.cached_message_route.as_ref() {
+            return cached.clone();
+        }
+        let route = self
+            .plugin_host
+            .message_route(Self::command_route_text(ctx))
+            .await;
+        ctx.cached_message_route = Some(route.clone());
+        route
+    }
+
     pub(super) async fn record_received_metadata(
         &self,
         legacy_bot_id: i64,
@@ -45,7 +61,7 @@ impl EventKernel {
 
     /// 判断消息是否显式命中某个服务型插件（`PluginRole::Service`）的专属前缀，
     /// 以便未激活服务的群或私聊用户仍可使用自助申请与状态查询指令。
-    pub(super) async fn targets_service_plugin(&self, ctx: &RuntimeEventContext<'_>) -> bool {
+    pub(super) async fn targets_service_plugin(&self, ctx: &RuntimeEventContext) -> bool {
         if !ctx.is_message {
             return false;
         }
@@ -63,10 +79,7 @@ impl EventKernel {
 
     /// 判断群内消息是否属于显式交互（`@机器人`、核心/通用指令前缀或插件显式前缀）；
     /// 普通闲聊返回 `false`，避免在未授权群里被策略提示语刷屏打扰。
-    pub(super) async fn is_explicit_group_interaction(
-        &self,
-        ctx: &RuntimeEventContext<'_>,
-    ) -> bool {
+    pub(super) async fn is_explicit_group_interaction(&self, ctx: &RuntimeEventContext) -> bool {
         if !ctx.is_message {
             return false;
         }
@@ -92,13 +105,13 @@ impl EventKernel {
     }
 
     /// 提取剥离句首 `@机器人` 标记后的指令路由文本，供核心指令、插件前缀与命令识别统一复用。
-    pub(super) fn command_route_text<'a>(ctx: &'a RuntimeEventContext<'_>) -> &'a str {
+    pub(super) fn command_route_text(ctx: &RuntimeEventContext) -> &str {
         nuono_plugin::Event::with_domain(&ctx.event, ctx.domain_event.as_ref())
             .text_without_leading_bot_mention()
     }
 
     /// 群聊场景仅在显式 `@机器人` 或 `/ai` 前缀触发 AI 交互时才进行占位用户懒创建，避免被动闲聊刷爆用户表。
-    pub(super) fn is_group_ai_trigger(ctx: &RuntimeEventContext<'_>) -> bool {
+    pub(super) fn is_group_ai_trigger(ctx: &RuntimeEventContext) -> bool {
         let event = nuono_plugin::Event::with_domain(&ctx.event, ctx.domain_event.as_ref());
         if event.is_at_me() {
             return true;
@@ -123,7 +136,7 @@ impl EventKernel {
     }
 
     /// 过滤机器人自身回环、匿名发言、系统广播等非真人事件，防止污染占位用户表。
-    pub(super) fn is_non_human_event(ctx: &RuntimeEventContext<'_>) -> bool {
+    pub(super) fn is_non_human_event(ctx: &RuntimeEventContext) -> bool {
         let post_type = ctx
             .event
             .get("post_type")
@@ -176,7 +189,7 @@ impl EventKernel {
     }
 
     pub(super) fn extract_event_sender(
-        ctx: &RuntimeEventContext<'_>,
+        ctx: &RuntimeEventContext,
     ) -> Option<(nuono_domain::IdentityRef, Option<String>)> {
         let nickname = ctx
             .event
@@ -231,7 +244,7 @@ impl EventKernel {
     /// 并向 `ctx` 注入统一的 `resolved_user_id`；若该占位或正式账号已被封禁则返回 `false` 阻断后续分发。
     pub(super) async fn ensure_interactive_user_resolved(
         &self,
-        ctx: &mut RuntimeEventContext<'_>,
+        ctx: &mut RuntimeEventContext,
     ) -> bool {
         if ctx.resolved_user_id.is_some() {
             return true;
@@ -250,9 +263,7 @@ impl EventKernel {
             Ok(resolved) => {
                 ctx.resolved_user_id = Some(resolved.user_id);
                 ctx.resolved_identity_id = Some(resolved.identity_id);
-                if let Ok(Some(user)) = self.db.find_user_by_id(resolved.user_id).await
-                    && user.status != "active"
-                {
+                if !resolved.is_active {
                     ctx.blocked = true;
                     return false;
                 }

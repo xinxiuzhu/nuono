@@ -1,8 +1,8 @@
 //! 宿主侧 Agent 回复投递实现；平台网络 I/O 期间不阻塞模型推理任务。
-use std::sync::OnceLock;
+use std::sync::Arc;
 
 use crate::{
-    agent::alerts::{OwnerErrorAlert, notify_owner_ai_error},
+    agent::alerts::{OwnerAlertThrottle, OwnerErrorAlert, notify_owner_ai_error},
     config::ConfigManager,
     core::event_kernel::RuntimeEventContext,
     db::Database,
@@ -317,31 +317,88 @@ pub(crate) fn bubble_delay_ms(bubble: &str, base_interval_ms: u64, index: usize)
     adjusted.clamp(min_ms, max_ms)
 }
 
-/// 进程级会话入站活跃序号表：每次收到聊天消息 O(1) 自增，零数据库开销，用于判断 AI 思考期间群内是否有人插话。
-fn session_activity_map() -> &'static DashMap<String, u64> {
-    static MAP: OnceLock<DashMap<String, u64>> = OnceLock::new();
-    MAP.get_or_init(DashMap::new)
+/// 会话入站活跃表的最大驻留条目数与不活跃过期时间，避免长驻进程内存无限增长。
+const MAX_SESSION_ACTIVITY_ENTRIES: usize = 8_192;
+const SESSION_ACTIVITY_TTL: Duration = Duration::from_secs(3600);
+const SESSION_ACTIVITY_SHARD_AMOUNT: usize = 16;
+
+#[derive(Debug, Clone, Copy)]
+struct SessionActivityEntry {
+    seq: u64,
+    last_seen: Instant,
 }
 
-/// 记录某会话收到一条新的入站消息，并返回最新递增序号。
-pub(crate) fn record_session_message(session_id: &str) -> u64 {
-    if session_id.is_empty() {
-        return 0;
-    }
-    let map = session_activity_map();
-    let mut entry = map.entry(session_id.to_owned()).or_insert(0);
-    *entry = entry.saturating_add(1);
-    *entry
+/// 实例级会话入站活跃序号表：每次收到聊天消息 O(1) 自增，零数据库开销，用于判断 AI 思考期间群内是否有人插话。
+#[derive(Debug)]
+pub(crate) struct SessionActivityTracker {
+    entries: DashMap<String, SessionActivityEntry>,
 }
 
-/// 读取某会话当前的入站消息序号。
-pub(crate) fn current_session_activity(session_id: &str) -> u64 {
-    if session_id.is_empty() {
-        return 0;
+impl Default for SessionActivityTracker {
+    fn default() -> Self {
+        Self::new()
     }
-    session_activity_map()
-        .get(session_id)
-        .map_or(0, |entry| *entry)
+}
+
+impl SessionActivityTracker {
+    pub(crate) fn new() -> Self {
+        Self {
+            entries: DashMap::with_shard_amount(SESSION_ACTIVITY_SHARD_AMOUNT),
+        }
+    }
+
+    /// 记录某会话收到一条新的入站消息，并返回最新递增序号。
+    pub(crate) fn record(&self, session_id: &str) -> u64 {
+        if session_id.is_empty() {
+            return 0;
+        }
+        let now = Instant::now();
+        if let Some(mut existing) = self.entries.get_mut(session_id) {
+            existing.seq = existing.seq.saturating_add(1);
+            existing.last_seen = now;
+            return existing.seq;
+        }
+        if self.entries.len() >= MAX_SESSION_ACTIVITY_ENTRIES {
+            evict_stale_session_activities(&self.entries, now);
+        }
+        let mut entry = self
+            .entries
+            .entry(session_id.to_owned())
+            .or_insert(SessionActivityEntry {
+                seq: 0,
+                last_seen: now,
+            });
+        entry.seq = entry.seq.saturating_add(1);
+        entry.last_seen = now;
+        entry.seq
+    }
+
+    /// 读取某会话当前的入站消息序号。
+    pub(crate) fn current(&self, session_id: &str) -> u64 {
+        if session_id.is_empty() {
+            return 0;
+        }
+        self.entries.get(session_id).map_or(0, |entry| entry.seq)
+    }
+}
+
+fn evict_stale_session_activities(map: &DashMap<String, SessionActivityEntry>, now: Instant) {
+    map.retain(|_, entry| now.saturating_duration_since(entry.last_seen) < SESSION_ACTIVITY_TTL);
+    if map.len() < MAX_SESSION_ACTIVITY_ENTRIES {
+        return;
+    }
+    let mut entries: Vec<(String, Instant)> = map
+        .iter()
+        .map(|item| (item.key().clone(), item.value().last_seen))
+        .collect();
+    if entries.len() < MAX_SESSION_ACTIVITY_ENTRIES {
+        return;
+    }
+    entries.sort_by_key(|(_, ts)| *ts);
+    let drop_count = entries.len() - (MAX_SESSION_ACTIVITY_ENTRIES / 2);
+    for (key, _) in entries.into_iter().take(drop_count) {
+        map.remove(&key);
+    }
 }
 
 /// 单次 AI 回复的实时引用决策计划。
@@ -353,6 +410,7 @@ pub(crate) struct QuoteDeliveryPlan {
     pub triggered_at: Instant,
     pub is_group: bool,
     pub user_replied_to_history: bool,
+    pub activity: Arc<SessionActivityTracker>,
 }
 
 impl QuoteDeliveryPlan {
@@ -374,7 +432,7 @@ impl QuoteDeliveryPlan {
     }
 
     pub(crate) fn should_quote_now(&self) -> bool {
-        self.should_quote_at(current_session_activity(&self.session_id), Instant::now())
+        self.should_quote_at(self.activity.current(&self.session_id), Instant::now())
     }
 }
 
@@ -405,7 +463,7 @@ trait ReplyOutput: Sync {
 }
 
 #[async_trait::async_trait]
-impl ReplyOutput for RuntimeEventContext<'_> {
+impl ReplyOutput for RuntimeEventContext {
     async fn text(&self, text: String, quote: bool) -> bool {
         self.send_reply_text_with_quote(text, "AgentRuntime", quote)
             .await
@@ -421,16 +479,12 @@ impl ReplyOutput for RuntimeEventContext<'_> {
         self.send_reply_audio(bytes, "AgentRuntime").await
     }
     async fn control(&self, params: Value) -> Result<Value> {
-        if let (Some(transport), Some(event)) = (&self.action_transport, &self.domain_event) {
+        if let Some(transport) = &self.action_transport {
+            let bot = self.domain_event.as_ref().map(|event| &event.bot);
             return transport
-                .call_raw("text_stream", params, Some(&event.bot))
+                .call_raw("text_stream", params, bot)
                 .await
                 .map_err(|error| NuonoError::MessageSend(error.to_string()));
-        }
-        if let Some(sink) = &self.action_sink {
-            return sink
-                .call_action(json!({"action":"text_stream","params":params}))
-                .await;
         }
         Err(NuonoError::NotImplemented(
             "当前连接不支持原生流式回复".into(),
@@ -543,7 +597,8 @@ impl<'a, T: ReplyOutput> Delivery<'a, T> {
 #[derive(Clone)]
 pub(crate) struct DeliveryAlertMeta {
     pub db: Database,
-    pub config: std::sync::Arc<ConfigManager>,
+    pub config: Arc<ConfigManager>,
+    pub throttle: Arc<OwnerAlertThrottle>,
     pub platform: String,
     pub bot_id: i64,
     pub group_id: Option<i64>,
@@ -573,7 +628,7 @@ impl DeliveryAlertMeta {
 }
 
 pub(crate) async fn deliver(
-    context: RuntimeEventContext<'_>,
+    context: RuntimeEventContext,
     task: AgentRunTask,
     progress: watch::Receiver<OutputProgress>,
     policy: OutputPolicy,
@@ -595,6 +650,7 @@ pub(crate) async fn deliver(
     match outcome {
         Ok(Some(err)) => {
             notify_owner_ai_error(
+                &alert_meta.throttle,
                 &alert_meta.db,
                 &alert_meta.config,
                 &context,
@@ -619,6 +675,7 @@ pub(crate) async fn deliver(
                     .await;
             }
             notify_owner_ai_error(
+                &alert_meta.throttle,
                 &alert_meta.db,
                 &alert_meta.config,
                 &context,

@@ -3,20 +3,20 @@
 //! 不同聊天平台的引用（回复）原包形态并不一致：QQ 官方、Telegram、Discord 等平台在入站事件中
 //! 直接携带被引用消息的正文或图片，而 OneBot v11 的 `reply` 段仅包含 `{"id": "..."}`。
 //! 本模块在消息进入插件、触发器、等待会话与 AI 管线之前，对缺少快照的 `Reply` 段按需调用一次
-//! 统一 `get_message` 动作（OneBot 自动映射为 `get_msg`），并将补齐结果同步写回领域事件、
-//! 运行时 JSON 与统一事件。所有反查均受超时与数量上限约束且严格 fail-open，绝不阻塞或丢弃正常消息。
+//! 统一 `get_message` 动作（OneBot 自动映射为 `get_msg`），并将补齐结果同步写回领域事件与
+//! 运行时 JSON。所有反查均受超时与数量上限约束且严格 fail-open，绝不阻塞或丢弃正常消息。
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
-use nuono_app::platform::{UnifiedEvent, UnifiedSegment};
 use nuono_domain::{DomainEvent, DomainEventKind, FileSource, MessageSegment};
 use nuono_plugin::FetchedMessage;
 use serde_json::{Value, json};
 use tracing::debug;
 
-use super::event_kernel::{RuntimeActionSink, RuntimeEventContext};
+use super::event_kernel::RuntimeEventContext;
+use super::transport::ActionTransport;
 use super::{RuntimeActionRouter, RuntimeBotRoute};
 
 /// 单次引用反查的硬超时上限，防止慢协议端拖慢入站消息分发。
@@ -48,18 +48,17 @@ impl EnrichedReplySnapshot {
 /// 为当前入站消息上下文补齐缺少快照的 `Reply` 段。
 pub(crate) async fn enrich_runtime_context(
     action_router: &RuntimeActionRouter,
-    ctx: &mut RuntimeEventContext<'_>,
+    ctx: &mut RuntimeEventContext,
 ) {
     if !ctx.is_message {
         return;
     }
     enrich_inbound_message(
         action_router,
-        ctx.action_sink.as_ref(),
+        ctx.action_transport.as_ref(),
         ctx.bot_id,
         &mut ctx.event,
         &mut ctx.domain_event,
-        ctx.unified_event.as_mut(),
     )
     .await;
 }
@@ -67,31 +66,34 @@ pub(crate) async fn enrich_runtime_context(
 /// 针对单个入站消息事件执行引用快照补齐（零开销短路非引用消息与已含快照的消息）。
 pub(crate) async fn enrich_inbound_message(
     action_router: &RuntimeActionRouter,
-    action_sink: Option<&Arc<dyn RuntimeActionSink>>,
+    action_transport: Option<&Arc<dyn ActionTransport>>,
     bot_id: i64,
     runtime_event: &mut Value,
     domain_event: &mut Option<DomainEvent>,
-    unified_event: Option<&mut UnifiedEvent>,
 ) {
-    let pending_ids = collect_unenriched_reply_ids(
-        domain_event.as_ref(),
-        runtime_event,
-        unified_event.as_deref(),
-    );
+    let pending_ids = collect_unenriched_reply_ids(domain_event.as_ref(), runtime_event);
     if pending_ids.is_empty() {
         return;
     }
 
     let route = resolve_route(runtime_event, domain_event.as_ref(), bot_id);
     let can_route = action_router.contains(&route);
-    if !can_route && action_sink.is_none() {
+    if !can_route && action_transport.is_none() {
         return;
     }
 
+    let bot = domain_event.as_ref().map(|domain| &domain.bot);
     let mut resolved = HashMap::with_capacity(pending_ids.len());
     for reply_id in pending_ids {
-        if let Some(snapshot) =
-            lookup_reply_snapshot(action_router, action_sink, &route, can_route, &reply_id).await
+        if let Some(snapshot) = lookup_reply_snapshot(
+            action_router,
+            action_transport,
+            bot,
+            &route,
+            can_route,
+            &reply_id,
+        )
+        .await
         {
             resolved.insert(reply_id, snapshot);
         }
@@ -103,9 +105,6 @@ pub(crate) async fn enrich_inbound_message(
     let mut domain_updated = false;
     if let Some(domain) = domain_event.as_mut() {
         domain_updated = apply_to_domain_event(domain, &resolved);
-    }
-    if let Some(unified) = unified_event {
-        apply_to_unified_event(unified, &resolved);
     }
     apply_to_runtime_event(runtime_event, domain_event.as_ref(), &resolved);
     if domain_updated
@@ -122,7 +121,6 @@ pub(crate) async fn enrich_inbound_message(
 fn collect_unenriched_reply_ids(
     domain_event: Option<&DomainEvent>,
     runtime_event: &Value,
-    unified_event: Option<&UnifiedEvent>,
 ) -> Vec<String> {
     let mut ids = Vec::new();
     let mut push_id = |raw_id: &str| {
@@ -154,24 +152,7 @@ fn collect_unenriched_reply_ids(
         }
     }
 
-    if let Some(UnifiedEvent::Message(message)) = unified_event {
-        for segment in &message.segments {
-            if let UnifiedSegment::Reply {
-                message_id,
-                text,
-                sender_id,
-                images,
-            } = segment
-                && text.is_none()
-                && sender_id.is_none()
-                && images.is_empty()
-            {
-                push_id(message_id);
-            }
-        }
-    }
-
-    if domain_event.is_none() && unified_event.is_none() {
+    if domain_event.is_none() {
         for segment in nuono_plugin::Event::new(runtime_event).message_segments() {
             if let MessageSegment::Reply {
                 message_id,
@@ -215,21 +196,35 @@ fn resolve_route(
 
 async fn lookup_reply_snapshot(
     action_router: &RuntimeActionRouter,
-    action_sink: Option<&Arc<dyn RuntimeActionSink>>,
+    action_transport: Option<&Arc<dyn ActionTransport>>,
+    bot: Option<&nuono_domain::BotIdentity>,
     route: &RuntimeBotRoute,
     can_route: bool,
     reply_id: &str,
 ) -> Option<EnrichedReplySnapshot> {
-    let payload = json!({
-        "action": "get_message",
-        "params": { "message_id": reply_id }
-    });
+    let params = json!({ "message_id": reply_id });
 
     let result = if can_route {
+        let payload = json!({
+            "action": "get_message",
+            "params": params
+        });
         tokio::time::timeout(REPLY_ENRICH_TIMEOUT, action_router.call(route, payload)).await
     } else {
-        let sink = action_sink?;
-        tokio::time::timeout(REPLY_ENRICH_TIMEOUT, sink.call_action(payload)).await
+        let transport = action_transport?;
+        tokio::time::timeout(
+            REPLY_ENRICH_TIMEOUT,
+            transport.call_raw("get_message", params, bot),
+        )
+        .await
+        .map(|res| {
+            res.map_err(|error| match error.kind {
+                nuono_domain::ActionErrorKind::UnsupportedCapability => {
+                    crate::error::NuonoError::NotImplemented(error.message)
+                }
+                _ => crate::error::NuonoError::Platform(error.to_string()),
+            })
+        })
     };
 
     let value = match result {
@@ -281,7 +276,8 @@ async fn lookup_reply_snapshot(
     // 这样插件侧（如角色面板图上传）才能从引用里读到全部图片。
     if let Some((forward_text, forward_images)) = expand_reply_forward_content(
         action_router,
-        action_sink,
+        action_transport,
+        bot,
         route,
         can_route,
         &fetched.segments,
@@ -317,7 +313,8 @@ async fn lookup_reply_snapshot(
 /// 任何一步失败都 fail-open 返回已收集到的部分，不影响引用快照其它字段。
 async fn expand_reply_forward_content(
     action_router: &RuntimeActionRouter,
-    action_sink: Option<&Arc<dyn RuntimeActionSink>>,
+    action_transport: Option<&Arc<dyn ActionTransport>>,
+    bot: Option<&nuono_domain::BotIdentity>,
     route: &RuntimeBotRoute,
     can_route: bool,
     segments: &[MessageSegment],
@@ -344,15 +341,21 @@ async fn expand_reply_forward_content(
         }
         queried.push(id.clone());
         fetches += 1;
-        let payload = json!({
-            "action": "get_forward_msg",
-            "params": { "id": id, "message_id": id }
-        });
+        let params = json!({ "id": id, "message_id": id });
         let result = if can_route {
+            let payload = json!({
+                "action": "get_forward_msg",
+                "params": params
+            });
             tokio::time::timeout(REPLY_ENRICH_TIMEOUT, action_router.call(route, payload)).await
         } else {
-            let sink = action_sink?;
-            tokio::time::timeout(REPLY_ENRICH_TIMEOUT, sink.call_action(payload)).await
+            let transport = action_transport?;
+            tokio::time::timeout(
+                REPLY_ENRICH_TIMEOUT,
+                transport.call_raw("get_forward_msg", params, bot),
+            )
+            .await
+            .map(|res| res.map_err(|error| crate::error::NuonoError::Platform(error.to_string())))
         };
         let Ok(Ok(value)) = result else {
             debug!(
@@ -523,36 +526,6 @@ fn apply_to_domain_event(
     updated
 }
 
-fn apply_to_unified_event(
-    unified_event: &mut UnifiedEvent,
-    resolved: &HashMap<String, EnrichedReplySnapshot>,
-) {
-    let UnifiedEvent::Message(message) = unified_event else {
-        return;
-    };
-    for segment in &mut message.segments {
-        if let UnifiedSegment::Reply {
-            message_id,
-            text,
-            sender_id,
-            images,
-        } = segment
-            && text.is_none()
-            && sender_id.is_none()
-            && images.is_empty()
-            && let Some(snapshot) = resolved.get(message_id.trim())
-        {
-            *text = snapshot.text.clone();
-            *sender_id = snapshot.sender_id.clone();
-            *images = snapshot
-                .images
-                .iter()
-                .map(|src| src.as_str().to_owned())
-                .collect();
-        }
-    }
-}
-
 fn apply_to_runtime_event(
     runtime_event: &mut Value,
     domain_event: Option<&DomainEvent>,
@@ -708,6 +681,7 @@ fn domain_segment_to_runtime_json(segment: &MessageSegment) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::RuntimeActionSink;
     use crate::error::NuonoError;
     use chrono::Utc;
     use nuono_domain::{
@@ -827,7 +801,7 @@ mod tests {
             MessageSegment::text("看看这张图"),
         ]));
 
-        enrich_inbound_message(&router, None, 10000, &mut runtime_event, &mut domain, None).await;
+        enrich_inbound_message(&router, None, 10000, &mut runtime_event, &mut domain).await;
 
         assert_eq!(sink.calls.lock().unwrap().len(), 1);
         assert_eq!(
@@ -886,7 +860,7 @@ mod tests {
             MessageSegment::text("看下这个"),
         ]));
 
-        enrich_inbound_message(&router, None, 10000, &mut runtime_event, &mut domain, None).await;
+        enrich_inbound_message(&router, None, 10000, &mut runtime_event, &mut domain).await;
 
         assert!(runtime_event["message"].is_array());
         assert_eq!(runtime_event["raw_message"], "[CQ:reply,id=77]看下这个");
@@ -923,7 +897,7 @@ mod tests {
             images: Vec::new(),
         }]));
 
-        enrich_inbound_message(&router, None, 0, &mut runtime_event, &mut domain, None).await;
+        enrich_inbound_message(&router, None, 0, &mut runtime_event, &mut domain).await;
         assert!(sink.calls.lock().unwrap().is_empty());
     }
 
@@ -945,7 +919,7 @@ mod tests {
         });
         let mut domain = Some(onebot_domain_event(vec![MessageSegment::reply("404")]));
 
-        enrich_inbound_message(&router, None, 10000, &mut runtime_event, &mut domain, None).await;
+        enrich_inbound_message(&router, None, 10000, &mut runtime_event, &mut domain).await;
 
         assert_eq!(sink.calls.lock().unwrap().len(), 1);
         assert_eq!(
@@ -1024,7 +998,7 @@ mod tests {
             MessageSegment::text("上传今汐面板图"),
         ]));
 
-        enrich_inbound_message(&router, None, 10000, &mut runtime_event, &mut domain, None).await;
+        enrich_inbound_message(&router, None, 10000, &mut runtime_event, &mut domain).await;
 
         let calls = sink.calls.lock().unwrap().clone();
         assert_eq!(calls.len(), 2);

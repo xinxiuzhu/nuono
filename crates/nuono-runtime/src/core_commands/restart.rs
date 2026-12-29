@@ -4,7 +4,7 @@ use crate::error::{NuonoError, Result};
 
 pub(super) async fn handle(
     service: Option<&dyn RestartService>,
-    ctx: &RuntimeEventContext<'_>,
+    ctx: &RuntimeEventContext,
 ) -> Result<()> {
     let locale = ctx.locale.locale;
     let Some(service) = service else {
@@ -94,7 +94,7 @@ pub(super) async fn handle(
     }
 }
 
-pub(super) fn reply_target(ctx: &RuntimeEventContext<'_>) -> Option<RestartReplyTarget> {
+pub(super) fn reply_target(ctx: &RuntimeEventContext) -> Option<RestartReplyTarget> {
     let event = nuono_plugin::Event::with_domain(&ctx.event, ctx.domain_event.as_ref());
     let domain = event.native_domain_event().ok()??;
     let route = ctx

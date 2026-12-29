@@ -46,21 +46,59 @@ impl RuntimeActionSink for Replies {
     }
 }
 
+fn sink_transport(
+    platform: &str,
+    instance_id: &str,
+    bot_id: &str,
+    sink: Arc<dyn RuntimeActionSink>,
+) -> Arc<dyn crate::core::transport::ActionTransport> {
+    let route = crate::core::RuntimeBotRoute::new(platform, instance_id, bot_id);
+    Arc::new(crate::core::runtime_transport::SinkTransport::new(&route, 0, sink).unwrap())
+}
+
 impl Replies {
-    fn last_text(&self) -> String {
-        self.0.lock().unwrap().last().unwrap()["params"]["message"]
-            .as_str()
+    fn extract_text(item: &Value) -> String {
+        let message = &item["params"]["message"];
+        if let Some(text) = message.as_str() {
+            return text.to_owned();
+        }
+        message
+            .as_array()
+            .map(|segments| {
+                segments
+                    .iter()
+                    .filter(|seg| seg["type"] == "text")
+                    .filter_map(|seg| seg["data"]["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("")
+            })
+            .unwrap_or_default()
+    }
+
+    fn all_texts(&self) -> Vec<String> {
+        self.0
+            .lock()
             .unwrap()
-            .to_owned()
+            .iter()
+            .map(Self::extract_text)
+            .collect()
+    }
+
+    fn last_text(&self) -> String {
+        let replies = self.0.lock().unwrap();
+        Self::extract_text(replies.last().unwrap())
     }
 
     fn last_image(&self) -> nuono_canvas::Image {
         let replies = self.0.lock().unwrap();
         let last = replies.last().unwrap();
-        assert_eq!(last["params"]["message"][0]["type"], "image");
-        let source = last["params"]["message"][0]["data"]["file"]
-            .as_str()
-            .unwrap();
+        let image_seg = last["params"]["message"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|seg| seg["type"] == "image")
+            .expect("回复应包含图片消息段");
+        let source = image_seg["data"]["file"].as_str().unwrap();
         use base64::Engine;
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(source.strip_prefix("base64://").unwrap())
@@ -136,12 +174,10 @@ impl Fixture {
         }
     }
 
-    fn context(&self, user: &str, text: &str) -> RuntimeEventContext<'static> {
+    fn context(&self, user: &str, text: &str) -> RuntimeEventContext {
         RuntimeEventContext {
             locale: nuono_app::localization::LocaleContext::default(),
             bot_id: 1,
-            // 入站 raw_text 是原始协议报文 JSON，而非归一化后的纯文本指令。
-            raw_text: r#"{"raw_message":"nuono重启"}"#,
             event: json!({
                 "post_type": "message",
                 "message_type": "group",
@@ -151,11 +187,8 @@ impl Fixture {
                 "message_id": "message-string-id",
                 "sender": {"role": "member"}
             }),
-            bot_sender: None,
-            action_sink: Some(self.replies.clone()),
-            action_transport: None,
+            action_transport: Some(sink_transport("onebot", "1", "1", self.replies.clone())),
             domain_event: None,
-            unified_event: None,
             resolved_user_id: None,
             resolved_identity_id: None,
             web_chat_account_id: None,
@@ -168,6 +201,7 @@ impl Fixture {
             markdown_reply: false,
             reply_attempts: AtomicUsize::new(0),
             reply_ok: AtomicUsize::new(0),
+            cached_message_route: None,
         }
     }
 }
@@ -192,9 +226,13 @@ async fn normalized_text_controls_dispatch_and_reply_keeps_string_identity() {
     fixture.commands.handle(&mut status).await.unwrap();
     assert!(status.blocked);
     let replies = fixture.replies.0.lock().unwrap();
-    let source = replies[0]["params"]["message"][0]["data"]["file"]
-        .as_str()
-        .unwrap();
+    let image_seg = replies[0]["params"]["message"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|seg| seg["type"] == "image")
+        .expect("应返回图片段");
+    let source = image_seg["data"]["file"].as_str().unwrap();
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(source.strip_prefix("base64://").unwrap())
@@ -202,7 +240,6 @@ async fn normalized_text_controls_dispatch_and_reply_keeps_string_identity() {
     let image = nuono_canvas::Image::decode(&bytes).unwrap();
     assert_eq!(image.width(), 1720);
     assert!(image.height() > 1300);
-    assert_eq!(replies[0]["params"]["message"][0]["type"], "image");
     assert_eq!(replies[0]["params"]["group_id"], "oc_group");
     assert_eq!(replies[0]["params"]["message_id"], "message-string-id");
     assert_eq!(status.reply_ok.load(Ordering::Relaxed), 1);
@@ -454,35 +491,43 @@ async fn completion_target_preserves_native_route_and_channel_and_commit_failure
         IdentityRef, IdentityScheme, MessageSegment, Platform,
     };
     let fixture = Fixture::new();
-    let identity = |kind, value: &str| {
-        IdentityRef::new(
-            Platform::Discord,
-            kind,
-            IdentityScheme::Native,
-            value,
-            None::<String>,
-        )
-        .unwrap()
+    let identity = |kind, scheme, value: &str| {
+        IdentityRef::new(Platform::Discord, kind, scheme, value, None::<String>).unwrap()
     };
     let bot = BotIdentity::new(
         "exact-instance",
-        identity(IdentityKind::Bot, "123456789012345678901"),
+        identity(
+            IdentityKind::Bot,
+            IdentityScheme::Native,
+            "12345678901234567890",
+        ),
         None,
     )
     .unwrap();
     let conversation = ConversationRef::channel(
-        identity(IdentityKind::Channel, "123456789012345678902"),
+        identity(
+            IdentityKind::Channel,
+            IdentityScheme::Snowflake,
+            "12345678901234567891",
+        ),
         Some(identity(
             IdentityKind::Organization,
-            "123456789012345678903",
+            IdentityScheme::Snowflake,
+            "12345678901234567892",
         )),
     )
     .unwrap();
-    let actor = identity(IdentityKind::User, "master");
+    let actor = identity(IdentityKind::User, IdentityScheme::Native, "master");
     let mut ctx = fixture.context("master", "nuono重启");
     let route =
-        crate::core::RuntimeBotRoute::new("discord", "exact-instance", "123456789012345678901");
+        crate::core::RuntimeBotRoute::new("discord", "exact-instance", "12345678901234567890");
     ctx.event["route"] = json!(route);
+    ctx.action_transport = Some(sink_transport(
+        "discord",
+        "exact-instance",
+        "12345678901234567890",
+        fixture.replies.clone(),
+    ));
     ctx.domain_event = Some(
         DomainEvent::new(
             "event",
@@ -584,7 +629,7 @@ async fn restart_waits_for_acknowledgement_and_cancelled_handler_does_not_commit
         let fixture = Fixture::new();
         let (service, reply) = observed_restart(&fixture, false);
         let mut ctx = fixture.context("master", "nuono重启");
-        ctx.action_sink = Some(reply.clone());
+        ctx.action_transport = Some(sink_transport("onebot", "1", "1", reply.clone()));
         let mut handling = Box::pin(fixture.commands.handle(&mut ctx));
         tokio::select! {
             _ = reply.entered.notified() => {},
@@ -610,7 +655,7 @@ async fn failed_or_stuck_acknowledgement_cannot_prevent_an_accepted_restart() {
         let fixture = Fixture::new();
         let (service, reply) = observed_restart(&fixture, fail);
         let mut ctx = fixture.context("master", "nuono重启");
-        ctx.action_sink = Some(reply);
+        ctx.action_transport = Some(sink_transport("onebot", "1", "1", reply));
         tokio::time::timeout(
             std::time::Duration::from_secs(10),
             fixture.commands.handle(&mut ctx),
@@ -676,9 +721,13 @@ async fn status_image_uses_current_jpeg_policy_and_preserves_private_identity() 
     fixture.commands.handle(&mut ctx).await.unwrap();
     let replies = fixture.replies.0.lock().unwrap();
     assert_eq!(replies[0]["params"]["user_id"], "opaque-private-user");
-    let source = replies[0]["params"]["message"][0]["data"]["file"]
-        .as_str()
-        .unwrap();
+    let image_seg = replies[0]["params"]["message"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|seg| seg["type"] == "image")
+        .expect("应返回图片段");
+    let source = image_seg["data"]["file"].as_str().unwrap();
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(source.strip_prefix("base64://").unwrap())
@@ -698,7 +747,10 @@ async fn status_image_failure_falls_back_to_text_and_keeps_message_consumed() {
     #[async_trait::async_trait]
     impl RuntimeActionSink for RejectImages {
         async fn send_action(&self, action: Value) -> Result<()> {
-            if action["params"]["message"].is_array() {
+            if action["params"]["message"]
+                .as_array()
+                .is_some_and(|segments| segments.iter().any(|seg| seg["type"] == "image"))
+            {
                 return Err(NuonoError::Platform("fixture rejects images".into()));
             }
             self.0.lock().unwrap().push(action);
@@ -708,10 +760,17 @@ async fn status_image_failure_falls_back_to_text_and_keeps_message_consumed() {
     let fixture = Fixture::new();
     let sink = Arc::new(RejectImages::default());
     let mut ctx = fixture.context("master", "nuono状态");
-    ctx.action_sink = Some(sink.clone());
+    ctx.action_transport = Some(sink_transport("onebot", "1", "1", sink.clone()));
     fixture.commands.handle(&mut ctx).await.unwrap();
     let replies = sink.0.lock().unwrap();
-    let text = replies[0]["params"]["message"].as_str().unwrap();
+    let text = replies[0]["params"]["message"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|seg| seg["type"] == "text")
+        .filter_map(|seg| seg["data"]["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("");
     assert!(text.starts_with("nuono 运行状态"));
     assert!(text.contains("回退文字"));
     assert!(ctx.blocked);
@@ -798,14 +857,7 @@ async fn update_all_requires_bot_admin_matches_triggers_and_reports_progress() {
     let mut admin = fixture.context("superuser", "nuono 全部更新");
     fixture.commands.handle(&mut admin).await.unwrap();
     assert_eq!(service.calls.load(Ordering::Relaxed), 1);
-    let messages: Vec<String> = fixture
-        .replies
-        .0
-        .lock()
-        .unwrap()
-        .iter()
-        .filter_map(|item| item["params"]["message"].as_str().map(str::to_owned))
-        .collect();
+    let messages = fixture.replies.all_texts();
     assert!(
         messages
             .iter()
@@ -868,11 +920,12 @@ async fn chat_bind_and_account_commands_complete_cross_platform_handshake_and_we
                            scheme: nuono_domain::IdentityScheme,
                            namespace: Option<&str>,
                            text: &str|
-     -> RuntimeEventContext<'static> {
+     -> RuntimeEventContext {
+        let transport = sink_transport(platform.as_str(), "inst-1", bot_id, replies.clone());
         let sender = nuono_domain::IdentityRef::new(
             platform.clone(),
             nuono_domain::IdentityKind::User,
-            scheme,
+            scheme.clone(),
             user_id,
             namespace,
         )
@@ -884,7 +937,7 @@ async fn chat_bind_and_account_commands_complete_cross_platform_handshake_and_we
                 nuono_domain::IdentityKind::Bot,
                 nuono_domain::IdentityScheme::Native,
                 bot_id,
-                namespace,
+                None::<String>,
             )
             .unwrap(),
             None,
@@ -894,7 +947,7 @@ async fn chat_bind_and_account_commands_complete_cross_platform_handshake_and_we
             group: nuono_domain::IdentityRef::new(
                 platform,
                 nuono_domain::IdentityKind::Group,
-                nuono_domain::IdentityScheme::Native,
+                scheme,
                 "group-1",
                 namespace,
             )
@@ -924,7 +977,6 @@ async fn chat_bind_and_account_commands_complete_cross_platform_handshake_and_we
         RuntimeEventContext {
             locale: nuono_app::localization::LocaleContext::default(),
             bot_id: 1,
-            raw_text: "",
             event: json!({
                 "post_type": "message",
                 "message_type": "group",
@@ -934,11 +986,8 @@ async fn chat_bind_and_account_commands_complete_cross_platform_handshake_and_we
                 "message_id": "m1",
                 "sender": {"role": "member", "nickname": "测试用户"}
             }),
-            bot_sender: None,
-            action_sink: Some(replies.clone()),
-            action_transport: None,
+            action_transport: Some(transport),
             domain_event: Some(domain_event),
-            unified_event: None,
             resolved_user_id: None,
             resolved_identity_id: None,
             web_chat_account_id: None,
@@ -951,6 +1000,7 @@ async fn chat_bind_and_account_commands_complete_cross_platform_handshake_and_we
             markdown_reply: false,
             reply_attempts: AtomicUsize::new(0),
             reply_ok: AtomicUsize::new(0),
+            cached_message_route: None,
         }
     };
 
@@ -1226,7 +1276,6 @@ async fn help_card_renders_plugin_level2_entries_prefix_changes_and_permissions(
     let make_ctx = |user: &str, text: &str| RuntimeEventContext {
         locale: nuono_app::localization::LocaleContext::default(),
         bot_id: 1,
-        raw_text: "",
         event: json!({
             "post_type": "message",
             "message_type": "group",
@@ -1236,11 +1285,8 @@ async fn help_card_renders_plugin_level2_entries_prefix_changes_and_permissions(
             "message_id": "m_help",
             "sender": {"role": "member"}
         }),
-        bot_sender: None,
-        action_sink: Some(replies.clone()),
-        action_transport: None,
+        action_transport: Some(sink_transport("onebot", "1", "1", replies.clone())),
         domain_event: None,
-        unified_event: None,
         resolved_user_id: None,
         resolved_identity_id: None,
         web_chat_account_id: None,
@@ -1253,6 +1299,7 @@ async fn help_card_renders_plugin_level2_entries_prefix_changes_and_permissions(
         markdown_reply: false,
         reply_attempts: AtomicUsize::new(0),
         reply_ok: AtomicUsize::new(0),
+        cached_message_route: None,
     };
 
     // 1. 普通成员查看一级菜单：可见 ww帮助 与自动识别的 yh帮助，不可见隐藏插件、管理员插件与默认管理员系统指令（nuono 状态/重启）。
@@ -1443,13 +1490,9 @@ async fn clear_command_clears_private_and_admin_group_sessions_only() {
     let make_ctx = |event: Value| RuntimeEventContext {
         locale: nuono_app::localization::LocaleContext::default(),
         bot_id: 1,
-        raw_text: "",
         event,
-        bot_sender: None,
-        action_sink: Some(replies.clone()),
-        action_transport: None,
+        action_transport: Some(sink_transport("onebot", "1", "1", replies.clone())),
         domain_event: None,
-        unified_event: None,
         resolved_user_id: None,
         resolved_identity_id: None,
         web_chat_account_id: None,
@@ -1462,6 +1505,7 @@ async fn clear_command_clears_private_and_admin_group_sessions_only() {
         markdown_reply: false,
         reply_attempts: AtomicUsize::new(0),
         reply_ok: AtomicUsize::new(0),
+        cached_message_route: None,
     };
 
     // 1. 私聊普通用户可直接清空自己的会话，不影响群聊会话。

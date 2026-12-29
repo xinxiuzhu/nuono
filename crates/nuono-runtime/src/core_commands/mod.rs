@@ -398,7 +398,7 @@ pub(super) fn localized(locale: Locale, zh: &str, en: &str, ja: &str, ko: &str) 
     .into()
 }
 
-fn record_outcome(ctx: &RuntimeEventContext<'_>, command: &str, outcome: &str) {
+fn record_outcome(ctx: &RuntimeEventContext, command: &str, outcome: &str) {
     tracing::info!(
         target: "core_commands",
         command,
@@ -480,7 +480,7 @@ impl PreparedRestart {
 
 /// 供后台全量更新任务向触发该指令的聊天会话异步回报进度与结果。
 pub struct UpdateProgressReporter {
-    ctx: RuntimeEventContext<'static>,
+    ctx: RuntimeEventContext,
 }
 
 impl fmt::Debug for UpdateProgressReporter {
@@ -490,7 +490,7 @@ impl fmt::Debug for UpdateProgressReporter {
 }
 
 impl UpdateProgressReporter {
-    pub(super) fn from_context(ctx: &RuntimeEventContext<'_>) -> Self {
+    pub(super) fn from_context(ctx: &RuntimeEventContext) -> Self {
         Self {
             ctx: ctx.reply_context(),
         }
@@ -530,6 +530,8 @@ pub struct CoreCommands {
     help_requests: Arc<tokio::sync::Semaphore>,
     status_command_slots: Arc<tokio::sync::Semaphore>,
     status_render_scope: nuono_plugin::PluginTaskScope,
+    bot_avatar_cache: std::sync::Mutex<std::collections::HashMap<String, status::CachedAvatar>>,
+    background_tasks: crate::core::RuntimeTasks,
 }
 
 impl CoreCommands {
@@ -546,6 +548,8 @@ impl CoreCommands {
             help_requests: Arc::new(tokio::sync::Semaphore::new(4)),
             status_command_slots: Arc::new(tokio::sync::Semaphore::new(64)),
             status_render_scope: nuono_plugin::PluginTaskScope::new("NuonoStatus"),
+            bot_avatar_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
+            background_tasks: crate::core::RuntimeTasks::new(),
             action_router: None,
             config,
             permission_manager,
@@ -554,6 +558,11 @@ impl CoreCommands {
             update_all_service: RwLock::new(None),
             command_updates: tokio::sync::Mutex::new(()),
         }
+    }
+
+    pub fn with_background_tasks(mut self, tasks: crate::core::RuntimeTasks) -> Self {
+        self.background_tasks = tasks;
+        self
     }
 
     pub fn with_action_router(mut self, router: Arc<crate::core::RuntimeActionRouter>) -> Self {
@@ -727,7 +736,7 @@ impl CoreCommands {
         Ok(self.config.snapshot().await.core_commands.clone())
     }
 
-    pub async fn handle(&self, ctx: &mut RuntimeEventContext<'_>) -> Result<()> {
+    pub async fn handle(&self, ctx: &mut RuntimeEventContext) -> Result<()> {
         if !ctx.is_message || ctx.blocked {
             return Ok(());
         }

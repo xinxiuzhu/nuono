@@ -792,6 +792,14 @@ impl ActionTransport for SinkTransport {
         .map(|receipt| receipt.raw)
     }
     async fn close(&self) {} // 底层平台连接的生命周期由连接管理器持有，本借用型包装器无需执行关闭操作。
+
+    fn is_closed(&self) -> bool {
+        self.sink.is_closed()
+    }
+
+    async fn closed(&self) {
+        self.sink.closed().await;
+    }
 }
 
 #[cfg(test)]

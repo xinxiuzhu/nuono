@@ -1,7 +1,6 @@
 //! AI 异常站长告警：在推理失败、超时或投递异常时，通过同平台当前机器人私聊直达已绑定站长并同步写入站内通知，
 //! 内置 5 分钟同类错误冷却与折叠计数，防止上游故障期间刷屏轰炸或触发聊天平台风控。
 
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
@@ -40,11 +39,6 @@ pub(crate) struct OwnerAlertThrottle {
 }
 
 impl OwnerAlertThrottle {
-    pub(crate) fn global() -> &'static Self {
-        static INSTANCE: OnceLock<OwnerAlertThrottle> = OnceLock::new();
-        INSTANCE.get_or_init(OwnerAlertThrottle::default)
-    }
-
     /// 检查给定指纹当前是否允许发送告警。
     ///
     /// - 返回 `Some(suppressed)` 表示允许发送，`suppressed` 为自上次发送以来被折叠的同类次数；
@@ -189,17 +183,16 @@ pub(crate) fn format_owner_alert(
 /// 异步触发站长告警：先过 5 分钟同类冷却，再同步写入站内通知，并在开关开启时通过当前机器人私聊发给站长同平台已绑定账号。
 /// 任意发送失败仅记录日志，绝不向原群聊抛出错误或引发循环。
 pub(crate) async fn notify_owner_ai_error(
+    throttle: &OwnerAlertThrottle,
     db: &Database,
     config: &ConfigManager,
-    reply_context: &RuntimeEventContext<'_>,
+    reply_context: &RuntimeEventContext,
     alert: OwnerErrorAlert,
 ) {
     let fingerprint = error_fingerprint(&alert);
-    let Some(suppressed) = OwnerAlertThrottle::global().check_and_record(
-        &fingerprint,
-        Instant::now(),
-        OWNER_ALERT_COOLDOWN,
-    ) else {
+    let Some(suppressed) =
+        throttle.check_and_record(&fingerprint, Instant::now(), OWNER_ALERT_COOLDOWN)
+    else {
         debug!(
             platform = %alert.platform,
             bot_id = alert.bot_id,

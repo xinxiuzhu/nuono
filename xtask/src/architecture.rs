@@ -47,8 +47,8 @@ fn dependencies<'a>(workspace: &'a Workspace, name: &str) -> BTreeSet<&'a str> {
 fn closure<'a>(workspace: &'a Workspace, name: &str, seen: &mut BTreeSet<&'a str>) {
     for dependency in dependencies(workspace, name) {
         // 宿主的 Cargo feature 合并机制不应被误判为 SDK 引入的依赖；
-        // 是否显式开启了数据库错误转换 feature 会在下方单独检查。
-        if name == "nuono-error"
+        // 是否显式开启了数据库错误转换或 ORM feature 会在下方单独检查。
+        if matches!(name, "nuono-error" | "nuono-app")
             && workspace[name]
                 .dependencies
                 .iter()
@@ -123,10 +123,12 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
         "nuono-storage",
         "nuono-error",
         "nuono-runtime",
+        "nuono-build-meta",
         "nuono-server",
         "nuono-tooling",
         "nuono-cli",
         "nuono-plugin",
+        "nuono-plugin-orm",
         "nuono-canvas",
         "nuono-host-ext",
         "nuono-plugin-test",
@@ -141,12 +143,14 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
         }
     }
     let tooling_forbidden = BTreeSet::from([
+        "nuono-build-meta",
         "nuono-runtime",
         "nuono-server",
         "nuono-storage",
         "nuono-app",
         "nuono-agent",
         "nuono-plugin",
+        "nuono-plugin-orm",
         "nuono-canvas",
         "nuono-host-ext",
         "nuono-adapter",
@@ -167,7 +171,17 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
     prohibit(
         workspace,
         "nuono-runtime",
-        &BTreeSet::from(["nuono-tooling", "nuono-cli"]),
+        &BTreeSet::from(["nuono-tooling", "nuono-cli", "nuono-build-meta"]),
+        errors,
+    );
+    let build_meta_allowed = BTreeSet::from(["serde", "sha2", "toml"]);
+    prohibit(
+        workspace,
+        "nuono-build-meta",
+        &dependencies(workspace, "nuono-build-meta")
+            .difference(&build_meta_allowed)
+            .copied()
+            .collect(),
         errors,
     );
     prohibit(
@@ -193,13 +207,16 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
         prohibit_chain(workspace, host, &adapters, errors);
     }
     let mut adapter_sdk_forbidden = BTreeSet::from([
+        "nuono-build-meta",
         "nuono-runtime",
         "nuono-server",
         "nuono-storage",
         "nuono-agent",
         "nuono-plugin",
+        "nuono-plugin-orm",
         "nuono-canvas",
         "nuono-host-ext",
+        "sea-orm",
         "reqwest",
         "axum",
         "sqlx",
@@ -220,6 +237,7 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
         errors,
     );
     let mut app_forbidden = BTreeSet::from([
+        "nuono-build-meta",
         "nuono-runtime",
         "nuono-storage",
         "nuono-agent",
@@ -254,10 +272,12 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
         errors,
     );
     let mut agent_forbidden = BTreeSet::from([
+        "nuono-build-meta",
         "nuono-runtime",
         "nuono-server",
         "nuono-storage",
         "nuono-plugin",
+        "nuono-plugin-orm",
         "nuono-canvas",
         "nuono-host-ext",
         "nuono-adapter",
@@ -272,12 +292,14 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
     prohibit(workspace, "nuono-agent", &agent_forbidden, errors);
     prohibit_chain(workspace, "nuono-agent", &agent_forbidden, errors);
     let mut ai_host_forbidden = BTreeSet::from([
+        "nuono-build-meta",
         "nuono-app",
         "nuono-agent",
         "nuono-runtime",
         "nuono-server",
         "nuono-storage",
         "nuono-plugin",
+        "nuono-plugin-orm",
         "nuono-canvas",
         "nuono-host-ext",
         "nuono-plugin-test",
@@ -375,10 +397,12 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
         workspace,
         "nuono-storage",
         &BTreeSet::from([
+            "nuono-build-meta",
             "nuono-runtime",
             "nuono-server",
             "nuono-agent",
             "nuono-plugin",
+            "nuono-plugin-orm",
             "nuono-canvas",
             "nuono-host-ext",
         ]),
@@ -394,6 +418,7 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
                 "nuono-server",
                 "nuono-agent",
                 "nuono-plugin",
+                "nuono-plugin-orm",
                 "nuono-host-ext",
             ]),
             errors,
@@ -403,6 +428,7 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
         "nuono-app",
         "nuono-agent",
         "nuono-plugin",
+        "nuono-plugin-orm",
         "nuono-canvas",
         "nuono-host-ext",
         "nuono-plugin-test",
@@ -437,6 +463,38 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
             }
         }
     }
+    // 长期 SDK 依赖门禁：
+    // - `nuono-app` 的 `sea-orm` 必须保持 optional（仅通过 `orm` feature 按需开启）；
+    // - `nuono-plugin`、`nuono-adapter`、`nuono-agent` 严禁直接依赖 `sea-orm` 或开启 `nuono-app/orm`；
+    // - `nuono-plugin` 的 `nuono-rag` 必须保持 optional（仅通过 `rag` feature 按需开启）。
+    for dep in &workspace["nuono-app"].dependencies {
+        if dep.kind.as_deref() != Some("dev") && dep.name == "sea-orm" && !dep.optional {
+            errors.push(
+                "nuono-app: sea-orm must remain an optional dependency behind feature orm".into(),
+            );
+        }
+    }
+    for name in ["nuono-plugin", "nuono-adapter", "nuono-agent"] {
+        prohibit(workspace, name, &BTreeSet::from(["sea-orm"]), errors);
+        for dep in &workspace[name].dependencies {
+            if dep.kind.as_deref() != Some("dev")
+                && dep.name == "nuono-app"
+                && dep.features.iter().any(|feature| feature == "orm")
+            {
+                errors.push(format!(
+                    "{name}: must not enable nuono-app orm feature in production dependencies"
+                ));
+            }
+        }
+    }
+    for dep in &workspace["nuono-plugin"].dependencies {
+        if dep.kind.as_deref() != Some("dev") && dep.name == "nuono-rag" && !dep.optional {
+            errors.push(
+                "nuono-plugin: nuono-rag must remain an optional dependency behind feature rag"
+                    .into(),
+            );
+        }
+    }
     // 插件 SDK 保留对 nuono-app 的既有依赖（可间接共享记忆 DTO 类型），
     // 但特意禁止直接依赖 nuono-memory。
     prohibit(
@@ -446,6 +504,7 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
         errors,
     );
     let mut plugin_forbidden = BTreeSet::from([
+        "nuono-build-meta",
         "nuono-tooling",
         "nuono-cli",
         "nuono-adapter",
@@ -461,16 +520,24 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
         "nuono-ai-provider",
     ]);
     plugin_forbidden.extend(&adapters);
-    // 生产态插件 SDK 与 L3 宿主扩展层严格禁止依赖存储层与数据库驱动；
+    // 生产态插件 SDK、ORM 伴生扩展与 L3 宿主扩展层严格禁止依赖存储层与数据库驱动；
     // 仅供单测使用的 nuono-plugin-test 允许引入仅启用 sqlite 特性的 nuono-storage，避免测试编译拉入 PostgreSQL 驱动。
     prohibit(workspace, "nuono-plugin", &plugin_forbidden, errors);
     prohibit_chain(workspace, "nuono-plugin", &plugin_forbidden, errors);
+    prohibit(workspace, "nuono-plugin-orm", &plugin_forbidden, errors);
+    prohibit_chain(workspace, "nuono-plugin-orm", &plugin_forbidden, errors);
     prohibit(workspace, "nuono-host-ext", &plugin_forbidden, errors);
     prohibit_chain(workspace, "nuono-host-ext", &plugin_forbidden, errors);
-    // 普通社区插件 SDK 不得反向依赖 L3 宿主扩展层。
+    // 普通社区插件 SDK 不得反向依赖 L3 宿主扩展层或可选 ORM 伴生扩展；ORM 伴生扩展也不得反向依赖 L3 宿主扩展层。
     prohibit(
         workspace,
         "nuono-plugin",
+        &BTreeSet::from(["nuono-host-ext", "nuono-plugin-orm"]),
+        errors,
+    );
+    prohibit(
+        workspace,
+        "nuono-plugin-orm",
         &BTreeSet::from(["nuono-host-ext"]),
         errors,
     );
@@ -650,11 +717,33 @@ pub fn run(root: &Path) -> Result<()> {
         }
     }
     let sdk_path = "crates/nuono-plugin/src/lib.rs";
-    if fs::read_to_string(root.join(sdk_path))?.contains("PLUGIN_ABI_VERSION") {
+    let sdk_source = fs::read_to_string(root.join(sdk_path))?;
+    if sdk_source.contains("PLUGIN_ABI_VERSION") {
         errors.push(format!(
             "{sdk_path}: legacy Rust trait-object ABI must not be reintroduced"
         ));
     }
+    check_pattern(
+        root,
+        sdk_path,
+        r"\bpub\s+use\s+sea_orm\b",
+        "SeaORM re-exports belong in nuono-plugin-orm, not nuono-plugin",
+        &mut errors,
+    )?;
+    check_pattern(
+        root,
+        sdk_path,
+        r"\bpub\s+use\s+crate\s*::\s*onebot\s*::\s*Message\b",
+        "OneBot Message must stay scoped under nuono_plugin::onebot instead of crate root",
+        &mut errors,
+    )?;
+    check_pattern(
+        root,
+        "crates/nuono-runtime/src/core/event_kernel/context.rs",
+        r"\bpub\s+(?:raw_text|unified_event|bot_sender|action_sink)\s*:",
+        "RuntimeEventContext must stay single-track on DomainEvent + ActionTransport without legacy OneBot dual-track fields",
+        &mut errors,
+    )?;
     let query = Regex::new(r"\.orm\s*\(|Entity\s*::")?;
     for path in [
         "crates/nuono-runtime/src/core/filter.rs",
@@ -808,10 +897,12 @@ mod tests {
             "nuono-storage",
             "nuono-error",
             "nuono-runtime",
+            "nuono-build-meta",
             "nuono-server",
             "nuono-tooling",
             "nuono-cli",
             "nuono-plugin",
+            "nuono-plugin-orm",
             "nuono-canvas",
             "nuono-host-ext",
             "nuono-plugin-test",
@@ -833,10 +924,8 @@ mod tests {
                 "nuono-agent",
                 vec!["nuono-app", "nuono-ai", "nuono-rag", "nuono-memory"],
             ),
-            (
-                "nuono-plugin",
-                vec!["nuono-app", "nuono-ai", "nuono-rag", "reqwest"],
-            ),
+            ("nuono-plugin", vec!["nuono-app", "nuono-ai", "reqwest"]),
+            ("nuono-plugin-orm", vec!["nuono-plugin", "nuono-app"]),
             ("nuono-plugin-test", vec!["nuono-plugin"]),
             ("nuono-app", vec!["nuono-ai", "nuono-memory"]),
             ("nuono-storage", vec!["nuono-app", "nuono-memory"]),
@@ -844,6 +933,8 @@ mod tests {
             ("nuono-ai-provider", vec!["nuono-ai", "reqwest"]),
             ("nuono-cli", vec!["nuono-tooling"]),
             ("nuono-rag", vec!["nuono-ai"]),
+            ("nuono-build-meta", vec!["serde", "sha2", "toml"]),
+            ("nuono-server", vec!["nuono-build-meta"]),
         ] {
             workspace.insert(
                 name.into(),
@@ -870,6 +961,27 @@ mod tests {
                 }))
                 .unwrap(),
             );
+        workspace
+            .get_mut("nuono-plugin")
+            .unwrap()
+            .dependencies
+            .push(
+                serde_json::from_value(serde_json::json!({
+                    "name": "nuono-rag",
+                    "kind": null,
+                    "optional": true
+                }))
+                .unwrap(),
+            );
+        workspace.get_mut("nuono-app").unwrap().dependencies.push(
+            serde_json::from_value(serde_json::json!({
+                "name": "sea-orm",
+                "kind": null,
+                "optional": true,
+                "uses_default_features": false
+            }))
+            .unwrap(),
+        );
         workspace
     }
 
@@ -908,6 +1020,14 @@ mod tests {
             serde_json::json!({"name": "nuono-server", "kind": null}),
         );
         rejects(&bad_tooling, "nuono-tooling", "nuono-server");
+
+        let mut bad_build_meta = valid_workspace();
+        add_dependency(
+            &mut bad_build_meta,
+            "nuono-runtime",
+            serde_json::json!({"name": "nuono-build-meta", "kind": null}),
+        );
+        rejects(&bad_build_meta, "nuono-runtime", "nuono-build-meta");
 
         let mut bad_ai = valid_workspace();
         add_dependency(
@@ -967,6 +1087,62 @@ mod tests {
             "nuono-plugin-test",
             "nuono-storage",
         );
+
+        let mut bad_plugin_sea_orm = valid_workspace();
+        add_dependency(
+            &mut bad_plugin_sea_orm,
+            "nuono-plugin",
+            serde_json::json!({"name": "sea-orm", "kind": null, "uses_default_features": false}),
+        );
+        rejects(&bad_plugin_sea_orm, "nuono-plugin", "sea-orm");
+
+        let mut bad_plugin_app_orm = valid_workspace();
+        add_dependency(
+            &mut bad_plugin_app_orm,
+            "nuono-plugin",
+            serde_json::json!({"name": "nuono-app", "kind": null, "features": ["orm"]}),
+        );
+        rejects(&bad_plugin_app_orm, "nuono-plugin", "orm");
+
+        let mut bad_plugin_mandatory_rag = valid_workspace();
+        add_dependency(
+            &mut bad_plugin_mandatory_rag,
+            "nuono-plugin",
+            serde_json::json!({"name": "nuono-rag", "kind": null, "optional": false}),
+        );
+        rejects(&bad_plugin_mandatory_rag, "nuono-plugin", "nuono-rag");
+
+        let mut bad_plugin_orm_dep = valid_workspace();
+        add_dependency(
+            &mut bad_plugin_orm_dep,
+            "nuono-plugin",
+            serde_json::json!({"name": "nuono-plugin-orm", "kind": null}),
+        );
+        rejects(&bad_plugin_orm_dep, "nuono-plugin", "nuono-plugin-orm");
+
+        let mut bad_adapter_app_orm = valid_workspace();
+        add_dependency(
+            &mut bad_adapter_app_orm,
+            "nuono-adapter",
+            serde_json::json!({"name": "nuono-app", "kind": null, "features": ["orm"]}),
+        );
+        rejects(&bad_adapter_app_orm, "nuono-adapter", "orm");
+
+        let mut bad_app_mandatory_orm = valid_workspace();
+        add_dependency(
+            &mut bad_app_mandatory_orm,
+            "nuono-app",
+            serde_json::json!({"name": "sea-orm", "kind": null, "optional": false, "uses_default_features": false}),
+        );
+        rejects(&bad_app_mandatory_orm, "nuono-app", "sea-orm");
+
+        let mut bad_orm_host_ext = valid_workspace();
+        add_dependency(
+            &mut bad_orm_host_ext,
+            "nuono-plugin-orm",
+            serde_json::json!({"name": "nuono-host-ext", "kind": null}),
+        );
+        rejects(&bad_orm_host_ext, "nuono-plugin-orm", "nuono-host-ext");
     }
 
     #[test]

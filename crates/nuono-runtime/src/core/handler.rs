@@ -36,6 +36,8 @@ pub struct EventHandler {
     pub plugin_host: Option<Arc<PluginHost>>,
     pub global_blacklist: RwLock<Vec<String>>,
     pub is_handle: RwLock<bool>,
+    status_command_slots: Arc<tokio::sync::Semaphore>,
+    background_tasks: crate::core::RuntimeTasks,
 }
 
 /// 事件处理结果
@@ -80,7 +82,15 @@ impl EventHandler {
             plugin_host: None,
             global_blacklist: RwLock::new(Vec::new()),
             is_handle: RwLock::new(true),
+            status_command_slots: Arc::new(tokio::sync::Semaphore::new(64)),
+            background_tasks: crate::core::RuntimeTasks::new(),
         }
+    }
+
+    /// 绑定运行时实例级后台任务跟踪器，使异步统计写入在停机前统一排空。
+    pub fn with_background_tasks(mut self, tasks: crate::core::RuntimeTasks) -> Self {
+        self.background_tasks = tasks;
+        self
     }
 
     /// 设置 PluginHost 引用（用于动态查询插件配置）
@@ -109,15 +119,13 @@ impl EventHandler {
         }
     }
 
-    /// 🎯 核心事件处理
+    /// 核心事件处理入口（直接接收已解析事件 JSON 与统一出站传输）。
     pub async fn handle_event(
         &self,
         bot_id: i64,
-        event_json: &str,
-        bot_sender: Option<tokio::sync::mpsc::Sender<nuono_app::transport::TransportFrame>>,
-        action_sink: Option<Arc<dyn RuntimeActionSink>>,
+        event: &Value,
+        action_transport: Option<Arc<dyn crate::core::transport::ActionTransport>>,
     ) -> Result<HandleResult> {
-        let event: Value = serde_json::from_str(event_json).unwrap_or(Value::Null);
         let locales = self
             .plugin_host
             .as_ref()
@@ -125,52 +133,30 @@ impl EventHandler {
             .unwrap_or_else(|| {
                 nuono_app::localization::LocaleService::new(Arc::new(self.db.clone()))
             });
-        let locale = crate::localization::resolve_event_or_default(&locales, &event, None).await;
-        self.handle_event_with_context(
-            bot_id,
-            event_json,
-            bot_sender,
-            action_sink,
-            None,
-            None,
-            locale,
-        )
-        .await
+        let locale = crate::localization::resolve_event_or_default(&locales, event, None).await;
+        self.handle_event_with_context(bot_id, event, action_transport, None, locale)
+            .await
     }
 
     /// 运行时管线入口，语言上下文、平台原生身份与统一出站传输均已在入站入口处解析完毕。
-    #[allow(clippy::too_many_arguments)]
     pub async fn handle_event_with_context(
         &self,
         bot_id: i64,
-        event_json: &str,
-        bot_sender: Option<tokio::sync::mpsc::Sender<nuono_app::transport::TransportFrame>>,
-        action_sink: Option<Arc<dyn RuntimeActionSink>>,
+        event: &Value,
         action_transport: Option<Arc<dyn crate::core::transport::ActionTransport>>,
         domain: Option<&crate::domain::DomainEvent>,
         locale: nuono_app::localization::LocaleContext,
     ) -> Result<HandleResult> {
         crate::core::plugin_host::trigger_control::with_message_admission(
-            self.handle_event_admitted(
-                bot_id,
-                event_json,
-                bot_sender,
-                action_sink,
-                action_transport,
-                domain,
-                locale,
-            ),
+            self.handle_event_admitted(bot_id, event, action_transport, domain, locale),
         )
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn handle_event_admitted(
         &self,
         bot_id: i64,
-        event_json: &str,
-        bot_sender: Option<tokio::sync::mpsc::Sender<nuono_app::transport::TransportFrame>>,
-        action_sink: Option<Arc<dyn RuntimeActionSink>>,
+        event_value: &Value,
         action_transport: Option<Arc<dyn crate::core::transport::ActionTransport>>,
         domain: Option<&crate::domain::DomainEvent>,
         locale: nuono_app::localization::LocaleContext,
@@ -182,20 +168,17 @@ impl EventHandler {
             });
         }
 
-        let event_value: Value = match serde_json::from_str(event_json) {
-            Ok(v) => v,
-            Err(_) => {
-                return Ok(HandleResult {
-                    matched: false,
-                    blocked: false,
-                });
-            }
-        };
+        if !event_value.is_object() {
+            return Ok(HandleResult {
+                matched: false,
+                blocked: false,
+            });
+        }
 
-        let user_id = get_identity(&event_value, "user_id")?;
-        let group_id = get_identity_opt(&event_value, "group_id")?;
-        let self_id = get_identity(&event_value, "self_id")?;
-        let raw_text = get_text(&event_value, "raw_message");
+        let user_id = get_identity(event_value, "user_id")?;
+        let group_id = get_identity_opt(event_value, "group_id")?;
+        let self_id = get_identity(event_value, "self_id")?;
+        let raw_text = get_text(event_value, "raw_message");
 
         self.stats.record_receive(&bot_id.to_string(), &self_id);
 
@@ -219,7 +202,7 @@ impl EventHandler {
         }
 
         // 3. 权限 —— 统一 5 档正序权限体系（Everyone < GroupAdmin < GroupOwner < BotAdmin < BotOwner）
-        let actor_permission = self.permission_manager.evaluate(&event_value).await;
+        let actor_permission = self.permission_manager.evaluate(event_value).await;
 
         if actor_permission.is_banned() {
             debug!(user = %user_id, "用户已被封禁，跳过处理");
@@ -229,7 +212,7 @@ impl EventHandler {
             });
         }
 
-        let runtime_event = Event::with_domain(&event_value, domain);
+        let runtime_event = Event::with_domain(event_value, domain);
         let route_text = runtime_event.text_without_leading_bot_mention();
         // 插件 prefix 直接从剥离前导 @机器人 后的消息匹配；框架不再定义全局命令起始符。
         let processed_text = route_text.trim().to_string();
@@ -387,25 +370,27 @@ impl EventHandler {
                 None
             };
             let effective_sink: Option<Arc<dyn RuntimeActionSink>> =
-                match (action_transport.as_ref(), domain) {
-                    (Some(transport), Some(domain_event)) => Some(Arc::new(
+                action_transport.as_ref().and_then(|transport| {
+                    let bot = crate::core::runtime_outbound::fallback_bot_identity(
+                        domain,
+                        event_value,
+                        bot_id,
+                    )?;
+                    Some(Arc::new(
                         crate::core::runtime_outbound::TransportRuntimeActionSink::new(
                             transport.clone(),
-                            domain_event.clone(),
+                            bot,
+                            domain.cloned(),
                             result.trigger.plugin_name.as_deref(),
-                            action_sink.clone(),
-                            bot_sender.clone(),
-                            self.api_client.clone(),
                         ),
-                    )),
-                    _ => action_sink.clone(),
-                };
+                    ) as Arc<dyn RuntimeActionSink>)
+                });
             let mut bot = Bot::new(
                 bot_id,
                 self.event_bus.clone(),
                 self.wait_manager.clone(),
                 self.api_client.clone(),
-                bot_sender.clone(),
+                None,
                 effective_sink,
             );
             if let Some(plugin_host) = &self.plugin_host {
@@ -414,9 +399,8 @@ impl EventHandler {
             if let Some(plugin) = result.trigger.plugin_name.as_deref() {
                 bot = bot.with_wait_owner(plugin, result.trigger.required_permission);
             }
-            // both 分支都要能 reply：current message 从原始 runtime JSON 提取（字符串
-            // IDs 被 MessageContext 转成 i64，仅用于 reply 定位，不影响 Event 处理器 读取）。
-            if let Some(ctx) = nuono_plugin::api::MessageContext::from_onebot_json(&event_value) {
+            // current message 从原始 runtime JSON 提取，仅用于被动回复定位，不影响原生事件字段读取。
+            if let Some(ctx) = nuono_plugin::api::MessageContext::from_onebot_json(event_value) {
                 bot.set_current_message(ctx);
             }
 
@@ -429,7 +413,7 @@ impl EventHandler {
                 (Some(host), Some(plugin)) => {
                     use crate::core::plugin_host::trigger_control::Admission;
                     match host
-                        .admit_plugin_message(plugin, &Event::with_domain(&event_value, domain))
+                        .admit_plugin_message(plugin, &Event::with_domain(event_value, domain))
                     {
                         Admission::Granted(lease) => Some((plugin, lease)),
                         Admission::Denied { reason, notice } => {
@@ -473,13 +457,21 @@ impl EventHandler {
                     };
                     self.db.record_activity(event, plugin, kind);
                 }
-                record_status_command_entry(&self.db, domain, bot_id, &user_id, &result.trigger);
+                record_status_command_entry(
+                    &self.db,
+                    &self.status_command_slots,
+                    &self.background_tasks,
+                    domain,
+                    bot_id,
+                    &user_id,
+                    &result.trigger,
+                );
                 result
                     .trigger
                     .handler
                     .handle(
                         &bot,
-                        &Event::with_domain(&event_value, domain)
+                        &Event::with_domain(event_value, domain)
                             .with_locale_context(locale)
                             .with_command_context(
                                 message_route
@@ -521,7 +513,7 @@ impl EventHandler {
                 }
                 Err(e) => {
                     let message_preview =
-                        super::message_log::diagnostic_event_preview(&event_value, 200);
+                        super::message_log::diagnostic_event_preview(event_value, 200);
                     error!(
                         bot_id = %bot_id,
                         plugin = result.trigger.plugin_name.as_deref().unwrap_or(""),
@@ -550,14 +542,14 @@ impl EventHandler {
 
 fn record_status_command_entry(
     db: &Database,
+    pending: &Arc<tokio::sync::Semaphore>,
+    background_tasks: &crate::core::RuntimeTasks,
     domain: Option<&crate::domain::DomainEvent>,
     bot_id: i64,
     user_id: &str,
     trigger: &Trigger,
 ) {
     // 并发队列满时直接放弃本次可选的统计写入，绝不阻塞或影响业务回调，同时避免后台任务无限制堆积。
-    static PENDING: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
-    let pending = PENDING.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(64)));
     let Ok(permit) = pending.clone().try_acquire_owned() else {
         tracing::warn!("指令统计队列已满，跳过本次元数据写入");
         return;
@@ -576,7 +568,7 @@ fn record_status_command_entry(
         .chain(trigger.pattern.chars())
         .take(nuono_storage::status_commands::MAX_STATUS_COMMAND_CHARS)
         .collect();
-    tokio::spawn(async move {
+    background_tasks.spawn("trigger-status-record", async move {
         let _permit = permit;
         if let Err(error) =
             nuono_storage::status_commands::record_status_command(&db, &bot_id, &user_id, &command)

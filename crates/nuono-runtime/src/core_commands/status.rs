@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -29,12 +29,10 @@ const BOT_AVATAR_FETCH_TIMEOUT: Duration = Duration::from_millis(1500);
 const BOT_AVATAR_MAX_BYTES: usize = 512 * 1024;
 
 #[derive(Clone)]
-struct CachedAvatar {
+pub(super) struct CachedAvatar {
     fetched_at: Instant,
     bytes: Option<Vec<u8>>,
 }
-
-static BOT_AVATAR_CACHE: OnceLock<Mutex<HashMap<String, CachedAvatar>>> = OnceLock::new();
 
 pub(super) struct StatusSource {
     pub db: crate::db::Database,
@@ -42,7 +40,7 @@ pub(super) struct StatusSource {
     pub data_dir: PathBuf,
 }
 
-pub(super) async fn handle(commands: &CoreCommands, ctx: &RuntimeEventContext<'_>) {
+pub(super) async fn handle(commands: &CoreCommands, ctx: &RuntimeEventContext) {
     let Ok(_request) = commands.status_requests.clone().try_acquire_owned() else {
         ctx.send_reply_text("状态卡正在生成，请稍后重试。".into(), "CoreCommands")
             .await;
@@ -96,7 +94,7 @@ pub(super) async fn handle(commands: &CoreCommands, ctx: &RuntimeEventContext<'_
 
 async fn collect(
     commands: &CoreCommands,
-    ctx: &RuntimeEventContext<'_>,
+    ctx: &RuntimeEventContext,
     system: &SystemStatus,
     help_card_cfg: &crate::config::HelpCardConfig,
 ) -> StatusCard {
@@ -145,7 +143,7 @@ async fn collect(
     };
 
     let Some(source) = &commands.status_source else {
-        card.bot_avatar = fetch_bot_avatar(ctx, &bot_id).await;
+        card.bot_avatar = fetch_bot_avatar(&commands.bot_avatar_cache, ctx, &bot_id).await;
         return card;
     };
 
@@ -155,7 +153,7 @@ async fn collect(
             get_status_stats(&source.db, &bot_id, now)
         ),
         source.host.status_rows_at(now),
-        fetch_bot_avatar(ctx, &bot_id),
+        fetch_bot_avatar(&commands.bot_avatar_cache, ctx, &bot_id),
     );
     card.bot_avatar = bot_avatar;
 
@@ -204,11 +202,7 @@ async fn collect(
     card
 }
 
-pub(super) fn record_command(
-    commands: &CoreCommands,
-    ctx: &RuntimeEventContext<'_>,
-    command: &str,
-) {
+pub(super) fn record_command(commands: &CoreCommands, ctx: &RuntimeEventContext, command: &str) {
     let Some(source) = &commands.status_source else {
         return;
     };
@@ -232,15 +226,18 @@ pub(super) fn record_command(
         })
         .unwrap_or_default();
     let command = command.to_owned();
-    tokio::spawn(async move {
-        let _permit = permit;
-        if let Err(error) =
-            nuono_storage::status_commands::record_status_command(&db, &bot_id, &user_id, &command)
-                .await
-        {
-            tracing::warn!(%error, "核心指令统计写入失败");
-        }
-    });
+    commands
+        .background_tasks
+        .spawn("core-command-status-record", async move {
+            let _permit = permit;
+            if let Err(error) = nuono_storage::status_commands::record_status_command(
+                &db, &bot_id, &user_id, &command,
+            )
+            .await
+            {
+                tracing::warn!(%error, "核心指令统计写入失败");
+            }
+        });
 }
 
 fn apply_statistics(card: &mut StatusCard, stats: StatusStats) {
@@ -274,7 +271,11 @@ fn to_today_scope(scope: &StatusScopeStats) -> TodayScope {
 }
 
 /// 复用跨平台适配器头像解析链路获取当前机器人头像，带短超时与有界内存缓存，失败时平滑回退品牌图标。
-async fn fetch_bot_avatar(ctx: &RuntimeEventContext<'_>, bot_id: &str) -> Option<Vec<u8>> {
+async fn fetch_bot_avatar(
+    cache: &Mutex<HashMap<String, CachedAvatar>>,
+    ctx: &RuntimeEventContext,
+    bot_id: &str,
+) -> Option<Vec<u8>> {
     let identity = if let Some(event) = ctx.domain_event.as_ref() {
         let account = &event.bot.account_id;
         IdentityRef::new(
@@ -304,7 +305,6 @@ async fn fetch_bot_avatar(ctx: &RuntimeEventContext<'_>, bot_id: &str) -> Option
         identity.value().as_str(),
         identity.namespace().map(|ns| ns.as_str()),
     );
-    let cache = BOT_AVATAR_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(guard) = cache.lock()
         && let Some(entry) = guard.get(&cache_key)
     {

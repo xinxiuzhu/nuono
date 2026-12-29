@@ -12,13 +12,11 @@ pub use nuono_plugin::core::action_log::SendState;
 use serde_json::Value;
 
 use crate::config::ConfigManager;
-use crate::core::event_kernel::RuntimeActionSink;
 use crate::core::transport::{ActionTransport, ConnectionId, ProtocolDescriptor, TransportAction};
 use crate::domain::{
     ActionError, ActionReceipt, BotIdentity, CapabilitySet, ConversationRef, DeliveryTarget,
     OutboundAction,
 };
-use crate::error::Result;
 
 const DEFAULT_PREVIEW_CHARS: usize = 400;
 const PRIVATE_CONTENT: &str = "[私人消息正文已隐藏]";
@@ -646,98 +644,6 @@ pub(crate) fn typed_outbound_summary(
     )
 }
 
-pub(crate) struct LoggingRuntimeActionSink {
-    inner: Arc<dyn RuntimeActionSink>,
-    config: Arc<ConfigManager>,
-    platform: String,
-    bot_id: String,
-}
-
-impl LoggingRuntimeActionSink {
-    pub(crate) fn new(
-        inner: Arc<dyn RuntimeActionSink>,
-        config: Arc<ConfigManager>,
-        platform: impl Into<String>,
-        bot_id: impl Into<String>,
-    ) -> Self {
-        Self {
-            inner,
-            config,
-            platform: platform.into(),
-            bot_id: bot_id.into(),
-        }
-    }
-
-    /// 构造单行出站日志摘要；若消息日志已关闭则返回 `None`。
-    ///
-    /// 调用方在将动作所有权移交给发送通道前先传引用生成摘要，避免为了打一行日志而克隆大体积媒体载荷。
-    async fn outbound_summary_for(&self, action: &Value) -> Option<MessageLogSummary> {
-        let config = self.config.snapshot().await;
-        if !config.log.show_send || normalize_platform(&self.platform) == "onebot" {
-            return None;
-        }
-        let mut summary =
-            outbound_summary(&self.platform, action, config.log.message_preview_chars)?;
-        summary
-            .request_id
-            .get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
-        Some(summary)
-    }
-}
-
-#[async_trait]
-impl RuntimeActionSink for LoggingRuntimeActionSink {
-    async fn send_action(&self, action: Value) -> Result<()> {
-        // 先借用动作生成日志摘要，再将其所有权移入底层发送通道。
-        let summary = self.outbound_summary_for(&action).await;
-        let result = self.inner.send_action(action).await;
-        if let Some(summary) = summary {
-            let error = result.as_ref().err().map(ToString::to_string);
-            log_send_outcome(
-                &self.bot_id,
-                &summary,
-                if result.is_ok() {
-                    SendState::Queued
-                } else {
-                    SendState::Failed
-                },
-                action_log::current_plugin().as_deref(),
-                error.as_deref(),
-            );
-        }
-        result
-    }
-
-    async fn call_action(&self, action: Value) -> Result<Value> {
-        let summary = self.outbound_summary_for(&action).await;
-        let response = self.inner.call_action(action).await;
-        if let Some(summary) = summary {
-            let error = response.as_ref().err().map(ToString::to_string);
-            let state = match &response {
-                Ok(value)
-                    if value.get("message_id").is_some_and(|id| !id.is_null())
-                        || value
-                            .get("message_ids")
-                            .and_then(Value::as_array)
-                            .is_some_and(|ids| !ids.is_empty()) =>
-                {
-                    SendState::Confirmed
-                }
-                Ok(_) => SendState::Submitted,
-                Err(_) => SendState::Failed,
-            };
-            log_send_outcome(
-                &self.bot_id,
-                &summary,
-                state,
-                action_log::current_plugin().as_deref(),
-                error.as_deref(),
-            );
-        }
-        response
-    }
-}
-
 pub(crate) struct LoggingActionTransport {
     inner: Arc<dyn ActionTransport>,
     config: Arc<ConfigManager>,
@@ -861,6 +767,14 @@ impl ActionTransport for LoggingActionTransport {
 
     async fn close(&self) {
         self.inner.close().await;
+    }
+
+    fn is_closed(&self) -> bool {
+        self.inner.is_closed()
+    }
+
+    async fn closed(&self) {
+        self.inner.closed().await;
     }
 }
 

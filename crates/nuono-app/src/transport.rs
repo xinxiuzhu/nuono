@@ -35,6 +35,16 @@ pub trait RuntimeActionSink: Send + Sync {
         self.send_action(action).await?;
         Ok(Value::Null)
     }
+
+    /// 返回底层连接是否已关闭（用于长连接型适配器在断连时及时回收挂起的等待会话）。
+    fn is_closed(&self) -> bool {
+        false
+    }
+
+    /// 在底层连接关闭时完成；非长连接型适配器保持挂起。
+    async fn closed(&self) {
+        std::future::pending::<()>().await;
+    }
 }
 
 /// 外部协议描述。聊天平台与协议版本是两个独立维度。
@@ -156,6 +166,16 @@ pub trait ActionTransport: Send + Sync {
     ) -> Result<Value, ActionError>;
 
     async fn close(&self);
+
+    /// 返回底层连接是否已关闭（用于长连接断连时主动中止绑定的等待会话）。
+    fn is_closed(&self) -> bool {
+        false
+    }
+
+    /// 在底层连接关闭时完成；非连接绑定型传输默认保持挂起。
+    async fn closed(&self) {
+        std::future::pending::<()>().await;
+    }
 }
 
 #[derive(Clone)]

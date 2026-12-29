@@ -22,6 +22,7 @@ pub mod plugin_host;
 pub(crate) mod runtime_outbound;
 pub mod runtime_projection;
 pub mod runtime_stages;
+pub mod runtime_tasks;
 pub(crate) mod runtime_transport;
 pub mod system_monitor;
 pub mod task_executor;
@@ -66,6 +67,7 @@ pub use runtime_stages::{
     AgentRuntimeStage, CoreCommandsRuntimeStage, EventPublishRuntimeStage, FilterRuntimeStage,
     PluginHostRuntimeStage, TriggerDispatchRuntimeStage, WaitSessionRuntimeStage,
 };
+pub use runtime_tasks::RuntimeTasks;
 pub use stats::CommandStatsManager;
 pub use system_monitor::{SystemMonitor, SystemStatus};
 pub use task_executor::{TaskExecutor, TaskFn, TaskMetadata, TaskResult, TaskStats, TaskStatus};

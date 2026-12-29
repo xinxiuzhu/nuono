@@ -1,6 +1,5 @@
 use super::message_log::{
-    LoggingActionTransport, LoggingRuntimeActionSink, event_bot_id, inbound_summary, log_receive,
-    web_chat_inbound_summary,
+    LoggingActionTransport, event_bot_id, inbound_summary, log_receive, web_chat_inbound_summary,
 };
 use super::runtime_stages::{
     AgentRuntimeStage, CoreCommandsRuntimeStage, EventPublishRuntimeStage, FilterRuntimeStage,
@@ -41,11 +40,11 @@ mod tests;
 pub use context::{RuntimeActionSink, RuntimeEventContext};
 
 #[async_trait::async_trait]
-impl<'a> nuono_app::pipeline::StageExecutor<RuntimeEventContext<'a>> for EventKernel {
+impl nuono_app::pipeline::StageExecutor<RuntimeEventContext> for EventKernel {
     async fn execute_stage(
         &self,
         stage: RuntimeEventStage,
-        ctx: &mut RuntimeEventContext<'a>,
+        ctx: &mut RuntimeEventContext,
     ) -> std::result::Result<(), nuono_app::pipeline::StageFailure> {
         if super::interaction::is_command() && !super::interaction::is_current() {
             ctx.blocked = true;
@@ -82,10 +81,7 @@ impl<'a> nuono_app::pipeline::StageExecutor<RuntimeEventContext<'a>> for EventKe
                 RuntimeEventStage::WaitSession | RuntimeEventStage::AgentRuntime
             )
         {
-            let route = self
-                .plugin_host
-                .message_route(Self::command_route_text(ctx))
-                .await;
+            let route = self.scoped_message_route(ctx).await;
             if route.is_explicit()
                 && !(stage == RuntimeEventStage::AgentRuntime
                     && route == PluginMessageRoute::FrameworkAgent)
@@ -114,10 +110,7 @@ impl<'a> nuono_app::pipeline::StageExecutor<RuntimeEventContext<'a>> for EventKe
                 }
                 let result = self.core_commands_runtime_stage.handle(ctx).await;
                 if result.is_ok() && !ctx.blocked {
-                    let route = self
-                        .plugin_host
-                        .message_route(Self::command_route_text(ctx))
-                        .await;
+                    let route = self.scoped_message_route(ctx).await;
                     if let Some(message) = route.conflict_message() {
                         warn!(bot_id = %ctx.bot_id, route = ?route, "插件消息前缀冲突，拒绝分发");
                         ctx.send_reply_text(message, "PluginRouting").await;
@@ -130,11 +123,7 @@ impl<'a> nuono_app::pipeline::StageExecutor<RuntimeEventContext<'a>> for EventKe
                 let should_resolve = ctx.is_message
                     && (Self::is_private_message(&ctx.event)
                         || super::interaction::is_command()
-                        || self
-                            .plugin_host
-                            .message_route(Self::command_route_text(ctx))
-                            .await
-                            .is_explicit());
+                        || self.scoped_message_route(ctx).await.is_explicit());
                 if should_resolve && !self.ensure_interactive_user_resolved(ctx).await {
                     return Ok(());
                 }
@@ -143,11 +132,7 @@ impl<'a> nuono_app::pipeline::StageExecutor<RuntimeEventContext<'a>> for EventKe
             RuntimeEventStage::TriggerDispatch => {
                 let should_resolve = Self::is_private_message(&ctx.event)
                     || super::interaction::is_command()
-                    || self
-                        .plugin_host
-                        .message_route(Self::command_route_text(ctx))
-                        .await
-                        .is_explicit();
+                    || self.scoped_message_route(ctx).await.is_explicit();
                 if should_resolve && !self.ensure_interactive_user_resolved(ctx).await {
                     return Ok(());
                 }
@@ -195,12 +180,13 @@ pub use nuono_app::pipeline::{RuntimeEventPipeline, RuntimeEventProcessResult, R
 pub trait RuntimeEventStageHandler: Send + Sync {
     fn stage(&self) -> RuntimeEventStage;
 
-    async fn handle(&self, ctx: &mut RuntimeEventContext<'_>) -> Result<()>;
+    async fn handle(&self, ctx: &mut RuntimeEventContext) -> Result<()>;
 }
 
 /// 阶段化事件处理内核。
 pub struct EventKernel {
     legacy_adapter: Arc<dyn PlatformAdapter>,
+    api_client: Arc<crate::core::ApiClient>,
     wait_delivery: super::wait_delivery::WaitDelivery,
     locales: nuono_app::localization::LocaleService,
     pub agent_runtime: crate::agent::AgentRuntime,
@@ -227,6 +213,8 @@ pub struct EventKernel {
     plugin_host: Arc<PluginHost>,
     /// 热更新运行时配置，用于消息日志开关与预览长度。
     config: Arc<crate::config::ConfigManager>,
+    /// 实例级会话入站活跃序号表，供 AI 自动引用判断思考期间是否有人插话。
+    session_activity: Arc<crate::agent::output::SessionActivityTracker>,
     business_gate: nuono_app::business_runtime::BusinessGate,
 }
 
@@ -295,7 +283,6 @@ impl EventKernel {
             bot_id,
             &mut event,
             &mut domain,
-            None,
         )
         .await;
         let locale =
@@ -415,9 +402,12 @@ impl EventKernel {
             plugin_host.clone(),
             core_commands.clone(),
         );
+        let api_client = event_handler.api_client.clone();
+        let session_activity = Arc::new(crate::agent::output::SessionActivityTracker::new());
         Self {
             business_gate: nuono_app::business_runtime::BusinessGate::running(),
             legacy_adapter: adapter.clone(),
+            api_client,
             wait_delivery: wait_delivery.clone(),
             locales: crate::localization::service(db.clone(), config.clone()),
             agent_runtime: agent_runtime.clone(),
@@ -441,10 +431,11 @@ impl EventKernel {
                 db.clone(),
                 event_handler,
             )),
-            agent_runtime_stage: Arc::new(AgentRuntimeStage::with_runtime(
+            agent_runtime_stage: Arc::new(AgentRuntimeStage::with_runtime_and_activity(
                 agent_runtime,
                 db.clone(),
                 config.clone(),
+                session_activity.clone(),
             )),
             event_publish_runtime_stage: Arc::new(EventPublishRuntimeStage::new(
                 db.clone(),
@@ -454,6 +445,7 @@ impl EventKernel {
             permission_manager,
             plugin_host,
             config,
+            session_activity,
         }
     }
 
@@ -620,8 +612,9 @@ impl EventKernel {
         let action_transport = super::runtime_transport::SinkTransport::new(
             &exact_route,
             0,
-            Arc::new(super::runtime_transport::OneBotChannelSink(
-                bot_sender.clone(),
+            Arc::new(super::runtime_transport::OneBotChannelSink::new(
+                bot_sender,
+                self.api_client.clone(),
             )),
         )
         .map(|transport| {
@@ -635,13 +628,9 @@ impl EventKernel {
         let mut ctx = RuntimeEventContext {
             locale: nuono_app::localization::LocaleContext::default(),
             bot_id,
-            raw_text,
             event,
-            bot_sender: Some(bot_sender),
-            action_sink: None,
             action_transport,
             domain_event,
-            unified_event: None,
             resolved_user_id: None,
             resolved_identity_id: None,
             web_chat_account_id: None,
@@ -654,6 +643,7 @@ impl EventKernel {
             markdown_reply: false,
             reply_attempts: std::sync::atomic::AtomicUsize::new(0),
             reply_ok: std::sync::atomic::AtomicUsize::new(0),
+            cached_message_route: None,
         };
 
         Ok(self.process_runtime_context(&mut ctx).await)
@@ -732,7 +722,6 @@ impl EventKernel {
         let runtime_event = super::runtime_projection::unified_event_to_runtime_json_with_route(
             platform, &event, route,
         );
-        let raw_text = serde_json::to_string(&runtime_event)?;
         let is_message = event.is_message();
         let is_notice = runtime_event
             .get("post_type")
@@ -754,7 +743,6 @@ impl EventKernel {
                     .ok()
             });
         let action_transport = action_sink
-            .clone()
             .and_then(|sink| super::runtime_transport::SinkTransport::new(&route, 0, sink).ok())
             .map(|transport| {
                 let transport: Arc<dyn ActionTransport> = Arc::new(
@@ -772,13 +760,9 @@ impl EventKernel {
         let mut ctx = RuntimeEventContext {
             locale: nuono_app::localization::LocaleContext::default(),
             bot_id,
-            raw_text: &raw_text,
             event: runtime_event,
-            bot_sender: None,
-            action_sink,
             action_transport,
             domain_event,
-            unified_event: Some(event),
             resolved_user_id: web_chat_account_id,
             resolved_identity_id: None,
             web_chat_account_id,
@@ -791,6 +775,7 @@ impl EventKernel {
             markdown_reply: false,
             reply_attempts: std::sync::atomic::AtomicUsize::new(0),
             reply_ok: std::sync::atomic::AtomicUsize::new(0),
+            cached_message_route: None,
         };
 
         let result = match web_chat_account_id {
@@ -822,7 +807,6 @@ impl EventKernel {
                 action_transport.protocol().version
             ),
         );
-        let raw_text = serde_json::to_string(&runtime_event)?;
         let is_message = event.message().is_some();
         let is_notice = event.notice().is_some();
         let bot_id = event
@@ -839,13 +823,9 @@ impl EventKernel {
         let mut ctx = RuntimeEventContext {
             locale: nuono_app::localization::LocaleContext::default(),
             bot_id,
-            raw_text: &raw_text,
             event: runtime_event,
-            bot_sender: None,
-            action_sink: None,
             action_transport: Some(action_transport),
             domain_event: Some(event),
-            unified_event: None,
             resolved_user_id: None,
             resolved_identity_id: None,
             web_chat_account_id: None,
@@ -858,13 +838,14 @@ impl EventKernel {
             markdown_reply: false,
             reply_attempts: std::sync::atomic::AtomicUsize::new(0),
             reply_ok: std::sync::atomic::AtomicUsize::new(0),
+            cached_message_route: None,
         };
         Ok(self.process_runtime_context(&mut ctx).await)
     }
 
     async fn process_runtime_context(
         &self,
-        ctx: &mut RuntimeEventContext<'_>,
+        ctx: &mut RuntimeEventContext,
     ) -> RuntimeEventProcessResult {
         if !self.business_is_running() {
             return RuntimeEventProcessResult {
@@ -891,7 +872,7 @@ impl EventKernel {
                 })
                 .map(|agent_ctx| agent_ctx.session_id());
             if let Some(session_key) = session_key {
-                crate::agent::output::record_session_message(&session_key);
+                self.session_activity.record(&session_key);
             }
         }
         let route_key = ctx
@@ -922,6 +903,7 @@ impl EventKernel {
         {
             self.plugin_host.invalidate_platform_role_proofs();
         }
+        let mut resolved_group_id: Option<i64> = None;
         if let Some(domain_event) = ctx.domain_event.as_ref()
             && let Some(conversation) = domain_event.conversation.as_ref()
         {
@@ -959,7 +941,9 @@ impl EventKernel {
                     )
                     .await
                 {
-                    Ok(nuono_storage::groups::ConversationAccess::Allowed) => {}
+                    Ok(nuono_storage::groups::ConversationAccess::Allowed { group_id }) => {
+                        resolved_group_id = group_id;
+                    }
                     Ok(nuono_storage::groups::ConversationAccess::Disabled) => {
                         return RuntimeEventProcessResult {
                             blocked: true,
@@ -967,11 +951,12 @@ impl EventKernel {
                         };
                     }
                     Ok(nuono_storage::groups::ConversationAccess::EntitlementDenied {
+                        group_id,
                         decision,
-                        ..
                     }) => {
                         if self.targets_service_plugin(ctx).await {
                             ctx.service_only = true;
+                            resolved_group_id = Some(group_id);
                         } else {
                             if let Some(reply) = decision.reply_message()
                                 && self.is_explicit_group_interaction(ctx).await
@@ -1029,11 +1014,20 @@ impl EventKernel {
                 }
             }
         }
-        let scope = match self
-            .plugin_host
-            .event_configuration_scope(ctx.domain_event.as_ref())
-            .await
-        {
+        let scope = match match resolved_group_id {
+            Some(group_id) => {
+                self.plugin_host
+                    .event_configuration_scope_for_target(
+                        crate::service::plugin_configuration::ScopeTarget::Group(group_id),
+                    )
+                    .await
+            }
+            None => {
+                self.plugin_host
+                    .event_configuration_scope(ctx.domain_event.as_ref())
+                    .await
+            }
+        } {
             Ok(scope) => scope,
             Err(error) => {
                 warn!(error_kind = error.kind(), "事件配置对象不可用，拒绝分发");
@@ -1052,8 +1046,10 @@ impl EventKernel {
 
     async fn process_runtime_context_scoped(
         &self,
-        ctx: &mut RuntimeEventContext<'_>,
+        ctx: &mut RuntimeEventContext,
     ) -> RuntimeEventProcessResult {
+        // 进入带作用域配置的新处理阶段时清空旧路由缓存，确保后续阶段只基于当前作用域算一次。
+        ctx.cached_message_route = None;
         if ctx.is_message {
             super::inbound_enrichment::enrich_runtime_context(&self.action_router(), ctx).await;
         }
@@ -1109,21 +1105,6 @@ impl EventKernel {
                         inbound_summary(&ctx.event, config.log.message_preview_chars)
                 {
                     log_receive(&bot_id, &summary);
-                }
-                if config.log.show_send
-                    && let Some(inner) = ctx.action_sink.take()
-                {
-                    let platform = ctx
-                        .event
-                        .get("platform")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("unknown");
-                    ctx.action_sink = Some(Arc::new(LoggingRuntimeActionSink::new(
-                        inner,
-                        self.config.clone(),
-                        platform,
-                        bot_id,
-                    )));
                 }
             }
         }

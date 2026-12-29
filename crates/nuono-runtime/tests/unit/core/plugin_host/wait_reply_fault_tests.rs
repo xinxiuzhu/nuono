@@ -112,17 +112,30 @@ fn response(owner: &str, session: &str, timeout_secs: u32) -> PluginResponse {
     }
 }
 
-fn context(sender: mpsc::Sender<TransportFrame>) -> RuntimeEventContext<'static> {
+fn context(sender: mpsc::Sender<TransportFrame>) -> RuntimeEventContext {
+    let route = crate::core::RuntimeBotRoute::new("onebot", "42", "42");
+    let sink = Arc::new(crate::core::runtime_transport::OneBotChannelSink::new(
+        sender,
+        Arc::new(crate::core::ApiClient::new()),
+    ));
+    let transport: Arc<dyn crate::core::transport::ActionTransport> =
+        Arc::new(crate::core::runtime_transport::SinkTransport::new(&route, 0, sink).unwrap());
+    let domain_event = {
+        use crate::core::platform::PlatformAdapter;
+        let incoming = nuono_adapter_fixture::FixtureAdapter
+            .parse_incoming(&event().to_string())
+            .unwrap();
+        let bot = crate::core::runtime_transport::route_identity(&route).unwrap();
+        crate::domain::DomainEventNormalizer::new(bot)
+            .normalize(&incoming, crate::clock::db_now())
+            .ok()
+    };
     RuntimeEventContext {
         locale: Default::default(),
         bot_id: 42,
-        raw_text: "",
         event: event(),
-        bot_sender: Some(sender),
-        action_sink: None,
-        action_transport: None,
-        domain_event: None,
-        unified_event: None,
+        action_transport: Some(transport),
+        domain_event,
         resolved_user_id: None,
         resolved_identity_id: None,
         web_chat_account_id: None,
@@ -135,6 +148,7 @@ fn context(sender: mpsc::Sender<TransportFrame>) -> RuntimeEventContext<'static>
         markdown_reply: false,
         reply_attempts: AtomicUsize::new(0),
         reply_ok: AtomicUsize::new(0),
+        cached_message_route: None,
     }
 }
 

@@ -148,11 +148,7 @@ impl PathBHarness {
             "sender": {"user_id": 7, "nickname": "tester"}
         });
         self.host
-            .test_group_snapshot(
-                group_id,
-                self.handler
-                    .handle_event(42, &event.to_string(), None, None),
-            )
+            .test_group_snapshot(group_id, self.handler.handle_event(42, &event, None))
             .await
             .unwrap()
             .matched
@@ -496,11 +492,7 @@ impl NativeHarness {
         self.clear_captures();
         let group = Event::new(event).group_id_str();
         self.host
-            .test_group_snapshot(
-                group.as_deref(),
-                self.handler
-                    .handle_event(42, &event.to_string(), None, None),
-            )
+            .test_group_snapshot(group.as_deref(), self.handler.handle_event(42, event, None))
             .await
             .unwrap()
     }
@@ -630,15 +622,7 @@ async fn activity_counts_executed_commands_but_not_unmatched_or_disabled_command
             .unwrap();
         let result = h
             .handler
-            .handle_event_with_context(
-                42,
-                &raw.to_string(),
-                None,
-                None,
-                None,
-                Some(&domain),
-                Default::default(),
-            )
+            .handle_event_with_context(42, &raw, None, Some(&domain), Default::default())
             .await
             .unwrap();
         assert_eq!(result.matched, matched);

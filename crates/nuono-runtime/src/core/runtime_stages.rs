@@ -49,7 +49,7 @@ impl RuntimeEventStageHandler for WaitSessionRuntimeStage {
         RuntimeEventStage::WaitSession
     }
 
-    async fn handle(&self, ctx: &mut RuntimeEventContext<'_>) -> Result<()> {
+    async fn handle(&self, ctx: &mut RuntimeEventContext) -> Result<()> {
         if !ctx.is_message {
             return Ok(());
         }
@@ -112,7 +112,7 @@ impl RuntimeEventStageHandler for FilterRuntimeStage {
         RuntimeEventStage::Filter
     }
 
-    async fn handle(&self, ctx: &mut RuntimeEventContext<'_>) -> Result<()> {
+    async fn handle(&self, ctx: &mut RuntimeEventContext) -> Result<()> {
         let decision = if ctx.service_only {
             self.filter_handler
                 .handle_event_for_service_only(&ctx.event)
@@ -153,7 +153,7 @@ impl RuntimeEventStageHandler for CoreCommandsRuntimeStage {
         RuntimeEventStage::CoreCommands
     }
 
-    async fn handle(&self, ctx: &mut RuntimeEventContext<'_>) -> Result<()> {
+    async fn handle(&self, ctx: &mut RuntimeEventContext) -> Result<()> {
         self.commands.handle(ctx).await
     }
 }
@@ -188,7 +188,7 @@ impl RuntimeEventStageHandler for PluginHostRuntimeStage {
         RuntimeEventStage::PluginHost
     }
 
-    async fn handle(&self, ctx: &mut RuntimeEventContext<'_>) -> Result<()> {
+    async fn handle(&self, ctx: &mut RuntimeEventContext) -> Result<()> {
         let user_id = if ctx.is_message {
             runtime_identity(&ctx.event, "user_id").ok_or_else(|| {
                 crate::error::NuonoError::PermissionValidation(
@@ -253,7 +253,7 @@ impl PluginHostRuntimeStage {
     /// 回调交互共享普通插件响应和等待会话处理。
     pub(crate) async fn apply_response(
         &self,
-        ctx: &mut RuntimeEventContext<'_>,
+        ctx: &mut RuntimeEventContext,
         process_result: crate::core::plugin_host::PluginProcessResult,
     ) -> Result<()> {
         match process_result.response {
@@ -278,8 +278,7 @@ impl PluginHostRuntimeStage {
                     )
                     .await?;
                 }
-                let reply_json = serde_json::to_string(&reply_pkt).unwrap_or_default();
-                ctx.send_text(reply_json, "PluginHost").await;
+                ctx.send_action(reply_pkt, "PluginHost").await;
                 ctx.blocked = true;
                 trace!(
                     plugin = process_result.plugin_name.as_deref(),
@@ -324,12 +323,9 @@ impl PluginHostRuntimeStage {
                 let mut receiver = rx;
                 let bot_id = ctx.bot_id;
                 let command_quote_reply = ctx.command_quote_reply;
-                let reply_tx = ctx.bot_sender.clone();
-                let connection_bound = ctx.bot_sender.is_some() && ctx.action_sink.is_none();
-                let action_sink = ctx.action_sink.clone();
                 let action_transport = ctx.action_transport.clone();
                 let wait_manager = self.wait_manager.clone();
-                let connection_closed = reply_tx.clone().filter(|_| connection_bound);
+                let transport_closed = action_transport.clone();
                 if !tasks.try_spawn("wait_reply", async move {
                     let work = async {
                         tokio::select! {
@@ -379,10 +375,9 @@ impl PluginHostRuntimeStage {
                                             break;
                                         }
                                     };
-                                    if connection_bound
-                                            && reply_tx
-                                                .as_ref()
-                                                .is_some_and(|sender| sender.is_closed())
+                                    if action_transport
+                                        .as_ref()
+                                        .is_some_and(|transport| transport.is_closed())
                                     {
                                         break;
                                     }
@@ -418,10 +413,9 @@ impl PluginHostRuntimeStage {
                                 }
                                 send_runtime_action(
                                     bot_id,
-                                    reply_tx.as_ref(),
-                                    action_sink.as_ref(),
                                     action_transport.as_ref(),
                                     event.domain.as_ref(),
+                                    &event.raw,
                                     reply_pkt,
                                     "PluginHostWaitReply",
                                 )
@@ -450,8 +444,8 @@ impl PluginHostRuntimeStage {
                     };
                     // 在整个多轮等待对话期间持续绑定当前插件实例的批次句柄（invocation），确保挂起等待或传输期间插件重载/停用能精确感知。
                     let work = invocation.run(work);
-                    if let Some(sender) = connection_closed {
-                        tokio::select! { biased; _ = sender.closed() => {}, _ = work => {} }
+                    if let Some(transport) = transport_closed {
+                        tokio::select! { biased; _ = transport.closed() => {}, _ = work => {} }
                     } else {
                         work.await;
                     }
@@ -471,11 +465,7 @@ impl PluginHostRuntimeStage {
                     )
                     .await?;
                     Ok::<_, crate::error::NuonoError>(
-                        ctx.send_text(
-                            serde_json::to_string(&reply_message).unwrap_or_default(),
-                            "PluginHost",
-                        )
-                        .await,
+                        ctx.send_action(reply_message, "PluginHost").await,
                     )
                 };
                 let sent = tokio::select! {
@@ -610,22 +600,18 @@ impl RuntimeEventStageHandler for TriggerDispatchRuntimeStage {
         RuntimeEventStage::TriggerDispatch
     }
 
-    async fn handle(&self, ctx: &mut RuntimeEventContext<'_>) -> Result<()> {
+    async fn handle(&self, ctx: &mut RuntimeEventContext) -> Result<()> {
         trace!(
             bot_id = ctx.bot_id,
             stage = "EventHandler",
             "开始匹配触发器"
         );
-        // `ctx.event` 已在 runtime 入口注入跨平台 route；必须用它而非原始 wire 文本，
-        // 否则 Command 看不到 Event::route()，无法安全保存后续主动推送目标。
-        let event_json = ctx.event.to_string();
+        // 直接传递已解析的 `ctx.event` 引用，避免再做一次 JSON 序列化与反序列化往返。
         match self
             .event_handler
             .handle_event_with_context(
                 ctx.bot_id,
-                &event_json,
-                ctx.bot_sender.clone(),
-                ctx.action_sink.clone(),
+                &ctx.event,
                 ctx.action_transport.clone(),
                 ctx.domain_event.as_ref(),
                 ctx.locale,
@@ -650,7 +636,7 @@ impl RuntimeEventStageHandler for TriggerDispatchRuntimeStage {
 }
 
 struct BurstPayload {
-    reply_context: RuntimeEventContext<'static>,
+    reply_context: RuntimeEventContext,
     policy: nuono_app::agent::output::OutputPolicy,
     quote_plan: crate::agent::output::QuoteDeliveryPlan,
     alert_meta: crate::agent::output::DeliveryAlertMeta,
@@ -665,6 +651,8 @@ pub struct AgentRuntimeStage {
     db: Database,
     config: Arc<crate::config::ConfigManager>,
     debouncer: Arc<crate::agent::debounce::BurstDebouncer<BurstPayload>>,
+    alert_throttle: Arc<crate::agent::alerts::OwnerAlertThrottle>,
+    session_activity: Arc<crate::agent::output::SessionActivityTracker>,
 }
 
 impl AgentRuntimeStage {
@@ -673,11 +661,27 @@ impl AgentRuntimeStage {
         db: Database,
         config: Arc<crate::config::ConfigManager>,
     ) -> Self {
+        Self::with_runtime_and_activity(
+            agent_runtime,
+            db,
+            config,
+            Arc::new(crate::agent::output::SessionActivityTracker::new()),
+        )
+    }
+
+    pub(crate) fn with_runtime_and_activity(
+        agent_runtime: AgentRuntime,
+        db: Database,
+        config: Arc<crate::config::ConfigManager>,
+        session_activity: Arc<crate::agent::output::SessionActivityTracker>,
+    ) -> Self {
         Self {
             agent_runtime,
             db,
             config,
             debouncer: Arc::new(crate::agent::debounce::BurstDebouncer::default()),
+            alert_throttle: Arc::new(crate::agent::alerts::OwnerAlertThrottle::default()),
+            session_activity,
         }
     }
     pub fn new(
@@ -692,10 +696,10 @@ impl AgentRuntimeStage {
 }
 
 fn build_reply_context(
-    ctx: &RuntimeEventContext<'_>,
+    ctx: &RuntimeEventContext,
     resolved_delivery: &nuono_app::agent::output::ResolvedDelivery,
     reply_message_type: &str,
-) -> RuntimeEventContext<'static> {
+) -> RuntimeEventContext {
     let mut reply_context = ctx.reply_context();
     reply_context.quote_reply =
         resolved_delivery.quote_reply != nuono_app::agent::output::QuoteReplyMode::Never;
@@ -734,9 +738,7 @@ async fn submit_context_for_delivery(
 }
 
 /// 从入站事件上下文中提取发言人的平台身份，用于映射所属站点账号的 AI 准入状态。
-fn sender_identity_from_context(
-    ctx: &RuntimeEventContext<'_>,
-) -> Option<nuono_domain::IdentityRef> {
+fn sender_identity_from_context(ctx: &RuntimeEventContext) -> Option<nuono_domain::IdentityRef> {
     if let Some(event) = &ctx.domain_event {
         return event
             .actor
@@ -767,7 +769,7 @@ fn sender_identity_from_context(
 }
 
 /// 从入站事件上下文解析内部群对象 ID（`nuono_groups.id`），用于判断该群是否被暂停 AI 自动回复。
-async fn group_id_from_context(db: &Database, ctx: &RuntimeEventContext<'_>) -> Option<i64> {
+async fn group_id_from_context(db: &Database, ctx: &RuntimeEventContext) -> Option<i64> {
     if let Some(event) = &ctx.domain_event {
         let conversation = event.conversation.as_ref()?;
         return db
@@ -806,7 +808,7 @@ impl RuntimeEventStageHandler for AgentRuntimeStage {
         RuntimeEventStage::AgentRuntime
     }
 
-    async fn handle(&self, ctx: &mut RuntimeEventContext<'_>) -> Result<()> {
+    async fn handle(&self, ctx: &mut RuntimeEventContext) -> Result<()> {
         let config_snapshot = self.config.snapshot().await;
         let ai_cfg = &config_snapshot.ai;
         let sender_identity = sender_identity_from_context(ctx);
@@ -871,7 +873,7 @@ impl RuntimeEventStageHandler for AgentRuntimeStage {
         let session_id = context.session_id();
         let is_group = matches!(reply_message_type.as_str(), "group" | "channel");
         let user_replied_to_history = context.reply_to_message_id.is_some();
-        let trigger_seq = crate::agent::output::current_session_activity(&session_id);
+        let trigger_seq = self.session_activity.current(&session_id);
         let triggered_at = tokio::time::Instant::now();
         context.quota_account_id = resolved_account_id;
         context.quota_group_id = resolved_group_id;
@@ -884,10 +886,12 @@ impl RuntimeEventStageHandler for AgentRuntimeStage {
             triggered_at,
             is_group,
             user_replied_to_history,
+            activity: self.session_activity.clone(),
         };
         let alert_meta = crate::agent::output::DeliveryAlertMeta {
             db: self.db.clone(),
             config: self.config.clone(),
+            throttle: self.alert_throttle.clone(),
             platform: context.platform.clone(),
             bot_id: context.bot_id,
             group_id: context.group_id,
@@ -983,6 +987,7 @@ impl RuntimeEventStageHandler for AgentRuntimeStage {
                                             .await;
                                     }
                                     crate::agent::alerts::notify_owner_ai_error(
+                                        &payload.alert_meta.throttle,
                                         &db,
                                         &config,
                                         &payload.reply_context,
@@ -1008,6 +1013,7 @@ impl RuntimeEventStageHandler for AgentRuntimeStage {
                                 .await;
                         }
                         crate::agent::alerts::notify_owner_ai_error(
+                            &self.alert_throttle,
                             &self.db,
                             &self.config,
                             ctx,
@@ -1044,6 +1050,7 @@ impl RuntimeEventStageHandler for AgentRuntimeStage {
                             .await;
                     }
                     crate::agent::alerts::notify_owner_ai_error(
+                        &self.alert_throttle,
                         &self.db,
                         &self.config,
                         ctx,
@@ -1086,6 +1093,7 @@ impl RuntimeEventStageHandler for AgentRuntimeStage {
                     .await;
             }
             crate::agent::alerts::notify_owner_ai_error(
+                &self.alert_throttle,
                 &self.db,
                 &self.config,
                 ctx,
@@ -1118,7 +1126,7 @@ impl RuntimeEventStageHandler for EventPublishRuntimeStage {
         RuntimeEventStage::EventPublish
     }
 
-    async fn handle(&self, ctx: &mut RuntimeEventContext<'_>) -> Result<()> {
+    async fn handle(&self, ctx: &mut RuntimeEventContext) -> Result<()> {
         if ctx.is_notice && !ctx.is_message {
             self.event_bus
                 .publish(Event::new(

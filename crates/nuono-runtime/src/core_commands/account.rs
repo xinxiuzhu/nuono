@@ -47,7 +47,7 @@ pub(super) async fn handle_bind(
     commands: &CoreCommands,
     prefix: &str,
     raw_args: &str,
-    ctx: &RuntimeEventContext<'_>,
+    ctx: &RuntimeEventContext,
 ) {
     if ctx.web_chat_account_id.is_some() {
         record_outcome(ctx, "bind", "web_chat_unsupported");
@@ -241,7 +241,7 @@ pub(super) async fn handle_account(
     commands: &CoreCommands,
     prefix: &str,
     raw_args: &str,
-    ctx: &RuntimeEventContext<'_>,
+    ctx: &RuntimeEventContext,
 ) {
     if ctx.web_chat_account_id.is_some() {
         record_outcome(ctx, "account", "web_chat_unsupported");
@@ -342,9 +342,9 @@ pub(super) async fn handle_account(
     .await;
 }
 
-fn extract_sender_context<'a>(
-    ctx: &'a RuntimeEventContext<'_>,
-) -> Option<(&'a nuono_domain::DomainEvent, IdentityRef, Option<String>)> {
+fn extract_sender_context(
+    ctx: &RuntimeEventContext,
+) -> Option<(&nuono_domain::DomainEvent, IdentityRef, Option<String>)> {
     let event = ctx.domain_event.as_ref()?;
     let message = event.message()?;
     if event.actor.as_ref() != Some(&message.sender) || event.conversation.is_none() {

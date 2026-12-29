@@ -66,7 +66,7 @@ impl GroupAdminAuthError {
 
 pub(super) async fn authorize_group_admin(
     commands: &CoreCommands,
-    ctx: &RuntimeEventContext<'_>,
+    ctx: &RuntimeEventContext,
 ) -> std::result::Result<(), GroupAdminAuthError> {
     if commands
         .permission_manager

@@ -240,18 +240,12 @@ async fn test_wait_session_runtime_stage_blocks_waiting_session() {
     });
     let session_id = nuono_plugin::onebot::build_session_id(12345, &event);
     let rx = wait_manager.register_wait(session_id, Duration::from_secs(30));
-    let (tx, _rx) = tokio::sync::mpsc::channel(1);
-
     let mut ctx = RuntimeEventContext {
         locale: nuono_app::localization::LocaleContext::default(),
         bot_id: 12345,
-        raw_text: "{}",
         event: event.clone(),
-        bot_sender: Some(tx),
-        action_sink: None,
         action_transport: None,
         domain_event: None,
-        unified_event: None,
         resolved_user_id: None,
         resolved_identity_id: None,
         web_chat_account_id: None,
@@ -264,6 +258,7 @@ async fn test_wait_session_runtime_stage_blocks_waiting_session() {
         markdown_reply: false,
         reply_attempts: std::sync::atomic::AtomicUsize::new(0),
         reply_ok: std::sync::atomic::AtomicUsize::new(0),
+        cached_message_route: None,
     };
 
     stage.handle(&mut ctx).await.unwrap();

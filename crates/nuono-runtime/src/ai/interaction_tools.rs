@@ -67,6 +67,24 @@ fn resolve_interaction_route(
     action_router.resolve_route(&ctx.platform, None, &ctx.bot_id.to_string())
 }
 
+/// 清理超过容量上限的时间戳映射：先剔除已过期条目，仍超限时仅淘汰最旧一半，避免整表清空导致冷却重置。
+fn prune_timestamp_map(map: &DashMap<String, Instant>, now: Instant, window: Duration) {
+    map.retain(|_, ts| now.saturating_duration_since(*ts) < window);
+    if map.len() >= MAX_COOLDOWN_ENTRIES {
+        let mut entries: Vec<(String, Instant)> = map
+            .iter()
+            .map(|entry| (entry.key().clone(), *entry.value()))
+            .collect();
+        let evict_count = entries.len().saturating_sub(MAX_COOLDOWN_ENTRIES / 2);
+        if evict_count > 0 && evict_count < entries.len() {
+            entries.select_nth_unstable_by_key(evict_count, |(_, ts)| *ts);
+            for (key, _) in entries.into_iter().take(evict_count) {
+                map.remove(&key);
+            }
+        }
+    }
+}
+
 struct PokeTool {
     action_router: Arc<RuntimeActionRouter>,
     cooldown: Duration,
@@ -82,7 +100,7 @@ impl PokeTool {
         Self {
             action_router,
             cooldown,
-            cooldowns: DashMap::new(),
+            cooldowns: DashMap::with_shard_amount(8),
         }
     }
 
@@ -310,11 +328,7 @@ impl AgentTool for PokeTool {
 
         let finished_at = Instant::now();
         if self.cooldowns.len() >= MAX_COOLDOWN_ENTRIES {
-            self.cooldowns
-                .retain(|_, ts| finished_at.saturating_duration_since(*ts) < self.cooldown);
-            if self.cooldowns.len() >= MAX_COOLDOWN_ENTRIES {
-                self.cooldowns.clear();
-            }
+            prune_timestamp_map(&self.cooldowns, finished_at, self.cooldown);
         }
         self.cooldowns.insert(cooldown_key, finished_at);
 
@@ -346,7 +360,7 @@ impl ReactTool {
         Self {
             action_router,
             dedupe_window,
-            recent: DashMap::new(),
+            recent: DashMap::with_shard_amount(8),
         }
     }
 
@@ -636,11 +650,7 @@ impl AgentTool for ReactTool {
 
         let finished_at = Instant::now();
         if self.recent.len() >= MAX_COOLDOWN_ENTRIES {
-            self.recent
-                .retain(|_, ts| finished_at.saturating_duration_since(*ts) < self.dedupe_window);
-            if self.recent.len() >= MAX_COOLDOWN_ENTRIES {
-                self.recent.clear();
-            }
+            prune_timestamp_map(&self.recent, finished_at, self.dedupe_window);
         }
         self.recent.insert(dedupe_key, finished_at);
 

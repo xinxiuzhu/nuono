@@ -1,4 +1,6 @@
 use super::*;
+use crate::core::event_kernel::RuntimeActionSink;
+use crate::error::Result;
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tracing_subscriber::{Layer, layer::Context, prelude::*};
@@ -91,7 +93,7 @@ where
 }
 
 #[tokio::test]
-async fn runtime_sink_reports_success_and_failure_without_retry() {
+async fn logging_action_transport_reports_success_and_failure_without_retry() {
     let root = std::env::temp_dir().join(format!("nuono-message-log-{}", uuid::Uuid::new_v4()));
     tokio::fs::create_dir_all(&root).await.unwrap();
     let config = Arc::new(ConfigManager::for_test(
@@ -101,36 +103,62 @@ async fn runtime_sink_reports_success_and_failure_without_retry() {
     let log_count = Arc::new(AtomicUsize::new(0));
     let subscriber = tracing_subscriber::registry().with(MessageFlowCounter(log_count.clone()));
     let _guard = tracing::subscriber::set_default(subscriber);
-    let action = json!({
-        "action": "send_group_msg",
-        "params": {"group_id": 100, "message": "hello"}
-    });
+    let route = crate::core::RuntimeBotRoute::new("telegram", "tg-1", "42");
+    let bot = crate::core::runtime_transport::route_identity(&route).unwrap();
+    let target = crate::domain::DeliveryTarget::conversation(
+        crate::domain::ConversationRef::group(
+            crate::domain::IdentityRef::new(
+                crate::domain::Platform::Telegram,
+                crate::domain::IdentityKind::Group,
+                crate::domain::IdentityScheme::Numeric,
+                "-100",
+                None::<String>,
+            )
+            .unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let action = TransportAction::new(
+        bot,
+        crate::domain::OutboundAction::SendMessage {
+            target,
+            segments: vec![crate::domain::MessageSegment::text("hello")],
+            reply_to: None,
+        },
+    );
 
     let success_calls = Arc::new(AtomicUsize::new(0));
-    let success = LoggingRuntimeActionSink::new(
-        Arc::new(RecordingSink {
-            calls: success_calls.clone(),
-            fail: false,
-        }),
-        config.clone(),
-        "telegram",
-        "42",
+    let success_inner = Arc::new(
+        crate::core::runtime_transport::SinkTransport::new(
+            &route,
+            0,
+            Arc::new(RecordingSink {
+                calls: success_calls.clone(),
+                fail: false,
+            }),
+        )
+        .unwrap(),
     );
-    success.send_action(action.clone()).await.unwrap();
+    let success = LoggingActionTransport::new(success_inner, config.clone());
+    success.notify(action.clone()).await.unwrap();
     assert_eq!(success_calls.load(Ordering::SeqCst), 1);
     assert_eq!(log_count.load(Ordering::SeqCst), 1);
 
     let failure_calls = Arc::new(AtomicUsize::new(0));
-    let failure = LoggingRuntimeActionSink::new(
-        Arc::new(RecordingSink {
-            calls: failure_calls.clone(),
-            fail: true,
-        }),
-        config,
-        "telegram",
-        "42",
+    let failure_inner = Arc::new(
+        crate::core::runtime_transport::SinkTransport::new(
+            &route,
+            0,
+            Arc::new(RecordingSink {
+                calls: failure_calls.clone(),
+                fail: true,
+            }),
+        )
+        .unwrap(),
     );
-    assert!(failure.send_action(action).await.is_err());
+    let failure = LoggingActionTransport::new(failure_inner, config);
+    assert!(failure.notify(action).await.is_err());
     assert_eq!(failure_calls.load(Ordering::SeqCst), 1);
     assert_eq!(log_count.load(Ordering::SeqCst), 2);
 

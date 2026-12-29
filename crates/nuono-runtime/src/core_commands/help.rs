@@ -44,7 +44,7 @@ pub(super) async fn handle(
     config: &CoreCommandsConfig,
     actor: ActorPermission,
     query: &str,
-    ctx: &RuntimeEventContext<'_>,
+    ctx: &RuntimeEventContext,
 ) {
     let locale = ctx.locale.locale;
     let scope_target = resolve_context_scope_target(commands, ctx).await;
@@ -65,7 +65,7 @@ pub(super) async fn handle(
 
 async fn resolve_context_scope_target(
     commands: &CoreCommands,
-    ctx: &RuntimeEventContext<'_>,
+    ctx: &RuntimeEventContext,
 ) -> ScopeTarget {
     let Some(db) = commands.database() else {
         return ScopeTarget::System;
@@ -79,7 +79,7 @@ async fn resolve_context_scope_target(
     }
 }
 
-async fn send_card_or_text(commands: &CoreCommands, card: HelpCard, ctx: &RuntimeEventContext<'_>) {
+async fn send_card_or_text(commands: &CoreCommands, card: HelpCard, ctx: &RuntimeEventContext) {
     let fallback_text = card.to_plain_text();
     let Ok(_permit) = commands.help_requests.clone().try_acquire_owned() else {
         ctx.send_reply_text(fallback_text, "CoreCommands").await;

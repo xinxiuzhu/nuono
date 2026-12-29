@@ -89,6 +89,7 @@ fn quote_plan(mode: QuoteReplyMode) -> QuoteDeliveryPlan {
         triggered_at: Instant::now(),
         is_group: true,
         user_replied_to_history: false,
+        activity: std::sync::Arc::new(SessionActivityTracker::new()),
     }
 }
 
@@ -297,6 +298,7 @@ fn auto_quote_adapts_to_group_interruption_slow_reply_and_private_chat() {
         triggered_at: now,
         is_group: true,
         user_replied_to_history: false,
+        activity: std::sync::Arc::new(SessionActivityTracker::new()),
     };
     // 群聊安静且无人插话时，正常模型推理耗时（如 30 秒）直接接话，不机械引用。
     assert!(!group_quiet.should_quote_at(10, now + Duration::from_secs(2)));
@@ -400,4 +402,21 @@ async fn segmented_delivery_works_for_non_streaming_tool_runs_with_typing_delays
     assert_eq!(*output.quotes.lock().unwrap(), [true, false]);
     // 第二条气泡前应有拟人打字停顿。
     assert!(started.elapsed() >= Duration::from_millis(400));
+}
+
+#[test]
+fn session_activity_eviction_keeps_map_bounded() {
+    let map = DashMap::new();
+    let now = Instant::now();
+    for idx in 0..(MAX_SESSION_ACTIVITY_ENTRIES + 64) {
+        map.insert(
+            format!("session-{idx}"),
+            SessionActivityEntry {
+                seq: idx as u64,
+                last_seen: now,
+            },
+        );
+    }
+    evict_stale_session_activities(&map, now);
+    assert_eq!(map.len(), MAX_SESSION_ACTIVITY_ENTRIES / 2);
 }

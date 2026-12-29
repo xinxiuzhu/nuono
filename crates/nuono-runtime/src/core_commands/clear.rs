@@ -4,7 +4,7 @@ use super::{CoreCommands, localized, record_outcome};
 use crate::core::event_kernel::RuntimeEventContext;
 
 /// 判断当前事件是否属于私聊会话；私聊允许用户直接清空自己的对话上下文。
-pub(super) fn is_private_session(ctx: &RuntimeEventContext<'_>) -> bool {
+pub(super) fn is_private_session(ctx: &RuntimeEventContext) -> bool {
     if let Some(domain) = &ctx.domain_event {
         return matches!(
             domain.conversation,
@@ -17,7 +17,7 @@ pub(super) fn is_private_session(ctx: &RuntimeEventContext<'_>) -> bool {
         .is_some_and(|kind| kind == "private")
 }
 
-pub(super) async fn handle(commands: &CoreCommands, ctx: &RuntimeEventContext<'_>) {
+pub(super) async fn handle(commands: &CoreCommands, ctx: &RuntimeEventContext) {
     let locale = ctx.locale.locale;
     let Some(db) = commands.db.as_ref() else {
         record_outcome(ctx, "clear", "unavailable");
