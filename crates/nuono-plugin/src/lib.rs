@@ -86,8 +86,10 @@ pub mod status;
 pub mod subscriptions;
 pub mod web;
 
-/// 共享的 AI 接口定义与可复用的知识检索算法。
+/// 共享的 AI 接口定义。
 pub use nuono_ai as ai;
+/// 可复用的本地知识检索（RAG）索引与相似度计算工具（需显式开启 `rag` feature）。
+#[cfg(feature = "rag")]
 pub use nuono_rag as rag;
 
 /// 与宿主无关的语言作用域、偏好与不可变消息快照。
@@ -187,7 +189,6 @@ pub use crate::llm::{
 };
 pub use crate::localization::{Locale, LocaleContext, LocaleScope, LocaleService, LocaleSource};
 pub use crate::media::ImageSource;
-pub use crate::onebot::Message;
 pub use crate::plugin::plugin_secret_canonical_key;
 pub use crate::plugin::{
     Event, PluginActivationReason, PluginAgentSkill, PluginConfigHandle, PluginContext,
@@ -260,6 +261,3 @@ macro_rules! register_plugin {
         }
     };
 }
-
-/// SeaORM 实体与查询构建 API（底层数据库连接与 SQL 驱动由宿主统一提供）。
-pub use sea_orm as orm;

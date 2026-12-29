@@ -15,7 +15,7 @@ sqlite = ["sea-orm/sqlx-sqlite", "sea-orm/runtime-tokio"]
 
 [dependencies]
 nuono-domain = { workspace = true }
-nuono-app = { workspace = true }
+nuono-app = { workspace = true, features = ["orm"] }
 nuono-ai = { workspace = true }
 nuono-error = { workspace = true, features = ["database"] }
 tokio = { workspace = true, features = ["macros", "rt", "net"] }
@@ -24,7 +24,7 @@ serde_json = { workspace = true }
 chrono = { workspace = true }
 async-trait = { workspace = true }
 tracing = { workspace = true }
-sea-orm = { workspace = true }
+sea-orm = { workspace = true, features = ["macros"] }
 sysinfo = { workspace = true, features = ["disk"] }
 uuid = { workspace = true }
 url = { workspace = true }

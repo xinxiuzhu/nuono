@@ -440,7 +440,7 @@ pub fn event(value: &Value) -> Event<'_> {
 }
 
 /// 构造触发器 handler 需要的群聊 `Message`（从 OneBot JSON 反序列化）。
-pub fn group_message(group_id: i64, user_id: i64, text: &str) -> nuono_plugin::Message {
+pub fn group_message(group_id: i64, user_id: i64, text: &str) -> nuono_plugin::onebot::Message {
     serde_json::from_value(json!({
         "time": 0,
         "self_id": 10000,
@@ -457,7 +457,7 @@ pub fn group_message(group_id: i64, user_id: i64, text: &str) -> nuono_plugin::M
 }
 
 /// 构造触发器 handler 需要的私聊 `Message`。
-pub fn private_message(user_id: i64, text: &str) -> nuono_plugin::Message {
+pub fn private_message(user_id: i64, text: &str) -> nuono_plugin::onebot::Message {
     serde_json::from_value(json!({
         "time": 0,
         "self_id": 10000,

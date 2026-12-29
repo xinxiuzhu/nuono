@@ -115,6 +115,7 @@ fn forbidden_dependencies(tree: &str, forbid_test_sdk: bool) -> BTreeSet<&str> {
             matches!(
                 *name,
                 "nuono-runtime"
+                    | "nuono-build-meta"
                     | "nuono-server"
                     | "nuono-tooling"
                     | "nuono-cli"
@@ -135,6 +136,13 @@ fn browser_backend_dependencies(tree: &str) -> BTreeSet<&str> {
     tree.lines()
         .filter_map(|line| line.split_whitespace().next())
         .filter(|name| matches!(*name, "obscura-browser" | "obscura-js" | "v8"))
+        .collect()
+}
+
+fn orm_dependencies(tree: &str) -> BTreeSet<&str> {
+    tree.lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|name| matches!(*name, "sea-orm" | "sea-orm-macros" | "sea-query"))
         .collect()
 }
 
@@ -214,11 +222,11 @@ fn plugin_descriptor_preserves_pure_migrations_without_host_dependencies() {
 "#,
         )?;
         fs::write(
-            plugin.join("tests/shared_ai_rag.rs"),
-            r#"use nuono_plugin::{ai, embedding, rag};
+            plugin.join("tests/shared_ai_contracts.rs"),
+            r#"use nuono_plugin::{ai, embedding};
 
 #[test]
-fn shared_ai_contracts_and_bounded_rag_work_without_a_host() {
+fn shared_ai_contracts_work_without_a_host_or_optional_rag() {
     let model = ai::embedding::EmbeddingModel {
         id: 7,
         model: "standalone-model".into(),
@@ -231,25 +239,6 @@ fn shared_ai_contracts_and_bounded_rag_work_without_a_host() {
     };
     let shared_batch: &ai::embedding::EmbeddingBatch = &batch;
     ai::embedding::validate_vectors(&shared_batch.vectors, 2).unwrap();
-    let budget = rag::IndexBudget::default();
-    let digest = rag::vector_digest(&shared_batch.vectors);
-    rag::validate_vector_manifest(
-        &shared_batch.vectors,
-        2,
-        rag::VectorManifest {
-            dimensions: 2,
-            vector_bytes: budget.vector_bytes(2, 2).unwrap(),
-            vectors_sha256: &digest,
-        },
-        &budget,
-    ).unwrap();
-    let identity = rag::IndexIdentity {
-        format_version: 1,
-        rules_version: "standalone-rules",
-        corpus_sha256: "standalone-corpus",
-        model: &shared_batch.model,
-    };
-    rag::validate_identity(identity, identity).unwrap();
 }
 "#,
         )?;
@@ -389,6 +378,11 @@ fn browser_contracts_work_without_the_optional_engine() {
             browser_backends.is_empty(),
             "Default standalone plugin pulled in optional browser engines: {browser_backends:?}"
         );
+        let orm_crates = orm_dependencies(&output);
+        ensure!(
+            orm_crates.is_empty(),
+            "Default standalone plugin pulled in optional SeaORM crates: {orm_crates:?}"
+        );
         let mut test = template_cargo();
         test.args(["test", "--manifest-path"]).arg(&manifest);
         offline(&mut test);
@@ -423,10 +417,20 @@ mod tests {
     }
 
     #[test]
-    fn production_tree_allows_shared_ai_rag_without_provider_or_host() {
-        let tree = "verified-plugin v0.1.0\nnuono-plugin v0.0.1\nnuono-app v0.0.1\nnuono-ai v0.0.1\nnuono-rag v0.0.1\nnuono-error v0.0.1\nsea-orm v2.0.4\nreqwest v0.13.5\n";
+    fn production_tree_allows_shared_ai_without_provider_or_host() {
+        let tree = "verified-plugin v0.1.0\nnuono-plugin v0.0.1\nnuono-app v0.0.1\nnuono-ai v0.0.1\nnuono-error v0.0.1\nreqwest v0.13.5\n";
         assert!(forbidden_dependencies(tree, true).is_empty());
         assert!(browser_backend_dependencies(tree).is_empty());
+        assert!(orm_dependencies(tree).is_empty());
+    }
+
+    #[test]
+    fn default_template_tree_detects_optional_orm_dependencies() {
+        let tree = "verified-plugin v0.1.0\nnuono-plugin v0.0.1\nsea-orm v2.0.4\nsea-orm-macros v2.0.4\nsea-query v1.0.0\n";
+        assert_eq!(
+            orm_dependencies(tree),
+            BTreeSet::from(["sea-orm", "sea-orm-macros", "sea-query"])
+        );
     }
 
     #[test]

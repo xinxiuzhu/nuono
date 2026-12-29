@@ -1,7 +1,9 @@
 //! 账号合并的插件参与方接口。参与方仅借用宿主开启的数据库事务，事务的提交与回滚由宿主统一控制。
 
+#[cfg(feature = "orm")]
 use nuono_error::{NuonoError, Result};
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "orm")]
 use std::{
     collections::BTreeMap,
     sync::{Arc, OnceLock, RwLock},
@@ -24,7 +26,17 @@ pub struct MergeStateRecord {
     pub value: serde_json::Value,
 }
 
+/// 单个合并参与者在本次事务中的执行统计摘要。
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MergeStepSummary {
+    pub participant_id: String,
+    pub migrated_rows: u64,
+    pub deduplicated_rows: u64,
+    pub details: serde_json::Value,
+}
+
 /// 合并预检阶段的只读数据访问接口，宿主仅允许读取该插件自身注册的数据表。
+#[cfg(feature = "orm")]
 #[async_trait::async_trait]
 pub trait AccountMergeRead: Send + Sync {
     fn backend(&self) -> sea_orm::DbBackend;
@@ -33,6 +45,7 @@ pub trait AccountMergeRead: Send + Sync {
 }
 
 /// 合并执行阶段的事务写入接口。不暴露底层连接、事务控制（开启/提交/回滚）、文件或网络访问能力。
+#[cfg(feature = "orm")]
 #[async_trait::async_trait]
 pub trait AccountMergeTransaction: AccountMergeRead {
     async fn execute(&self, statement: sea_orm::Statement) -> Result<u64>;
@@ -41,6 +54,7 @@ pub trait AccountMergeTransaction: AccountMergeRead {
 }
 
 /// 插件侧的自定义账号合并处理器，用于配合持久化的账号引用声明执行复杂合并逻辑。
+#[cfg(feature = "orm")]
 #[async_trait::async_trait]
 pub trait AccountMergeParticipant: Send + Sync {
     /// 合并方案的版本号；每当预检输出格式或写入逻辑发生变化时应递增该版本号。
@@ -60,12 +74,14 @@ pub trait AccountMergeParticipant: Send + Sync {
     ) -> Result<()>;
 }
 
+#[cfg(feature = "orm")]
 fn registry() -> &'static RwLock<BTreeMap<String, Arc<dyn AccountMergeParticipant>>> {
     static REGISTRY: OnceLock<RwLock<BTreeMap<String, Arc<dyn AccountMergeParticipant>>>> =
         OnceLock::new();
     REGISTRY.get_or_init(Default::default)
 }
 
+#[cfg(feature = "orm")]
 pub fn register_account_merge_participant(
     plugin_id: &str,
     participant: Arc<dyn AccountMergeParticipant>,
@@ -82,22 +98,15 @@ pub fn register_account_merge_participant(
     Ok(())
 }
 
+#[cfg(feature = "orm")]
 pub fn unregister_account_merge_participant(plugin_id: &str) {
     if let Ok(mut registry) = registry().write() {
         registry.remove(plugin_id);
     }
 }
 
-/// 单个合并参与者在本次事务中的执行统计摘要。
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct MergeStepSummary {
-    pub participant_id: String,
-    pub migrated_rows: u64,
-    pub deduplicated_rows: u64,
-    pub details: serde_json::Value,
-}
-
 /// 统一的账号合并参与者契约（核心子系统与外部业务插件共用）。
+#[cfg(feature = "orm")]
 #[async_trait::async_trait]
 pub trait UserMergeParticipant: Send + Sync {
     /// 参与者唯一标识，如 `core:platform_identities`、`plugin:billing`、`plugin:demo`。
@@ -118,6 +127,7 @@ pub trait UserMergeParticipant: Send + Sync {
     ) -> Result<MergeStepSummary>;
 }
 
+#[cfg(feature = "orm")]
 fn user_merge_registry() -> &'static RwLock<BTreeMap<String, Arc<dyn UserMergeParticipant>>> {
     static USER_MERGE_REGISTRY: OnceLock<RwLock<BTreeMap<String, Arc<dyn UserMergeParticipant>>>> =
         OnceLock::new();
@@ -125,6 +135,7 @@ fn user_merge_registry() -> &'static RwLock<BTreeMap<String, Arc<dyn UserMergePa
 }
 
 /// 注册统一的账号合并参与者（按 `priority` 升序编排执行）。
+#[cfg(feature = "orm")]
 pub fn register_user_merge_participant(participant: Arc<dyn UserMergeParticipant>) -> Result<()> {
     let id = participant.participant_id().trim();
     if id.is_empty() || id.len() > 128 {
@@ -138,6 +149,7 @@ pub fn register_user_merge_participant(participant: Arc<dyn UserMergeParticipant
 }
 
 /// 注销指定标识的统一账号合并参与者。
+#[cfg(feature = "orm")]
 pub fn unregister_user_merge_participant(participant_id: &str) {
     if let Ok(mut registry) = user_merge_registry().write() {
         registry.remove(participant_id);
@@ -145,6 +157,7 @@ pub fn unregister_user_merge_participant(participant_id: &str) {
 }
 
 /// 返回当前已注册的全部统一账号合并参与者（按 `(priority, participant_id)` 确定性排序）。
+#[cfg(feature = "orm")]
 pub fn registered_user_merge_participants() -> Result<Vec<Arc<dyn UserMergeParticipant>>> {
     let mut items: Vec<Arc<dyn UserMergeParticipant>> = user_merge_registry()
         .read()
@@ -160,6 +173,7 @@ pub fn registered_user_merge_participants() -> Result<Vec<Arc<dyn UserMergeParti
     Ok(items)
 }
 
+#[cfg(feature = "orm")]
 pub fn account_merge_participant(
     plugin_id: &str,
 ) -> Result<Option<Arc<dyn AccountMergeParticipant>>> {

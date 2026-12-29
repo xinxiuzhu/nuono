@@ -1,26 +1,7 @@
 use std::sync::OnceLock;
 
-/// 编译最终应用程序时由 Cargo 固化的构建元信息（导出后的独立二进制无需依赖 Cargo 或 rustc 即可直接读取）。
-#[derive(Debug, serde::Serialize)]
-pub struct BuildMetadata {
-    pub lock_sha256: Option<&'static str>,
-    pub rust_version: Option<&'static str>,
-    pub compiler: Option<&'static str>,
-    pub compiler_commit: Option<&'static str>,
-    pub llvm_version: Option<&'static str>,
-    pub target_triple: Option<&'static str>,
-    pub build_host: Option<&'static str>,
-    pub build_profile: &'static str,
-    pub dependencies: &'static [BuildDependencyMetadata],
-}
+pub use nuono_build_meta::{BuildDependencyMetadata, BuildMetadata};
 
-#[derive(Debug, serde::Serialize)]
-pub struct BuildDependencyMetadata {
-    pub name: &'static str,
-    pub versions: &'static [&'static str],
-}
-
-static FALLBACK: BuildMetadata = include!(concat!(env!("OUT_DIR"), "/build_metadata.rs"));
 static APPLICATION: OnceLock<&'static BuildMetadata> = OnceLock::new();
 
 /// 由生成的应用主入口在服务器启动前调用；
@@ -37,7 +18,10 @@ fn select_metadata(
 }
 
 pub(crate) fn current() -> &'static BuildMetadata {
-    select_metadata(APPLICATION.get().copied(), &FALLBACK)
+    select_metadata(
+        APPLICATION.get().copied(),
+        nuono_build_meta::fallback_build_metadata(),
+    )
 }
 
 #[cfg(test)]
@@ -66,8 +50,9 @@ mod tests {
 
     #[test]
     fn application_metadata_overrides_the_server_library_fallback() {
-        assert!(std::ptr::eq(select_metadata(None, &FALLBACK), &FALLBACK));
-        let selected = select_metadata(Some(&APPLICATION_INFO), &FALLBACK);
+        let fallback = nuono_build_meta::fallback_build_metadata();
+        assert!(std::ptr::eq(select_metadata(None, fallback), fallback));
+        let selected = select_metadata(Some(&APPLICATION_INFO), fallback);
         assert!(std::ptr::eq(selected, &APPLICATION_INFO));
         assert_eq!(selected.build_profile, "release");
         assert_eq!(selected.dependencies[0].versions, &["application-version"]);

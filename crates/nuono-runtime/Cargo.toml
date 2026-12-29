@@ -22,12 +22,13 @@ nuono-host-ext = { workspace = true }
 nuono-storage = { workspace = true, default-features = false }
 nuono-error = { workspace = true, features = ["database"] }
 nuono-domain = { workspace = true }
-nuono-app = { workspace = true }
+nuono-app = { workspace = true, features = ["orm"] }
 nuono-agent = { workspace = true }
 nuono-ai = { workspace = true }
 nuono-ai-provider = { workspace = true }
 # 核心基础设施
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net"] }
+tokio-util = { workspace = true, features = ["rt"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
@@ -78,6 +79,7 @@ sysinfo = { workspace = true, features = ["system", "disk"] }
 
 [dev-dependencies]
 nuono-adapter-fixture = { path = "../../xtask/fixtures/adapter-host" }
+nuono-plugin-orm = { workspace = true }
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "test-util"] }
 
 [target.'cfg(unix)'.dependencies]

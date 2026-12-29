@@ -82,7 +82,7 @@ impl LoadedPlugin {
     pub fn account_merge(
         &self,
     ) -> Option<Arc<dyn nuono_app::account_merge::AccountMergeParticipant>> {
-        self.descriptor().account_merge.clone()
+        nuono_host_ext::account_merge_from_descriptor(self.descriptor())
     }
 
     pub fn storage_declaration(

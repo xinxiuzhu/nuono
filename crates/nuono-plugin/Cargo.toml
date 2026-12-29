@@ -21,13 +21,14 @@ image = [
 obscura = ["dep:obscura-browser", "dep:obscura-js"]
 # 接入现有或本地 MCP 服务，并复用统一的插件工具生命周期与权限策略。
 mcp = ["dep:rmcp"]
+# 按需开启可复用的本地知识检索（RAG）索引与相似度计算工具。
+rag = ["dep:nuono-rag"]
 
 [dependencies]
 obscura-browser = { git = "https://github.com/h4ckf0r0day/obscura", rev = "8b3dd479a4b7e91a9fa8f3d3deb0fb6793a04861", default-features = false, optional = true }
 obscura-js = { git = "https://github.com/h4ckf0r0day/obscura", rev = "8b3dd479a4b7e91a9fa8f3d3deb0fb6793a04861", default-features = false, optional = true }
-sea-orm = { workspace = true }
 nuono-app = { workspace = true }
-nuono-rag = { workspace = true }
+nuono-rag = { workspace = true, optional = true }
 nuono-ai = { workspace = true }
 nuono-domain = { workspace = true }
 nuono-error = { workspace = true }

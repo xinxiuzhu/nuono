@@ -1,0 +1,22 @@
+[package]
+name = "nuono-plugin-orm"
+description = "Nuono 插件 SeaORM 实体查询扩展：为插件数据库与事务提供免驱动 ConnectionTrait 适配"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+nuono-plugin = { workspace = true }
+nuono-app = { workspace = true, features = ["orm"] }
+sea-orm = { workspace = true, features = ["macros"] }
+async-trait = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros"] }
+
+[lints]
+workspace = true

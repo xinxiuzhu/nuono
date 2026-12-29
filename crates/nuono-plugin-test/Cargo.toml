@@ -18,6 +18,7 @@ tempfile = { workspace = true }
 tracing.workspace = true
 
 [dev-dependencies]
+nuono-plugin-orm = { workspace = true }
 nuono-runtime = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 tokio = { workspace = true, features = ["rt", "macros", "sync", "time"] }

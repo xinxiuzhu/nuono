@@ -9,8 +9,12 @@ repository.workspace = true
 publish.workspace = true
 description = "Event processing and action execution use cases for Nuono"
 
+[features]
+# 按需开启 SeaORM 语句执行与账号合并事务接口；普通插件与适配器无需拉入 ORM 依赖。
+orm = ["dep:sea-orm"]
+
 [dependencies]
-sea-orm = { workspace = true }
+sea-orm = { workspace = true, optional = true }
 regex = { workspace = true }
 anyhow = { workspace = true }
 nuono-error = { workspace = true }

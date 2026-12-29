@@ -199,6 +199,19 @@ mod private {
     impl Sealed for nuono_plugin::PluginContext {}
 }
 
+/// 供宿主运行时从 [`nuono_plugin::PluginDescriptor`] 中读取已注册的账号合并参与者。
+#[doc(hidden)]
+#[must_use]
+pub fn account_merge_from_descriptor(
+    descriptor: &nuono_plugin::PluginDescriptor,
+) -> Option<Arc<dyn AccountMergeParticipant>> {
+    descriptor
+        .account_merge
+        .as_deref()
+        .and_then(|slot| slot.downcast_ref::<Arc<dyn AccountMergeParticipant>>())
+        .cloned()
+}
+
 /// 为 [`nuono_plugin::PluginDescriptor`] 附加 L3 宿主/部署级扩展声明能力。
 pub trait PluginDescriptorHostExt: private::Sealed + Sized {
     /// 配置宿主与部署级扩展声明（角色、存储清单、表管理策略、权限能力、账号合并等）。
@@ -223,7 +236,10 @@ impl PluginDescriptorHostExt for nuono_plugin::PluginDescriptor {
             database_management: std::mem::take(&mut self.database_management),
             protects_services: self.protects_services,
             capabilities: self.capabilities.take(),
-            account_merge: self.account_merge.take(),
+            account_merge: self.account_merge.take().and_then(|slot| {
+                slot.downcast_ref::<Arc<dyn AccountMergeParticipant>>()
+                    .cloned()
+            }),
         };
         let next = configure(current);
         self.plugin_role = next.plugin_role;
@@ -234,7 +250,9 @@ impl PluginDescriptorHostExt for nuono_plugin::PluginDescriptor {
         self.database_management = next.database_management;
         self.protects_services = next.protects_services;
         self.capabilities = next.capabilities;
-        self.account_merge = next.account_merge;
+        self.account_merge = next
+            .account_merge
+            .map(|participant| Arc::new(participant) as Arc<dyn std::any::Any + Send + Sync>);
         self
     }
 }

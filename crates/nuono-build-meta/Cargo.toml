@@ -1,0 +1,20 @@
+[package]
+name = "nuono-build-meta"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Nuono 构建元信息与源码指纹隔离箱，避免底层源码改动触发 nuono-server 全量重编"
+
+[dependencies]
+serde = { workspace = true }
+
+[build-dependencies]
+sha2 = { workspace = true }
+toml = { workspace = true }
+
+[lints]
+workspace = true

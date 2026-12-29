@@ -2,9 +2,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use nuono_plugin::db::{PluginMigrationForBackend, PluginSqlValue};
-use nuono_plugin::orm::ConnectionTrait;
 use nuono_plugin::prelude::*;
 use nuono_plugin::{ActorPermission, PluginSecretField, RuntimeBotRoute, serde_json::json};
+use nuono_plugin_orm::{DatabaseOrmExt, sea_orm::ConnectionTrait};
 use nuono_plugin_test::{TestBot, TestHost, group_event, private_event};
 
 #[derive(Debug, Clone, ConfigSchema)]
@@ -174,9 +174,10 @@ async fn sqlite_host_supports_migrations_sql_seaorm_transactions_secrets_state_a
     assert_eq!(rows[0]["title"], "午餐");
     assert_eq!(rows[0]["amount"], 35);
 
-    let orm_row = db
-        .query_one_raw(nuono_plugin::orm::Statement::from_string(
-            db.get_database_backend(),
+    let orm = db.orm();
+    let orm_row = orm
+        .query_one_raw(nuono_plugin_orm::sea_orm::Statement::from_string(
+            orm.get_database_backend(),
             "SELECT COUNT(*) AS cnt FROM demo_ledger_entries",
         ))
         .await

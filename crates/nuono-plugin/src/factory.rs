@@ -26,7 +26,6 @@ use crate::plugin::{
 use crate::status::{PluginStatusMetric, PluginStatusRequest};
 use crate::subscriptions::SubscriptionTopicSpec;
 use crate::web::{ErasedWebRouter, PluginWebRouter};
-use nuono_app::account_merge::AccountMergeParticipant;
 use nuono_app::auth::CapabilityProvider;
 use nuono_app::entitlement::ServiceEntitlement;
 use nuono_app::plugin_extensions::PluginExtensions;
@@ -72,8 +71,9 @@ pub struct PluginDescriptor {
     pub protects_services: bool,
     #[doc(hidden)]
     pub capabilities: Option<Arc<dyn CapabilityProvider>>,
+    /// 擦除具体 ORM 类型的账号合并参与者槽位，由 `nuono-host-ext` 负责强类型存取。
     #[doc(hidden)]
-    pub account_merge: Option<Arc<dyn AccountMergeParticipant>>,
+    pub account_merge: Option<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 impl std::fmt::Debug for PluginDescriptor {

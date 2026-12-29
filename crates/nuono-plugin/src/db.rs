@@ -1,11 +1,12 @@
-//! 由宿主托管的插件持久化数据库接口，支持 SeaORM 实体查询与事务操作。
+//! 由宿主托管的插件持久化数据库接口，支持参数化 SQL、事务与键值状态。
+//!
+//! 如需在插件中使用 SeaORM 实体查询，请额外引入官方伴生扩展 `nuono-plugin-orm`。
 pub use nuono_app::plugin_data::{
     PluginDataStore, PluginDataTransaction, PluginDatabaseBackend, PluginMigration,
     PluginMigrationForBackend, PluginSqlValue, PluginStateCollection, PluginStateRecord,
     PluginStateScope, PluginStateStamp, PluginStateValue, rewrite_sql_placeholders,
 };
 pub mod config_resources;
-mod orm;
 pub struct Transaction {
     inner: Arc<tokio::sync::Mutex<Option<Box<dyn PluginDataTransaction>>>>,
     resources_changed: std::sync::atomic::AtomicBool,
@@ -277,6 +278,17 @@ impl Database {
     }
     pub fn backend(&self) -> PluginDatabaseBackend {
         self.store.backend()
+    }
+    /// 供 `nuono-plugin-orm` 等官方伴生扩展在宿主运行时上访问底层存储接口。
+    #[doc(hidden)]
+    pub async fn with_store<T, F, Fut>(&self, operation: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(Arc<dyn PluginDataStore>) -> Fut,
+        Fut: std::future::Future<Output = Result<T>> + Send + 'static,
+    {
+        let store = self.store.clone();
+        self.run(operation(store)).await
     }
     async fn run<T: Send + 'static>(
         &self,
@@ -608,35 +620,6 @@ impl PluginDataStore for Database {
     }
     async fn require_identity(&self, access: &crate::identity::IdentityAccess) -> Result<()> {
         Database::require_identity(self, access).await
-    }
-
-    async fn orm_execute(
-        &self,
-        statement: sea_orm::Statement,
-    ) -> std::result::Result<sea_orm::ExecResult, sea_orm::DbErr> {
-        let store = self.store.clone();
-        self.run(async move { Ok(store.orm_execute(statement).await) })
-            .await
-            .map_err(|error| sea_orm::DbErr::Custom(error.to_string()))?
-    }
-    async fn orm_query(
-        &self,
-        statement: sea_orm::Statement,
-    ) -> std::result::Result<Vec<sea_orm::QueryResult>, sea_orm::DbErr> {
-        let store = self.store.clone();
-        self.run(async move { Ok(store.orm_query(statement).await) })
-            .await
-            .map_err(|error| sea_orm::DbErr::Custom(error.to_string()))?
-    }
-    async fn orm_execute_unprepared(
-        &self,
-        sql: &str,
-    ) -> std::result::Result<sea_orm::ExecResult, sea_orm::DbErr> {
-        let store = self.store.clone();
-        let sql = sql.to_owned();
-        self.run(async move { Ok(store.orm_execute_unprepared(&sql).await) })
-            .await
-            .map_err(|error| sea_orm::DbErr::Custom(error.to_string()))?
     }
 
     fn backend(&self) -> PluginDatabaseBackend {
@@ -984,6 +967,25 @@ impl Transaction {
             })
         })
         .await
+    }
+
+    /// 返回当前事务对应的底层数据库后端类型。
+    pub fn backend(&self) -> PluginDatabaseBackend {
+        self.backend
+    }
+
+    /// 供 `nuono-plugin-orm` 等官方伴生扩展在宿主运行时与事务锁内访问底层事务句柄。
+    #[doc(hidden)]
+    pub async fn with_transaction<T, F>(&self, operation: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: for<'a> FnOnce(
+                &'a dyn PluginDataTransaction,
+            ) -> futures::future::BoxFuture<'a, Result<T>>
+            + Send
+            + 'static,
+    {
+        self.run(operation).await
     }
 
     fn new(
@@ -1347,37 +1349,6 @@ impl PluginDataTransaction for Transaction {
         values: Vec<PluginSqlValue>,
     ) -> Result<Vec<serde_json::Value>> {
         Transaction::query_rows(self, sql, values).await
-    }
-    async fn orm_execute(
-        &self,
-        statement: sea_orm::Statement,
-    ) -> std::result::Result<sea_orm::ExecResult, sea_orm::DbErr> {
-        self.run(move |transaction| {
-            Box::pin(async move { Ok(transaction.orm_execute(statement).await) })
-        })
-        .await
-        .map_err(|error| sea_orm::DbErr::Custom(error.to_string()))?
-    }
-    async fn orm_query(
-        &self,
-        statement: sea_orm::Statement,
-    ) -> std::result::Result<Vec<sea_orm::QueryResult>, sea_orm::DbErr> {
-        self.run(move |transaction| {
-            Box::pin(async move { Ok(transaction.orm_query(statement).await) })
-        })
-        .await
-        .map_err(|error| sea_orm::DbErr::Custom(error.to_string()))?
-    }
-    async fn orm_execute_unprepared(
-        &self,
-        sql: &str,
-    ) -> std::result::Result<sea_orm::ExecResult, sea_orm::DbErr> {
-        let sql = sql.to_owned();
-        self.run(move |transaction| {
-            Box::pin(async move { Ok(transaction.orm_execute_unprepared(&sql).await) })
-        })
-        .await
-        .map_err(|error| sea_orm::DbErr::Custom(error.to_string()))?
     }
     async fn commit(self: Box<Self>) -> Result<()> {
         Transaction::commit(*self).await

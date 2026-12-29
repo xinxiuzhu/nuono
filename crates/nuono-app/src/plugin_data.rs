@@ -1,4 +1,4 @@
-//! 插件持久化数据访问接口（共享 `sea_orm::Statement` 等查询描述类型，底层数据库连接与驱动由宿主存储层持有）。
+//! 插件持久化数据访问接口（底层数据库连接与驱动由宿主存储层持有；开启 `orm` feature 时支持 SeaORM 查询转发）。
 use nuono_error::Result;
 use serde_json::Value;
 
@@ -410,6 +410,7 @@ pub trait PluginDataTransaction: Send + Sync {
     }
 
     /// 在宿主连接上执行 ORM 语句，保留原生值类型。
+    #[cfg(feature = "orm")]
     async fn orm_execute(
         &self,
         _statement: sea_orm::Statement,
@@ -418,6 +419,7 @@ pub trait PluginDataTransaction: Send + Sync {
             "ORM execution is unavailable in this store".into(),
         ))
     }
+    #[cfg(feature = "orm")]
     async fn orm_query(
         &self,
         _statement: sea_orm::Statement,
@@ -426,6 +428,7 @@ pub trait PluginDataTransaction: Send + Sync {
             "ORM queries are unavailable in this store".into(),
         ))
     }
+    #[cfg(feature = "orm")]
     async fn orm_execute_unprepared(
         &self,
         _sql: &str,
@@ -566,6 +569,7 @@ pub trait PluginDataStore: Send + Sync {
     }
 
     /// 在宿主连接上执行 ORM 语句，保留原生值类型。
+    #[cfg(feature = "orm")]
     async fn orm_execute(
         &self,
         _statement: sea_orm::Statement,
@@ -574,6 +578,7 @@ pub trait PluginDataStore: Send + Sync {
             "ORM execution is unavailable in this store".into(),
         ))
     }
+    #[cfg(feature = "orm")]
     async fn orm_query(
         &self,
         _statement: sea_orm::Statement,
@@ -582,6 +587,7 @@ pub trait PluginDataStore: Send + Sync {
             "ORM queries are unavailable in this store".into(),
         ))
     }
+    #[cfg(feature = "orm")]
     async fn orm_execute_unprepared(
         &self,
         _sql: &str,

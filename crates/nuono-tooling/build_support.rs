@@ -1,4 +1,4 @@
-//! 供 `nuono-server` 与生成的应用 `build.rs` 共用的编译期构建信息采集辅助模块。
+//! 供 `nuono-build-meta` 与生成的应用 `build.rs` 共用的编译期构建信息采集辅助模块。
 //! 本模块中的所有逻辑均在编译期执行，部署后的二进制程序运行时无需安装 Rust 工具链。
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, env, fs, path::Path, process::Command};
@@ -196,7 +196,7 @@ pub fn emit_build_metadata(type_path: &str, dependency_type_path: &str) {
         .map(|output| parse_compiler_info(&output))
         .unwrap_or_default();
     let manifest = env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory");
-    let helper_directory = if package_is_server(Path::new(&manifest)) {
+    let helper_directory = if package_is_workspace_metadata(Path::new(&manifest)) {
         Path::new(&manifest).join("../nuono-tooling")
     } else {
         Path::new(&manifest).to_path_buf()
@@ -209,12 +209,17 @@ pub fn emit_build_metadata(type_path: &str, dependency_type_path: &str) {
     }
     let package_name = env::var("CARGO_PKG_NAME").expect("Cargo package name");
     let package_version = env::var("CARGO_PKG_VERSION").expect("Cargo package version");
-    // 统一生成的应用拥有独立的 Cargo.lock；单独编译 nuono-server 时则回退使用 workspace 的 Cargo.lock。
+    // 统一生成的应用拥有独立的 Cargo.lock；单独编译工作区构建元信息时则回退使用 workspace 的 Cargo.lock。
     let lock_path = Path::new(&manifest)
         .ancestors()
         .map(|directory| directory.join("Cargo.lock"))
         .find(|path| path.is_file());
     let mut lock_sha256: Option<String> = None;
+    let metadata_package = if package_name == "nuono-build-meta" {
+        "nuono-server"
+    } else {
+        package_name.as_str()
+    };
     let dependencies = lock_path
         .and_then(|path| {
             println!("cargo:rerun-if-changed={}", path.display());
@@ -227,7 +232,7 @@ pub fn emit_build_metadata(type_path: &str, dependency_type_path: &str) {
                     .map(|byte| format!("{byte:02x}"))
                     .collect(),
             );
-            core_dependencies(&lock, &package_name, &package_version)
+            core_dependencies(&lock, metadata_package, &package_version)
         })
         .unwrap_or_default();
     let target = env::var("TARGET").ok();
@@ -252,10 +257,10 @@ pub fn emit_build_metadata(type_path: &str, dependency_type_path: &str) {
     fs::write(out.join("build_metadata.rs"), generated).expect("write build metadata");
 }
 
-fn package_is_server(manifest: &Path) -> bool {
+fn package_is_workspace_metadata(manifest: &Path) -> bool {
     Path::new(manifest)
         .file_name()
-        .is_some_and(|name| name == "nuono-server")
+        .is_some_and(|name| name == "nuono-build-meta")
 }
 
 #[cfg(test)]

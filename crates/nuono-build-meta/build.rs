@@ -16,8 +16,8 @@ fn main() {
             &root,
             &[
                 "crates/nuono-storage/migrations",
-                "crates/nuono-storage/migrations_sqlite"
-            ]
+                "crates/nuono-storage/migrations_sqlite",
+            ],
         )
     );
     // 独立的 #[cfg(test)] 测试模块统一放在 tests/unit 下，不混入以下生产代码根目录。
@@ -27,8 +27,9 @@ fn main() {
         fingerprint(
             &root,
             &[
+                "crates/nuono-build-meta/src",
+                "crates/nuono-build-meta/build.rs",
                 "crates/nuono-server/src",
-                "crates/nuono-server/build.rs",
                 "crates/nuono-tooling/build_support.rs",
                 "crates/nuono-tooling/build_profile.rs",
                 "crates/nuono-tooling/Cargo.toml",
@@ -38,14 +39,15 @@ fn main() {
                 "crates/nuono-storage/src",
                 "crates/nuono-plugin/src",
                 "crates/nuono-canvas/src",
-                "crates/nuono-tooling/src"
-            ]
+                "crates/nuono-tooling/src",
+            ],
         )
     );
 }
 
 fn fingerprint(root: &std::path::Path, paths: &[&str]) -> String {
     use sha2::{Digest, Sha256};
+
     fn visit(root: &std::path::Path, path: &std::path::Path, hash: &mut Sha256) {
         if !path.is_dir() {
             println!("cargo:rerun-if-changed={}", path.display());
@@ -68,6 +70,7 @@ fn fingerprint(root: &std::path::Path, paths: &[&str]) -> String {
             hash.update(&bytes);
         }
     }
+
     let mut hash = Sha256::new();
     for path in paths {
         visit(root, &root.join(path), &mut hash);

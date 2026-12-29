@@ -1,9 +1,10 @@
 //! 验证插件私有密钥读取会复用当前业务事务的宿主运行时与数据库连接。
 use std::time::Duration;
 
-use nuono_plugin::{
-    Database, PluginSecretStore,
-    orm::{ConnectionTrait, Statement},
+use nuono_plugin::{Database, PluginSecretStore};
+use nuono_plugin_orm::{
+    DatabaseOrmExt, TransactionOrmExt,
+    sea_orm::{ConnectionTrait, Statement},
 };
 
 #[test]
@@ -27,7 +28,8 @@ fn private_secret_transaction_reads_preserve_pending_writes_namespace_and_rollba
                 .unwrap();
         }
         let db = Database::new(host.clone());
-        db.execute_unprepared("CREATE TABLE private_secret_tx_fixture (id BIGINT PRIMARY KEY)")
+        db.orm()
+            .execute_unprepared("CREATE TABLE private_secret_tx_fixture (id BIGINT PRIMARY KEY)")
             .await
             .unwrap();
         let secrets = PluginSecretStore::new(host.clone(), "secret-tx-fixture", vec![]);
@@ -43,7 +45,8 @@ fn private_secret_transaction_reads_preserve_pending_writes_namespace_and_rollba
                 .unwrap()
                 .is_none()
         );
-        tx.execute_unprepared("INSERT INTO private_secret_tx_fixture VALUES (1)")
+        tx.orm()
+            .execute_unprepared("INSERT INTO private_secret_tx_fixture VALUES (1)")
             .await
             .unwrap();
         secrets
@@ -80,7 +83,8 @@ fn private_secret_transaction_reads_preserve_pending_writes_namespace_and_rollba
         assert!(secrets.get_private("copy").await.unwrap().as_deref() == Some("synthetic-value"));
 
         let tx = db.begin().await.unwrap();
-        tx.execute_unprepared("INSERT INTO private_secret_tx_fixture VALUES (2)")
+        tx.orm()
+            .execute_unprepared("INSERT INTO private_secret_tx_fixture VALUES (2)")
             .await
             .unwrap();
         secrets
@@ -111,7 +115,8 @@ fn private_secret_transaction_reads_preserve_pending_writes_namespace_and_rollba
         assert!(secrets.get_private("copy").await.unwrap().as_deref() == Some("synthetic-value"));
 
         let tx = db.begin().await.unwrap();
-        tx.execute_unprepared("INSERT INTO private_secret_tx_fixture VALUES (3)")
+        tx.orm()
+            .execute_unprepared("INSERT INTO private_secret_tx_fixture VALUES (3)")
             .await
             .unwrap();
         secrets
@@ -135,9 +140,10 @@ fn private_secret_transaction_reads_preserve_pending_writes_namespace_and_rollba
             value.as_deref() == Some("synthetic-value"),
             "dropped transaction must roll back"
         );
-        let row = db
+        let orm = db.orm();
+        let row = orm
             .query_one_raw(Statement::from_string(
-                db.get_database_backend(),
+                orm.get_database_backend(),
                 "SELECT COUNT(*) AS n FROM private_secret_tx_fixture".to_owned(),
             ))
             .await

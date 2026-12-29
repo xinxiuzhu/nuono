@@ -14,6 +14,7 @@ const MAX_TOTAL_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 /// 识别为官方 SDK 或宿主接口层的 crate 名称集合（按展示优先级排序）。
 const OFFICIAL_SDK_CRATES: &[&str] = &[
     "nuono-plugin",
+    "nuono-plugin-orm",
     "nuono-canvas",
     "nuono-host-ext",
     "nuono-adapter",
@@ -203,6 +204,10 @@ fn record_dependencies(
             .and_then(toml::Value::as_str)
             .unwrap_or(key.as_str());
         deps.insert(package_name.to_string());
+
+        if package_name == "nuono-plugin-orm" {
+            capabilities.insert("database".to_string());
+        }
 
         if package_name == "nuono-plugin"
             && let Some(features) = value
@@ -524,7 +529,7 @@ fn detect_capabilities_in_code(code: &str, has_host_ext: bool, caps: &mut BTreeS
                 ".db()",
                 "ctx.db",
                 "nuono_plugin::db",
-                "nuono_plugin::orm",
+                "nuono_plugin_orm",
                 "PluginMigrationForBackend",
             ],
         ),

@@ -502,6 +502,12 @@ fn dynamic_workspace_crate_discovery_patches_newly_added_crates() {
         "[package]\nname = \"nuono-server\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
+    fs::create_dir_all(root.path().join("crates/nuono-build-meta")).unwrap();
+    fs::write(
+        root.path().join("crates/nuono-build-meta/Cargo.toml"),
+        "[package]\nname = \"nuono-build-meta\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
     fs::create_dir_all(root.path().join("crates/nuono-plugin-test")).unwrap();
     fs::write(
         root.path().join("crates/nuono-plugin-test/Cargo.toml"),
@@ -512,12 +518,14 @@ fn dynamic_workspace_crate_discovery_patches_newly_added_crates() {
     let runtime = discover_workspace_patch_crates(root.path(), false).unwrap();
     assert!(runtime.contains_key("nuono-future"));
     assert!(!runtime.contains_key("nuono-server"));
+    assert!(!runtime.contains_key("nuono-build-meta"));
     assert!(!runtime.contains_key("nuono-plugin-test"));
 
     let dev = discover_workspace_patch_crates(root.path(), true).unwrap();
     assert!(dev.contains_key("nuono-future"));
     assert!(dev.contains_key("nuono-plugin-test"));
     assert!(!dev.contains_key("nuono-server"));
+    assert!(!dev.contains_key("nuono-build-meta"));
 }
 
 #[test]

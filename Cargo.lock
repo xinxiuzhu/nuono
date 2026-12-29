@@ -3620,6 +3620,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nuono-build-meta"
+version = "0.0.30"
+dependencies = [
+ "serde",
+ "sha2 0.11.3",
+ "toml",
+]
+
+[[package]]
 name = "nuono-canvas"
 version = "0.0.30"
 dependencies = [
@@ -3713,7 +3722,6 @@ dependencies = [
  "reqwest 0.13.5",
  "rmcp",
  "schemars",
- "sea-orm",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -3734,12 +3742,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "nuono-plugin-orm"
+version = "0.0.30"
+dependencies = [
+ "async-trait",
+ "nuono-app",
+ "nuono-plugin",
+ "sea-orm",
+ "tokio",
+]
+
+[[package]]
 name = "nuono-plugin-test"
 version = "0.0.30"
 dependencies = [
  "anyhow",
  "async-trait",
  "nuono-plugin",
+ "nuono-plugin-orm",
  "nuono-runtime",
  "nuono-storage",
  "serde",
@@ -3789,6 +3809,7 @@ dependencies = [
  "nuono-error",
  "nuono-host-ext",
  "nuono-plugin",
+ "nuono-plugin-orm",
  "nuono-storage",
  "rand 0.10.5",
  "regex",
@@ -3800,6 +3821,7 @@ dependencies = [
  "sha2 0.11.3",
  "sysinfo",
  "tokio",
+ "tokio-util",
  "toml",
  "toml_edit",
  "tracing",
@@ -3836,6 +3858,7 @@ dependencies = [
  "nuono-adapter-fixture",
  "nuono-agent",
  "nuono-app",
+ "nuono-build-meta",
  "nuono-canvas",
  "nuono-domain",
  "nuono-host-ext",

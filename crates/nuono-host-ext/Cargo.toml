@@ -11,7 +11,7 @@ publish.workspace = true
 
 [dependencies]
 nuono-plugin = { workspace = true }
-nuono-app = { workspace = true }
+nuono-app = { workspace = true, features = ["orm"] }
 nuono-domain = { workspace = true }
 
 [lints]
