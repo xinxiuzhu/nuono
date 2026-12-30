@@ -3,7 +3,7 @@ use std::{
     collections::HashMap,
     path::{Component, Path, PathBuf},
     sync::{Arc, LazyLock, Mutex, Weak},
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Result, ensure};
@@ -28,7 +28,7 @@ impl Default for AssetLimits {
     fn default() -> Self {
         Self {
             max_file_bytes: 32 * 1024 * 1024,
-            memory_cache_bytes: 16 * 1024 * 1024,
+            memory_cache_bytes: 8 * 1024 * 1024,
             download_concurrency: 2,
         }
     }
@@ -39,6 +39,7 @@ struct CacheEntry {
     modified: Option<SystemTime>,
     length: u64,
     used: u64,
+    last_accessed: Instant,
 }
 
 #[derive(Default)]
@@ -46,6 +47,35 @@ struct MemoryCache {
     entries: HashMap<PathBuf, CacheEntry>,
     bytes: usize,
     clock: u64,
+}
+
+impl MemoryCache {
+    fn prune_idle(&mut self, idle_after: Duration) -> bool {
+        let now = Instant::now();
+        let before = self.entries.len();
+        self.entries
+            .retain(|_, entry| now.saturating_duration_since(entry.last_accessed) < idle_after);
+        let evicted = self.entries.len() < before;
+        if evicted {
+            self.bytes = self.entries.values().map(|entry| entry.bytes.len()).sum();
+        }
+        if self.entries.is_empty()
+            || (self.entries.capacity() > 32 && self.entries.len() * 4 < self.entries.capacity())
+        {
+            self.entries.shrink_to_fit();
+        }
+        evicted
+    }
+}
+
+static DEFAULT_ASSET_CACHE: LazyLock<Arc<Mutex<MemoryCache>>> =
+    LazyLock::new(|| Arc::new(Mutex::new(MemoryCache::default())));
+
+/// 回收全局共享插件素材缓存中超过 `idle_after` 未被访问的条目，释放常驻内存；返回本次是否实际回收了条目。
+pub fn prune_idle_asset_cache(idle_after: Duration) -> bool {
+    DEFAULT_ASSET_CACHE
+        .lock()
+        .is_ok_and(|mut cache| cache.prune_idle(idle_after))
 }
 
 struct AssetsInner {
@@ -73,8 +103,6 @@ impl std::fmt::Debug for PluginAssets {
 
 impl PluginAssets {
     pub fn new(root: impl Into<PathBuf>, http: PluginHttpClient) -> Self {
-        static CACHE: LazyLock<Arc<Mutex<MemoryCache>>> =
-            LazyLock::new(|| Arc::new(Mutex::new(MemoryCache::default())));
         static DOWNLOADS: LazyLock<Arc<Semaphore>> =
             LazyLock::new(|| Arc::new(Semaphore::new(AssetLimits::default().download_concurrency)));
         Self(Arc::new(AssetsInner {
@@ -82,9 +110,17 @@ impl PluginAssets {
             http,
             limits: AssetLimits::default(),
             downloads: DOWNLOADS.clone(),
-            cache: CACHE.clone(),
+            cache: DEFAULT_ASSET_CACHE.clone(),
             locks: Mutex::new(HashMap::new()),
         }))
+    }
+
+    /// 回收当前素材实例缓存中超过 `idle_after` 未被访问的条目，返回本次是否实际回收了条目。
+    pub fn prune_idle(&self, idle_after: Duration) -> bool {
+        self.0
+            .cache
+            .lock()
+            .is_ok_and(|mut cache| cache.prune_idle(idle_after))
     }
 
     pub fn with_limits(
@@ -124,8 +160,11 @@ impl PluginAssets {
 
     fn lock(&self, path: &Path) -> Arc<AsyncMutex<()>> {
         let mut locks = self.0.locks.lock().expect("锁已中毒");
-        // 弱引用不会保留闲置锁，定期删除键，避免素材数量增长导致锁表常驻。
+        // 弱引用不会保留闲置锁，定期删除键并在容量远大于现存元素时收缩底层数组。
         locks.retain(|_, value| value.strong_count() > 0);
+        if locks.capacity() > 64 && locks.len() * 4 < locks.capacity() {
+            locks.shrink_to_fit();
+        }
         if let Some(lock) = locks.get(path).and_then(Weak::upgrade) {
             return lock;
         }
@@ -151,6 +190,7 @@ impl PluginAssets {
                 && entry.length == metadata.len()
             {
                 entry.used = used;
+                entry.last_accessed = Instant::now();
                 return Ok(entry.bytes.clone());
             }
         }
@@ -190,6 +230,7 @@ impl PluginAssets {
                         modified,
                         length: metadata.len(),
                         used,
+                        last_accessed: Instant::now(),
                     },
                 );
             }

@@ -130,7 +130,7 @@ impl CooldownTracker {
         }
     }
 
-    /// 清理超过 5 分钟的过期冷却记录
+    /// 清理超过 5 分钟的过期冷却记录，并在洪峰回落后收缩底层哈希表容量。
     pub fn cleanup(&self) {
         let now = Instant::now();
 
@@ -140,6 +140,9 @@ impl CooldownTracker {
             .retain(|_, v| now.saturating_duration_since(*v) < COOLDOWN_TTL);
         self.group_cooldowns
             .retain(|_, v| now.saturating_duration_since(*v) < COOLDOWN_TTL);
+        shrink_dashmap_if_oversized(&self.user_cooldowns);
+        shrink_dashmap_if_oversized(&self.command_cooldowns);
+        shrink_dashmap_if_oversized(&self.group_cooldowns);
     }
 
     /// 当瞬时洪峰导致未过期条目也超过容量上限时，裁剪最老一半条目以兜底内存。
@@ -152,6 +155,16 @@ impl CooldownTracker {
     /// 获取当前冷却中的用户数量
     pub fn user_cooldown_count(&self) -> usize {
         self.user_cooldowns.len()
+    }
+}
+
+fn shrink_dashmap_if_oversized<K, V>(map: &DashMap<K, V>)
+where
+    K: Eq + std::hash::Hash,
+{
+    let capacity = map.capacity();
+    if capacity > 256 && map.len() * 4 < capacity {
+        map.shrink_to_fit();
     }
 }
 

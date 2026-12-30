@@ -6,7 +6,7 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use nuono_canvas::{
@@ -50,8 +50,8 @@ const FOOTER_WORDMARK_H: u32 = pxu(18);
 const MAX_SECTIONS: usize = 16;
 const MAX_TOTAL_ITEMS: usize = 120;
 const MAX_NOTES: usize = 6;
-const MAX_CACHE_ENTRIES: usize = 32;
-const MAX_CACHE_BYTES: usize = 24 * 1024 * 1024;
+const MAX_CACHE_ENTRIES: usize = 16;
+const MAX_CACHE_BYTES: usize = 8 * 1024 * 1024;
 /// 共享排版上下文每渲染多少次清理一次字形光栅化缓存，兼顾复用速度与常驻内存上限。
 const TEXT_CONTEXT_CACHE_RESET_STRIDE: u32 = 64;
 
@@ -68,18 +68,15 @@ static DEFAULT_FONTS: LazyLock<FontBook> = LazyLock::new(|| {
 struct ManagedTextContext {
     ctx: TextContext,
     renders_since_reset: u32,
+    last_used: Instant,
 }
 
-static DEFAULT_TEXT_CONTEXT: LazyLock<Mutex<ManagedTextContext>> = LazyLock::new(|| {
-    Mutex::new(ManagedTextContext {
-        ctx: DEFAULT_FONTS.create_context(),
-        renders_since_reset: 0,
-    })
-});
+static DEFAULT_TEXT_CONTEXT: Mutex<Option<ManagedTextContext>> = Mutex::new(None);
 
 struct CacheEntry {
     key: [u8; 32],
     bytes: Arc<[u8]>,
+    last_accessed: Instant,
 }
 
 #[derive(Default)]
@@ -91,7 +88,8 @@ struct HelpCardCache {
 impl HelpCardCache {
     fn get(&mut self, key: &[u8; 32]) -> Option<Arc<[u8]>> {
         let pos = self.entries.iter().position(|entry| &entry.key == key)?;
-        let entry = self.entries.remove(pos)?;
+        let mut entry = self.entries.remove(pos)?;
+        entry.last_accessed = Instant::now();
         let bytes = Arc::clone(&entry.bytes);
         self.entries.push_back(entry);
         Some(bytes)
@@ -115,11 +113,33 @@ impl HelpCardCache {
             self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes.len());
         }
         self.total_bytes = self.total_bytes.saturating_add(bytes.len());
-        self.entries.push_back(CacheEntry { key, bytes });
+        self.entries.push_back(CacheEntry {
+            key,
+            bytes,
+            last_accessed: Instant::now(),
+        });
+    }
+
+    fn prune_idle(&mut self, idle_after: Duration) -> bool {
+        let now = Instant::now();
+        let before = self.entries.len();
+        self.entries
+            .retain(|entry| now.saturating_duration_since(entry.last_accessed) < idle_after);
+        let evicted = self.entries.len() < before;
+        if evicted {
+            self.total_bytes = self.entries.iter().map(|entry| entry.bytes.len()).sum();
+        }
+        if self.entries.is_empty()
+            || (self.entries.capacity() > 16 && self.entries.len() * 4 < self.entries.capacity())
+        {
+            self.entries.shrink_to_fit();
+        }
+        evicted
     }
 
     fn clear(&mut self) {
         self.entries.clear();
+        self.entries.shrink_to_fit();
         self.total_bytes = 0;
     }
 }
@@ -133,19 +153,44 @@ pub fn default_font_book() -> &'static FontBook {
     &DEFAULT_FONTS
 }
 
-/// 借用全局复用的默认文字排版上下文执行渲染，避免每次出图重新解析 4.6 MiB 字体表，
-/// 并按周期清空字形光栅缓存以防止常驻内存持续增长。
+/// 借用全局复用的默认文字排版上下文执行渲染，避免每次出图重新解析字体表，
+/// 按周期清空字形光栅缓存，并支持在长期空闲时通过 [`prune_idle_render_caches`] 释放常驻内存。
 pub fn with_default_text_context<R>(render: impl FnOnce(&mut TextContext) -> R) -> R {
     let mut guard = DEFAULT_TEXT_CONTEXT
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
-    let output = render(&mut guard.ctx);
-    guard.renders_since_reset = guard.renders_since_reset.saturating_add(1);
-    if guard.renders_since_reset >= TEXT_CONTEXT_CACHE_RESET_STRIDE {
-        guard.ctx.clear_glyph_cache();
-        guard.renders_since_reset = 0;
+    let managed = guard.get_or_insert_with(|| ManagedTextContext {
+        ctx: DEFAULT_FONTS.create_context(),
+        renders_since_reset: 0,
+        last_used: Instant::now(),
+    });
+    let output = render(&mut managed.ctx);
+    managed.last_used = Instant::now();
+    managed.renders_since_reset = managed.renders_since_reset.saturating_add(1);
+    if managed.renders_since_reset >= TEXT_CONTEXT_CACHE_RESET_STRIDE {
+        managed.ctx.clear_glyph_cache();
+        managed.renders_since_reset = 0;
     }
     output
+}
+
+/// 回收超过 `idle_after` 未使用的全局字体排版上下文与帮助卡片成品缓存，释放常驻内存。
+/// 传入 `Duration::ZERO` 可立即释放全部空闲缓存（下次渲染时自动按需重建）；返回本次是否实际回收了内存。
+pub fn prune_idle_render_caches(idle_after: Duration) -> bool {
+    let now = Instant::now();
+    let mut reclaimed = false;
+    if let Ok(mut guard) = DEFAULT_TEXT_CONTEXT.lock()
+        && guard
+            .as_ref()
+            .is_some_and(|ctx| now.saturating_duration_since(ctx.last_used) >= idle_after)
+    {
+        *guard = None;
+        reclaimed = true;
+    }
+    if let Ok(mut cache) = HELP_CARD_CACHE.lock() {
+        reclaimed |= cache.prune_idle(idle_after);
+    }
+    reclaimed
 }
 
 /// 清空进程内帮助卡片成品缓存（外观图或主题切换后可主动触发立即失效）。
@@ -1985,5 +2030,25 @@ mod tests {
             .unwrap()
             .save(dir.join("help-dark-member.png"))
             .unwrap();
+    }
+
+    #[test]
+    fn prune_idle_render_caches_releases_text_context_and_rebuilds_on_demand() {
+        let card = HelpCard::new("空闲回收验证")
+            .subtitle("验证回收后再次渲染依然正常")
+            .section(HelpSection::new("基础").item(HelpItem::new("ping", "连通测试")));
+        let settings = ImageOutputSettings::default();
+        let first = encode_help_card_cached(&card, &settings).unwrap();
+        assert!(!first.is_empty());
+        assert!(DEFAULT_TEXT_CONTEXT.lock().unwrap().is_some());
+        assert!(HELP_CARD_CACHE.lock().unwrap().total_bytes > 0);
+
+        prune_idle_render_caches(Duration::ZERO);
+        assert!(DEFAULT_TEXT_CONTEXT.lock().unwrap().is_none());
+        assert_eq!(HELP_CARD_CACHE.lock().unwrap().total_bytes, 0);
+
+        let second = encode_help_card_cached(&card, &settings).unwrap();
+        assert_eq!(first.as_ref(), second.as_ref());
+        assert!(DEFAULT_TEXT_CONTEXT.lock().unwrap().is_some());
     }
 }

@@ -19,9 +19,9 @@ use std::{
 use tokio::sync::RwLock;
 
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_VERIFIED_COLLECTIONS: usize = 128;
 
 pub struct QdrantVectorStore {
-    http: Result<reqwest::Client>,
     /// 记录已经核验或创建完成的 `(endpoint, collection, dim)`，避免每次批量写入重复探测集合。
     verified_collections: RwLock<HashSet<(String, String, usize)>>,
 }
@@ -38,22 +38,23 @@ impl Default for QdrantVectorStore {
 
 impl QdrantVectorStore {
     pub fn new() -> Self {
-        let http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .connect_timeout(Duration::from_secs(5))
-            .build()
-            .map_err(|_| NuonoError::Internal("初始化向量库 HTTP 客户端失败".into()));
         Self {
-            http,
             verified_collections: RwLock::new(HashSet::new()),
         }
     }
 
-    fn client(&self) -> Result<&reqwest::Client> {
-        self.http
-            .as_ref()
+    fn client(&self) -> Result<&'static reqwest::Client> {
+        crate::ai::shared_strict_http_client()
             .map_err(|_| NuonoError::Internal("向量库 HTTP 客户端不可用".into()))
+    }
+
+    async fn record_verified_collection(&self, cache_key: (String, String, usize)) {
+        let mut verified = self.verified_collections.write().await;
+        if verified.len() >= MAX_VERIFIED_COLLECTIONS {
+            verified.clear();
+            verified.shrink_to_fit();
+        }
+        verified.insert(cache_key);
     }
 
     fn apply_headers(
@@ -147,7 +148,7 @@ impl QdrantVectorStore {
                     "Qdrant 集合「{collection}」维度为 {existing_size}，与当前嵌入模型维度 {dim} 不一致；请更换新集合名或重建集合"
                 )));
             }
-            self.verified_collections.write().await.insert(cache_key);
+            self.record_verified_collection(cache_key).await;
             return Ok(());
         }
 
@@ -191,7 +192,7 @@ impl QdrantVectorStore {
                 .await;
         }
 
-        self.verified_collections.write().await.insert(cache_key);
+        self.record_verified_collection(cache_key).await;
         Ok(())
     }
 }

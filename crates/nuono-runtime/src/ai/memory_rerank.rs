@@ -10,17 +10,10 @@ use tokio::sync::Semaphore;
 
 struct MemoryReranker {
     db: Database,
-    http: Result<reqwest::Client>,
 }
 
 pub(crate) fn for_memory(db: Database) -> Arc<dyn RerankPort> {
-    let http = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .connect_timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|_| invalid());
-    Arc::new(MemoryReranker { db, http })
+    Arc::new(MemoryReranker { db })
 }
 
 fn invalid() -> NuonoError {
@@ -76,8 +69,9 @@ impl RerankPort for MemoryReranker {
         let model = self.db.get_ai_model(model_id).await?.ok_or_else(invalid)?;
         let selected = describe(&model)?;
         let key = model.api_key.as_deref().map(str::trim).unwrap_or_default();
+        let client = crate::ai::shared_strict_http_client().map_err(|_| invalid())?;
         let hits = nuono_ai_provider::rerank::rerank_for_protocol_with_usage(
-            self.http.as_ref().map_err(|_| invalid())?,
+            client,
             &model.base_url,
             &model.protocol,
             &model.model_id,

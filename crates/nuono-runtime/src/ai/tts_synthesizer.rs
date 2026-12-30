@@ -10,17 +10,10 @@ use tokio::sync::Semaphore;
 
 struct HostTtsSynthesizer {
     db: Database,
-    http: Result<reqwest::Client>,
 }
 
 pub(crate) fn for_agent(db: Database) -> Arc<dyn TtsPort> {
-    let http = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .connect_timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|_| NuonoError::Internal("初始化语音合成 HTTP 客户端失败".into()));
-    Arc::new(HostTtsSynthesizer { db, http })
+    Arc::new(HostTtsSynthesizer { db })
 }
 
 #[async_trait::async_trait]
@@ -44,9 +37,7 @@ impl TtsPort for HostTtsSynthesizer {
             ));
         }
         let api_key = model.api_key.as_deref().map(str::trim).unwrap_or_default();
-        let client = self
-            .http
-            .as_ref()
+        let client = crate::ai::shared_media_http_client()
             .map_err(|_| NuonoError::Internal("语音合成 HTTP 客户端不可用".into()))?;
         nuono_ai_provider::tts::synthesize_for_protocol_with_usage(
             client,

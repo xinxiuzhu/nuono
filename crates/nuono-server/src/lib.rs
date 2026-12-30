@@ -40,6 +40,20 @@ mod ws;
 pub use build_metadata::{BuildDependencyMetadata, BuildMetadata};
 /// 统一导出的全局内存分配器，供生成的应用入口声明 `#[global_allocator]`。
 pub use mimalloc::MiMalloc;
+
+unsafe extern "C" {
+    // 由 `mimalloc` 静态库（libmimalloc-sys）无条件导出的 C 接口，用于主动触发全局 arena 延迟回收与空闲页归还。
+    fn mi_collect(force: bool);
+}
+
+/// 触发全局分配器回收延迟释放的空闲内存段并归还给操作系统（适合在空闲缓存清理后调用）。
+pub fn reclaim_idle_memory() {
+    // SAFETY: `mi_collect(true)` 是 mimalloc 线程安全的内存回收接口，不接收指针参数且无生命周期前置条件；
+    // 对应符号由本 crate 依赖的 `mimalloc`（底层 `libmimalloc-sys` 静态库）稳定提供。
+    unsafe {
+        mi_collect(true);
+    }
+}
 pub use nuono_adapter::AdapterFactory;
 
 /// 在启动 server 前登记生成应用的构建元信息。

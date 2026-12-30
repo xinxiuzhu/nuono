@@ -38,8 +38,9 @@ pub fn register_console_plugin_names<'a>(names: impl IntoIterator<Item = &'a str
     console::register_plugin_names(&console::PLUGIN_NAMES, names);
 }
 
-/// 日志缓存容量（最近 500 条）。
+/// 日志缓存容量（最近 500 条）与总内存预算（默认 4 MiB），避免大字段日志撑爆常驻内存。
 const LOG_CACHE_SIZE: usize = 500;
+const LOG_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
 const LOG_MESSAGE_MAX_BYTES: usize = 16 * 1024;
 const LOG_FIELD_MAX_BYTES: usize = 8 * 1024;
 const LOG_EVENT_MAX_BYTES: usize = 64 * 1024;
@@ -256,36 +257,108 @@ fn filter_mentions_target(filter: &str, target: &str) -> bool {
         .any(|part| part == target || part.starts_with(&format!("{}=", target)))
 }
 
+fn estimated_json_bytes(value: &serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
+            std::mem::size_of::<serde_json::Value>()
+        }
+        serde_json::Value::String(text) => {
+            std::mem::size_of::<serde_json::Value>() + text.capacity()
+        }
+        serde_json::Value::Array(items) => {
+            std::mem::size_of::<serde_json::Value>()
+                + items.iter().map(estimated_json_bytes).sum::<usize>()
+        }
+        serde_json::Value::Object(map) => {
+            std::mem::size_of::<serde_json::Value>()
+                + map
+                    .iter()
+                    .map(|(k, v)| k.capacity() + estimated_json_bytes(v) + 32)
+                    .sum::<usize>()
+        }
+    }
+}
+
+fn estimated_log_event_bytes(event: &RuntimeLogEvent) -> usize {
+    std::mem::size_of::<RuntimeLogEvent>()
+        + event.level.capacity()
+        + event.bot_id.capacity()
+        + event.target.capacity()
+        + event.source.capacity()
+        + event.message.capacity()
+        + event.summary.capacity()
+        + event
+            .fields
+            .iter()
+            .map(|(k, v)| k.capacity() + estimated_json_bytes(v) + 32)
+            .sum::<usize>()
+}
+
+struct LogCacheInner {
+    entries: VecDeque<(RuntimeLogEvent, usize)>,
+    total_bytes: usize,
+}
+
 /// 进程内日志环形缓存（参考 AstrBot LogBroker）。
 ///
-/// 写满后淘汰最旧记录，查询返回按时间从旧到新排列的最近 N 条。锁使用标准库
-/// `Mutex`，因为 tracing layer 的 `on_event` 是同步回调且临界区仅包含内存操作。
+/// 同时受条数上限与总字节预算约束：任一达限时淘汰最旧记录，查询返回按时间从旧到新排列的最近 N 条。
+/// 锁使用标准库 `Mutex`，因为 tracing layer 的 `on_event` 是同步回调且临界区仅包含内存操作。
 #[derive(Clone)]
 pub struct LogCache {
-    inner: Arc<Mutex<VecDeque<RuntimeLogEvent>>>,
+    inner: Arc<Mutex<LogCacheInner>>,
     capacity: usize,
+    max_bytes: usize,
 }
 
 impl LogCache {
     pub fn new(capacity: usize) -> Self {
+        Self::with_limits(capacity, LOG_CACHE_MAX_BYTES)
+    }
+
+    pub fn with_limits(capacity: usize, max_bytes: usize) -> Self {
         Self {
-            inner: Arc::new(Mutex::new(VecDeque::with_capacity(capacity))),
-            capacity,
+            inner: Arc::new(Mutex::new(LogCacheInner {
+                entries: VecDeque::with_capacity(capacity.min(64)),
+                total_bytes: 0,
+            })),
+            capacity: capacity.max(1),
+            max_bytes: max_bytes.max(1),
         }
     }
 
     pub fn push(&self, log: RuntimeLogEvent) {
-        let mut deque = self.inner.lock().unwrap();
-        if deque.len() >= self.capacity {
-            deque.pop_front();
+        let entry_bytes = estimated_log_event_bytes(&log);
+        let mut inner = self.inner.lock().unwrap_or_else(|err| err.into_inner());
+        while inner.entries.len() >= self.capacity
+            || (!inner.entries.is_empty()
+                && inner.total_bytes.saturating_add(entry_bytes) > self.max_bytes)
+        {
+            let Some((_, evicted_bytes)) = inner.entries.pop_front() else {
+                break;
+            };
+            inner.total_bytes = inner.total_bytes.saturating_sub(evicted_bytes);
         }
-        deque.push_back(log);
+        inner.total_bytes = inner.total_bytes.saturating_add(entry_bytes);
+        inner.entries.push_back((log, entry_bytes));
     }
 
     pub fn get_recent(&self, n: usize) -> Vec<RuntimeLogEvent> {
-        let deque = self.inner.lock().unwrap();
-        let start = deque.len().saturating_sub(n);
-        deque.iter().skip(start).cloned().collect()
+        let inner = self.inner.lock().unwrap_or_else(|err| err.into_inner());
+        let start = inner.entries.len().saturating_sub(n);
+        inner
+            .entries
+            .iter()
+            .skip(start)
+            .map(|(event, _)| event.clone())
+            .collect()
+    }
+
+    /// 返回当前缓存估算占用的总字节数（供监控与测试校验内存预算）。
+    pub fn estimated_bytes(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .total_bytes
     }
 }
 
@@ -1048,6 +1121,32 @@ mod tests {
         let (value, truncated) = truncate_utf8("消息日志", 5);
         assert!(truncated);
         assert_eq!(value, "消…");
+    }
+
+    #[test]
+    fn log_cache_enforces_byte_budget_on_large_events() {
+        let cache = super::LogCache::with_limits(500, 32 * 1024);
+        for id in 1..=50_u64 {
+            let mut fields = std::collections::BTreeMap::new();
+            fields.insert("payload".into(), json!("x".repeat(4096)));
+            cache.push(RuntimeLogEvent {
+                id,
+                level: "INFO".into(),
+                bot_id: "1".into(),
+                target: "probe".into(),
+                source: "核心".into(),
+                message: format!("msg-{id}"),
+                summary: format!("sum-{id}"),
+                fields,
+                timestamp: chrono::Utc::now(),
+                truncated: false,
+            });
+        }
+        assert!(cache.estimated_bytes() <= 32 * 1024);
+        let recent = cache.get_recent(500);
+        assert!(!recent.is_empty());
+        assert!(recent.len() < 10);
+        assert_eq!(recent.last().unwrap().id, 50);
     }
 
     #[test]

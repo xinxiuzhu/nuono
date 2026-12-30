@@ -139,6 +139,7 @@ pub struct Database {
     conn: DatabaseConnection,
     backend: DbBackend,
     sqlite_lock: Option<SqliteDatabaseLock>,
+    pg_lock: Option<DatabaseConnection>,
     /// 可选 AI 模块（15 张 AI/Agent/陪伴表）是否已安装到本地库。
     ai_module_ready: Arc<AtomicBool>,
     /// 有界、尽力写入的消息历史；所有 clone 共享准入与关闭状态。
@@ -240,6 +241,7 @@ impl Database {
             conn: handles.conn,
             backend: handles.backend,
             sqlite_lock: handles.sqlite_lock,
+            pg_lock: handles.pg_lock,
             shutdown_completed: Arc::new(tokio::sync::Mutex::new(false)),
             test_db_name: None,
         })
@@ -582,6 +584,9 @@ impl Database {
             let _ = self.conn.execute_unprepared("PRAGMA optimize").await;
         }
         self.conn.close_by_ref().await?;
+        if let Some(pg_lock) = &self.pg_lock {
+            pg_lock.close_by_ref().await?;
+        }
         if let Some(lock) = &self.sqlite_lock {
             lock.release()?;
         }

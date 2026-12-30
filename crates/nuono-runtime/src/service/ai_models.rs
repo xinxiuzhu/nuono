@@ -10,33 +10,12 @@ use nuono_ai::{AiService, ChatMessage, ChatRequest};
 
 /// 进程内共享的模型探测 HTTP 客户端（禁用自动重定向，防止 302 泄露 API Key）。
 fn model_probe_client_5s() -> Result<&'static reqwest::Client> {
-    static CLIENT: std::sync::LazyLock<std::result::Result<reqwest::Client, String>> =
-        std::sync::LazyLock::new(|| {
-            reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(Duration::from_secs(5))
-                .build()
-                .map_err(|error| error.to_string())
-        });
-    CLIENT
-        .as_ref()
-        .map_err(|error| NuonoError::Internal(error.clone()))
+    crate::ai::shared_strict_http_client().map_err(NuonoError::Internal)
 }
 
 /// 进程内共享的媒体/语音模型探测 HTTP 客户端（禁重定向、禁自动重试、10 秒建连超时）。
 fn model_probe_client_10s_no_retry() -> Result<&'static reqwest::Client> {
-    static CLIENT: std::sync::LazyLock<std::result::Result<reqwest::Client, String>> =
-        std::sync::LazyLock::new(|| {
-            reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .retry(reqwest::retry::never())
-                .connect_timeout(Duration::from_secs(10))
-                .build()
-                .map_err(|error| error.to_string())
-        });
-    CLIENT
-        .as_ref()
-        .map_err(|error| NuonoError::Internal(error.clone()))
+    crate::ai::shared_media_http_client().map_err(NuonoError::Internal)
 }
 
 /// 单次模型连通性测试结果。

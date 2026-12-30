@@ -16,6 +16,7 @@ pub(crate) struct DbHandles {
     pub conn: DatabaseConnection,
     pub backend: DbBackend,
     pub sqlite_lock: Option<super::SqliteDatabaseLock>,
+    pub pg_lock: Option<DatabaseConnection>,
     pub ai_installed: bool,
 }
 
@@ -43,7 +44,7 @@ fn connection_options(url: &str, max_connections: u32) -> ConnectOptions {
         .max_connections(max_connections.max(1))
         .min_connections(1)
         .acquire_timeout(Duration::from_secs(10))
-        .idle_timeout(Duration::from_secs(300));
+        .idle_timeout(Duration::from_secs(120));
     options
 }
 
@@ -123,11 +124,16 @@ pub(crate) async fn connect_and_migrate(cfg: &DatabaseConfig) -> Result<DbHandle
 
 #[cfg(feature = "postgres")]
 async fn connect_postgres(cfg: &DatabaseConfig) -> Result<DbHandles> {
-    let mut options = connection_options(&cfg.url, cfg.max_connections);
-    // 连接池中的每个物理 PostgreSQL 会话都持有一把共享维护锁（pg_try_advisory_lock_shared），
-    // 其生命周期与底层连接绑定（不受 Database 包装层或 ORM 克隆影响）；离线迁移工具则需要获取与之互斥的排他锁。
-    options.idle_timeout(None).max_lifetime(None);
-    options.map_sqlx_postgres_pool_opts(|pool| {
+    // 使用独立单连接常驻持有进程级共享维护锁（pg_try_advisory_lock_shared），
+    // 使业务连接池可以正常启用 idle_timeout 与 max_lifetime，高峰扩出的连接与长会话内存可及时收缩回收。
+    let mut lock_options = ConnectOptions::new(&cfg.url);
+    lock_options
+        .max_connections(1)
+        .min_connections(1)
+        .acquire_timeout(Duration::from_secs(10))
+        .idle_timeout(None)
+        .max_lifetime(None);
+    lock_options.map_sqlx_postgres_pool_opts(|pool| {
         pool.after_connect(|connection, _| {
             Box::pin(async move {
                 let acquired: bool =
@@ -144,13 +150,39 @@ async fn connect_postgres(cfg: &DatabaseConfig) -> Result<DbHandles> {
             })
         })
     });
-    let conn = sea_orm::Database::connect(options)
+    let pg_lock = sea_orm::Database::connect(lock_options)
         .await
         .map_err(|error| NuonoError::DatabaseConnection(format!("PostgreSQL 连接失败: {error}")))?;
+
+    let mut options = connection_options(&cfg.url, cfg.max_connections);
+    options.max_lifetime(Duration::from_secs(1800));
+    // 将维护锁连接交由业务连接池的 after_connect 闭包共同持有生命周期，
+    // 防止调用方仅保留 orm().clone() 并丢弃 Database 时提前释放共享维护锁。
+    let lock_guard = std::sync::Arc::new(pg_lock.clone());
+    options.map_sqlx_postgres_pool_opts(move |pool| {
+        let lock_guard = lock_guard.clone();
+        pool.after_connect(move |_, _| {
+            let _guard = lock_guard.clone();
+            Box::pin(async move {
+                let _keep_alive = _guard;
+                Ok(())
+            })
+        })
+    });
+    let conn = match sea_orm::Database::connect(options).await {
+        Ok(conn) => conn,
+        Err(error) => {
+            let _ = pg_lock.close().await;
+            return Err(NuonoError::DatabaseConnection(format!(
+                "PostgreSQL 连接失败: {error}"
+            )));
+        }
+    };
     Ok(DbHandles {
         conn,
         backend: DbBackend::Postgres,
         sqlite_lock: None,
+        pg_lock: Some(pg_lock),
         ai_installed: false,
     })
 }
@@ -195,11 +227,11 @@ async fn connect_sqlite(cfg: &DatabaseConfig) -> Result<DbHandles> {
             options = options.pragma("journal_mode", "WAL");
         }
         if !in_memory {
-            // 文件库启用 16 MiB 页缓存与 64 MiB mmap，加速高频读取并减少系统调用；
-            // 内存测试库保持轻量配置以免并发单测占用过多物理内存。
+            // SQLite 的 cache_size 按单连接私有堆分配；收紧为每连接 4 MiB 并配合 32 MiB 共享 mmap，
+            // 避免多连接池在并发查询后重复占用数十至上百 MiB 私有页缓存，同时保留热页读取性能。
             options = options
-                .pragma("cache_size", "-16000")
-                .pragma("mmap_size", "67108864");
+                .pragma("cache_size", "-4000")
+                .pragma("mmap_size", "33554432");
         }
         options
             .foreign_keys(true)
@@ -239,6 +271,7 @@ async fn connect_sqlite(cfg: &DatabaseConfig) -> Result<DbHandles> {
         conn,
         backend: DbBackend::Sqlite,
         sqlite_lock,
+        pg_lock: None,
         ai_installed: false,
     })
 }
@@ -464,7 +497,7 @@ mod tests {
             ("busy_timeout", "timeout", 15_000),
             ("synchronous", "synchronous", 1),
             ("temp_store", "temp_store", 2),
-            ("cache_size", "cache_size", -16_000),
+            ("cache_size", "cache_size", -4_000),
         ] {
             let row = db_a
                 .orm()

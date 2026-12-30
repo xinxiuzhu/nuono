@@ -210,6 +210,12 @@ impl State {
             bucket.refill(now);
             bucket.credits < u128::from(bucket.burst) * TOKEN
         });
+        if self.users.capacity() > 256 && self.users.len() * 4 < self.users.capacity() {
+            self.users.shrink_to_fit();
+        }
+        if self.groups.capacity() > 256 && self.groups.len() * 4 < self.groups.capacity() {
+            self.groups.shrink_to_fit();
+        }
         self.cleaned_at = now;
     }
 

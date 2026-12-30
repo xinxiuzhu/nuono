@@ -190,8 +190,9 @@ impl SystemMonitor {
     }
 }
 
+/// 读取当前进程的常驻内存（RSS）与系统统计物理内存负担（macOS 为 `ri_phys_footprint`），单位字节。
 #[cfg(target_os = "macos")]
-fn process_physical_memory_bytes() -> Option<u64> {
+pub fn process_memory_bytes() -> (Option<u64>, Option<u64>) {
     let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v0>::zeroed();
     // SAFETY: getpid() 仅读取当前进程号，无额外前置条件。
     let pid = unsafe { libc::getpid() };
@@ -204,11 +205,23 @@ fn process_physical_memory_bytes() -> Option<u64> {
     let result =
         unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V0, usage.as_mut_ptr().cast()) };
     if result != 0 {
-        return None;
+        return (None, None);
     }
-    // Safety: 调用成功返回 0 时，内核已完整填充整个 rusage_info_v0 结构体；
+    // SAFETY: 调用成功返回 0 时，内核已完整填充整个 rusage_info_v0 结构体；
     // 其字段全为 u8/u64 原始整数类型，任意已初始化位模式均合法。若调用失败已在上方提前返回，不会读取未初始化数据。
-    Some(unsafe { usage.assume_init() }.ri_phys_footprint)
+    let info = unsafe { usage.assume_init() };
+    (Some(info.ri_resident_size), Some(info.ri_phys_footprint))
+}
+
+#[cfg(target_os = "macos")]
+fn process_physical_memory_bytes() -> Option<u64> {
+    process_memory_bytes().1
+}
+
+/// 读取当前进程的常驻内存（RSS）与系统统计物理内存负担，单位字节。
+#[cfg(not(target_os = "macos"))]
+pub fn process_memory_bytes() -> (Option<u64>, Option<u64>) {
+    (None, None)
 }
 
 #[cfg(not(target_os = "macos"))]

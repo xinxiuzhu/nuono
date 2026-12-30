@@ -69,6 +69,14 @@ pub(crate) fn start(
                 async move {
                     wait_manager.cleanup_expired();
                     interactive_sessions.cleanup_expired(30 * 60).await;
+                    // 空闲 5 分钟后回收字体排版上下文、帮助卡与素材内存缓存；确有释放时主动归还空闲内存页给操作系统。
+                    let reclaimed_render =
+                        nuono_plugin::help::prune_idle_render_caches(Duration::from_secs(300));
+                    let reclaimed_assets =
+                        nuono_plugin::assets::prune_idle_asset_cache(Duration::from_secs(300));
+                    if reclaimed_render || reclaimed_assets {
+                        crate::reclaim_idle_memory();
+                    }
                 }
             },
         ),

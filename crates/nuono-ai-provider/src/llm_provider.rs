@@ -82,6 +82,7 @@ pub fn model_concurrency_gate(
     max_concurrency: u32,
 ) -> Arc<tokio::sync::Semaphore> {
     static GATES: OnceLock<Mutex<ConcurrencyGateMap>> = OnceLock::new();
+    const MAX_CACHED_GATES: usize = 128;
     let limit = max_concurrency.clamp(1, 256);
     let mut map = GATES
         .get_or_init(|| Mutex::new(HashMap::new()))
@@ -91,6 +92,13 @@ pub fn model_concurrency_gate(
         && *existing_limit == limit
     {
         return Arc::clone(sem);
+    }
+    // 长期运行中模型被增删或改名时回收不再被任何请求持有的空闲信号量，防止全局表缓慢膨胀。
+    if map.len() >= MAX_CACHED_GATES {
+        map.retain(|_, (_, sem)| Arc::strong_count(sem) > 1);
+        if map.capacity() > MAX_CACHED_GATES && map.len() * 4 < map.capacity() {
+            map.shrink_to_fit();
+        }
     }
     let sem = Arc::new(tokio::sync::Semaphore::new(limit as usize));
     map.insert(model_key.to_owned(), (limit, Arc::clone(&sem)));

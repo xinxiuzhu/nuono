@@ -22,7 +22,7 @@ nuono-backup = { workspace = true, default-features = false }
 nuono-domain = { workspace = true }
 nuono-tooling = { workspace = true }
 nuono-adapter = { workspace = true }
-nuono-plugin = { workspace = true }
+nuono-plugin = { workspace = true, features = ["image"] }
 nuono-app = { workspace = true, features = ["orm"] }
 nuono-agent = { workspace = true }
 nuono-runtime = { workspace = true, default-features = false }

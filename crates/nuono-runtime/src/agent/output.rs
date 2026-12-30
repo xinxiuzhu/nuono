@@ -384,20 +384,21 @@ impl SessionActivityTracker {
 
 fn evict_stale_session_activities(map: &DashMap<String, SessionActivityEntry>, now: Instant) {
     map.retain(|_, entry| now.saturating_duration_since(entry.last_seen) < SESSION_ACTIVITY_TTL);
-    if map.len() < MAX_SESSION_ACTIVITY_ENTRIES {
-        return;
+    if map.len() >= MAX_SESSION_ACTIVITY_ENTRIES {
+        let mut entries: Vec<(String, Instant)> = map
+            .iter()
+            .map(|item| (item.key().clone(), item.value().last_seen))
+            .collect();
+        if entries.len() >= MAX_SESSION_ACTIVITY_ENTRIES {
+            entries.sort_by_key(|(_, ts)| *ts);
+            let drop_count = entries.len() - (MAX_SESSION_ACTIVITY_ENTRIES / 2);
+            for (key, _) in entries.into_iter().take(drop_count) {
+                map.remove(&key);
+            }
+        }
     }
-    let mut entries: Vec<(String, Instant)> = map
-        .iter()
-        .map(|item| (item.key().clone(), item.value().last_seen))
-        .collect();
-    if entries.len() < MAX_SESSION_ACTIVITY_ENTRIES {
-        return;
-    }
-    entries.sort_by_key(|(_, ts)| *ts);
-    let drop_count = entries.len() - (MAX_SESSION_ACTIVITY_ENTRIES / 2);
-    for (key, _) in entries.into_iter().take(drop_count) {
-        map.remove(&key);
+    if map.capacity() > 256 && map.len() * 4 < map.capacity() {
+        map.shrink_to_fit();
     }
 }
 

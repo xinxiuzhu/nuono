@@ -219,7 +219,10 @@ pub(crate) async fn download_limited(
             .is_none_or(|size| size <= max_bytes as u64),
         "素材超过大小上限"
     );
-    let mut bytes = Vec::new();
+    let initial_cap = response
+        .content_length()
+        .map_or(0, |size| (size as usize).min(max_bytes));
+    let mut bytes = Vec::with_capacity(initial_cap);
     while let Some(chunk) = response
         .chunk()
         .await
@@ -242,7 +245,7 @@ pub(crate) async fn read_file_limited(path: &Path, max_bytes: usize) -> Result<V
     let metadata = file.metadata().await?;
     ensure!(metadata.is_file(), "素材路径不是普通文件");
     ensure!(metadata.len() <= max_bytes as u64, "素材超过大小上限");
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
     file.take(max_bytes.saturating_add(1) as u64)
         .read_to_end(&mut bytes)
         .await?;
