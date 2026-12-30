@@ -112,24 +112,22 @@ impl PluginHost {
                 declaration_info(&candidate.declaration),
             );
         }
+        self.refresh_installed_meta_snapshot(&installed);
     }
 
     pub(super) async fn remember_plugin_declaration(&self, declaration: &PluginDeclaration) {
-        self.installed_plugins
-            .write()
-            .await
-            .insert(declaration.name.clone(), declaration_info(declaration));
+        let mut installed = self.installed_plugins.write().await;
+        installed.insert(declaration.name.clone(), declaration_info(declaration));
+        self.refresh_installed_meta_snapshot(&installed);
     }
 
     pub(super) async fn remember_plugin_info(&self, name: &str, mut info: PluginInfoView) {
         info.display_name = plugin_display_name(name, &info.display_name);
         info.enabled = false;
         info.config_schema = serde_json::json!({});
-        self.installed_plugins
-            .write()
-            .await
-            .entry(name.to_string())
-            .or_insert(info);
+        let mut installed = self.installed_plugins.write().await;
+        installed.entry(name.to_string()).or_insert(info);
+        self.refresh_installed_meta_snapshot(&installed);
     }
 }
 

@@ -150,19 +150,31 @@ impl LocaleScope {
     }
 
     pub fn validate(&self) -> Result<()> {
-        // 领域类型的字段是公开的，因此通过一次序列化/反序列化触发完整的字段校验，
-        // 并核对跨字段平台一致性，防止调用方绕过构造函数直接拼装非法对象。
-        let checked: Self = serde_json::from_value(serde_json::to_value(self)?)?;
-        let valid = match &checked {
+        // 直接在引用上完成全部领域结构与跨字段平台一致性校验，避免热路径反复做 JSON 往返分配。
+        match self {
             Self::User { bot, user } => {
-                *user.kind() == IdentityKind::User && bot.platform() == user.platform()
+                bot.validate()
+                    .map_err(|error| NuonoError::Validation(error.to_string()))?;
+                user.validate()
+                    .map_err(|error| NuonoError::Validation(error.to_string()))?;
+                if *user.kind() != IdentityKind::User || bot.platform() != user.platform() {
+                    return Err(NuonoError::Validation(
+                        "语言偏好的机器人与用户或会话身份不一致".into(),
+                    ));
+                }
             }
-            Self::Conversation { bot, conversation } => bot.platform() == conversation.platform(),
-        };
-        if !valid {
-            return Err(NuonoError::Validation(
-                "语言偏好的机器人与用户或会话身份不一致".into(),
-            ));
+            Self::Conversation { bot, conversation } => {
+                bot.validate()
+                    .map_err(|error| NuonoError::Validation(error.to_string()))?;
+                conversation
+                    .validate()
+                    .map_err(|error| NuonoError::Validation(error.to_string()))?;
+                if bot.platform() != conversation.platform() {
+                    return Err(NuonoError::Validation(
+                        "语言偏好的机器人与用户或会话身份不一致".into(),
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -174,10 +186,20 @@ impl LocaleScope {
     }
 
     pub fn canonical_key(&self) -> Result<String> {
-        Ok(format!(
-            "v1:{}",
-            hex::encode(Sha256::digest(self.canonical_json()?.as_bytes()))
-        ))
+        struct DigestWriter(Sha256);
+        impl std::io::Write for DigestWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.update(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        self.validate()?;
+        let mut writer = DigestWriter(Sha256::new());
+        serde_json::to_writer(&mut writer, self)?;
+        Ok(format!("v1:{}", hex::encode(writer.0.finalize())))
     }
 
     pub const fn source(&self) -> LocaleSource {

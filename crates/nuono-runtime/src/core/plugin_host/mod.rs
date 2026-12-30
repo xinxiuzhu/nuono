@@ -197,6 +197,13 @@ pub(crate) fn plugin_display_name(name: &str, display_name: &str) -> String {
     }
 }
 
+/// 供消息分发热路径同步读取的已安装插件最小只读元数据，避免每条消息反复争抢异步读锁。
+#[derive(Debug, Clone)]
+pub(super) struct InstalledDispatchMeta {
+    pub(super) plugin_role: nuono_app::plugin_role::PluginRole,
+    pub(super) message_listener: Option<crate::plugin::PluginMessageListener>,
+}
+
 /// 插件实例、声明式扩展和运行时状态的所有者。
 ///
 /// 插件按加载顺序存储并按逆序关闭。集合锁仅保护句柄快照，生命周期按插件名串行；
@@ -223,10 +230,14 @@ pub struct PluginHost {
     registration_writer: tokio::sync::Mutex<()>,
     /// 本程序发现的插件目录；与可用实例、启停状态和历史数据库记录分离。
     installed_plugins: RwLock<HashMap<String, PluginInfoView>>,
+    /// 供消息分发热路径同步读取的插件角色与消息监听器只读快照（与 `installed_plugins` 写操作同步刷新）。
+    sync_installed_meta: std::sync::RwLock<Arc<HashMap<String, InstalledDispatchMeta>>>,
     /// 完整目录清理是每个宿主的一次性启动操作，包括明确的零插件宿主。
     inventory_reconciliation_started: std::sync::atomic::AtomicBool,
     trigger_registry: Arc<TriggerRegistry>,
     plugin_registry: RwLock<HashMap<String, Arc<ServicePolicy>>>,
+    /// 供热路径同步查表的插件服务策略只读快照（与 `plugin_registry` 写操作同步刷新）。
+    sync_plugin_configs: std::sync::RwLock<Arc<HashMap<String, Arc<ServicePolicy>>>>,
     /// 按前缀长度降序预构建的只读路由快照，在无作用域配置覆盖时供 `message_route` 零锁等待查表。
     prefix_route_table: std::sync::RwLock<Arc<message_route::PrefixRouteTable>>,
     pub cooldown_tracker: Arc<CooldownTracker>,
@@ -395,10 +406,10 @@ impl PluginHost {
         &self.service_registry
     }
 
-    /// 查询指定插件的角色分级；未登记时默认视为业务功能插件。
+    /// 查询指定插件的角色分级；优先命中内存只读快照，未登记时默认视为业务功能插件。
     pub async fn plugin_role(&self, name: &str) -> nuono_app::plugin_role::PluginRole {
-        if let Some(info) = self.installed_plugins.read().await.get(name) {
-            return info.plugin_role;
+        if let Some(meta) = self.installed_meta_snapshot().get(name) {
+            return meta.plugin_role;
         }
         let plugins = self.plugins.read().await.clone();
         if let Some(hosted) = plugins.iter().find(|plugin| plugin.name() == name)

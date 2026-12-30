@@ -149,6 +149,8 @@ fn context(sender: mpsc::Sender<TransportFrame>) -> RuntimeEventContext {
         reply_attempts: AtomicUsize::new(0),
         reply_ok: AtomicUsize::new(0),
         cached_message_route: None,
+        cached_actor_permission: None,
+        resolved_group_id: None,
     }
 }
 

@@ -47,12 +47,17 @@ impl nuono_app::permission::PermissionStore for Database {
     async fn permission_settings(
         &self,
     ) -> std::result::Result<nuono_app::permission::PermissionSettings, String> {
-        Ok(nuono_app::permission::PermissionSettings {
-            banned_users: self
-                .get_global_config("banned_users")
-                .await
-                .map_err(|e| e.to_string())?,
-        })
+        if let Some(banned_users) = self.permission_cache.get_banned_users() {
+            return Ok(nuono_app::permission::PermissionSettings { banned_users });
+        }
+        let epoch_before = self.permission_cache.banned_epoch();
+        let banned_users = self
+            .get_global_config("banned_users")
+            .await
+            .map_err(|e| e.to_string())?;
+        self.permission_cache
+            .put_banned_users_if_current(epoch_before, banned_users.clone());
+        Ok(nuono_app::permission::PermissionSettings { banned_users })
     }
 
     async fn bound_account_role(
@@ -68,6 +73,15 @@ impl nuono_app::permission::PermissionStore for Database {
         let Some(namespace) = namespace else {
             return Ok(None);
         };
+        let cache_key = crate::permission_cache::BoundRoleKey {
+            platform: platform.to_owned(),
+            namespace: namespace.to_owned(),
+            user_id: user_id.to_owned(),
+        };
+        if let Some(cached) = self.permission_cache.get_bound_role(&cache_key) {
+            return Ok(cached);
+        }
+        let epoch_before = self.permission_cache.role_epoch();
         let sql = if self.backend() == sea_orm::DbBackend::Sqlite {
             "SELECT u.role FROM nuono_platform_identities pi \
              JOIN nuono_users u ON u.id = pi.user_id \
@@ -106,6 +120,8 @@ impl nuono_app::permission::PermissionStore for Database {
                     };
             }
         }
+        self.permission_cache
+            .put_bound_role_if_current(epoch_before, cache_key, best);
         Ok(best)
     }
 
@@ -117,12 +133,16 @@ impl nuono_app::permission::PermissionStore for Database {
         if account_id <= 0 {
             return Ok(None);
         }
+        if let Some(cached) = self.permission_cache.get_account_role(account_id) {
+            return Ok(cached);
+        }
+        let epoch_before = self.permission_cache.role_epoch();
         let sql = if self.backend() == sea_orm::DbBackend::Sqlite {
             "SELECT role FROM nuono_users WHERE id = ?1 AND status = 'active' AND account_kind = 'registered'"
         } else {
             "SELECT role FROM nuono_users WHERE id = $1 AND status = 'active' AND account_kind = 'registered'"
         };
-        let Some(row) = self
+        let resolved = match self
             .orm()
             .query_one_raw(Statement::from_sql_and_values(
                 self.backend(),
@@ -131,11 +151,16 @@ impl nuono_app::permission::PermissionStore for Database {
             ))
             .await
             .map_err(|e| e.to_string())?
-        else {
-            return Ok(None);
+        {
+            Some(row) => {
+                let role_text: String = row.try_get("", "role").map_err(|e| e.to_string())?;
+                nuono_app::auth::Role::parse(&role_text)
+            }
+            None => None,
         };
-        let role_text: String = row.try_get("", "role").map_err(|e| e.to_string())?;
-        Ok(nuono_app::auth::Role::parse(&role_text))
+        self.permission_cache
+            .put_account_role_if_current(epoch_before, account_id, resolved);
+        Ok(resolved)
     }
 }
 
@@ -147,6 +172,7 @@ mod persona_store;
 mod account_store;
 
 mod localization;
+mod permission_cache;
 mod preferences;
 
 mod plugin_data;

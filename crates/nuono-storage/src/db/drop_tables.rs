@@ -162,6 +162,10 @@ impl Database {
         {
             self.invalidate_plugin_control_plane();
         }
+        if ordered.iter().any(|table| table == "nuono_global_configs") {
+            self.permission_cache.invalidate_banned_users();
+            self.locale_cache.invalidate_all();
+        }
         if ordered
             .iter()
             .any(|table| matches!(table.as_str(), "nuono_groups" | "nuono_group_bots"))
@@ -173,7 +177,10 @@ impl Database {
             .any(|table| matches!(table.as_str(), "nuono_users" | "nuono_platform_identities"))
         {
             self.identity_cache.invalidate_all();
+            self.permission_cache.invalidate_roles();
         }
+        self.bump_history_lookup_epoch();
+        self.reset_ai_module_state();
 
         Ok(DropTablesResult {
             dropped_tables: ordered,
@@ -285,6 +292,10 @@ impl Database {
         }) {
             self.invalidate_plugin_control_plane();
         }
+        if ordered.iter().any(|table| table == "nuono_global_configs") {
+            self.permission_cache.invalidate_banned_users();
+            self.locale_cache.invalidate_all();
+        }
         if ordered
             .iter()
             .any(|table| matches!(table.as_str(), "nuono_groups" | "nuono_group_bots"))
@@ -296,7 +307,9 @@ impl Database {
             .any(|table| matches!(table.as_str(), "nuono_users" | "nuono_platform_identities"))
         {
             self.identity_cache.invalidate_all();
+            self.permission_cache.invalidate_roles();
         }
+        self.bump_history_lookup_epoch();
 
         Ok(TruncateTablesResult {
             truncated_tables: ordered,

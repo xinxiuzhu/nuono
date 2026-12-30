@@ -255,19 +255,23 @@ impl Database {
         let password_hash = self.password_work.hash(&input.password).await?;
         let now = crate::clock::db_now();
 
-        self.timed("create_user", "nuono_users", async {
-            let am = new_user_active_model(
-                &username,
-                email.as_deref(),
-                input.email_verified,
-                &password_hash,
-                &input.role,
-                &input.status,
-                now,
-            );
-            insert_user(self.orm(), am).await
-        })
-        .await
+        let created = self
+            .timed("create_user", "nuono_users", async {
+                let am = new_user_active_model(
+                    &username,
+                    email.as_deref(),
+                    input.email_verified,
+                    &password_hash,
+                    &input.role,
+                    &input.status,
+                    now,
+                );
+                insert_user(self.orm(), am).await
+            })
+            .await?;
+        self.permission_cache.invalidate_roles();
+        self.bump_history_lookup_epoch();
+        Ok(created)
     }
 
     /// 首启向导的原子入口：把「零用户检查 + 创建 owner」串成临界区。
@@ -373,6 +377,8 @@ impl Database {
                 .await?;
             }
             tx.commit().await?;
+            self.permission_cache.invalidate_roles();
+            self.bump_history_lookup_epoch();
             Ok(Some(owner))
         })
         .await

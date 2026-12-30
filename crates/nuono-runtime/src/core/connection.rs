@@ -35,6 +35,46 @@ const EVENT_CHANNEL_SIZE: usize = 64;
 /// 入站事件积压达到该软水位后，低优先级事件（心跳与非交互通知）会优先被丢弃，
 /// 为私聊、群消息与交互请求保留高水位空间，避免普通风暴直接触发整条 WebSocket 断连。
 const EVENT_SOFT_SHED_WATERMARK: usize = 48;
+/// 单条 OneBot 连接跨会话并发执行的最大在途业务任务数，避免慢群或慢回调拖死其他群聊。
+const ONEBOT_MAX_IN_FLIGHT: usize = 32;
+/// 为高优先级交互事件保留的并发槽位数；超过常规水位后仅高优事件可继续占用剩余槽位。
+const ONEBOT_RESERVED_HIGH_SLOTS: usize = 8;
+
+/// OneBot 会话串行车道键：同一群/频道/私聊内严格按到达顺序串行执行，不同会话之间可并发推进。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum OneBotConversationLane {
+    Group(String),
+    Channel(String),
+    Private(String),
+    Meta,
+}
+
+fn non_empty_lane_id(value: Option<&serde_json::Value>) -> Option<String> {
+    match value {
+        Some(serde_json::Value::String(s)) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty() && trimmed != "0").then(|| trimmed.to_owned())
+        }
+        Some(serde_json::Value::Number(n)) => {
+            let s = n.to_string();
+            (s != "0").then_some(s)
+        }
+        _ => None,
+    }
+}
+
+fn onebot_conversation_lane(event: &serde_json::Value) -> OneBotConversationLane {
+    if let Some(group_id) = non_empty_lane_id(event.get("group_id")) {
+        return OneBotConversationLane::Group(group_id);
+    }
+    if let Some(channel_id) = non_empty_lane_id(event.get("channel_id")) {
+        return OneBotConversationLane::Channel(channel_id);
+    }
+    if let Some(user_id) = non_empty_lane_id(event.get("user_id")) {
+        return OneBotConversationLane::Private(user_id);
+    }
+    OneBotConversationLane::Meta
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum OneBotEventPriority {
@@ -296,101 +336,163 @@ async fn deliver_waiting(kernel: &EventKernel, event: &InboundPostEvent) -> bool
     consumed
 }
 
+/// 扫描有界积压队列，将当前车道空闲且满足分级并发限额的事件派发为并发任务；
+/// 同一车道内严格保序，若队首事件因并发满额暂时无法派发，同车道后续事件也不会越序抢跑。
+fn dispatch_ready_events(
+    kernel: &Arc<EventKernel>,
+    sender: &mpsc::Sender<TransportFrame>,
+    pending: &mut std::collections::VecDeque<InboundPostEvent>,
+    active_lanes: &mut std::collections::HashSet<OneBotConversationLane>,
+    business: &mut tokio::task::JoinSet<OneBotConversationLane>,
+) {
+    let mut skipped_lanes = std::collections::HashSet::new();
+    let count = pending.len();
+    for _ in 0..count {
+        let Some(event) = pending.pop_front() else {
+            break;
+        };
+        let lane = onebot_conversation_lane(&event.event);
+        if active_lanes.contains(&lane) || skipped_lanes.contains(&lane) {
+            pending.push_back(event);
+            continue;
+        }
+        let priority = classify_onebot_event_priority(&event.event);
+        let limit = if priority == OneBotEventPriority::High {
+            ONEBOT_MAX_IN_FLIGHT
+        } else {
+            ONEBOT_MAX_IN_FLIGHT - ONEBOT_RESERVED_HIGH_SLOTS
+        };
+        if business.len() >= limit {
+            skipped_lanes.insert(lane);
+            pending.push_back(event);
+            continue;
+        }
+        active_lanes.insert(lane.clone());
+        let bot_id = event.bot_id;
+        let started = std::time::Instant::now();
+        let runtime = kernel.clone();
+        let output = sender.clone();
+        business.spawn(async move {
+            let _receipt = event.receipt;
+            if let Err(error) = crate::core::plugin_host::trigger_control::with_received_at(
+                event.received_at,
+                runtime.process_runtime_post_event_with_route(
+                    bot_id,
+                    &event.text,
+                    event.event,
+                    output,
+                    event.route.as_ref(),
+                ),
+            )
+            .await
+            {
+                info!(bot_id, %error, "⚠️ EventKernel runtime 执行失败");
+            }
+            metrics::counter!("nuono_ws_messages_processed_total", "bot_id" => bot_id.to_string())
+                .increment(1);
+            metrics::histogram!("nuono_ws_message_duration_seconds", "bot_id" => bot_id.to_string())
+                .record(started.elapsed().as_secs_f64());
+            lane
+        });
+    }
+}
+
 async fn run_ordered_events(
     kernel: Arc<EventKernel>,
     mut events: mpsc::Receiver<InboundPostEvent>,
     sender: mpsc::Sender<TransportFrame>,
 ) -> &'static str {
     let mut pending = std::collections::VecDeque::<InboundPostEvent>::new();
+    let mut active_lanes = std::collections::HashSet::<OneBotConversationLane>::new();
     let mut changes = kernel.wait_registration_changes();
-    // 每条连接同一时刻最多运行一个常规业务回调。当准入检查等待数据库连接时，
-    // 已在运行的回调仍可继续推进并释放所持有的连接，避免死锁。
-    // 若派发器或连接被取消，JoinSet 会自动中止该任务。
-    let mut business = tokio::task::JoinSet::new();
+    // 按会话车道串行保序、跨会话有界并发（最多 ONEBOT_MAX_IN_FLIGHT 个在途任务，
+    // 其中高优交互预留 ONEBOT_RESERVED_HIGH_SLOTS 个槽位）：
+    // - 同一群/私聊内的连续消息与 WaitReply 严格按序推进，不发生同会话竞态；
+    // - 单个慢群或阻塞回调不再拖死整条 OneBot 连接上的其他群聊；
+    // - 若派发器或连接被取消，JoinSet 会自动中止所有在途任务。
+    let mut business = tokio::task::JoinSet::<OneBotConversationLane>::new();
     loop {
-        let next = match pending.pop_front() {
-            Some(event) => event,
-            None => match events.recv().await {
-                Some(event) => event,
-                None => return "event_channel_closed",
-            },
-        };
-        let bot_id = next.bot_id;
-        let started = std::time::Instant::now();
-        let runtime = kernel.clone();
-        let output = sender.clone();
-        business.spawn(async move {
-            let _receipt = next.receipt;
-            if let Err(error) = crate::core::plugin_host::trigger_control::with_received_at(next.received_at, runtime.process_runtime_post_event_with_route(
-                bot_id, &next.text, next.event, output, next.route.as_ref(),
-            )).await { info!(bot_id, %error, "⚠️ EventKernel runtime 执行失败"); }
-            metrics::counter!("nuono_ws_messages_processed_total", "bot_id" => bot_id.to_string()).increment(1);
-            metrics::histogram!("nuono_ws_message_duration_seconds", "bot_id" => bot_id.to_string()).record(started.elapsed().as_secs_f64());
-        });
-        loop {
-            tokio::select! {
-                result = business.join_next() => {
-                    match result {
-                        Some(Ok(())) => {},
-                        Some(Err(error)) => {
-                            warn!(bot_id, %error, "OneBot 事件处理任务异常退出");
-                            return "event_worker_failed";
-                        }
-                        None => return "event_worker_missing",
+        dispatch_ready_events(
+            &kernel,
+            &sender,
+            &mut pending,
+            &mut active_lanes,
+            &mut business,
+        );
+        if business.is_empty() {
+            let Some(event) = events.recv().await else {
+                return "event_channel_closed";
+            };
+            pending.push_back(event);
+            continue;
+        }
+        tokio::select! {
+            result = business.join_next() => {
+                match result {
+                    Some(Ok(finished_lane)) => {
+                        active_lanes.remove(&finished_lane);
                     }
-                    break;
+                    Some(Err(error)) => {
+                        warn!(%error, "OneBot 事件处理任务异常退出");
+                        return "event_worker_failed";
+                    }
+                    None => return "event_worker_missing",
                 }
-                changed = changes.changed() => {
-                    if changed.is_err() { return "wait_registry_closed"; }
-                    // 用户的快速回复可能赶在回调完成等待注册之前就已经入队。
-                    // 每次有新等待会话注册时都会唤醒派发器，重新扫描队列中的有界积压事件。
-                    let count = pending.len();
-                    for _ in 0..count {
-                        let event = pending.pop_front().unwrap();
-                        if !deliver_waiting(&kernel, &event).await { pending.push_back(event); }
+            }
+            changed = changes.changed() => {
+                if changed.is_err() { return "wait_registry_closed"; }
+                // 用户的快速回复可能赶在回调完成等待注册之前就已经入队。
+                // 每次有新等待会话注册时都会唤醒派发器，重新扫描队列中的有界积压事件。
+                let count = pending.len();
+                for _ in 0..count {
+                    let event = pending.pop_front().expect("积压队列长度已校验");
+                    if !deliver_waiting(&kernel, &event).await {
+                        pending.push_back(event);
                     }
                 }
-                next = events.recv() => {
-                    let Some(event) = next else { return "event_channel_closed"; };
-                    if deliver_waiting(&kernel, &event).await { continue; }
-                    let event_bot_id = event.bot_id;
-                    match admit_pending_event(&mut pending, event) {
-                        PendingAdmission::Queued => {}
-                        PendingAdmission::ShedIncoming(priority) => {
-                            metrics::counter!(
-                                "nuono_ws_event_shed_total",
-                                "bot_id" => event_bot_id.to_string(),
-                                "priority" => priority.as_label(),
-                                "stage" => "backlog",
-                            )
-                            .increment(1);
-                            debug!(
-                                bot_id = event_bot_id,
-                                priority = priority.as_label(),
-                                queued = pending.len(),
-                                "业务积压超过软水位，丢弃新到低优先级事件"
-                            );
-                        }
-                        PendingAdmission::EvictedQueued(evicted) => {
-                            metrics::counter!(
-                                "nuono_ws_event_shed_total",
-                                "bot_id" => event_bot_id.to_string(),
-                                "priority" => evicted.as_label(),
-                                "stage" => "backlog_evict",
-                            )
-                            .increment(1);
-                            warn!(
-                                bot_id = event_bot_id,
-                                evicted = evicted.as_label(),
-                                capacity = EVENT_CHANNEL_SIZE,
-                                "业务积压达到上限，已淘汰低优先级事件以接纳高优消息"
-                            );
-                        }
-                        PendingAdmission::Overloaded => {
-                            metrics::counter!("nuono_ws_event_queue_overloads_total", "bot_id" => event_bot_id.to_string()).increment(1);
-                            warn!(bot_id = event_bot_id, capacity = EVENT_CHANNEL_SIZE, "高优先级业务入站等待队列已满，关闭连接");
-                            return "event_backlog_full";
-                        }
+            }
+            next = events.recv() => {
+                let Some(event) = next else { return "event_channel_closed"; };
+                if deliver_waiting(&kernel, &event).await {
+                    continue;
+                }
+                let event_bot_id = event.bot_id;
+                match admit_pending_event(&mut pending, event) {
+                    PendingAdmission::Queued => {}
+                    PendingAdmission::ShedIncoming(priority) => {
+                        metrics::counter!(
+                            "nuono_ws_event_shed_total",
+                            "bot_id" => event_bot_id.to_string(),
+                            "priority" => priority.as_label(),
+                            "stage" => "backlog",
+                        )
+                        .increment(1);
+                        debug!(
+                            bot_id = event_bot_id,
+                            priority = priority.as_label(),
+                            queued = pending.len(),
+                            "业务积压超过软水位，丢弃新到低优先级事件"
+                        );
+                    }
+                    PendingAdmission::EvictedQueued(evicted) => {
+                        metrics::counter!(
+                            "nuono_ws_event_shed_total",
+                            "bot_id" => event_bot_id.to_string(),
+                            "priority" => evicted.as_label(),
+                            "stage" => "backlog_evict",
+                        )
+                        .increment(1);
+                        warn!(
+                            bot_id = event_bot_id,
+                            evicted = evicted.as_label(),
+                            capacity = EVENT_CHANNEL_SIZE,
+                            "业务积压达到上限，已淘汰低优先级事件以接纳高优消息"
+                        );
+                    }
+                    PendingAdmission::Overloaded => {
+                        metrics::counter!("nuono_ws_event_queue_overloads_total", "bot_id" => event_bot_id.to_string()).increment(1);
+                        warn!(bot_id = event_bot_id, capacity = EVENT_CHANNEL_SIZE, "高优先级业务入站等待队列已满，关闭连接");
+                        return "event_backlog_full";
                     }
                 }
             }

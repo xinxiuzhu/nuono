@@ -58,6 +58,10 @@ pub struct RuntimeEventContext {
     pub reply_ok: std::sync::atomic::AtomicUsize,
     /// 当前事件在已挂载运行时配置作用域内的前缀路由缓存，避免各阶段重复查表。
     pub cached_message_route: Option<crate::core::plugin_host::PluginMessageRoute>,
+    /// 本条事件已评估的发言者权限快照，供 PluginHost 与 TriggerDispatch 共享，避免重复评估。
+    pub cached_actor_permission: Option<crate::core::permission::ActorPermission>,
+    /// 在入站群访问检查阶段已解析出的内部群主键 ID，供后续 AI 阶段直接复用。
+    pub resolved_group_id: Option<i64>,
 }
 
 impl RuntimeEventContext {
@@ -81,6 +85,8 @@ impl RuntimeEventContext {
             reply_attempts: std::sync::atomic::AtomicUsize::new(0),
             reply_ok: std::sync::atomic::AtomicUsize::new(0),
             cached_message_route: None,
+            cached_actor_permission: self.cached_actor_permission,
+            resolved_group_id: self.resolved_group_id,
         }
     }
 

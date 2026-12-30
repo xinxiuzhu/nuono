@@ -251,6 +251,10 @@ impl EventKernel {
         if event.get("post_type").and_then(serde_json::Value::as_str) != Some("message") {
             return false;
         }
+        // 无任何活跃等待会话时直接短路，避免克隆整个事件 JSON 并拼装路由。
+        if self.plugin_host.wait_manager.wait_count() == 0 {
+            return false;
+        }
         let mut event = event.clone();
         super::runtime_projection::inject_runtime_route(&mut event, route);
         if self
@@ -337,6 +341,9 @@ impl EventKernel {
                 .await);
         }
         if !event.is_message() {
+            return Ok(false);
+        }
+        if self.plugin_host.wait_manager.wait_count() == 0 {
             return Ok(false);
         }
         let exact_route = route
@@ -644,6 +651,8 @@ impl EventKernel {
             reply_attempts: std::sync::atomic::AtomicUsize::new(0),
             reply_ok: std::sync::atomic::AtomicUsize::new(0),
             cached_message_route: None,
+            cached_actor_permission: None,
+            resolved_group_id: None,
         };
 
         Ok(self.process_runtime_context(&mut ctx).await)
@@ -776,6 +785,8 @@ impl EventKernel {
             reply_attempts: std::sync::atomic::AtomicUsize::new(0),
             reply_ok: std::sync::atomic::AtomicUsize::new(0),
             cached_message_route: None,
+            cached_actor_permission: None,
+            resolved_group_id: None,
         };
 
         let result = match web_chat_account_id {
@@ -839,6 +850,8 @@ impl EventKernel {
             reply_attempts: std::sync::atomic::AtomicUsize::new(0),
             reply_ok: std::sync::atomic::AtomicUsize::new(0),
             cached_message_route: None,
+            cached_actor_permission: None,
+            resolved_group_id: None,
         };
         Ok(self.process_runtime_context(&mut ctx).await)
     }
@@ -1014,6 +1027,7 @@ impl EventKernel {
                 }
             }
         }
+        ctx.resolved_group_id = resolved_group_id;
         let scope = match match resolved_group_id {
             Some(group_id) => {
                 self.plugin_host
@@ -1048,8 +1062,9 @@ impl EventKernel {
         &self,
         ctx: &mut RuntimeEventContext,
     ) -> RuntimeEventProcessResult {
-        // 进入带作用域配置的新处理阶段时清空旧路由缓存，确保后续阶段只基于当前作用域算一次。
+        // 进入带作用域配置的新处理阶段时清空旧路由与权限缓存，确保后续阶段只算一次。
         ctx.cached_message_route = None;
+        ctx.cached_actor_permission = None;
         if ctx.is_message {
             super::inbound_enrichment::enrich_runtime_context(&self.action_router(), ctx).await;
         }

@@ -125,11 +125,19 @@ impl WaitDelivery {
     ) -> bool {
         let user = super::runtime_outbound::runtime_identity(event, "user_id");
         let group = super::runtime_outbound::runtime_identity(event, "group_id");
-        let blacklist = self.handler.global_blacklist.read().await;
-        let blocked = user.as_ref().is_some_and(|id| blacklist.contains(id))
-            || group.as_ref().is_some_and(|id| blacklist.contains(id));
-        drop(blacklist);
-        *self.handler.is_handle.read().await
+        let blocked = {
+            let blacklist = self
+                .handler
+                .global_blacklist
+                .read()
+                .unwrap_or_else(|poison| poison.into_inner());
+            !blacklist.is_empty()
+                && (user.as_ref().is_some_and(|id| blacklist.contains(id))
+                    || group.as_ref().is_some_and(|id| blacklist.contains(id)))
+        };
+        self.handler
+            .is_handle
+            .load(std::sync::atomic::Ordering::Acquire)
             && !blocked
             && matches!(
                 self.filter.handle_event(event).await,

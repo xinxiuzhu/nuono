@@ -11,10 +11,15 @@ use crate::{
     entity::{bot_instances, groups},
     error::{NuonoError, Result},
 };
-use sea_orm::{ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter};
+use sea_orm::{
+    ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter,
+    TransactionTrait,
+};
 use serde_json::Value;
+#[cfg(test)]
+use std::future::Future;
 use std::{
-    future::Future,
+    collections::HashMap,
     io::Write,
     sync::{
         Arc, Mutex,
@@ -25,6 +30,8 @@ use std::{
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 const QUEUE_CAPACITY: usize = 2048;
+const HISTORY_BATCH_SIZE: usize = 64;
+const HISTORY_LOOKUP_CACHE_LIMIT: usize = 512;
 const MAX_RECORD_PAYLOAD_BYTES: usize = 64 * 1024;
 const MAX_RETAINED_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -158,14 +165,108 @@ pub(super) struct HistoryWriter {
     max_record_bytes: usize,
     max_retained_bytes: usize,
 }
+#[derive(Default)]
+struct HistoryLookupCache {
+    epoch: u64,
+    bot_instances: HashMap<(String, Option<String>, String), Option<String>>,
+    groups: HashMap<(String, String), Option<i64>>,
+    conversations: HashMap<(String, Option<String>, &'static str, String), String>,
+    senders: HashMap<(String, String), (Option<i64>, Option<i64>)>,
+}
+
+impl HistoryLookupCache {
+    fn sync_epoch(&mut self, current_epoch: u64) {
+        if self.epoch != current_epoch {
+            self.clear();
+            self.epoch = current_epoch;
+        }
+    }
+
+    fn clear(&mut self) {
+        self.bot_instances.clear();
+        self.groups.clear();
+        self.conversations.clear();
+        self.senders.clear();
+    }
+
+    fn insert_bounded<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, key: K, value: V) {
+        if map.len() >= HISTORY_LOOKUP_CACHE_LIMIT && !map.contains_key(&key) {
+            map.clear();
+        }
+        map.insert(key, value);
+    }
+}
+
 impl HistoryWriter {
-    pub(super) fn start(conn: DatabaseConnection) -> Arc<Self> {
-        Self::start_with(Limits::default(), move |record| {
-            let conn = conn.clone();
-            async move { insert(&conn, record).await }
+    pub(super) fn start(conn: DatabaseConnection, lookup_epoch: Arc<AtomicU64>) -> Arc<Self> {
+        let limits = Limits::default();
+        let (tx, mut rx) = mpsc::channel::<Pending>(limits.queue);
+        let counters = Arc::new(Counters::default());
+        let worker_counters = counters.clone();
+        let handle = tokio::spawn(async move {
+            let mut retry_after = None;
+            let mut cache = HistoryLookupCache::default();
+            while let Some(first) = rx.recv().await {
+                let mut batch = Vec::with_capacity(HISTORY_BATCH_SIZE);
+                batch.push(first);
+                while batch.len() < HISTORY_BATCH_SIZE {
+                    match rx.try_recv() {
+                        Ok(next) => batch.push(next),
+                        Err(_) => break,
+                    }
+                }
+                if retry_after.is_some_and(|at| tokio::time::Instant::now() < at) {
+                    for _ in 0..batch.len() {
+                        worker_counters.drop_record(DropReason::Backoff);
+                    }
+                    continue;
+                }
+                let batch_len = batch.len() as u64;
+                cache.sync_epoch(lookup_epoch.load(Ordering::Acquire));
+                let result = tokio::time::timeout(limits.write_timeout, async {
+                    let tx = conn.begin().await?;
+                    for Pending { record, _payload } in batch {
+                        insert_with_cache(&tx, record, &mut cache).await?;
+                    }
+                    tx.commit().await?;
+                    Ok::<(), NuonoError>(())
+                })
+                .await;
+                match result {
+                    Ok(Ok(())) => {
+                        worker_counters
+                            .written
+                            .fetch_add(batch_len, Ordering::Relaxed);
+                        metrics::counter!("nuono_message_history_written_total")
+                            .increment(batch_len);
+                    }
+                    result => {
+                        // 事务异常时清空本地关联缓存，防止已归档或已删会话继续命中旧 ID。
+                        cache.clear();
+                        let reason = if result.is_err() {
+                            DropReason::Timeout
+                        } else {
+                            DropReason::WriteFailed
+                        };
+                        for _ in 0..batch_len {
+                            worker_counters.drop_record(reason);
+                        }
+                        retry_after = Some(tokio::time::Instant::now() + limits.failure_backoff);
+                    }
+                }
+            }
+        });
+        Arc::new(Self {
+            tx: Mutex::new(Some(tx)),
+            handle: tokio::sync::Mutex::new(Some(handle)),
+            payload: Arc::new(Semaphore::new(limits.retained_bytes)),
+            counters,
+            max_record_bytes: limits.record_bytes,
+            max_retained_bytes: limits.retained_bytes,
         })
     }
 
+    #[cfg(test)]
     fn start_with<F, Fut>(limits: Limits, mut write: F) -> Arc<Self>
     where
         F: FnMut(Record) -> Fut + Send + 'static,
@@ -408,8 +509,8 @@ impl Write for LimitedJson {
     }
 }
 
-async fn resolve_bot_instance_id(
-    conn: &DatabaseConnection,
+async fn resolve_bot_instance_id<C: ConnectionTrait>(
+    conn: &C,
     platform: &str,
     hint: Option<&str>,
     bot_id: &str,
@@ -448,8 +549,8 @@ async fn resolve_bot_instance_id(
     Ok(bot_id.or(hint).map(str::to_owned))
 }
 
-async fn resolve_sender_binding(
-    conn: &DatabaseConnection,
+async fn resolve_sender_binding<C: ConnectionTrait>(
+    conn: &C,
     platform: &str,
     native_sender_id: &str,
 ) -> Result<(Option<i64>, Option<i64>)> {
@@ -465,14 +566,36 @@ async fn resolve_sender_binding(
     })
 }
 
-async fn insert(conn: &DatabaseConnection, r: Record) -> Result<()> {
-    let bot_instance_id =
-        resolve_bot_instance_id(conn, &r.platform, r.bot_instance_hint.as_deref(), &r.bot_id)
-            .await?;
+async fn insert_with_cache<C: ConnectionTrait>(
+    conn: &C,
+    r: Record,
+    cache: &mut HistoryLookupCache,
+) -> Result<()> {
+    let bot_key = (
+        r.platform.clone(),
+        r.bot_instance_hint.clone(),
+        r.bot_id.clone(),
+    );
+    let bot_instance_id = if let Some(cached) = cache.bot_instances.get(&bot_key) {
+        cached.clone()
+    } else {
+        let resolved =
+            resolve_bot_instance_id(conn, &r.platform, r.bot_instance_hint.as_deref(), &r.bot_id)
+                .await?;
+        HistoryLookupCache::insert_bounded(&mut cache.bot_instances, bot_key, resolved.clone());
+        resolved
+    };
 
     let (sender_identity_id, sender_user_id) = match r.user_id.as_deref() {
         Some(native_uid) if r.direction != DIRECTION_OUTBOUND => {
-            resolve_sender_binding(conn, &r.platform, native_uid).await?
+            let sender_key = (r.platform.clone(), native_uid.to_owned());
+            if let Some(cached) = cache.senders.get(&sender_key) {
+                *cached
+            } else {
+                let resolved = resolve_sender_binding(conn, &r.platform, native_uid).await?;
+                HistoryLookupCache::insert_bounded(&mut cache.senders, sender_key, resolved);
+                resolved
+            }
         }
         _ => (None, None),
     };
@@ -480,13 +603,22 @@ async fn insert(conn: &DatabaseConnection, r: Record) -> Result<()> {
     let (scope_type, native_chat_id, group_row_id) = match r.message_type.as_str() {
         "group" => {
             let group_row_id = match r.group_id.as_deref() {
-                Some(gid) => groups::Entity::find()
-                    .filter(groups::Column::Platform.eq(&r.platform))
-                    .filter(groups::Column::Namespace.eq(""))
-                    .filter(groups::Column::NativeGroupId.eq(gid))
-                    .one(conn)
-                    .await?
-                    .map(|row| row.id),
+                Some(gid) => {
+                    let group_key = (r.platform.clone(), gid.to_owned());
+                    if let Some(cached) = cache.groups.get(&group_key) {
+                        *cached
+                    } else {
+                        let resolved = groups::Entity::find()
+                            .filter(groups::Column::Platform.eq(&r.platform))
+                            .filter(groups::Column::Namespace.eq(""))
+                            .filter(groups::Column::NativeGroupId.eq(gid))
+                            .one(conn)
+                            .await?
+                            .map(|row| row.id);
+                        HistoryLookupCache::insert_bounded(&mut cache.groups, group_key, resolved);
+                        resolved
+                    }
+                }
                 None => None,
             };
             (SCOPE_GROUP, r.group_id.clone(), group_row_id)
@@ -497,23 +629,34 @@ async fn insert(conn: &DatabaseConnection, r: Record) -> Result<()> {
     };
 
     let conversation_id = if let Some(chat_id) = native_chat_id {
-        let conv = ensure_active_conversation_on(
-            conn,
-            EnsureConversation {
-                platform: r.platform.clone(),
-                bot_instance_id: bot_instance_id.clone(),
-                scope_type: scope_type.to_owned(),
-                group_id: group_row_id,
-                owner_user_id: (scope_type == SCOPE_PRIVATE)
-                    .then_some(sender_user_id)
-                    .flatten(),
-                native_chat_id: chat_id,
-                native_thread_id: String::new(),
-                title: None,
-            },
-        )
-        .await?;
-        Some(conv.id)
+        let conv_key = (
+            r.platform.clone(),
+            bot_instance_id.clone(),
+            scope_type,
+            chat_id.clone(),
+        );
+        if let Some(cached) = cache.conversations.get(&conv_key) {
+            Some(cached.clone())
+        } else {
+            let conv = ensure_active_conversation_on(
+                conn,
+                EnsureConversation {
+                    platform: r.platform.clone(),
+                    bot_instance_id: bot_instance_id.clone(),
+                    scope_type: scope_type.to_owned(),
+                    group_id: group_row_id,
+                    owner_user_id: (scope_type == SCOPE_PRIVATE)
+                        .then_some(sender_user_id)
+                        .flatten(),
+                    native_chat_id: chat_id,
+                    native_thread_id: String::new(),
+                    title: None,
+                },
+            )
+            .await?;
+            HistoryLookupCache::insert_bounded(&mut cache.conversations, conv_key, conv.id.clone());
+            Some(conv.id)
+        }
     } else {
         None
     };

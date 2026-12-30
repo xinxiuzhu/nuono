@@ -202,6 +202,8 @@ impl Fixture {
             reply_attempts: AtomicUsize::new(0),
             reply_ok: AtomicUsize::new(0),
             cached_message_route: None,
+            cached_actor_permission: None,
+            resolved_group_id: None,
         }
     }
 }
@@ -1001,6 +1003,8 @@ async fn chat_bind_and_account_commands_complete_cross_platform_handshake_and_we
             reply_attempts: AtomicUsize::new(0),
             reply_ok: AtomicUsize::new(0),
             cached_message_route: None,
+            cached_actor_permission: None,
+            resolved_group_id: None,
         }
     };
 
@@ -1300,6 +1304,8 @@ async fn help_card_renders_plugin_level2_entries_prefix_changes_and_permissions(
         reply_attempts: AtomicUsize::new(0),
         reply_ok: AtomicUsize::new(0),
         cached_message_route: None,
+        cached_actor_permission: None,
+        resolved_group_id: None,
     };
 
     // 1. 普通成员查看一级菜单：可见 ww帮助 与自动识别的 yh帮助，不可见隐藏插件、管理员插件与默认管理员系统指令（nuono 状态/重启）。
@@ -1506,6 +1512,8 @@ async fn clear_command_clears_private_and_admin_group_sessions_only() {
         reply_attempts: AtomicUsize::new(0),
         reply_ok: AtomicUsize::new(0),
         cached_message_route: None,
+        cached_actor_permission: None,
+        resolved_group_id: None,
     };
 
     // 1. 私聊普通用户可直接清空自己的会话，不影响群聊会话。

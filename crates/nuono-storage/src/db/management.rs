@@ -788,11 +788,20 @@ impl Database {
         ) {
             self.invalidate_plugin_control_plane();
         }
+        if table == "nuono_global_configs" {
+            self.permission_cache.invalidate_banned_users();
+            self.locale_cache.invalidate_all();
+        }
         if matches!(table, "nuono_groups" | "nuono_group_bots") {
             self.invalidate_group_cache();
         }
         if matches!(table, "nuono_users" | "nuono_platform_identities") {
             self.identity_cache.invalidate_all();
+            self.permission_cache.invalidate_roles();
+            self.bump_history_lookup_epoch();
+        }
+        if matches!(table, "nuono_bot_instances" | "nuono_conversations") {
+            self.bump_history_lookup_epoch();
         }
         Ok(result)
     }
@@ -1035,11 +1044,20 @@ impl Database {
         ) {
             self.invalidate_plugin_control_plane();
         }
+        if table == "nuono_global_configs" {
+            self.permission_cache.invalidate_banned_users();
+            self.locale_cache.invalidate_all();
+        }
         if matches!(table, "nuono_groups" | "nuono_group_bots") {
             self.invalidate_group_cache();
         }
         if matches!(table, "nuono_users" | "nuono_platform_identities") {
             self.identity_cache.invalidate_all();
+            self.permission_cache.invalidate_roles();
+            self.bump_history_lookup_epoch();
+        }
+        if matches!(table, "nuono_bot_instances" | "nuono_conversations") {
+            self.bump_history_lookup_epoch();
         }
         Ok(BatchMutationResult {
             table: table.into(),

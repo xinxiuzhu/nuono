@@ -201,11 +201,15 @@ impl RuntimeEventStageHandler for PluginHostRuntimeStage {
                 .unwrap_or_default()
         };
         // 系统级通知（如群名变更、无操作人事件）可能不含 user_id，不能按消息缺失发送者走封禁兜底；
-        // 只要携带了 user_id，仍严格走完整封禁与权限评估。
+        // 只要携带了 user_id，仍严格走完整封禁与权限评估，并将结果缓存在事件上下文中供后续触发器阶段复用。
         let actor_permission = if !ctx.is_message && user_id.is_empty() {
             crate::core::permission::ActorPermission::everyone()
+        } else if let Some(cached) = ctx.cached_actor_permission {
+            cached
         } else {
-            self.permission_manager.evaluate(&ctx.event).await
+            let evaluated = self.permission_manager.evaluate(&ctx.event).await;
+            ctx.cached_actor_permission = Some(evaluated);
+            evaluated
         };
         if actor_permission.is_banned() {
             ctx.blocked = true;
@@ -606,15 +610,16 @@ impl RuntimeEventStageHandler for TriggerDispatchRuntimeStage {
             stage = "EventHandler",
             "开始匹配触发器"
         );
-        // 直接传递已解析的 `ctx.event` 引用，避免再做一次 JSON 序列化与反序列化往返。
+        // 直接传递已解析的 `ctx.event` 引用与已评估权限，避免 JSON 往返和重复权限评估。
         match self
             .event_handler
-            .handle_event_with_context(
+            .handle_event_with_context_and_permission(
                 ctx.bot_id,
                 &ctx.event,
                 ctx.action_transport.clone(),
                 ctx.domain_event.as_ref(),
                 ctx.locale,
+                ctx.cached_actor_permission,
             )
             .await
         {
@@ -811,29 +816,8 @@ impl RuntimeEventStageHandler for AgentRuntimeStage {
     async fn handle(&self, ctx: &mut RuntimeEventContext) -> Result<()> {
         let config_snapshot = self.config.snapshot().await;
         let ai_cfg = &config_snapshot.ai;
-        let sender_identity = sender_identity_from_context(ctx);
-        let (resolved_account_id, resolved_group_id) = tokio::join!(
-            async {
-                match sender_identity.as_ref() {
-                    Some(identity) => self
-                        .db
-                        .account_for_platform_identity(identity)
-                        .await
-                        .ok()
-                        .flatten(),
-                    None => None,
-                }
-            },
-            group_id_from_context(&self.db, ctx),
-        );
-        if let Some(account_id) = resolved_account_id
-            && ai_cfg.is_account_blocked(account_id)
-        {
-            return Ok(());
-        }
-        if let Some(group_id) = resolved_group_id
-            && ai_cfg.is_group_blocked(group_id)
-        {
+        // 全局 AI 回复停用时直接短路，避免在常规群聊热路径上执行无意义的身份与角色卡数据库查询。
+        if !ai_cfg.reply_active() && !ai_cfg.assistant_active() {
             return Ok(());
         }
         let context = if ctx.is_notice && !ctx.is_message {
@@ -850,6 +834,40 @@ impl RuntimeEventStageHandler for AgentRuntimeStage {
         let Some(mut context) = context else {
             return Ok(());
         };
+        if !context.enabled_in(ai_cfg) {
+            return Ok(());
+        }
+        let sender_identity = sender_identity_from_context(ctx);
+        let (resolved_account_id, resolved_group_id) = tokio::join!(
+            async {
+                match sender_identity.as_ref() {
+                    Some(identity) => self
+                        .db
+                        .account_for_platform_identity(identity)
+                        .await
+                        .ok()
+                        .flatten(),
+                    None => None,
+                }
+            },
+            async {
+                if let Some(group_id) = ctx.resolved_group_id {
+                    Some(group_id)
+                } else {
+                    group_id_from_context(&self.db, ctx).await
+                }
+            },
+        );
+        if let Some(account_id) = resolved_account_id
+            && ai_cfg.is_account_blocked(account_id)
+        {
+            return Ok(());
+        }
+        if let Some(group_id) = resolved_group_id
+            && ai_cfg.is_group_blocked(group_id)
+        {
+            return Ok(());
+        }
         // 在解析回复方式与引用策略前先确定生效角色，确保角色专属表达方式优先于全局默认。
         if context.account_chat.is_none() && context.persona.is_none() {
             let bound = match nuono_app::persona::PersonaBindingKey::from_context(&context) {

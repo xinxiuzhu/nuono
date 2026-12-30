@@ -326,12 +326,14 @@ impl Database {
         IdentityResolver::new(self.clone())
     }
 
-    /// 清除内存中指向指定用户的身份解析缓存（合并、转正或解绑提交后调用）。
+    /// 清除内存中指向指定用户的身份解析与权限角色缓存（合并、转正、变更角色/状态或解绑提交后调用）。
     pub fn invalidate_identity_cache_for_user(&self, user_id: i64) {
         self.identity_cache.invalidate_user(user_id);
+        self.permission_cache.invalidate_roles();
+        self.bump_history_lookup_epoch();
     }
 
-    /// 清除单条平台身份缓存。
+    /// 清除单条平台身份缓存与权限角色缓存。
     pub(crate) fn invalidate_identity_cache_for_ref(&self, identity: &IdentityRef) {
         if let Ok((platform, namespace, identity_kind, native_user_id)) = identity_parts(identity) {
             self.identity_cache.invalidate_key(&IdentityCacheKey {
@@ -341,6 +343,8 @@ impl Database {
                 native_user_id,
             });
         }
+        self.permission_cache.invalidate_roles();
+        self.bump_history_lookup_epoch();
     }
 
     /// 沿 `merged_into_user_id` 解析当前规范根用户 ID（带最大 5 跳防环保护）。

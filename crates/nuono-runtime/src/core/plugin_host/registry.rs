@@ -150,9 +150,11 @@ impl PluginHost {
             pending_activations: Default::default(),
             registration_writer: Default::default(),
             installed_plugins: RwLock::new(HashMap::new()),
+            sync_installed_meta: std::sync::RwLock::new(Arc::new(HashMap::new())),
             inventory_reconciliation_started: std::sync::atomic::AtomicBool::new(false),
             trigger_registry: Arc::new(TriggerRegistry::new()),
             plugin_registry: RwLock::new(HashMap::new()),
+            sync_plugin_configs: std::sync::RwLock::new(Arc::new(HashMap::new())),
             prefix_route_table: std::sync::RwLock::new(Arc::new(
                 super::message_route::PrefixRouteTable::default(),
             )),
@@ -296,13 +298,53 @@ impl PluginHost {
             .unwrap_or(crate::plugin::PluginWebAccessPolicy::ManageRuntime)
     }
 
-    pub async fn get_plugin_config(&self, name: &str) -> Option<Arc<ServicePolicy>> {
-        self.plugin_registry
+    pub(super) fn refresh_installed_meta_snapshot(
+        &self,
+        installed: &HashMap<String, PluginInfoView>,
+    ) {
+        let next: HashMap<String, InstalledDispatchMeta> = installed
+            .iter()
+            .map(|(name, info)| {
+                (
+                    name.clone(),
+                    InstalledDispatchMeta {
+                        plugin_role: info.plugin_role,
+                        message_listener: info.message_listener.clone(),
+                    },
+                )
+            })
+            .collect();
+        *self
+            .sync_installed_meta
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner()) = Arc::new(next);
+    }
+
+    pub(super) fn installed_meta_snapshot(&self) -> Arc<HashMap<String, InstalledDispatchMeta>> {
+        self.sync_installed_meta
             .read()
-            .await
-            .get(name)
-            .cloned()
-            .map(Self::scoped_service_config)
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn plugin_configs_snapshot(&self) -> Arc<HashMap<String, Arc<ServicePolicy>>> {
+        self.sync_plugin_configs
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    /// 同步获取单个插件在当前事件作用域下的有效服务策略，热路径零异步锁等待。
+    pub(crate) fn resolve_plugin_config_from_snapshot(
+        configs: &HashMap<String, Arc<ServicePolicy>>,
+        name: &str,
+    ) -> Option<Arc<ServicePolicy>> {
+        configs.get(name).cloned().map(Self::scoped_service_config)
+    }
+
+    pub async fn get_plugin_config(&self, name: &str) -> Option<Arc<ServicePolicy>> {
+        let configs = self.plugin_configs_snapshot();
+        Self::resolve_plugin_config_from_snapshot(&configs, name)
     }
 
     pub async fn list_plugin_configs(&self) -> Vec<Arc<ServicePolicy>> {

@@ -208,18 +208,33 @@ impl IdentityRef {
         Self::from_parts(platform, kind, scheme, value, namespace)
     }
 
-    fn from_parts(
-        platform: Platform,
-        kind: IdentityKind,
-        scheme: IdentityScheme,
-        value: NativeId,
-        namespace: Option<NativeId>,
-    ) -> Result<Self, DomainModelError> {
+    /// 校验当前身份引用的各字段与跨字段约束（与构造和反序列化规则完全一致，无额外分配）。
+    pub fn validate(&self) -> Result<(), DomainModelError> {
+        Self::validate_parts(
+            &self.platform,
+            &self.kind,
+            &self.scheme,
+            &self.value,
+            self.namespace.as_ref(),
+        )
+    }
+
+    fn validate_parts(
+        platform: &Platform,
+        kind: &IdentityKind,
+        scheme: &IdentityScheme,
+        value: &NativeId,
+        namespace: Option<&NativeId>,
+    ) -> Result<(), DomainModelError> {
+        validate_text(value.as_str(), "native id")?;
+        if let Some(ns) = namespace {
+            validate_text(ns.as_str(), "native id")?;
+        }
         platform.validate()?;
         kind.validate()?;
         scheme.validate()?;
 
-        match (&platform, &scheme) {
+        match (platform, scheme) {
             (Platform::Telegram, IdentityScheme::Numeric) => {
                 value
                     .as_str()
@@ -269,7 +284,7 @@ impl IdentityRef {
                 },
             });
         }
-        if feishu_only_scheme && platform != Platform::Feishu {
+        if feishu_only_scheme && *platform != Platform::Feishu {
             return Err(DomainModelError::InvalidValue {
                 field: "scheme",
                 expected: "a Feishu platform identity",
@@ -287,13 +302,23 @@ impl IdentityRef {
                 expected: "a Feishu or QQ Official open identity",
             });
         }
-        if scheme == IdentityScheme::Snowflake && platform != Platform::Discord {
+        if *scheme == IdentityScheme::Snowflake && *platform != Platform::Discord {
             return Err(DomainModelError::InvalidValue {
                 field: "scheme",
                 expected: "a Discord platform identity",
             });
         }
+        Ok(())
+    }
 
+    fn from_parts(
+        platform: Platform,
+        kind: IdentityKind,
+        scheme: IdentityScheme,
+        value: NativeId,
+        namespace: Option<NativeId>,
+    ) -> Result<Self, DomainModelError> {
+        Self::validate_parts(&platform, &kind, &scheme, &value, namespace.as_ref())?;
         Ok(Self {
             platform,
             kind,
@@ -373,6 +398,30 @@ impl BotIdentity {
             account_id,
             tenant,
         })
+    }
+
+    pub fn validate(&self) -> Result<(), DomainModelError> {
+        validate_text(self.instance_id.as_str(), "native id")?;
+        self.account_id.validate()?;
+        if self.account_id.kind != IdentityKind::Bot {
+            return Err(DomainModelError::InvalidValue {
+                field: "account_id",
+                expected: "a bot identity",
+            });
+        }
+        if let Some(tenant) = &self.tenant {
+            tenant.validate()?;
+            if tenant.platform != self.account_id.platform {
+                return Err(DomainModelError::PlatformMismatch { field: "tenant" });
+            }
+            if tenant.kind != IdentityKind::Tenant {
+                return Err(DomainModelError::InvalidValue {
+                    field: "tenant",
+                    expected: "a tenant identity",
+                });
+            }
+        }
+        Ok(())
     }
 
     pub fn platform(&self) -> &Platform {
@@ -518,10 +567,37 @@ impl ConversationRef {
             Self::Direct {
                 participant,
                 conversation,
-            } => Self::direct(participant.clone(), conversation.clone()).map(|_| ()),
-            Self::Group { group } => Self::group(group.clone()).map(|_| ()),
+            } => {
+                participant.validate()?;
+                Self::ensure_kind(participant, IdentityKind::User, "participant")?;
+                if let Some(conversation) = conversation {
+                    conversation.validate()?;
+                    Self::ensure_kind(conversation, IdentityKind::Conversation, "conversation")?;
+                    Self::ensure_same_platform(participant, conversation, "conversation")?;
+                }
+                Ok(())
+            }
+            Self::Group { group } => {
+                group.validate()?;
+                Self::ensure_kind(group, IdentityKind::Group, "group")
+            }
             Self::Channel { channel, parent } => {
-                Self::channel(channel.clone(), parent.clone()).map(|_| ())
+                channel.validate()?;
+                Self::ensure_kind(channel, IdentityKind::Channel, "channel")?;
+                if let Some(parent) = parent {
+                    parent.validate()?;
+                    if !matches!(
+                        parent.kind,
+                        IdentityKind::Group | IdentityKind::Organization
+                    ) {
+                        return Err(DomainModelError::InvalidValue {
+                            field: "parent",
+                            expected: "a group or organization identity",
+                        });
+                    }
+                    Self::ensure_same_platform(channel, parent, "parent")?;
+                }
+                Ok(())
             }
         }
     }

@@ -45,11 +45,28 @@ impl ActivityKind {
 }
 
 #[derive(Debug)]
-struct Record(rows::ActiveModel);
+struct Record {
+    bucket_key: String,
+    model: rows::ActiveModel,
+}
+
+struct DigestWriter(Sha256);
+
+impl std::io::Write for DigestWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn fingerprint(value: &impl serde::Serialize) -> Option<String> {
-    serde_json::to_vec(value)
-        .ok()
-        .map(|bytes| hex::encode(Sha256::digest(bytes)))
+    let mut writer = DigestWriter(Sha256::new());
+    serde_json::to_writer(&mut writer, value).ok()?;
+    Some(hex::encode(writer.0.finalize()))
 }
 impl Record {
     fn new(
@@ -78,25 +95,28 @@ impl Record {
         let day = now.format("%Y-%m-%d").to_string();
         let bucket_key =
             fingerprint(&(&day, &bot_key, &user_key, &scope_key, plugin, kind.as_str()))?;
-        Some(Self(rows::ActiveModel {
-            bucket_key: Set(bucket_key),
-            day: Set(day),
-            platform: Set(event.bot.platform().as_str().into()),
-            bot_id: Set(event.bot.instance_id.as_str().into()),
-            user_key: Set(user_key),
-            user_id: Set(actor.value().as_str().into()),
-            namespace: Set(actor
-                .namespace()
-                .as_ref()
-                .map_or("", |id| id.as_str())
-                .into()),
-            scope_key: Set(scope_key),
-            scope_id: Set(scope_id.into()),
-            scene: Set(scene.into()),
-            plugin: Set(plugin.into()),
-            kind: Set(kind.as_str().into()),
-            count: Set(1),
-        }))
+        Some(Self {
+            bucket_key: bucket_key.clone(),
+            model: rows::ActiveModel {
+                bucket_key: Set(bucket_key),
+                day: Set(day),
+                platform: Set(event.bot.platform().as_str().into()),
+                bot_id: Set(event.bot.instance_id.as_str().into()),
+                user_key: Set(user_key),
+                user_id: Set(actor.value().as_str().into()),
+                namespace: Set(actor
+                    .namespace()
+                    .as_ref()
+                    .map_or("", |id| id.as_str())
+                    .into()),
+                scope_key: Set(scope_key),
+                scope_id: Set(scope_id.into()),
+                scene: Set(scene.into()),
+                plugin: Set(plugin.into()),
+                kind: Set(kind.as_str().into()),
+                count: Set(1),
+            },
+        })
     }
 }
 enum Command {
@@ -154,8 +174,20 @@ impl ActivityWriter {
                                     .exec(&tx)
                                     .await?;
                             }
+                            // 在内存中先按 bucket_key 合并同桶计数，再单次 upsert 累加 delta，大幅压低高频写入 SQL 次数。
+                            let mut aggregated: std::collections::HashMap<
+                                String,
+                                (rows::ActiveModel, i64),
+                            > = std::collections::HashMap::with_capacity(batch.len());
                             for record in batch {
-                                rows::Entity::insert(record.0)
+                                aggregated
+                                    .entry(record.bucket_key)
+                                    .and_modify(|(_, delta)| *delta += 1)
+                                    .or_insert((record.model, 1));
+                            }
+                            for (_, (mut model, delta)) in aggregated {
+                                model.count = Set(delta);
+                                rows::Entity::insert(model)
                                     .on_conflict(
                                         OnConflict::column(rows::Column::BucketKey)
                                             .value(
@@ -164,7 +196,7 @@ impl ActivityWriter {
                                                     Alias::new("nuono_activity_daily"),
                                                     rows::Column::Count,
                                                 ))
-                                                .add(1),
+                                                .add(delta),
                                             )
                                             .to_owned(),
                                     )

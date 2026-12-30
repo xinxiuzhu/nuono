@@ -384,10 +384,12 @@ impl Database {
     /// 主动失效全部群对象与在群机器人缓存。
     pub fn invalidate_group_cache(&self) {
         self.group_cache.invalidate_all();
+        self.bump_history_lookup_epoch();
     }
 
     pub(crate) fn invalidate_group_cache_for_id(&self, group_id: i64) {
         self.group_cache.invalidate_group_id(group_id);
+        self.bump_history_lookup_epoch();
     }
 
     /// 检查会话是否启用，并在群组首次建档或当前名称为空时顺手回填群名与在群机器人归属。

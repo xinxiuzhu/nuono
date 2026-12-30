@@ -259,6 +259,8 @@ async fn test_wait_session_runtime_stage_blocks_waiting_session() {
         reply_attempts: std::sync::atomic::AtomicUsize::new(0),
         reply_ok: std::sync::atomic::AtomicUsize::new(0),
         cached_message_route: None,
+        cached_actor_permission: None,
+        resolved_group_id: None,
     };
 
     stage.handle(&mut ctx).await.unwrap();

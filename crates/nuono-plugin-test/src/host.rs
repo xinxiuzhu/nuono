@@ -20,7 +20,7 @@ use crate::MountedTestPlugin;
 
 enum HostBackend {
     Memory(MemoryState, crate::subscriptions::MemorySubscriptions),
-    Sqlite(nuono_storage::Database),
+    Sqlite(Box<nuono_storage::Database>),
 }
 
 impl std::fmt::Debug for HostBackend {
@@ -93,7 +93,7 @@ impl TestHost {
         let directory = tempfile::tempdir()
             .map_err(|err| NuonoError::Internal(format!("创建测试临时目录失败: {err}")))?;
         Ok(Self {
-            backend: HostBackend::Sqlite(db),
+            backend: HostBackend::Sqlite(Box::new(db)),
             services: nuono_plugin::PluginServiceRegistry::new(),
             llm: None,
             directory,
@@ -242,9 +242,9 @@ impl TestHost {
                 crate::subscriptions::for_memory(subs.clone(), plugin_name),
             ),
             HostBackend::Sqlite(db) => (
-                Database::for_plugin(db.clone(), plugin_name),
-                PluginSecretStore::new(db.clone(), plugin_name, secret_fields),
-                crate::subscriptions::for_sqlite(db.clone(), plugin_name),
+                Database::for_plugin(db.as_ref().clone(), plugin_name),
+                PluginSecretStore::new(db.as_ref().clone(), plugin_name, secret_fields),
+                crate::subscriptions::for_sqlite(db.as_ref().clone(), plugin_name),
             ),
         };
         let http = PluginHttpClient::new();

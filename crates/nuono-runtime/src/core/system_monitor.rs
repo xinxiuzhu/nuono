@@ -129,7 +129,7 @@ impl SystemMonitor {
 
     async fn refresh_loop(status: Weak<RwLock<SystemStatus>>, shutdown: CancellationToken) {
         // 仅需系统 CPU/内存及当前进程 RSS，避免读取并长期保留其它进程的
-        // 命令行、环境变量、路径等信息。
+        // 命令行、环境变量、路径等信息；采集系统调用统一移交 spawn_blocking，避免阻塞 Tokio 异步工作线程。
         let mut sys = match sysinfo::System::new() {
             Ok(sys) => sys,
             Err(error) => {
@@ -139,7 +139,7 @@ impl SystemMonitor {
         };
         // 获取一次当前进程 PID，后续循环中复用
         let current_pid = sysinfo::get_current_pid().ok();
-        let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(1));
+        let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(2));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
@@ -149,43 +149,60 @@ impl SystemMonitor {
                 _ = interval.tick() => {}
             }
 
+            if status.strong_count() == 0 {
+                return;
+            }
+
+            // 将 sys 所有权移入阻塞线程池采样后再归还，保持 CPU 差值连续性的同时绝不占用异步工作线程；
+            // 状态弱引用仍留在异步循环内，shutdown/Drop 触发时立即退出并释放弱引用计数。
+            let sample_task = tokio::task::spawn_blocking(move || {
+                sys.refresh_cpu_all();
+                sys.refresh_memory();
+                // 刷新当前进程信息（跨平台：Linux / macOS / Windows 均可用）
+                if let Some(pid) = current_pid {
+                    sys.refresh_processes_specifics(
+                        sysinfo::ProcessesToUpdate::Some(&[pid]),
+                        true,
+                        sysinfo::ProcessRefreshKind::nothing()
+                            .with_memory()
+                            .without_tasks(),
+                    );
+                }
+
+                let snapshot = SystemStatus {
+                    cpu_percent: sys.global_cpu_usage(),
+                    total_memory_mb: sys.total_memory() / 1024 / 1024,
+                    used_memory_mb: sys.used_memory() / 1024 / 1024,
+                    // Process::memory() 返回 RSS 字节数，历史 *_mb 字段实际单位为 MiB。
+                    process_memory_mb: current_pid
+                        .and_then(|pid| sys.process(pid))
+                        .map(|p| p.memory() / 1024 / 1024)
+                        .unwrap_or(0),
+                    process_physical_memory_mb: process_physical_memory_bytes()
+                        .map(|n| n / 1024 / 1024),
+                    timestamp_secs: std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs(),
+                };
+                (sys, snapshot)
+            });
+
+            let sampled = tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => return,
+                result = sample_task => result,
+            };
+
+            let Ok((returned_sys, snapshot)) = sampled else {
+                return;
+            };
+            sys = returned_sys;
+
             let Some(status) = status.upgrade() else {
                 return;
             };
-
-            sys.refresh_cpu_all();
-            sys.refresh_memory();
-            // 刷新当前进程信息（跨平台：Linux / macOS / Windows 均可用）
-            if let Some(pid) = current_pid {
-                sys.refresh_processes_specifics(
-                    sysinfo::ProcessesToUpdate::Some(&[pid]),
-                    true,
-                    sysinfo::ProcessRefreshKind::nothing()
-                        .with_memory()
-                        .without_tasks(),
-                );
-            }
-
-            let total_mem_mb = sys.total_memory() / 1024 / 1024;
-            let used_mem_mb = sys.used_memory() / 1024 / 1024;
-            let cpu_percent = sys.global_cpu_usage();
-            // Process::memory() 返回 RSS 字节数，历史 *_mb 字段实际单位为 MiB。
-            let process_mem_mb = current_pid
-                .and_then(|pid| sys.process(pid))
-                .map(|p| p.memory() / 1024 / 1024)
-                .unwrap_or(0);
-            let process_physical_mem_mb = process_physical_memory_bytes().map(|n| n / 1024 / 1024);
-
-            let mut s = status.write().unwrap();
-            s.cpu_percent = cpu_percent;
-            s.total_memory_mb = total_mem_mb;
-            s.used_memory_mb = used_mem_mb;
-            s.process_memory_mb = process_mem_mb;
-            s.process_physical_memory_mb = process_physical_mem_mb;
-            s.timestamp_secs = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
+            *status.write().unwrap_or_else(|e| e.into_inner()) = snapshot;
         }
     }
 }

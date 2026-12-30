@@ -22,7 +22,7 @@ use std::{
     collections::BTreeMap,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU8, AtomicU64, Ordering},
     },
 };
 use tokio::sync::{mpsc, oneshot};
@@ -49,7 +49,7 @@ pub(crate) struct UsageWriter {
     lost: Arc<AtomicU64>,
 }
 impl UsageWriter {
-    pub(crate) fn start(conn: DatabaseConnection, ai_ready: Arc<AtomicBool>) -> Arc<Self> {
+    pub(crate) fn start(conn: DatabaseConnection, ai_ready: Arc<AtomicU8>) -> Arc<Self> {
         let (tx, mut rx) = mpsc::channel(QUEUE_CAPACITY);
         let lost = Arc::new(AtomicU64::new(0));
         let worker_lost = lost.clone();
@@ -64,9 +64,12 @@ impl UsageWriter {
                         }
                         let result =
                             tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                                if !ai_ready.load(Ordering::Acquire) {
+                                if ai_ready.load(Ordering::Acquire)
+                                    != crate::db::AI_MODULE_INSTALLED
+                                {
                                     crate::db::migrations::ensure_ai_module(&conn).await?;
-                                    ai_ready.store(true, Ordering::Release);
+                                    ai_ready
+                                        .store(crate::db::AI_MODULE_INSTALLED, Ordering::Release);
                                 }
                                 insert(&conn, *event).await
                             })

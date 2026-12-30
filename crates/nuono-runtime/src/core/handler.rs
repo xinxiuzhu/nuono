@@ -1,5 +1,8 @@
-use std::sync::Arc;
-use tokio::sync::RwLock;
+use std::collections::HashSet;
+use std::sync::{
+    Arc, RwLock as StdRwLock,
+    atomic::{AtomicBool, Ordering},
+};
 use tracing::{debug, error, trace};
 
 use crate::core::{
@@ -34,8 +37,8 @@ pub struct EventHandler {
     pub api_client: Arc<crate::core::ApiClient>,
     /// 插件宿主（动态查询插件配置）
     pub plugin_host: Option<Arc<PluginHost>>,
-    pub global_blacklist: RwLock<Vec<String>>,
-    pub is_handle: RwLock<bool>,
+    pub global_blacklist: StdRwLock<HashSet<String>>,
+    pub is_handle: AtomicBool,
     status_command_slots: Arc<tokio::sync::Semaphore>,
     background_tasks: crate::core::RuntimeTasks,
 }
@@ -80,8 +83,8 @@ impl EventHandler {
             wait_manager,
             api_client,
             plugin_host: None,
-            global_blacklist: RwLock::new(Vec::new()),
-            is_handle: RwLock::new(true),
+            global_blacklist: StdRwLock::new(HashSet::new()),
+            is_handle: AtomicBool::new(true),
             status_command_slots: Arc::new(tokio::sync::Semaphore::new(64)),
             background_tasks: crate::core::RuntimeTasks::new(),
         }
@@ -107,15 +110,6 @@ impl EventHandler {
         match self.plugin_host.as_ref() {
             Some(host) => host.group_enablement_allows(plugin_name, group_id).await,
             None => true,
-        }
-    }
-
-    /// 获取插件配置（优先从 PluginHost 查询）
-    async fn get_plugin_cfg(&self, name: &str) -> Option<Arc<ServicePolicy>> {
-        if let Some(ref host) = self.plugin_host {
-            host.get_plugin_config(name).await
-        } else {
-            None
         }
     }
 
@@ -147,8 +141,36 @@ impl EventHandler {
         domain: Option<&crate::domain::DomainEvent>,
         locale: nuono_app::localization::LocaleContext,
     ) -> Result<HandleResult> {
+        self.handle_event_with_context_and_permission(
+            bot_id,
+            event,
+            action_transport,
+            domain,
+            locale,
+            None,
+        )
+        .await
+    }
+
+    /// 供运行时阶段复用已评估发言者权限的内部入口，避免单条消息重复评估权限。
+    pub(crate) async fn handle_event_with_context_and_permission(
+        &self,
+        bot_id: i64,
+        event: &Value,
+        action_transport: Option<Arc<dyn crate::core::transport::ActionTransport>>,
+        domain: Option<&crate::domain::DomainEvent>,
+        locale: nuono_app::localization::LocaleContext,
+        cached_permission: Option<crate::core::permission::ActorPermission>,
+    ) -> Result<HandleResult> {
         crate::core::plugin_host::trigger_control::with_message_admission(
-            self.handle_event_admitted(bot_id, event, action_transport, domain, locale),
+            self.handle_event_admitted(
+                bot_id,
+                event,
+                action_transport,
+                domain,
+                locale,
+                cached_permission,
+            ),
         )
         .await
     }
@@ -160,8 +182,9 @@ impl EventHandler {
         action_transport: Option<Arc<dyn crate::core::transport::ActionTransport>>,
         domain: Option<&crate::domain::DomainEvent>,
         locale: nuono_app::localization::LocaleContext,
+        cached_permission: Option<crate::core::permission::ActorPermission>,
     ) -> Result<HandleResult> {
-        if !*self.is_handle.read().await {
+        if !self.is_handle.load(Ordering::Acquire) {
             return Ok(HandleResult {
                 matched: false,
                 blocked: false,
@@ -182,27 +205,35 @@ impl EventHandler {
 
         self.stats.record_receive(&bot_id.to_string(), &self_id);
 
-        // 2. 全局黑名单 + Banned 用户检查
+        // 2. 全局黑名单 + Banned 用户检查（同步哈希集合 O(1) 查找，零异步锁等待）
         {
-            let bl = self.global_blacklist.read().await;
-            if bl.contains(&user_id) {
-                return Ok(HandleResult {
-                    matched: false,
-                    blocked: true,
-                });
-            }
-            if let Some(ref gid) = group_id
-                && bl.contains(gid)
-            {
-                return Ok(HandleResult {
-                    matched: false,
-                    blocked: true,
-                });
+            let bl = self
+                .global_blacklist
+                .read()
+                .unwrap_or_else(|poison| poison.into_inner());
+            if !bl.is_empty() {
+                if bl.contains(&user_id) {
+                    return Ok(HandleResult {
+                        matched: false,
+                        blocked: true,
+                    });
+                }
+                if let Some(ref gid) = group_id
+                    && bl.contains(gid)
+                {
+                    return Ok(HandleResult {
+                        matched: false,
+                        blocked: true,
+                    });
+                }
             }
         }
 
-        // 3. 权限 —— 统一 5 档正序权限体系（Everyone < GroupAdmin < GroupOwner < BotAdmin < BotOwner）
-        let actor_permission = self.permission_manager.evaluate(event_value).await;
+        // 3. 权限 —— 统一 5 档正序权限体系（优先复用同条消息前序阶段已评估结果）
+        let actor_permission = match cached_permission {
+            Some(permission) => permission,
+            None => self.permission_manager.evaluate(event_value).await,
+        };
 
         if actor_permission.is_banned() {
             debug!(user = %user_id, "用户已被封禁，跳过处理");
@@ -215,7 +246,7 @@ impl EventHandler {
         let runtime_event = Event::with_domain(event_value, domain);
         let route_text = runtime_event.text_without_leading_bot_mention();
         // 插件 prefix 直接从剥离前导 @机器人 后的消息匹配；框架不再定义全局命令起始符。
-        let processed_text = route_text.trim().to_string();
+        let processed_text = route_text.trim();
         let message_route = match &self.plugin_host {
             Some(host) => Some(host.message_route(route_text).await),
             None => None,
@@ -223,40 +254,46 @@ impl EventHandler {
 
         debug!("🔍 处理消息: raw_text='{}'", raw_text);
 
-        // 6. 触发器匹配 + 双层过滤
-        let all_triggers = self.trigger_registry.get_all_triggers();
+        // 6. 触发器匹配 + 双层过滤（直接遍历预解析只读快照，零 Vec 克隆与零 DashMap 查找）
+        let all_triggers = self.trigger_registry.dispatch_snapshot();
         trace!("📋 触发器数量: {}", all_triggers.len());
         let mut matches: Vec<TriggerResult> = Vec::new();
+        let plugin_configs = self
+            .plugin_host
+            .as_ref()
+            .map(|host| host.plugin_configs_snapshot());
+        let is_private = runtime_event.is_private();
 
-        // 群级开关的本轮结论按插件名记一次，避免同一插件的多个触发器重复解析配置。
-        let mut group_enablement: std::collections::HashMap<String, bool> =
+        // 群级开关与插件有效策略按插件名记一次，避免同一插件的多个触发器重复解析配置。
+        let mut group_enablement: std::collections::HashMap<&str, bool> =
+            std::collections::HashMap::new();
+        let mut resolved_plugin_cfgs: std::collections::HashMap<&str, Option<Arc<ServicePolicy>>> =
             std::collections::HashMap::new();
 
-        for trigger in &all_triggers {
-            if !super::interaction::allows_plugin(trigger.plugin_name.as_deref()) {
+        for entry in all_triggers.iter() {
+            let trigger = &entry.trigger;
+            let plugin_name = trigger.plugin_name.as_deref();
+            if !super::interaction::allows_plugin(plugin_name) {
                 continue;
             }
             // 显式插件入口只归属对应插件；空前缀规则或无归属规则不能抢走消息。
             if let Some(route) = &message_route
                 && route.is_explicit()
-                && !trigger
-                    .plugin_name
-                    .as_deref()
-                    .is_some_and(|name| route.allows_plugin(name))
+                && !plugin_name.is_some_and(|name| route.allows_plugin(name))
             {
                 continue;
             }
-            let command_state = self.trigger_registry.command_for_trigger(trigger);
-            if let Some(cmd) = command_state.as_deref() {
+            let command_state = entry.command.as_deref();
+            if let Some(cmd) = command_state {
                 if !cmd.enabled {
                     debug!(trigger = %trigger.pattern, "命令已禁用，跳过触发器");
                     continue;
                 }
-                if !cmd.chat_scope.allows_event(runtime_event.is_private()) {
+                if !cmd.chat_scope.allows_event(is_private) {
                     debug!(
                         trigger = %trigger.pattern,
                         scope = cmd.chat_scope.as_str(),
-                        is_private = runtime_event.is_private(),
+                        is_private,
                         "当前聊天场景不在指令允许范围内，跳过触发器"
                     );
                     continue;
@@ -265,20 +302,32 @@ impl EventHandler {
 
             let mut plugin_cfg = None;
 
-            if let Some(ref plugin_name) = trigger.plugin_name {
-                if let Some(plugin) = self.get_plugin_cfg(plugin_name).await {
+            if let Some(plugin_name) = plugin_name {
+                let resolved = resolved_plugin_cfgs
+                    .entry(plugin_name)
+                    .or_insert_with(|| {
+                        plugin_configs.as_deref().and_then(|configs| {
+                            PluginHost::resolve_plugin_config_from_snapshot(configs, plugin_name)
+                        })
+                    })
+                    .clone();
+                if let Some(plugin) = resolved {
                     if !plugin.enabled {
                         debug!(plugin = %plugin_name, "插件已禁用，跳过触发器");
                         continue;
                     }
+                    // 优先用前缀裁剪：若该消息根本不匹配该插件的前缀，连群级开关和权限检查都无需做。
+                    if plugin.message_text(route_text).is_none() {
+                        continue;
+                    }
                     // 站点准入范围与群/个人自助开关统一在运行时配置快照里判定。
-                    let group_allows = match group_enablement.get(plugin_name.as_str()) {
+                    let group_allows = match group_enablement.get(plugin_name) {
                         Some(cached) => *cached,
                         None => {
                             let allowed = self
                                 .group_enablement_allows(plugin_name, group_id.as_deref())
                                 .await;
-                            group_enablement.insert(plugin_name.clone(), allowed);
+                            group_enablement.insert(plugin_name, allowed);
                             allowed
                         }
                     };
@@ -303,16 +352,14 @@ impl EventHandler {
                 }
             }
 
-            let trigger_ref = trigger.clone();
             let effective_required = command_state
-                .as_deref()
                 .map(|cmd| cmd.permission)
-                .or(trigger_ref.required_permission);
+                .or(trigger.required_permission);
             if let Some(required) = effective_required
                 && !actor_permission.has_permission(required)
             {
                 debug!(
-                    trigger = %trigger_ref.pattern,
+                    trigger = %trigger.pattern,
                     actor = ?actor_permission,
                     required = ?required,
                     "命令权限不足，跳过触发器"
@@ -321,13 +368,13 @@ impl EventHandler {
             }
             let candidate_text = match plugin_cfg.as_deref() {
                 Some(plugin) => plugin.message_text(route_text),
-                None => Some(route_text.trim()),
+                None => Some(processed_text),
             };
             if let Some(candidate_text) = candidate_text
-                && let Some(md) = trigger_ref.matches_event(&runtime_event, candidate_text)
+                && let Some(md) = trigger.matches_event(&runtime_event, candidate_text)
             {
                 matches.push(TriggerResult {
-                    trigger: trigger_ref.clone(),
+                    trigger: trigger.clone(),
                     match_data: md,
                     command_text: candidate_text.to_string(),
                 });

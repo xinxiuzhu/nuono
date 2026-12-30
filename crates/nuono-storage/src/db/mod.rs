@@ -89,8 +89,12 @@ pub use users::{NewUser, ROLE_ADMIN, ROLE_OWNER, ROLE_USER, STATUS_ACTIVE, STATU
 
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicU8, AtomicU64, Ordering},
 };
+
+pub(crate) const AI_MODULE_UNKNOWN: u8 = 0;
+pub(crate) const AI_MODULE_NOT_INSTALLED: u8 = 1;
+pub(crate) const AI_MODULE_INSTALLED: u8 = 2;
 
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, EntityTrait,
@@ -140,16 +144,22 @@ pub struct Database {
     backend: DbBackend,
     sqlite_lock: Option<SqliteDatabaseLock>,
     pg_lock: Option<DatabaseConnection>,
-    /// 可选 AI 模块（15 张 AI/Agent/陪伴表）是否已安装到本地库。
-    ai_module_ready: Arc<AtomicBool>,
+    /// 可选 AI 模块（15 张 AI/Agent/陪伴表）安装状态缓存（0=待探测，1=未安装，2=已安装）。
+    ai_module_ready: Arc<AtomicU8>,
     /// 有界、尽力写入的消息历史；所有 clone 共享准入与关闭状态。
     history: Arc<message_history::HistoryWriter>,
+    /// 供消息历史后台写入协程感知群组、机器人实例、会话与身份绑定变更的版本号。
+    history_lookup_epoch: Arc<AtomicU64>,
     pub(crate) ai_usage: Arc<crate::ai_usage::UsageWriter>,
     pub(crate) activity: Arc<crate::activity::ActivityWriter>,
     /// 密码哈希与校验等 CPU 密集型任务受独立的硬性并发准入池限制，所有 Database 克隆共享同一限流池。
     password_work: Arc<password_work::PasswordWorkPool>,
     /// 进程内有界 LRU 平台身份解析缓存，与所有 Database 克隆共享并在合并/转正/解绑后实时失效。
     pub(crate) identity_cache: Arc<crate::identity_resolver::IdentityCache>,
+    /// 进程内有界权限评估缓存（封禁名单快照 + 绑定账号角色负缓存），写操作提交后实时失效。
+    pub(crate) permission_cache: Arc<crate::permission_cache::PermissionCache>,
+    /// 进程内有界语言偏好缓存（支持默认语言负缓存），修改 `locale.pref.*` 后实时失效。
+    pub(crate) locale_cache: Arc<crate::localization::LocaleCache>,
     /// 进程内入站过滤规则与黑名单预编译快照缓存，写操作提交后主动失效。
     pub(crate) filter_cache: Arc<crate::filter_store::FilterCache>,
     /// 进程内插件控制面全站快照与稀疏目标覆盖缓存，写操作提交后主动失效。
@@ -173,26 +183,45 @@ impl Database {
         self.backend
     }
 
-    /// 检查可选 AI/Agent/陪伴模块表是否已安装。
+    /// 检查可选 AI/Agent/陪伴模块表是否已安装（同时缓存已安装与未安装状态，避免未装模块时反复查库）。
     pub async fn is_ai_module_installed(&self) -> Result<bool> {
-        if self.ai_module_ready.load(Ordering::Acquire) {
-            return Ok(true);
+        match self.ai_module_ready.load(Ordering::Acquire) {
+            AI_MODULE_INSTALLED => return Ok(true),
+            AI_MODULE_NOT_INSTALLED => return Ok(false),
+            _ => {}
         }
         let installed = migrations::is_ai_module_installed(&self.conn).await?;
-        if installed {
-            self.ai_module_ready.store(true, Ordering::Release);
-        }
+        self.ai_module_ready.store(
+            if installed {
+                AI_MODULE_INSTALLED
+            } else {
+                AI_MODULE_NOT_INSTALLED
+            },
+            Ordering::Release,
+        );
         Ok(installed)
     }
 
     /// 按需原子安装可选 AI/Agent/陪伴模块表（幂等、并发安全）。
     pub async fn ensure_ai_module(&self) -> Result<()> {
-        if self.ai_module_ready.load(Ordering::Acquire) {
+        if self.ai_module_ready.load(Ordering::Acquire) == AI_MODULE_INSTALLED {
             return Ok(());
         }
         migrations::ensure_ai_module(&self.conn).await?;
-        self.ai_module_ready.store(true, Ordering::Release);
+        self.ai_module_ready
+            .store(AI_MODULE_INSTALLED, Ordering::Release);
         Ok(())
+    }
+
+    /// 在后台删表后重置 AI 模块安装状态缓存，使下次查询重新探测数据库实际表结构。
+    pub(crate) fn reset_ai_module_state(&self) {
+        self.ai_module_ready
+            .store(AI_MODULE_UNKNOWN, Ordering::Release);
+    }
+
+    /// 递增消息历史写入协程的关联查找缓存版本号，确保群组/机器人/会话/身份变更立即反映到后续写入。
+    pub(crate) fn bump_history_lookup_epoch(&self) {
+        self.history_lookup_epoch.fetch_add(1, Ordering::AcqRel);
     }
 
     /// 开启一个写事务。
@@ -223,7 +252,12 @@ impl Database {
     pub async fn from_config(cfg: &DatabaseConfig) -> Result<Self> {
         let handles = connection::connect_and_migrate(cfg).await?;
 
-        let ai_module_ready = Arc::new(AtomicBool::new(handles.ai_installed));
+        let ai_module_ready = Arc::new(AtomicU8::new(if handles.ai_installed {
+            AI_MODULE_INSTALLED
+        } else {
+            AI_MODULE_NOT_INSTALLED
+        }));
+        let history_lookup_epoch = Arc::new(AtomicU64::new(1));
         tracing::debug!(backend = ?handles.backend, ai_installed = handles.ai_installed, "数据库初始化完成");
         Ok(Self {
             ai_usage: crate::ai_usage::UsageWriter::start(
@@ -231,9 +265,15 @@ impl Database {
                 ai_module_ready.clone(),
             ),
             activity: crate::activity::ActivityWriter::start(handles.conn.clone()),
-            history: message_history::HistoryWriter::start(handles.conn.clone()),
+            history: message_history::HistoryWriter::start(
+                handles.conn.clone(),
+                history_lookup_epoch.clone(),
+            ),
+            history_lookup_epoch,
             password_work: password_work::PasswordWorkPool::new(),
             identity_cache: crate::identity_resolver::IdentityCache::new(),
+            permission_cache: crate::permission_cache::PermissionCache::new(),
+            locale_cache: crate::localization::LocaleCache::new(),
             filter_cache: crate::filter_store::FilterCache::new(),
             plugin_control_plane: crate::plugin_control_plane::PluginControlPlaneCache::new(),
             group_cache: crate::groups::GroupCache::new(),
@@ -318,10 +358,15 @@ impl Database {
 
     #[tracing::instrument(skip(self), fields(bot_id = %bot_id), err(Debug))]
     pub async fn update_bot_status(&self, bot_id: &str, status: &str) -> Result<()> {
-        self.timed("update_bot_status", "nuono_bot_instances", async {
-            crate::connections::upsert_reverse_ws_status(self, bot_id, status).await
-        })
-        .await
+        let res = self
+            .timed("update_bot_status", "nuono_bot_instances", async {
+                crate::connections::upsert_reverse_ws_status(self, bot_id, status).await
+            })
+            .await;
+        if res.is_ok() {
+            self.bump_history_lookup_epoch();
+        }
+        res
     }
 
     #[tracing::instrument(skip(self), fields(bot_id = %bot_id), err(Debug))]
@@ -334,10 +379,15 @@ impl Database {
 
     #[tracing::instrument(skip(self), fields(bot_id = %bot_id), err(Debug))]
     pub async fn delete_bot(&self, bot_id: &str) -> Result<()> {
-        self.timed("delete_bot", "nuono_bot_instances", async {
-            crate::connections::delete_reverse_ws_bot(self, bot_id).await
-        })
-        .await
+        let res = self
+            .timed("delete_bot", "nuono_bot_instances", async {
+                crate::connections::delete_reverse_ws_bot(self, bot_id).await
+            })
+            .await;
+        if res.is_ok() {
+            self.bump_history_lookup_epoch();
+        }
+        res
     }
 
     #[tracing::instrument(skip(self, message), fields(bot_id = %bot_id, level), err(Debug))]
@@ -482,7 +532,11 @@ impl Database {
             Ok::<(), NuonoError>(())
         })
         .await?;
-        if key.starts_with("plugin.override_field_policy.") {
+        if key == "banned_users" {
+            self.permission_cache.invalidate_banned_users();
+        } else if key.starts_with(crate::localization::LOCALE_PREFIX) {
+            self.locale_cache.invalidate_all();
+        } else if key.starts_with("plugin.override_field_policy.") {
             self.invalidate_plugin_control_plane();
         }
         Ok(())
@@ -496,7 +550,11 @@ impl Database {
             set_global_config_on(self.orm(), key, &value),
         )
         .await?;
-        if key.starts_with("plugin.override_field_policy.") {
+        if key == "banned_users" {
+            self.permission_cache.invalidate_banned_users();
+        } else if key.starts_with(crate::localization::LOCALE_PREFIX) {
+            self.locale_cache.invalidate_all();
+        } else if key.starts_with("plugin.override_field_policy.") {
             self.invalidate_plugin_control_plane();
         }
         Ok(())

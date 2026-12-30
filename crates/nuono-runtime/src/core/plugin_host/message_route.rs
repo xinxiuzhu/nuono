@@ -128,7 +128,7 @@ impl PluginMessageRoute {
 }
 
 impl PluginHost {
-    /// 重建前缀路由只读快照表（在 `plugin_registry` 变更后同步刷新）。
+    /// 重建前缀路由与策略配置只读快照表（在 `plugin_registry` 变更后同步刷新）。
     pub(super) fn refresh_prefix_route_table(
         &self,
         registry: &HashMap<String, Arc<ServicePolicy>>,
@@ -138,6 +138,10 @@ impl PluginHost {
             .prefix_route_table
             .write()
             .unwrap_or_else(|poison| poison.into_inner()) = next;
+        *self
+            .sync_plugin_configs
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner()) = Arc::new(registry.clone());
     }
 
     /// 按最长非空前缀认领消息。停用插件仍保留前缀，避免命令落入其他插件。

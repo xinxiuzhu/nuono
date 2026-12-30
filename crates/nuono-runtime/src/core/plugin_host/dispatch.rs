@@ -230,82 +230,96 @@ impl PluginHost {
             return PluginProcessResult::new(None, evt.reply_text(message));
         }
         let plugins = self.plugin_snapshot().await;
+        let plugin_configs = self.plugin_configs_snapshot();
+        let installed_meta = self.installed_meta_snapshot();
+        let is_message = evt.post_type() == "message";
+        let is_unprefixed = matches!(route, PluginMessageRoute::Unprefixed);
         for invocation in &plugins {
-            // 在排队获取该插件的实例锁之前，先利用句柄上缓存的插件名快速完成路由过滤。
-            if !crate::core::interaction::allows_plugin(Some(invocation.name()))
-                || !route.allows_plugin(invocation.name())
-            {
+            let name = invocation.name();
+            // 在排队获取该插件的实例锁之前，先利用只读快照完成路由、策略、监听器与前缀快速裁剪。
+            if !crate::core::interaction::allows_plugin(Some(name)) || !route.allows_plugin(name) {
                 continue;
             }
-            let Some(plugin) = invocation.read().await else {
-                continue;
-            };
-            let Some(plugin_cfg) = self.get_plugin_config(plugin.name()).await else {
+            let Some(plugin_cfg) = Self::resolve_plugin_config_from_snapshot(&plugin_configs, name)
+            else {
                 continue;
             };
             if !Self::plugin_allows_event(&plugin_cfg, filter_ctx) {
                 continue;
             }
+            let matches_listener = is_message
+                && is_unprefixed
+                && installed_meta
+                    .get(name)
+                    .and_then(|meta| meta.message_listener.as_ref())
+                    .is_some_and(|listener| listener.matches(&evt));
+            let matched_body = if is_message && !matches_listener {
+                plugin_cfg.message_text(route_text)
+            } else {
+                None
+            };
+            // 对带显式前缀且未声明/未命中监听器的常规消息，不获取插件实例读锁直接跳过。
+            if is_message && !matches_listener && matched_body.is_none() {
+                continue;
+            }
+            let Some(plugin) = invocation.read().await else {
+                continue;
+            };
             // 插件声明的事件类别先于一切回调：不在类别内的事件连 on_event 都不进。
             if !plugin.event_filter().accepts(evt.post_type()) {
                 continue;
             }
             // 顺序有意：同步门先淘汰掉区域、权限、黑白名单不合的插件，剩下的才问群级开关。
-            // 命中缓存时这里是一次 DashMap 查找，热路径仍是零查询零文件读。
+            // 命中快照与运行时配置作用域时零锁等待零查询。
             if !self
-                .group_enablement_allows(plugin.name(), filter_ctx.group_id.as_deref())
+                .group_enablement_allows_with_meta(
+                    name,
+                    filter_ctx.group_id.as_deref(),
+                    &installed_meta,
+                )
                 .await
             {
                 continue;
             }
 
-            // 声明快照在加载时校验；不在热路径执行插件声明或重新编译正则。
-            let matches_listener = self
-                .installed_plugins
-                .read()
-                .await
-                .get(plugin.name())
-                .and_then(|info| info.message_listener.as_ref())
-                .is_some_and(|listener| listener.matches(&evt));
-            let listens = evt.post_type() == "message"
-                && matches!(route, PluginMessageRoute::Unprefixed)
-                && matches_listener
+            let listens = matches_listener
                 && self
-                    .auto_listening_allows(
-                        plugin.name(),
-                        &plugin_cfg,
-                        filter_ctx.group_id.as_deref(),
-                    )
+                    .auto_listening_allows(name, &plugin_cfg, filter_ctx.group_id.as_deref())
                     .await;
+            // 若命中了监听器但当前群/全局已关闭自动监听，再回落检查是否满足普通消息前缀入口。
+            let command_body = if !listens && is_message {
+                let Some(body) = matched_body.or_else(|| plugin_cfg.message_text(route_text))
+                else {
+                    continue;
+                };
+                Some(body)
+            } else {
+                None
+            };
             // 未声明监听器的空前缀插件也会经过 on_event，不能把每条普通聊天消息都算作它的触发准入；
             // 此处仅对已声明消息监听器或命中显式指令前缀的调用扣减准入配额，声明式的空前缀指令留到后续触发器匹配命中后再做准入检查。
-            let lease = if listens || (evt.post_type() == "message" && !route.prefix().is_empty()) {
-                match self.admit_plugin_message(plugin.name(), &evt) {
+            let lease = if listens || (is_message && !route.prefix().is_empty()) {
+                match self.admit_plugin_message(name, &evt) {
                     super::trigger_control::Admission::Granted(lease) => Some(lease),
                     super::trigger_control::Admission::Denied { .. } => continue,
                 }
             } else {
                 None
             };
-            let command_evt = if !listens && evt.post_type() == "message" {
-                let Some(body) = plugin_cfg.message_text(route_text) else {
-                    continue;
-                };
+            let command_evt = command_body.map(|body| {
                 Event::with_domain(event, domain)
                     .with_locale_context(locale)
                     .with_command_context(route.prefix(), body)
-            } else {
-                Event::with_domain(event, domain).with_locale_context(locale)
-            };
+            });
             let callback = if listens {
                 "on_message_listen"
             } else {
                 "on_event"
             };
-            if !crate::core::interaction::allows_plugin(Some(plugin.name())) {
+            if !crate::core::interaction::allows_plugin(Some(name)) {
                 continue;
             }
-            let metrics = self.diagnostic_metrics(plugin.name());
+            let metrics = self.diagnostic_metrics(name);
             let call = metrics.observe(
                 callback,
                 Self::call_with_catch(async {
@@ -313,13 +327,14 @@ impl PluginHost {
                         if let Some(event) = domain {
                             self.db.record_activity(
                                 event,
-                                plugin.name(),
+                                name,
                                 nuono_storage::activity::ActivityKind::Listener,
                             );
                         }
                         plugin.on_message_listen(&evt).await
                     } else {
-                        plugin.on_event(&command_evt).await
+                        let target_evt = command_evt.as_ref().unwrap_or(&evt);
+                        plugin.on_event(target_evt).await
                     }
                 }),
             );
@@ -435,7 +450,22 @@ impl PluginHost {
         plugin_name: &str,
         group_id: Option<&str>,
     ) -> bool {
-        if self.plugin_role(plugin_name).await.is_service() {
+        let installed_meta = self.installed_meta_snapshot();
+        self.group_enablement_allows_with_meta(plugin_name, group_id, &installed_meta)
+            .await
+    }
+
+    async fn group_enablement_allows_with_meta(
+        &self,
+        plugin_name: &str,
+        group_id: Option<&str>,
+        installed_meta: &HashMap<String, InstalledDispatchMeta>,
+    ) -> bool {
+        let is_service = match installed_meta.get(plugin_name) {
+            Some(meta) => meta.plugin_role.is_service(),
+            None => self.plugin_role(plugin_name).await.is_service(),
+        };
+        if is_service {
             return true;
         }
         if let Some(configuration) = nuono_plugin::config::runtime_configuration(plugin_name) {

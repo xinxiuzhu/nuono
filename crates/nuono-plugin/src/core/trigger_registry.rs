@@ -15,12 +15,33 @@ use std::sync::{Arc, RwLock as StdRwLock};
 use tokio::sync::RwLock;
 use tracing::{debug, error, info, warn};
 
+/// 预解析后的触发器派发快照项：将触发器与所属结构化命令绑定在一起，
+/// 热路径只需克隆一次 `Arc<[ResolvedTrigger]>` 即可遍历，免去逐条拼键与 `DashMap` 查找。
+#[derive(Clone)]
+pub struct ResolvedTrigger {
+    pub trigger: Arc<Trigger>,
+    pub command: Option<Arc<Command>>,
+}
+
+impl std::fmt::Debug for ResolvedTrigger {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResolvedTrigger")
+            .field("pattern", &self.trigger.pattern)
+            .field("trigger_type", &self.trigger.trigger_type)
+            .field("plugin_name", &self.trigger.plugin_name)
+            .field("has_command", &self.command.is_some())
+            .finish()
+    }
+}
+
 /// 触发器注册表，管理所有注册的触发器
 pub struct TriggerRegistry {
     /// 按 TriggerType 分类存储触发器
     triggers: DashMap<TriggerType, Vec<Arc<Trigger>>>,
     /// 结构化指令列表（用于帮助文档和 UI 展示）
     commands: DashMap<String, Arc<Command>>,
+    /// 按优先级预排序且已绑定命令运行态的只读派发快照（写时重建，读时仅克隆 `Arc`）。
+    dispatch_snapshot: StdRwLock<Arc<[ResolvedTrigger]>>,
     /// 插件当前正在注册命令/触发器。
     registration_scope: StdRwLock<Option<String>>,
     /// 触发器总数统计
@@ -42,9 +63,37 @@ impl TriggerRegistry {
         Self {
             triggers: DashMap::with_shard_amount(8),
             commands: DashMap::with_shard_amount(8),
+            dispatch_snapshot: StdRwLock::new(Arc::from([])),
             registration_scope: StdRwLock::new(None),
             trigger_count: RwLock::new(0),
         }
+    }
+
+    /// 返回当前只读触发器派发快照（零拷贝 `Arc` 克隆，已按优先级升序排好并预绑定命令状态）。
+    pub fn dispatch_snapshot(&self) -> Arc<[ResolvedTrigger]> {
+        self.dispatch_snapshot
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    fn rebuild_dispatch_snapshot(&self) {
+        let mut items: Vec<ResolvedTrigger> = Vec::new();
+        for bucket in self.triggers.iter() {
+            for trigger in bucket.value() {
+                let command = self.command_for_trigger(trigger);
+                items.push(ResolvedTrigger {
+                    trigger: trigger.clone(),
+                    command,
+                });
+            }
+        }
+        items.sort_by_key(|item| item.trigger.priority);
+        let snapshot: Arc<[ResolvedTrigger]> = Arc::from(items);
+        *self
+            .dispatch_snapshot
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner()) = snapshot;
     }
 
     /// 设置后续注册的默认插件归属。
@@ -80,9 +129,10 @@ impl TriggerRegistry {
                 group: command.group.clone(),
                 command_name: command.name.clone(),
             });
-            self.register(trigger);
+            self.register_without_snapshot(trigger);
         }
         self.commands.insert(key, Arc::new(command));
+        self.rebuild_dispatch_snapshot();
     }
 
     pub fn get_all_commands(&self) -> Vec<Arc<Command>> {
@@ -92,6 +142,8 @@ impl TriggerRegistry {
     pub fn toggle_command(&self, name: &str, enabled: bool) -> bool {
         if let Some(mut cmd) = self.commands.get_mut(name) {
             Arc::make_mut(cmd.value_mut()).enabled = enabled;
+            drop(cmd);
+            self.rebuild_dispatch_snapshot();
             return true;
         }
 
@@ -102,6 +154,9 @@ impl TriggerRegistry {
             }
             Arc::make_mut(entry.value_mut()).enabled = enabled;
             changed = true;
+        }
+        if changed {
+            self.rebuild_dispatch_snapshot();
         }
         changed
     }
@@ -116,6 +171,8 @@ impl TriggerRegistry {
         let key = Self::command_key(plugin_name, group, name);
         if let Some(mut cmd) = self.commands.get_mut(&key) {
             Arc::make_mut(cmd.value_mut()).enabled = enabled;
+            drop(cmd);
+            self.rebuild_dispatch_snapshot();
             return true;
         }
         false
@@ -162,7 +219,10 @@ impl TriggerRegistry {
         if let Some(scope) = patch.chat_scope {
             command.chat_scope = scope;
         }
-        Ok(entry.value().clone())
+        let updated = entry.value().clone();
+        drop(entry);
+        self.rebuild_dispatch_snapshot();
+        Ok(updated)
     }
 
     pub fn apply_disabled_commands(&self, plugin_name: &str, disabled_commands: &[String]) {
@@ -200,6 +260,7 @@ impl TriggerRegistry {
                 _ => command.declared_chat_scope,
             };
         }
+        self.rebuild_dispatch_snapshot();
     }
 
     pub fn command_config_key(group: Option<&str>, name: &str) -> String {
@@ -218,8 +279,7 @@ impl TriggerRegistry {
         )
     }
 
-    /// 注册一个触发器
-    pub fn register(&self, mut trigger: Trigger) {
+    fn register_without_snapshot(&self, mut trigger: Trigger) {
         if trigger.plugin_name.is_none() {
             trigger.plugin_name = self.current_registration_scope();
         }
@@ -241,29 +301,39 @@ impl TriggerRegistry {
         debug!("注册触发器: {:?} 模式: {}", trigger_type, pattern);
     }
 
+    /// 注册一个触发器
+    pub fn register(&self, trigger: Trigger) {
+        self.register_without_snapshot(trigger);
+        self.rebuild_dispatch_snapshot();
+    }
+
     /// 批量注册触发器
     pub fn register_all(&self, triggers: Vec<Trigger>) {
         for trigger in triggers {
-            self.register(trigger);
+            self.register_without_snapshot(trigger);
         }
+        self.rebuild_dispatch_snapshot();
     }
 
     /// 取消注册触发器（按模式）
     pub fn unregister(&self, trigger_type: TriggerType, pattern: &str) {
-        if let Some(mut triggers) = self.triggers.get_mut(&trigger_type) {
+        let removed = if let Some(mut triggers) = self.triggers.get_mut(&trigger_type) {
             let original_len = triggers.len();
             triggers.retain(|t| t.pattern != pattern);
-            let removed = original_len - triggers.len();
+            original_len - triggers.len()
+        } else {
+            0
+        };
 
-            if removed > 0 {
-                if let Ok(mut count) = self.trigger_count.try_write() {
-                    *count = count.saturating_sub(removed);
-                }
-                info!(
-                    "取消注册 {} 个触发器: {:?} 模式: {}",
-                    removed, trigger_type, pattern
-                );
+        if removed > 0 {
+            if let Ok(mut count) = self.trigger_count.try_write() {
+                *count = count.saturating_sub(removed);
             }
+            self.rebuild_dispatch_snapshot();
+            info!(
+                "取消注册 {} 个触发器: {:?} 模式: {}",
+                removed, trigger_type, pattern
+            );
         }
     }
 
@@ -289,16 +359,21 @@ impl TriggerRegistry {
             self.commands.remove(key);
         }
 
-        if total_removed > 0 {
-            if let Ok(mut count) = self.trigger_count.try_write() {
+        if total_removed > 0 || removed_commands > 0 {
+            if total_removed > 0
+                && let Ok(mut count) = self.trigger_count.try_write()
+            {
                 *count = count.saturating_sub(total_removed);
             }
-            info!(
-                plugin = %plugin_name,
-                removed = total_removed,
-                removed_commands,
-                "已按插件取消注册触发器与命令"
-            );
+            self.rebuild_dispatch_snapshot();
+            if total_removed > 0 {
+                info!(
+                    plugin = %plugin_name,
+                    removed = total_removed,
+                    removed_commands,
+                    "已按插件取消注册触发器与命令"
+                );
+            }
         }
         total_removed
     }
@@ -315,20 +390,17 @@ impl TriggerRegistry {
         let mut blocked = false;
         let mut handled = false;
 
-        let mut all_triggers: Vec<Arc<Trigger>> = Vec::new();
-        for entry in self.triggers.iter() {
-            all_triggers.extend(entry.value().iter().cloned());
-        }
-        all_triggers.sort_by_key(|t| t.priority);
+        let snapshot = self.dispatch_snapshot();
 
         let candidate_text = event.command_text();
         let is_private = event.is_private();
-        for trigger in all_triggers {
-            if let Some(command) = self.command_for_trigger(&trigger)
+        for entry in snapshot.iter() {
+            if let Some(command) = entry.command.as_deref()
                 && (!command.enabled || !command.chat_scope.allows_event(is_private))
             {
                 continue;
             }
+            let trigger = &entry.trigger;
 
             if trigger.trigger_type == TriggerType::Message {
                 handled = true;
@@ -469,6 +541,7 @@ impl TriggerRegistry {
         if let Ok(mut count) = self.trigger_count.try_write() {
             *count = 0;
         }
+        self.rebuild_dispatch_snapshot();
         warn!("已清空所有触发器与命令");
     }
 

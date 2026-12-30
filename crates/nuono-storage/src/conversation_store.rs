@@ -261,7 +261,11 @@ pub async fn archive_conversation(db: &Database, conversation_id: &str) -> Resul
         .filter(conversations::Column::Status.eq(CONVERSATION_STATUS_ACTIVE))
         .exec(db.orm())
         .await?;
-    Ok(result.rows_affected > 0)
+    let archived = result.rows_affected > 0;
+    if archived {
+        db.bump_history_lookup_epoch();
+    }
+    Ok(archived)
 }
 
 /// 按归属用户与平台列出活跃会话（用于 Web 端侧边栏历史对话列表）。
