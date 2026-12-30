@@ -70,8 +70,8 @@ async fn save_database_settings(
     Json(body): Json<SaveDatabaseConnection>,
 ) -> Response {
     let _restore = state.restore_lock.lock().await;
-    if std::fs::symlink_metadata(state.paths.data.join(crate::backup::RESTORE_MARKER)).is_ok()
-        || crate::backup::transfer::is_pending(&state.paths.data)
+    if std::fs::symlink_metadata(state.paths.data.join(nuono_backup::RESTORE_MARKER)).is_ok()
+        || nuono_backup::transfer::is_pending(&state.paths.data)
     {
         return reply(Err(NuonoError::Conflict(
             "已有恢复请求等待重启，请完成恢复后再修改数据库连接。".into(),

@@ -459,8 +459,9 @@ pub(crate) async fn load_remote(
     github_mirror: Option<&str>,
     proxy_url: Option<&str>,
     refresh: bool,
-) -> crate::operation_error::Result<CatalogSnapshot> {
-    validate_https_url(index_url).map_err(crate::operation_error::OperationError::conflict)?;
+) -> nuono_backup::operation_error::Result<CatalogSnapshot> {
+    validate_https_url(index_url)
+        .map_err(nuono_backup::operation_error::OperationError::conflict)?;
     let path = cache_path(root, index_url);
     let (cached, cache_warning) = match read_cache(&path).await {
         Ok(cached) => (cached, None),
@@ -491,7 +492,7 @@ pub(crate) async fn load_remote(
                 None => error,
             };
             stale_snapshot(cached, error, refresh)
-                .map_err(crate::operation_error::OperationError::upstream)
+                .map_err(nuono_backup::operation_error::OperationError::upstream)
         }
     }
 }

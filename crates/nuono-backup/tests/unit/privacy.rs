@@ -1,6 +1,6 @@
 use super::*;
 use nuono_app::companion_data::{CompanionDeletion, DeletionKind};
-use nuono_runtime::service::privacy_journal::PrivacyJournal;
+use nuono_storage::privacy_journal::PrivacyJournal;
 
 #[tokio::test]
 async fn managed_restore_replays_deletions_before_clearing_pending_marker() {
@@ -8,15 +8,13 @@ async fn managed_restore_replays_deletions_before_clearing_pending_marker() {
     let data = root.path();
     std::fs::create_dir_all(data.join(BACKUP_DIR)).unwrap();
     let url = format!("sqlite://{}?mode=rwc", data.join("runtime.db").display());
-    let config = nuono_runtime::config::DatabaseConfig {
+    let config = nuono_storage::config::DatabaseConfig {
         url: url.clone(),
         max_connections: 2,
     };
-    let db = nuono_runtime::db::Database::from_config(&config)
-        .await
-        .unwrap();
+    let db = nuono_storage::Database::from_config(&config).await.unwrap();
     let user = db
-        .create_user(nuono_runtime::db::NewUser {
+        .create_user(nuono_storage::db::NewUser {
             username: "privacy-restore".into(),
             email: None,
             password: "restore-test-password".into(),
@@ -52,9 +50,7 @@ async fn managed_restore_replays_deletions_before_clearing_pending_marker() {
     .unwrap();
     assert!(apply_pending_restore(&url, data).await.unwrap().is_some());
     assert!(!data.join(RESTORE_MARKER).exists());
-    let restored = nuono_runtime::db::Database::from_config(&config)
-        .await
-        .unwrap();
+    let restored = nuono_storage::Database::from_config(&config).await.unwrap();
     assert!(
         restored
             .recent_ai_conversations(&scope, 20)

@@ -450,11 +450,11 @@ pub async fn handle_log_ws(
     debug!("[LogViewer] WebSocket 连接已建立");
 
     let (mut sender, mut receiver) = socket.split();
-    let mut broadcast_rx = nuono_runtime::telemetry::log_broadcast_subscribe();
+    let mut broadcast_rx = nuono_telemetry::log_broadcast_subscribe();
 
     // 先订阅实时日志广播、再读取最近 200 条缓存快照：快照序列化期间产生的新日志会留在广播队列中随后下发，
     // 前端日志页会按进程内递增的日志事件 ID 自动去重。
-    let entries = nuono_runtime::telemetry::get_recent_logs(200);
+    let entries = nuono_telemetry::get_recent_logs(200);
     debug!(count = entries.len(), "发送日志历史快照");
     let batch = serde_json::to_string(&entries).unwrap_or_default();
     if batch.is_empty()

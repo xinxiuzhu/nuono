@@ -25,6 +25,7 @@ pub mod persona;
 pub mod persona_card;
 
 pub mod clock;
+pub mod log_context;
 
 pub mod adapter;
 pub mod bot_instances;

@@ -3,11 +3,11 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use crate::error::{NuonoError, Result as NuonoResult};
 use anyhow::{Context, Result, bail};
+use nuono_error::{NuonoError, Result as NuonoResult};
 use serde::Serialize;
 
-use crate::telemetry::{self, FileLogSettings, active_log_file_name, is_log_file_name};
+use crate::{self as telemetry, FileLogSettings, active_log_file_name, is_log_file_name};
 
 const MAX_SCAN_BYTES: u64 = 1024 * 1024;
 const MAX_LINE_BYTES: usize = 64 * 1024;

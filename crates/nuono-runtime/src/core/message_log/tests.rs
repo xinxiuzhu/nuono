@@ -464,3 +464,260 @@ fn inbound_summary_marks_at_bot_and_renders_bot_and_member_mentions() {
         "[接收][onebot] 群(200) <= 小明(42): @机器人 帮助"
     );
 }
+
+#[derive(Clone, Default)]
+struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
+impl Capture {
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+impl std::io::Write for Capture {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Default)]
+struct RuntimeCapture(Arc<std::sync::Mutex<Vec<nuono_telemetry::RuntimeLogEvent>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for RuntimeCapture {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(nuono_telemetry::capture_runtime_event(event));
+    }
+}
+
+#[test]
+fn chat_console_is_concise_while_json_and_runtime_keep_diagnostic_fields() {
+    let received = inbound_summary(
+        &json!({
+            "post_type":"message", "message_type":"group", "group_id":100,
+            "user_id":7, "sender":{"card":"小明"}, "message_id":"m-1",
+            "raw_message":"你好",
+        }),
+        400,
+    )
+    .unwrap();
+    let sent = outbound_summary(
+        "onebot",
+        &json!({"action":"send_group_msg", "params":{"group_id":100,"message":"收到"}}),
+        400,
+    )
+    .unwrap();
+    let private = inbound_summary(
+        &json!({
+            "post_type":"message", "message_type":"private", "platform":"discord",
+            "channel_id":"dm-7", "user_id":7, "raw_message":"不会输出的私人正文",
+        }),
+        400,
+    )
+    .unwrap();
+    for ansi in [false, true] {
+        let console = Capture::default();
+        let console_writer = console.clone();
+        let json = Capture::default();
+        let json_writer = json.clone();
+        let runtime = RuntimeCapture::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .event_format(nuono_telemetry::ConsoleFormat::default())
+                    .with_ansi(ansi)
+                    .with_writer(move || console_writer.clone()),
+            )
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .json()
+                    .with_ansi(false)
+                    .with_writer(move || json_writer.clone()),
+            )
+            .with(runtime.clone());
+        tracing::subscriber::with_default(subscriber, || {
+            log_receive("42", &received);
+            log_send("42", &sent);
+            tracing::info!(target: "message_flow", bot_id = "42", plugin = "BetaPlugin",
+                trigger_type = "EventCommand", trigger = "自定义", propagation_stopped = true,
+                "[HANDLED] EventCommand 自定义，停止后续处理");
+            log_receive("42", &private);
+        });
+        let text = console.text();
+        assert_eq!(text.contains('\x1b'), ansi);
+        if ansi {
+            assert!(text.starts_with("\x1b[2m"), "时间应弱化显示");
+            assert!(text.contains("\x1b[34m[消息/接收]\x1b[0m"));
+            assert!(text.contains("\x1b[34m[消息/发送]\x1b[0m"));
+            assert!(text.contains("\x1b[36m[核心/分发]\x1b[0m"));
+        }
+        let plain = nuono_telemetry::strip_ansi_codes(&text);
+        let rows: Vec<_> = plain.lines().map(|line| &line[15..]).collect();
+        assert_eq!(
+            rows,
+            [
+                "[INFO]  [消息/接收] OneBot v11 · 群(100) · 小明(7): 你好",
+                "[INFO]  [消息/发送] OneBot v11 · 群(100)：收到（请求已发出）",
+                "[INFO]  [核心/分发] BetaPlugin · 已处理「自定义」，停止后续处理",
+                "[INFO]  [消息/接收] Discord · 私聊(dm-7) · [私人消息正文已隐藏]",
+            ]
+        );
+        assert!(!plain.contains("不会输出的私人正文"));
+        let records: Vec<serde_json::Value> = json
+            .text()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(records.len(), 4);
+        assert_eq!(records[0]["target"], "message_flow");
+        assert_eq!(records[0]["fields"]["message"], received.line);
+        assert_eq!(records[0]["fields"]["bot_id"], "42");
+        assert_eq!(records[0]["fields"]["direction"], "receive");
+        assert_eq!(records[0]["fields"]["platform"], "onebot");
+        assert_eq!(records[0]["fields"]["conversation_id"], "100");
+        assert_eq!(records[0]["fields"]["sender_id"], "7");
+        assert_eq!(records[0]["fields"]["message_id"], "m-1");
+        assert_eq!(records[0]["fields"]["content_length"], 2);
+        assert_eq!(records[0]["fields"]["truncated"], false);
+        assert_eq!(records[0]["fields"]["at_bot"], false);
+        assert_eq!(records[1]["fields"]["message"], sent.line);
+        assert_eq!(
+            records[2]["fields"]["message"],
+            "[HANDLED] EventCommand 自定义，停止后续处理"
+        );
+        assert_eq!(records[2]["fields"]["trigger_type"], "EventCommand");
+        assert_eq!(records[2]["fields"]["propagation_stopped"], true);
+        let runtime = runtime.0.lock().unwrap();
+        assert_eq!(runtime[0].message, received.line);
+        assert_eq!(runtime[0].bot_id, "42");
+        assert_eq!(runtime[0].fields["message_id"], "m-1");
+        assert_eq!(runtime[1].fields["direction"], "send");
+        assert_eq!(runtime[2].fields["trigger"], "自定义");
+        assert_eq!(runtime[3].fields["conversation_id"], "dm-7");
+        assert!(
+            !serde_json::to_string(&*runtime)
+                .unwrap()
+                .contains("不会输出的私人正文")
+        );
+    }
+}
+
+#[test]
+fn private_send_is_hidden_at_info_and_redacted_preview_is_shown_at_warn() {
+    let summary = outbound_summary(
+        "onebot",
+        &json!({
+            "action": "send_private_msg",
+            "params": {
+                "user_id": 17,
+                "message": "私聊报错复现 https://secret.test/a password=secret-token"
+            }
+        }),
+        400,
+    )
+    .unwrap();
+
+    let console = Capture::default();
+    let console_writer = console.clone();
+    let runtime = RuntimeCapture::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .event_format(nuono_telemetry::ConsoleFormat::default())
+                .with_ansi(false)
+                .with_writer(move || console_writer.clone()),
+        )
+        .with(runtime.clone());
+
+    tracing::subscriber::with_default(subscriber, || {
+        log_send_outcome("42", &summary, SendState::Submitted, None, None);
+        log_send_outcome(
+            "42",
+            &summary,
+            SendState::Failed,
+            Some("DemoPlugin"),
+            Some("network timeout"),
+        );
+    });
+
+    let text = console.text();
+    let rows: Vec<_> = text.lines().map(|line| &line[15..]).collect();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].contains("[INFO]"));
+    assert!(rows[0].contains("[私人消息正文已隐藏]"));
+    assert!(!rows[0].contains("私聊报错复现"));
+    assert!(rows[1].contains("[WARN]"));
+    assert!(rows[1].contains("OneBot v11 · 私聊(17)：私聊报错复现"));
+    assert!(rows[1].contains("[REDACTED]"));
+    assert!(rows[1].contains("[链接]"));
+    assert!(!rows[1].contains("secret-token"));
+    assert!(!rows[1].contains("secret.test"));
+
+    let runtime = runtime.0.lock().unwrap();
+    assert_eq!(runtime.len(), 2);
+    assert!(runtime[0].message.contains("[私人消息正文已隐藏]"));
+    assert!(!runtime[0].message.contains("私聊报错复现"));
+    assert!(runtime[1].message.contains("私聊报错复现"));
+    assert!(!runtime[1].message.contains("secret-token"));
+}
+
+#[test]
+fn web_chat_logs_render_with_web_platform_and_respect_level_privacy() {
+    let console = Capture::default();
+    let console_writer = console.clone();
+    let subscriber = tracing_subscriber::registry().with(
+        tracing_subscriber::fmt::layer()
+            .event_format(nuono_telemetry::ConsoleFormat::default())
+            .with_ansi(false)
+            .with_writer(move || console_writer.clone()),
+    );
+
+    tracing::subscriber::with_default(subscriber, || {
+        log_web_chat_receive("account:1", "admin(account:1)", Some("-1"), "私聊测试", 400);
+        log_web_chat_send(
+            "account:1",
+            "private",
+            SendState::Confirmed,
+            Some("Assistant"),
+            "正常回复",
+            None,
+            400,
+        );
+        log_web_chat_send(
+            "account:1",
+            "private",
+            SendState::Failed,
+            Some("AiChat"),
+            "网页故障复现 password=hidden-pass",
+            Some("upstream 502"),
+            400,
+        );
+    });
+
+    let text = console.text();
+    let rows: Vec<_> = text.lines().map(|line| &line[15..]).collect();
+    assert_eq!(rows.len(), 3);
+    assert!(rows[0].contains("[INFO]"));
+    assert!(rows[0].contains("[消息/接收] 网页对话 · 私聊(account:1) · [私人消息正文已隐藏]"));
+    assert!(!rows[0].contains("私聊测试"));
+
+    assert!(rows[1].contains("[INFO]"));
+    assert!(rows[1].contains("[消息/发送]"));
+    assert!(rows[1].contains("Assistant"));
+    assert!(rows[1].contains("网页对话 · 私聊(account:1) · [私人消息正文已隐藏]"));
+    assert!(!rows[1].contains("正常回复"));
+
+    assert!(rows[2].contains("[WARN]"));
+    assert!(rows[2].contains("网页对话 · 私聊(account:1)：网页故障复现"));
+    assert!(rows[2].contains("[REDACTED]"));
+    assert!(!rows[2].contains("hidden-pass"));
+    assert!(rows[2].contains("upstream 502"));
+}

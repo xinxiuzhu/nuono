@@ -18,7 +18,6 @@ pub mod localization;
 pub mod media;
 pub mod plugin;
 pub mod service;
-pub mod telemetry;
 
 pub use nuono_storage::entity;
 

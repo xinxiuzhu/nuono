@@ -506,20 +506,20 @@ impl NuonoConfig {
         }
     }
 
-    pub fn telemetry_config(&self) -> crate::telemetry::LogConfig {
+    pub fn telemetry_config(&self) -> nuono_telemetry::LogConfig {
         let outputs: std::collections::HashSet<_> = self
             .log
             .output
             .iter()
             .map(|output| output.trim().to_ascii_lowercase())
             .collect();
-        crate::telemetry::LogConfig {
-            level: crate::telemetry::normalize_filter(&self.log.level),
+        nuono_telemetry::LogConfig {
+            level: nuono_telemetry::normalize_filter(&self.log.level),
             console_output: outputs.contains("stdout") || outputs.contains("console"),
-            console_format: crate::telemetry::LogFormat::Compact,
+            console_format: nuono_telemetry::LogFormat::Compact,
             file_output: outputs.contains("file"),
             file_dir: PathBuf::from("logs"),
-            file_format: crate::telemetry::LogFormat::Json,
+            file_format: nuono_telemetry::LogFormat::Json,
             include_location: false,
             include_target: self.log.module,
             retention_days: self.log.retention_days,

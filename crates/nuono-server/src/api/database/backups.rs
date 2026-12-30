@@ -14,12 +14,8 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 
-use crate::{
-    AppState,
-    api::ApiResponse,
-    backup::{self, BackupFormat},
-    middleware::CallerIdentity,
-};
+use crate::{AppState, api::ApiResponse, middleware::CallerIdentity};
+use nuono_backup::{self as backup, BackupFormat};
 
 pub(super) fn router() -> axum::Router<AppState> {
     axum::Router::new()

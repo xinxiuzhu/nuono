@@ -3,7 +3,7 @@ use super::{
     OperationContext, StorePlugin, find_store_plugin, is_valid_commit, is_valid_repo_url, jobs,
     plugin_target, read_store_plugin, store_root,
 };
-use crate::operation_error::{OperationError as OpError, Result as OpResult};
+use nuono_backup::operation_error::{OperationError as OpError, Result as OpResult};
 use nuono_tooling::source_build::{self, SourcePlugin};
 use serde::{Deserialize, Serialize};
 use std::{path::Path as FsPath, time::Duration};
@@ -86,7 +86,7 @@ pub(crate) fn git_sync_with_network(
     network: &source_build::SourceNetwork,
 ) -> Result<String, String> {
     nuono_tooling::git::run_with_network(target, args, timeout, network).map_err(|error| {
-        let detail = nuono_runtime::telemetry::sanitize_file_line(error.stderr()).0;
+        let detail = nuono_telemetry::sanitize_file_line(error.stderr()).0;
         if detail.is_empty() {
             error.to_string()
         } else {
@@ -306,7 +306,7 @@ pub(crate) fn target_policy(
 }
 
 fn text_field(value: &str) -> String {
-    nuono_runtime::telemetry::sanitize_file_line(value)
+    nuono_telemetry::sanitize_file_line(value)
         .0
         .chars()
         .filter(|c| !c.is_control())

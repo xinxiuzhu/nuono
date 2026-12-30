@@ -506,7 +506,7 @@ fn installed_origin(target: &std::path::Path) -> Option<String> {
 fn append_local_store_plugins(
     root: &std::path::Path,
     plugins: &mut Vec<StorePlugin>,
-) -> crate::operation_error::Result<()> {
+) -> nuono_backup::operation_error::Result<()> {
     let directory = root.join("plugins_store");
     if !directory.is_dir() {
         return Ok(());
@@ -522,17 +522,17 @@ fn append_local_store_plugins(
         }
         let id = entry.file_name().to_string_lossy().to_string();
         if !is_valid_plugin_id(&id) {
-            return Err(crate::operation_error::OperationError::conflict(format!(
-                "商店插件 ID 无效: {id}"
-            )));
+            return Err(nuono_backup::operation_error::OperationError::conflict(
+                format!("商店插件 ID 无效: {id}"),
+            ));
         }
         if let Some(plugin) = read_store_plugin(&entry.path(), &id)? {
             if plugins.iter().any(|existing| {
                 existing.kind == plugin.kind && existing.id.eq_ignore_ascii_case(&id)
             }) {
-                return Err(crate::operation_error::OperationError::conflict(format!(
-                    "本地与远端商店插件 ID 冲突: {id}"
-                )));
+                return Err(nuono_backup::operation_error::OperationError::conflict(
+                    format!("本地与远端商店插件 ID 冲突: {id}"),
+                ));
             }
             plugins.push(plugin);
         }
@@ -544,7 +544,7 @@ fn append_local_store_plugins(
 pub(crate) async fn published_store_plugins(
     cfg: &nuono_runtime::config::PluginStoreConfig,
     force: bool,
-) -> crate::operation_error::Result<(Vec<StorePlugin>, bool, Option<String>)> {
+) -> nuono_backup::operation_error::Result<(Vec<StorePlugin>, bool, Option<String>)> {
     let root = store_root()?;
     let snapshot = crate::plugin_catalog::load_remote(
         &root,
@@ -563,7 +563,7 @@ pub(crate) async fn published_store_plugins(
     let warning = snapshot.warning;
     let plugins = tokio::task::spawn_blocking(move || {
         append_local_store_plugins(&root, &mut plugins)?;
-        Ok::<_, crate::operation_error::OperationError>(plugins)
+        Ok::<_, nuono_backup::operation_error::OperationError>(plugins)
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -693,8 +693,8 @@ fn collect_installed_extensions(
 }
 
 /// 读取本机已安装源码与运行中扩展列表（离线可用，不依赖远端商店索引）。
-pub(crate) async fn installed_extensions() -> crate::operation_error::Result<Vec<InstalledExtension>>
-{
+pub(crate) async fn installed_extensions()
+-> nuono_backup::operation_error::Result<Vec<InstalledExtension>> {
     let root = store_root()?;
     let source_available = jobs::source_root().is_ok();
     tokio::task::spawn_blocking(move || {
@@ -710,7 +710,7 @@ pub(crate) async fn installed_extensions() -> crate::operation_error::Result<Vec
 pub(crate) async fn store_catalog(
     cfg: &nuono_runtime::config::PluginStoreConfig,
     force: bool,
-) -> crate::operation_error::Result<StoreCatalog> {
+) -> nuono_backup::operation_error::Result<StoreCatalog> {
     let root = store_root()?;
     let source_available = jobs::source_root().is_ok();
     let (published, stale, warning) = published_store_plugins(cfg, force).await?;
@@ -1147,7 +1147,7 @@ async fn git_at(target: &std::path::Path, args: &[&str]) -> Result<std::process:
 fn successful_git(result: Result<std::process::Output, String>) -> Result<String, String> {
     let output = result?;
     if !output.status.success() {
-        return Err(nuono_runtime::telemetry::sanitize_file_line(
+        return Err(nuono_telemetry::sanitize_file_line(
             String::from_utf8_lossy(&output.stderr).trim(),
         )
         .0);

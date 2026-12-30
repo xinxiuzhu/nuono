@@ -1,12 +1,7 @@
 //! 插件商店扩展图标读取与缓存（优先本机源码，未安装时经商店网络配置代理拉取并落盘缓存）。
 use super::{find_store_plugin, readme::parse_github_repo, store_root};
-use crate::operation_error::{OperationError as OpError, Result as OpResult};
-use axum::{
-    body::Body,
-    http::{HeaderMap, HeaderValue, StatusCode, header},
-    response::Response,
-};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use nuono_backup::operation_error::{OperationError as OpError, Result as OpResult};
 use nuono_runtime::config::PluginStoreConfig;
 use nuono_tooling::source_build::{ICON_FILES, MAX_ICON_BYTES};
 use serde::{Deserialize, Serialize};
@@ -23,7 +18,7 @@ const PINNED_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const FLOATING_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 const MAX_CACHE_FILE_BYTES: u64 = (MAX_ICON_BYTES as u64) * 2 + 4096;
 
-/// 已校验的商店图标资源，可直接生成带安全响应头与缓存校验的 HTTP 响应。
+/// 已校验的商店图标资源（具体 HTTP 响应与缓存头组装由 `api` 层负责）。
 #[derive(Debug, Clone)]
 pub(crate) struct StoreIconAsset {
     pub content_type: &'static str,
@@ -32,7 +27,7 @@ pub(crate) struct StoreIconAsset {
 }
 
 impl StoreIconAsset {
-    fn from_bytes(content_type: &'static str, bytes: Vec<u8>) -> Option<Self> {
+    pub(crate) fn from_bytes(content_type: &'static str, bytes: Vec<u8>) -> Option<Self> {
         if !is_valid_icon_bytes(content_type, &bytes) {
             return None;
         }
@@ -42,47 +37,6 @@ impl StoreIconAsset {
             bytes,
             hash,
         })
-    }
-
-    pub(crate) fn response(&self, request: &HeaderMap) -> Response {
-        let etag = format!("\"{}\"", self.hash);
-        let unchanged = request.get_all(header::IF_NONE_MATCH).iter().any(|value| {
-            value.to_str().is_ok_and(|value| {
-                value.split(',').any(|candidate| {
-                    let candidate = candidate.trim();
-                    candidate == "*" || candidate.strip_prefix("W/").unwrap_or(candidate) == etag
-                })
-            })
-        });
-        let mut response = Response::new(if unchanged {
-            Body::empty()
-        } else {
-            Body::from(self.bytes.clone())
-        });
-        if unchanged {
-            *response.status_mut() = StatusCode::NOT_MODIFIED;
-        }
-        let headers = response.headers_mut();
-        headers.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static(self.content_type),
-        );
-        headers.insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
-        headers.insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("private, max-age=3600"),
-        );
-        headers.insert(
-            header::X_CONTENT_TYPE_OPTIONS,
-            HeaderValue::from_static("nosniff"),
-        );
-        if self.content_type == "image/svg+xml" {
-            headers.insert(
-                header::CONTENT_SECURITY_POLICY,
-                HeaderValue::from_static("sandbox; default-src 'none'; style-src 'unsafe-inline'"),
-            );
-        }
-        response
     }
 }
 
@@ -396,7 +350,6 @@ pub(crate) async fn load_icon(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::body::to_bytes;
 
     #[test]
     fn icon_validation_accepts_real_formats_and_rejects_html_error_pages() {
@@ -476,35 +429,5 @@ mod tests {
         let loaded = read_cached(&path, PINNED_CACHE_TTL).await.unwrap().unwrap();
         assert_eq!(loaded.content_type, "image/svg+xml");
         assert_eq!(loaded.bytes, asset.bytes);
-    }
-
-    #[tokio::test]
-    async fn svg_icon_response_sets_sandbox_csp_and_supports_etag_304() {
-        let asset = StoreIconAsset::from_bytes(
-            "image/svg+xml",
-            b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".to_vec(),
-        )
-        .unwrap();
-        let response = asset.response(&HeaderMap::new());
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.headers()[header::CONTENT_TYPE], "image/svg+xml");
-        assert_eq!(
-            response.headers()[header::X_CONTENT_TYPE_OPTIONS],
-            "nosniff"
-        );
-        assert!(
-            response.headers()[header::CONTENT_SECURITY_POLICY]
-                .to_str()
-                .unwrap()
-                .contains("sandbox")
-        );
-        let etag = response.headers()[header::ETAG].clone();
-        let body = to_bytes(response.into_body(), 1024).await.unwrap();
-        assert_eq!(body.as_ref(), asset.bytes.as_slice());
-
-        let mut req_headers = HeaderMap::new();
-        req_headers.insert(header::IF_NONE_MATCH, etag);
-        let not_modified = asset.response(&req_headers);
-        assert_eq!(not_modified.status(), StatusCode::NOT_MODIFIED);
     }
 }

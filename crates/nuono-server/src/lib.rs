@@ -9,14 +9,12 @@ mod admin;
 mod api;
 mod asset_uploads;
 mod background_tasks;
-mod backup;
 mod bootstrap;
 mod bot_instances;
 mod bot_qr_login;
 mod build_metadata;
 mod business_http;
 mod business_startup;
-mod database_operations;
 mod disabled_adapter;
 mod host_maintenance;
 mod http_locale;
@@ -24,7 +22,6 @@ mod http_server;
 mod interaction_ingress;
 mod maintenance;
 mod middleware;
-mod operation_error;
 pub mod operations;
 mod plugin_catalog;
 mod plugin_icons;
@@ -77,7 +74,7 @@ pub struct AppState {
     pub(crate) asset_uploads: Arc<asset_uploads::AssetUploads>,
     pub(crate) plugin_page_sessions: Arc<api::plugin_pages::PageSessions>,
     pub restore_lock: Arc<Mutex<()>>,
-    pub(crate) database_operations: Arc<database_operations::DatabaseOperations>,
+    pub(crate) database_operations: Arc<nuono_backup::database_operations::DatabaseOperations>,
     pub manager: Arc<ConnectionManager>,
     pub config: Arc<ConfigManager>,
     /// 在完成 bind 后发布，使运行时信息反映 CLI 覆盖与实际分配端口。

@@ -10,13 +10,15 @@ publish.workspace = true
 
 [features]
 default = ["postgres", "sqlite"]
-postgres = ["nuono-runtime/postgres"]
-sqlite = ["nuono-runtime/sqlite"]
+postgres = ["nuono-runtime/postgres", "nuono-backup/postgres"]
+sqlite = ["nuono-runtime/sqlite", "nuono-backup/sqlite"]
 # 按需链接内置 Obscura 无头浏览器引擎（供 AI 本机浏览器抓取与插件浏览器能力使用）。
 obscura = ["nuono-runtime/obscura", "nuono-plugin/obscura"]
 
 [dependencies]
 nuono-build-meta = { workspace = true }
+nuono-telemetry = { workspace = true }
+nuono-backup = { workspace = true, default-features = false }
 nuono-domain = { workspace = true }
 nuono-tooling = { workspace = true }
 nuono-adapter = { workspace = true }
@@ -78,13 +80,13 @@ mimalloc = { workspace = true }
 rand = { workspace = true }
 base64 = { workspace = true }
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }
-tar = "0.4.46"
-flate2 = "1"
+tar = { workspace = true }
+flate2 = { workspace = true }
 rpassword = "7"
 
 [target.'cfg(unix)'.dependencies]
 # 签名媒体按 NOFOLLOW 打开，防止签发后被换入的软链接改变实际读取目标。
-rustix = { version = "1.1.5", features = ["fs"] }
+rustix = { workspace = true }
 
 [dev-dependencies]
 nuono-adapter-fixture = { path = "../../xtask/fixtures/adapter-host" }

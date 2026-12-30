@@ -122,6 +122,9 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
         "nuono-agent",
         "nuono-storage",
         "nuono-error",
+        "nuono-telemetry",
+        "nuono-status-card",
+        "nuono-backup",
         "nuono-runtime",
         "nuono-build-meta",
         "nuono-server",
@@ -144,6 +147,9 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
     }
     let tooling_forbidden = BTreeSet::from([
         "nuono-build-meta",
+        "nuono-telemetry",
+        "nuono-status-card",
+        "nuono-backup",
         "nuono-runtime",
         "nuono-server",
         "nuono-storage",
@@ -171,9 +177,82 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
     prohibit(
         workspace,
         "nuono-runtime",
-        &BTreeSet::from(["nuono-tooling", "nuono-cli", "nuono-build-meta"]),
+        &BTreeSet::from([
+            "nuono-tooling",
+            "nuono-cli",
+            "nuono-build-meta",
+            "nuono-backup",
+            "nuono-canvas",
+            "tracing-appender",
+            "unicode-width",
+        ]),
         errors,
     );
+    // 独立领域子 crate 必须维持清晰的 DAG 边界，确保可与核心运行时并行编译且不反向耦合。
+    let telemetry_forbidden = BTreeSet::from([
+        "nuono-build-meta",
+        "nuono-storage",
+        "nuono-backup",
+        "nuono-status-card",
+        "nuono-runtime",
+        "nuono-server",
+        "nuono-agent",
+        "nuono-plugin",
+        "nuono-plugin-orm",
+        "nuono-host-ext",
+        "nuono-canvas",
+        "nuono-adapter",
+        "sea-orm",
+        "sqlx",
+        "axum",
+        "reqwest",
+    ]);
+    prohibit(workspace, "nuono-telemetry", &telemetry_forbidden, errors);
+    prohibit_chain(workspace, "nuono-telemetry", &telemetry_forbidden, errors);
+
+    let status_card_forbidden = BTreeSet::from([
+        "nuono-build-meta",
+        "nuono-storage",
+        "nuono-backup",
+        "nuono-telemetry",
+        "nuono-runtime",
+        "nuono-server",
+        "nuono-agent",
+        "nuono-plugin-orm",
+        "nuono-host-ext",
+        "nuono-adapter",
+        "sea-orm",
+        "sqlx",
+        "axum",
+    ]);
+    prohibit(
+        workspace,
+        "nuono-status-card",
+        &status_card_forbidden,
+        errors,
+    );
+    prohibit_chain(
+        workspace,
+        "nuono-status-card",
+        &status_card_forbidden,
+        errors,
+    );
+
+    let backup_forbidden = BTreeSet::from([
+        "nuono-runtime",
+        "nuono-server",
+        "nuono-status-card",
+        "nuono-plugin",
+        "nuono-plugin-orm",
+        "nuono-host-ext",
+        "nuono-agent",
+        "nuono-canvas",
+        "nuono-adapter",
+        "axum",
+        "reqwest",
+    ]);
+    prohibit(workspace, "nuono-backup", &backup_forbidden, errors);
+    prohibit_chain(workspace, "nuono-backup", &backup_forbidden, errors);
     let build_meta_allowed = BTreeSet::from(["serde", "sha2", "toml"]);
     prohibit(
         workspace,
@@ -427,6 +506,8 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
     for name in [
         "nuono-app",
         "nuono-agent",
+        "nuono-telemetry",
+        "nuono-status-card",
         "nuono-plugin",
         "nuono-plugin-orm",
         "nuono-canvas",
@@ -581,7 +662,12 @@ fn check_dependencies(workspace: &Workspace, errors: &mut Vec<String>) -> Result
         &BTreeSet::from(["axum", "tower", "tower-http", "libloading", "sqlx"]),
         errors,
     );
-    for name in ["nuono-server", "nuono-error", "nuono-storage"] {
+    for name in [
+        "nuono-server",
+        "nuono-error",
+        "nuono-storage",
+        "nuono-backup",
+    ] {
         prohibit(workspace, name, &BTreeSet::from(["sqlx"]), errors);
     }
     let macros_allowed = BTreeSet::from(["syn", "quote", "proc-macro2"]);
@@ -896,6 +982,9 @@ mod tests {
             "nuono-agent",
             "nuono-storage",
             "nuono-error",
+            "nuono-telemetry",
+            "nuono-status-card",
+            "nuono-backup",
             "nuono-runtime",
             "nuono-build-meta",
             "nuono-server",
@@ -918,7 +1007,27 @@ mod tests {
         for (name, dependencies) in [
             (
                 "nuono-runtime",
-                vec!["nuono-agent", "nuono-plugin", "nuono-ai-provider"],
+                vec![
+                    "nuono-agent",
+                    "nuono-plugin",
+                    "nuono-ai-provider",
+                    "nuono-telemetry",
+                    "nuono-status-card",
+                ],
+            ),
+            (
+                "nuono-telemetry",
+                vec!["nuono-domain", "nuono-app", "nuono-error"],
+            ),
+            ("nuono-status-card", vec!["nuono-canvas", "nuono-plugin"]),
+            (
+                "nuono-backup",
+                vec![
+                    "nuono-build-meta",
+                    "nuono-storage",
+                    "nuono-error",
+                    "nuono-tooling",
+                ],
             ),
             (
                 "nuono-agent",
@@ -934,7 +1043,10 @@ mod tests {
             ("nuono-cli", vec!["nuono-tooling"]),
             ("nuono-rag", vec!["nuono-ai"]),
             ("nuono-build-meta", vec!["serde", "sha2", "toml"]),
-            ("nuono-server", vec!["nuono-build-meta"]),
+            (
+                "nuono-server",
+                vec!["nuono-build-meta", "nuono-telemetry", "nuono-backup"],
+            ),
         ] {
             workspace.insert(
                 name.into(),
@@ -1143,6 +1255,42 @@ mod tests {
             serde_json::json!({"name": "nuono-host-ext", "kind": null}),
         );
         rejects(&bad_orm_host_ext, "nuono-plugin-orm", "nuono-host-ext");
+
+        let mut bad_backup_runtime = valid_workspace();
+        add_dependency(
+            &mut bad_backup_runtime,
+            "nuono-backup",
+            serde_json::json!({"name": "nuono-runtime", "kind": null}),
+        );
+        rejects(&bad_backup_runtime, "nuono-backup", "nuono-runtime");
+
+        let mut bad_telemetry_storage = valid_workspace();
+        add_dependency(
+            &mut bad_telemetry_storage,
+            "nuono-telemetry",
+            serde_json::json!({"name": "nuono-storage", "kind": null}),
+        );
+        rejects(&bad_telemetry_storage, "nuono-telemetry", "nuono-storage");
+
+        let mut bad_status_card_runtime = valid_workspace();
+        add_dependency(
+            &mut bad_status_card_runtime,
+            "nuono-status-card",
+            serde_json::json!({"name": "nuono-runtime", "kind": null}),
+        );
+        rejects(
+            &bad_status_card_runtime,
+            "nuono-status-card",
+            "nuono-runtime",
+        );
+
+        let mut bad_runtime_canvas = valid_workspace();
+        add_dependency(
+            &mut bad_runtime_canvas,
+            "nuono-runtime",
+            serde_json::json!({"name": "nuono-canvas", "kind": null}),
+        );
+        rejects(&bad_runtime_canvas, "nuono-runtime", "nuono-canvas");
     }
 
     #[test]

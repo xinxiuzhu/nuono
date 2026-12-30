@@ -18,7 +18,7 @@ use nuono_plugin::help::{
 };
 
 #[derive(Clone, Debug)]
-pub(super) struct StatusCard {
+pub struct StatusCard {
     pub appearance: HelpAppearance,
     pub background: Option<Vec<u8>>,
     pub background_blur: u8,
@@ -62,7 +62,7 @@ impl Default for StatusCard {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(super) struct InteractionBlock {
+pub struct InteractionBlock {
     pub dau: u64,
     pub yesterday_dau: u64,
     pub wau: u64,
@@ -70,7 +70,7 @@ pub(super) struct InteractionBlock {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(super) struct TodayScope {
+pub struct TodayScope {
     pub received: u64,
     pub sent: u64,
     pub commands: u64,
@@ -78,7 +78,7 @@ pub(super) struct TodayScope {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(super) struct CardDay {
+pub struct CardDay {
     pub label: String,
     pub interaction_dau: u64,
     /// 全部机器人当日发送量。
@@ -88,7 +88,7 @@ pub(super) struct CardDay {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct SystemVitals {
+pub struct SystemVitals {
     pub cpu_value: String,
     pub cpu_percent: Option<f32>,
     pub mem_value: String,
@@ -115,7 +115,7 @@ impl Default for SystemVitals {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(super) struct CallbackSummary {
+pub struct CallbackSummary {
     pub completed: u64,
     pub in_flight: u64,
     pub average_ms: f64,
@@ -123,13 +123,13 @@ pub(super) struct CallbackSummary {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(super) struct CardMetric {
+pub struct CardMetric {
     pub label: String,
     pub value: String,
 }
 
 #[derive(Clone, Debug, Default)]
-pub(super) struct CardPlugin {
+pub struct CardPlugin {
     pub name: String,
     pub metrics: Vec<CardMetric>,
     pub unavailable: bool,
@@ -389,7 +389,7 @@ impl Layout {
     }
 }
 
-pub(super) fn render(card: &StatusCard) -> Result<Image> {
+pub fn render(card: &StatusCard) -> Result<Image> {
     let layout = Layout::new(card);
     let custom_bg = card
         .background

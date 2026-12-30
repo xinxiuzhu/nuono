@@ -38,7 +38,7 @@ pub struct Assistant {
     foreground_waiting: Arc<DashSet<i64>>,
     privacy_blocked: Arc<DashSet<i64>>,
     streams: Arc<DashMap<i64, tokio::sync::broadcast::Sender<AssistantStreamEvent>>>,
-    journal: super::privacy_journal::PrivacyJournal,
+    journal: nuono_storage::privacy_journal::PrivacyJournal,
 }
 
 /// 网页对话实时流式事件：用于向当前账号推送增量草稿文本、工具执行进度与结束通知。
@@ -187,7 +187,7 @@ impl Assistant {
             foreground_waiting: Arc::new(DashSet::new()),
             privacy_blocked: Arc::new(DashSet::new()),
             streams: Arc::new(DashMap::with_shard_amount(8)),
-            journal: super::privacy_journal::PrivacyJournal::new(&paths.data),
+            journal: nuono_storage::privacy_journal::PrivacyJournal::new(&paths.data),
         }
     }
 

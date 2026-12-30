@@ -2,8 +2,8 @@
 //!
 //! 刚部署尚未到达首个预定时间窗口或主动关闭自动备份时，不视作系统故障；
 //! 仅在错过预定窗口超过宽限期或读取备份目录异常时发出告警。
-use crate::backup::{self, BackupFormat};
 use chrono::{DateTime, Local, Utc};
+use nuono_backup::{self as backup, BackupFormat};
 use nuono_runtime::config::BackupConfig;
 use serde::Serialize;
 use std::{io, path::Path};

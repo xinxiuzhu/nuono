@@ -1,12 +1,13 @@
 //! 需认证并记入审计日志的数据表记录增删改接口（客户端重试时可复用同一持久化操作 UUID 实现幂等）。
 use crate::api::input::{ApiJson as Json, ApiPath as Path};
-use crate::{AppState, api::ApiResponse, backup::RESTORE_MARKER, middleware::CallerIdentity};
+use crate::{AppState, api::ApiResponse, middleware::CallerIdentity};
 use axum::{
     Extension,
     extract::State,
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use nuono_backup::RESTORE_MARKER;
 use nuono_runtime::{
     db::{
         BatchMutationRequest, BatchMutationResult, MutationOperation, MutationRequest,
@@ -63,7 +64,7 @@ async fn batch(
     let result = tokio::time::timeout(std::time::Duration::from_secs(15), async {
         let _guard = state.restore_lock.lock().await;
         if state.paths.data.join(RESTORE_MARKER).exists()
-            || crate::backup::transfer::is_pending(&state.paths.data)
+            || nuono_backup::transfer::is_pending(&state.paths.data)
         {
             return Err(NuonoError::Conflict(
                 "数据库已安排恢复，请在重启完成后重新读取记录".into(),
@@ -100,7 +101,7 @@ async fn mutate(
     let result = tokio::time::timeout(std::time::Duration::from_secs(15), async {
         let _guard = state.restore_lock.lock().await;
         if state.paths.data.join(RESTORE_MARKER).exists()
-            || crate::backup::transfer::is_pending(&state.paths.data)
+            || nuono_backup::transfer::is_pending(&state.paths.data)
         {
             return Err(NuonoError::Conflict(
                 "数据库已安排恢复，请在重启完成后重新读取记录".into(),

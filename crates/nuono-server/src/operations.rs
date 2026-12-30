@@ -636,7 +636,7 @@ fn plugin_runtime_issues(
 
 fn backup_issues(data: &Path) -> Vec<HealthIssue> {
     let mut issues = Vec::new();
-    if data.join(crate::backup::RESTORE_MARKER).exists() {
+    if data.join(nuono_backup::RESTORE_MARKER).exists() {
         issues.push(issue(
             "restore-pending",
             "backup",
@@ -646,7 +646,7 @@ fn backup_issues(data: &Path) -> Vec<HealthIssue> {
             "/system/backups",
         ));
     }
-    if crate::backup::transfer::is_pending(data) {
+    if nuono_backup::transfer::is_pending(data) {
         issues.push(issue(
             "transfer-pending",
             "backup",
@@ -708,7 +708,7 @@ fn backup_issues(data: &Path) -> Vec<HealthIssue> {
         )),
     }
     // 整实例迁移由备份模块记录结果，读取失败也会明确提示。
-    match crate::backup::transfer::read_status(data) {
+    match nuono_backup::transfer::read_status(data) {
         Ok(Some(status)) if status.status == "failed" => issues.push(issue(
             "transfer-failed",
             "backup",

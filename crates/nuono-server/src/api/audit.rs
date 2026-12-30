@@ -208,7 +208,7 @@ pub async fn export_event_logs(
 fn safe_command_log(
     mut row: nuono_runtime::audit::CommandLogRecord,
 ) -> nuono_runtime::audit::CommandLogRecord {
-    row.command = nuono_runtime::telemetry::sanitize_file_line(&row.command).0;
+    row.command = nuono_telemetry::sanitize_file_line(&row.command).0;
     row
 }
 
@@ -217,7 +217,7 @@ fn safe_event_log(
 ) -> nuono_runtime::audit::EventLogRecord {
     row.data = row
         .data
-        .map(|data| nuono_runtime::telemetry::sanitize_file_line(&data).0);
+        .map(|data| nuono_telemetry::sanitize_file_line(&data).0);
     row
 }
 

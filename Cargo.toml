@@ -10,7 +10,10 @@ members = [
     "crates/nuono-rag",
     "crates/nuono-memory",
     "crates/nuono-error",
+    "crates/nuono-telemetry",
     "crates/nuono-storage",
+    "crates/nuono-backup",
+    "crates/nuono-status-card",
     "crates/nuono-runtime",
     "crates/nuono-build-meta",
     "crates/nuono-server",
@@ -136,6 +139,9 @@ quote = "1"
 
 # 适配器工具
 urlencoding = "2"
+tar = "0.4.46"
+flate2 = "1"
+rustix = { version = "1.1.5", features = ["fs"] }
 
 # Nuono 内部 crate
 nuono-domain = { path = "crates/nuono-domain" }
@@ -148,6 +154,9 @@ nuono-memory = { path = "crates/nuono-memory" }
 nuono-plugin = { path = "crates/nuono-plugin" }
 nuono-plugin-orm = { path = "crates/nuono-plugin-orm" }
 nuono-host-ext = { path = "crates/nuono-host-ext" }
+nuono-telemetry = { path = "crates/nuono-telemetry" }
+nuono-status-card = { path = "crates/nuono-status-card" }
+nuono-backup = { path = "crates/nuono-backup" }
 nuono-runtime = { path = "crates/nuono-runtime" }
 nuono-error = { path = "crates/nuono-error" }
 nuono-storage = { path = "crates/nuono-storage" }

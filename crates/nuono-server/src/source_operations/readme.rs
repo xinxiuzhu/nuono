@@ -1,7 +1,7 @@
 //! 插件商店扩展 README 说明文档与更新时间读取（优先本地源码，未安装时代理拉取远端并落盘缓存）。
 use super::{find_store_plugin, git, store_root};
-use crate::operation_error::{OperationError as OpError, Result as OpResult};
 use crate::plugin_catalog::validate_https_url;
+use nuono_backup::operation_error::{OperationError as OpError, Result as OpResult};
 use nuono_runtime::config::PluginStoreConfig;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

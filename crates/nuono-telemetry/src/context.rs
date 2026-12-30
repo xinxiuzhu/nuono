@@ -45,7 +45,7 @@ where
         mut writer: Writer<'_>,
         event: &Event<'_>,
     ) -> fmt::Result {
-        let Some(plugin) = nuono_plugin::core::log_context::current_plugin() else {
+        let Some(plugin) = nuono_app::log_context::current_plugin() else {
             return self.inner.format_event(ctx, writer, event);
         };
         let mut visitor = LogVisitor::default();

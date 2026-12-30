@@ -208,8 +208,8 @@ async fn run_once(
     let result = state
         .database_operations
         .run(state.restore_lock.clone(), async move {
-            if paths.data.join(crate::backup::RESTORE_MARKER).exists()
-                || crate::backup::transfer::is_pending(&paths.data)
+            if paths.data.join(nuono_backup::RESTORE_MARKER).exists()
+                || nuono_backup::transfer::is_pending(&paths.data)
             {
                 return Err(nuono_runtime::NuonoError::Conflict(
                     "已安排数据恢复，不能开始新的任务投递".into(),

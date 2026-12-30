@@ -1,10 +1,10 @@
 //! 服务启动组装与优雅停机流程（不包含具体 HTTP 路由处理或聊天平台协议解析）。
-use crate::{
-    AppState, Cli, api, backup, bot_instances, http_server, middleware::RateLimiter, startup,
-};
+use crate::{AppState, Cli, api, bot_instances, http_server, middleware::RateLimiter, startup};
 use axum::serve::ListenerExt;
 use metrics_exporter_prometheus::PrometheusBuilder;
-use nuono_runtime::{config::ConfigManager, core::ConnectionManager, db::Database, telemetry};
+use nuono_backup as backup;
+use nuono_runtime::{config::ConfigManager, core::ConnectionManager, db::Database};
+use nuono_telemetry as telemetry;
 use nuono_tooling::startup_progress;
 use std::{
     net::SocketAddr,
@@ -120,9 +120,7 @@ pub(crate) async fn async_main(cli: Cli) -> anyhow::Result<i32> {
     }
     db.register_deployment_assets(&external_assets).await?;
 
-    nuono_runtime::service::privacy_journal::PrivacyJournal::new(&paths.data)
-        .replay(&db)
-        .await?;
+    backup::PrivacyJournal::new(&paths.data).replay(&db).await?;
     let restart_receipt = crate::restart_receipt::load(&db).await;
     api::theme::initialize(&db, &paths).await?;
     info!(target: "nuono_storage", "数据库就绪：{}（连接及迁移完成，耗时 {:.2} 秒）",
@@ -347,7 +345,7 @@ pub(crate) async fn async_main(cli: Cli) -> anyhow::Result<i32> {
         asset_uploads: crate::asset_uploads::AssetUploads::new(),
         plugin_page_sessions: crate::api::plugin_pages::PageSessions::new(),
         restore_lock: Arc::new(Mutex::new(())),
-        database_operations: crate::database_operations::DatabaseOperations::new(),
+        database_operations: backup::database_operations::DatabaseOperations::new(),
         manager: manager.clone(),
         config: cfg_arc.clone(),
         listen_port: runtime_listen_port.clone(),

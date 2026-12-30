@@ -489,7 +489,7 @@ async fn update_config(
     match result {
         Ok(()) => {
             if let Some(level) = new_log_level
-                && let Err(e) = nuono_runtime::telemetry::reload_filter(&level)
+                && let Err(e) = nuono_telemetry::reload_filter(&level)
             {
                 tracing::error!(error = %e, "配置已保存，但日志级别即时应用失败");
                 return super::ApiReply::error(

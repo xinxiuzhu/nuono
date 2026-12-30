@@ -47,8 +47,8 @@ pub fn reset_password(config_path: &Path, username: &str, disable_two_factor: bo
         }
         let data = nuono_runtime::core::Paths::root().data;
         ensure!(
-            !data.join(crate::backup::RESTORE_MARKER).exists()
-                && !crate::backup::transfer::is_pending(&data),
+            !data.join(nuono_backup::RESTORE_MARKER).exists()
+                && !nuono_backup::transfer::is_pending(&data),
             "当前有待恢复的数据，请先完成或取消恢复，再重置管理员密码"
         );
         let db = Database::from_config(&config.database).await.map_err(|_| {

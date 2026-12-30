@@ -14,7 +14,7 @@ pub(crate) use submit::{
 };
 
 use super::{OperationContext, git};
-use crate::operation_error::{OperationError as OpError, Result as OpResult};
+use nuono_backup::operation_error::{OperationError as OpError, Result as OpResult};
 #[cfg(test)]
 use nuono_tooling::recovery::persist;
 use nuono_tooling::recovery::{
@@ -93,7 +93,7 @@ pub(super) fn sanitize_build_line(line: &str, secrets: &[String]) -> String {
     for secret in secrets {
         line = line.replace(secret, "[REDACTED]");
     }
-    nuono_runtime::telemetry::sanitize_file_line(&line).0
+    nuono_telemetry::sanitize_file_line(&line).0
 }
 
 pub(crate) fn log_output(directory: PathBuf, id: String) -> source_build::BuildOutput {
@@ -568,8 +568,8 @@ pub(crate) async fn dismiss(state: OperationContext, id: String) -> OpResult<Sto
 }
 
 pub(crate) async fn restart(state: OperationContext, id: String) -> OpResult<String> {
-    if crate::backup::transfer::is_pending(&state.data)
-        || state.data.join(crate::backup::RESTORE_MARKER).exists()
+    if nuono_backup::transfer::is_pending(&state.data)
+        || state.data.join(nuono_backup::RESTORE_MARKER).exists()
     {
         return Err(OpError::conflict("已有数据恢复安排，请按恢复流程重启"));
     }

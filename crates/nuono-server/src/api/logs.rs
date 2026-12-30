@@ -46,10 +46,10 @@ pub struct LogFileQuery {
 
 async fn files(
     State(state): State<AppState>,
-) -> crate::api::ApiReply<nuono_runtime::service::log_files::LogFileList> {
+) -> crate::api::ApiReply<nuono_telemetry::log_files::LogFileList> {
     let log_cfg = &state.config.snapshot().await.log;
-    nuono_runtime::telemetry::update_retention_policy(log_cfg.retention_days, log_cfg.max_total_mb);
-    match nuono_runtime::service::log_files::list_files().await {
+    nuono_telemetry::update_retention_policy(log_cfg.retention_days, log_cfg.max_total_mb);
+    match nuono_telemetry::log_files::list_files().await {
         Ok(files) => ApiResponse::ok(files),
         Err(error) => ApiResponse::from_err(&error),
     }
@@ -57,8 +57,8 @@ async fn files(
 
 async fn file_content(
     crate::api::input::ApiQuery(query): crate::api::input::ApiQuery<LogFileQuery>,
-) -> crate::api::ApiReply<nuono_runtime::service::log_files::LogFilePage> {
-    match nuono_runtime::service::log_files::read_content(
+) -> crate::api::ApiReply<nuono_telemetry::log_files::LogFilePage> {
+    match nuono_telemetry::log_files::read_content(
         query.name,
         query.before,
         query.limit.unwrap_or(200),
@@ -94,7 +94,7 @@ async fn download_file(
     UrlPath(name): UrlPath<String>,
     caller: Option<Extension<CallerIdentity>>,
 ) -> Response {
-    let file = match nuono_runtime::service::log_files::open_for_download(name.clone()).await {
+    let file = match nuono_telemetry::log_files::open_for_download(name.clone()).await {
         Ok(file) => file,
         Err(error) => return no_store_error(&error),
     };
@@ -130,7 +130,7 @@ async fn download_file(
 
     let (tx, rx) = tokio::sync::mpsc::channel::<std::io::Result<Vec<u8>>>(32);
     tokio::task::spawn_blocking(move || {
-        nuono_runtime::service::log_files::stream_sanitized_file(file, tx);
+        nuono_telemetry::log_files::stream_sanitized_file(file, tx);
     });
     let stream = futures::stream::unfold(rx, |mut rx| async move {
         let item = rx.recv().await?;
@@ -172,7 +172,7 @@ async fn delete_file(
         tracing::warn!(%error, "日志文件删除审计失败");
         return ApiResponse::internal("写入删除审计失败，日志文件已保留");
     }
-    let freed_bytes = match nuono_runtime::service::log_files::delete_file(name.clone()).await {
+    let freed_bytes = match nuono_telemetry::log_files::delete_file(name.clone()).await {
         Ok(bytes) => bytes,
         Err(error) => return ApiResponse::from_err(&error),
     };
@@ -196,14 +196,10 @@ pub struct LogQuery {
 }
 
 pub async fn list(
-    State(state): State<AppState>,
     crate::api::input::ApiQuery(query): crate::api::input::ApiQuery<LogQuery>,
-) -> crate::api::ApiReply<Vec<nuono_runtime::service::logs::LogRecord>> {
+) -> crate::api::ApiReply<Vec<nuono_telemetry::RuntimeLogEvent>> {
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
-    match nuono_runtime::service::logs::get_logs(&state.db, limit).await {
-        Ok(logs) => ApiResponse::ok(logs),
-        Err(e) => ApiResponse::from_err(&e),
-    }
+    ApiResponse::ok(nuono_telemetry::get_recent_logs(limit as usize))
 }
 
 #[derive(Debug, Serialize)]
@@ -231,7 +227,7 @@ fn preset_for(filter: &str) -> Option<String> {
 }
 
 async fn get_settings(State(state): State<AppState>) -> crate::api::ApiReply<LogSettings> {
-    let filter = nuono_runtime::telemetry::current_filter();
+    let filter = nuono_telemetry::current_filter();
     let log_cfg = &state.config.snapshot().await.log;
     ApiResponse::ok(LogSettings {
         preset: preset_for(&filter),
@@ -255,7 +251,7 @@ async fn update_settings(
             if trimmed.is_empty() {
                 return ApiResponse::bad_request("日志采集等级不能为空");
             }
-            if let Err(error) = nuono_runtime::telemetry::validate_filter(trimmed) {
+            if let Err(error) = nuono_telemetry::validate_filter(trimmed) {
                 return ApiResponse::bad_request(error);
             }
             Some(trimmed.to_string())
@@ -277,10 +273,10 @@ async fn update_settings(
         ));
     }
 
-    let _update_guard = nuono_runtime::telemetry::acquire_filter_update_lock().await;
-    let old_filter = nuono_runtime::telemetry::current_filter();
+    let _update_guard = nuono_telemetry::acquire_filter_update_lock().await;
+    let old_filter = nuono_telemetry::current_filter();
     if let Some(ref requested) = requested_filter
-        && let Err(error) = nuono_runtime::telemetry::reload_filter(requested)
+        && let Err(error) = nuono_telemetry::reload_filter(requested)
     {
         return ApiResponse::internal(error);
     }
@@ -304,13 +300,13 @@ async fn update_settings(
     };
     if let Err(error) = state.config.update_patch(patch).await {
         if requested_filter.is_some() {
-            let _ = nuono_runtime::telemetry::reload_filter(&old_filter);
+            let _ = nuono_telemetry::reload_filter(&old_filter);
         }
         return ApiResponse::from_err(&error);
     }
 
     let updated = &state.config.snapshot().await.log;
-    nuono_runtime::telemetry::update_retention_policy(updated.retention_days, updated.max_total_mb);
+    nuono_telemetry::update_retention_policy(updated.retention_days, updated.max_total_mb);
     let filter = requested_filter.unwrap_or(old_filter);
     ApiResponse::ok(LogSettings {
         preset: preset_for(&filter),

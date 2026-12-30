@@ -1,0 +1,35 @@
+[package]
+name = "nuono-telemetry"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Logging, console formatting, redaction, and log file management for Nuono"
+
+[dependencies]
+nuono-domain = { workspace = true }
+nuono-app = { workspace = true }
+nuono-error = { workspace = true }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt", "sync"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+anyhow = { workspace = true }
+regex = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+tracing-appender = { workspace = true }
+unicode-width = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+# 日志查看使用目录句柄和 NOFOLLOW，拒绝软链接与特殊文件。
+rustix = { workspace = true }
+
+[dev-dependencies]
+uuid = { workspace = true }
+
+[lints]
+workspace = true

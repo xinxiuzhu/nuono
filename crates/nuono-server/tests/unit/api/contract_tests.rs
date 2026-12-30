@@ -103,7 +103,7 @@ impl Fixture {
             asset_uploads: crate::asset_uploads::AssetUploads::new(),
             plugin_page_sessions: crate::api::plugin_pages::PageSessions::new(),
             restore_lock: Arc::new(Mutex::new(())),
-            database_operations: crate::database_operations::DatabaseOperations::new(),
+            database_operations: nuono_backup::database_operations::DatabaseOperations::new(),
             config,
             plugin_config,
             rate_limiter: Arc::new(crate::middleware::RateLimiter::new()),
@@ -429,7 +429,7 @@ async fn legacy_routes_distinguish_bad_input_missing_state_and_conflicts() {
 async fn backup_and_transfer_errors_preserve_files_and_use_json() {
     let f = Fixture::new(false).await;
     let name = "nuono_manual_backup_fixture.dump";
-    let directory = f.state.paths.data.join(crate::backup::BACKUP_DIR);
+    let directory = f.state.paths.data.join(nuono_backup::BACKUP_DIR);
     std::fs::create_dir_all(&directory).unwrap();
     let backup = directory.join(name);
     std::fs::write(&backup, b"SQLite format 3\0").unwrap();
@@ -475,8 +475,8 @@ async fn backup_and_transfer_errors_preserve_files_and_use_json() {
         assert_eq!(status.as_u16(), expected, "{method} {path}: {body}");
     }
     std::fs::write(
-        f.state.paths.data.join(crate::backup::RESTORE_MARKER),
-        serde_json::to_vec(&crate::backup::RestoreMarker {
+        f.state.paths.data.join(nuono_backup::RESTORE_MARKER),
+        serde_json::to_vec(&nuono_backup::RestoreMarker {
             source: std::fs::canonicalize(&backup)
                 .unwrap()
                 .to_string_lossy()
@@ -705,12 +705,12 @@ async fn closing_database_operations_rejects_backup_and_restore_routes_before_wr
         assert_eq!(body["success"], false);
         assert!(body["error"].as_str().unwrap().contains("服务正在关闭"));
     }
-    assert!(!f.state.paths.data.join(crate::backup::BACKUP_DIR).exists());
+    assert!(!f.state.paths.data.join(nuono_backup::BACKUP_DIR).exists());
     assert!(
         !f.state
             .paths
             .data
-            .join(crate::backup::RESTORE_MARKER)
+            .join(nuono_backup::RESTORE_MARKER)
             .exists()
     );
     assert!(f.state.manager.framework_control.last_signal().is_none());

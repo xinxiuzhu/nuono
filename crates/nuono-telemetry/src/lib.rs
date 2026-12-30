@@ -16,9 +16,25 @@ use tracing_subscriber::{
 
 mod console;
 mod context;
+pub mod log_files;
+
+pub use console::ConsoleFormat;
+
+/// 将一条 `tracing::Event` 采集为脱敏后的运行时日志事件（供下游格式化与集成测试复用）。
+pub fn capture_runtime_event(event: &tracing::Event<'_>) -> RuntimeLogEvent {
+    let mut visitor = LogVisitor::for_level(event.metadata().level());
+    event.record(&mut visitor);
+    visitor.fallback_message(event.metadata());
+    visitor.into_event(event.metadata())
+}
+
+/// 剥离字符串中的 ANSI 终端控制转义序列。
+pub fn strip_ansi_codes(text: &str) -> std::borrow::Cow<'_, str> {
+    ANSI_RE.replace_all(text, "")
+}
 
 /// 预留插件加载列表的名称列宽，分类标签和其他日志不参与对齐。
-pub(crate) fn register_console_plugin_names<'a>(names: impl IntoIterator<Item = &'a str>) {
+pub fn register_console_plugin_names<'a>(names: impl IntoIterator<Item = &'a str>) {
     console::register_plugin_names(&console::PLUGIN_NAMES, names);
 }
 
@@ -331,7 +347,7 @@ impl Default for LogVisitor {
 }
 
 impl LogVisitor {
-    pub(super) fn for_level(level: &tracing::Level) -> Self {
+    pub(crate) fn for_level(level: &tracing::Level) -> Self {
         Self {
             hide_private: !allows_private_preview(level),
             ..Self::default()
@@ -355,7 +371,7 @@ fn truncate_utf8(value: &str, max_bytes: usize) -> (String, bool) {
     (format!("{}…", &value[..end]), true)
 }
 
-pub(crate) fn redact_text(value: &str) -> String {
+pub fn redact_text(value: &str) -> String {
     redact_text_with_private_policy(value, true)
 }
 
@@ -521,7 +537,7 @@ impl LogVisitor {
 
     fn inherit_plugin_context(&mut self) {
         if self.explicit_plugin().is_none()
-            && let Some(plugin) = nuono_plugin::core::log_context::current_plugin()
+            && let Some(plugin) = nuono_app::log_context::current_plugin()
         {
             // 即使第三方依赖的日志字段已占满配额，也要优先保留 plugin 归属字段。
             if self.fields.len() >= LOG_FIELD_MAX_COUNT {
@@ -606,7 +622,7 @@ impl LogVisitor {
             message,
             summary,
             fields: self.fields,
-            timestamp: crate::clock::db_now(),
+            timestamp: nuono_app::clock::db_now(),
             truncated: self.truncated,
         };
 
@@ -733,6 +749,39 @@ impl Default for LogConfig {
     }
 }
 
+/// 通过软链接指向的目录不追着收紧权限，避免破坏部署者与其他服务共享目录的既有权限设置。
+#[cfg(unix)]
+fn restrict_private_dir(path: &std::path::Path) {
+    use std::{
+        fs, io,
+        os::unix::fs::{DirBuilderExt, PermissionsExt},
+    };
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() {
+                tracing::debug!(path = %path.display(), "私有日志目录是软链接，跳过权限收紧");
+                return;
+            }
+            if let Err(error) = fs::set_permissions(path, fs::Permissions::from_mode(0o700)) {
+                tracing::warn!(path = %path.display(), %error, "收紧私有日志目录权限失败");
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(true).mode(0o700);
+            if let Err(error) = builder.create(path) {
+                tracing::warn!(path = %path.display(), %error, "创建私有日志目录失败");
+            }
+        }
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "检查私有日志目录状态失败");
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn restrict_private_dir(_path: &std::path::Path) {}
+
 /// 仅接受按天生成的 YYYY-MM-DD.log 文件名。
 pub(crate) fn is_log_file_name(name: &str) -> bool {
     let Some(date) = name.strip_suffix(".log") else {
@@ -765,8 +814,8 @@ pub struct TelemetryGuard {
 /// - 自动清理过期日志
 ///
 /// # 示例
-/// ```
-/// use nuono_runtime::telemetry::{self, LogConfig};
+/// ```no_run
+/// use nuono_telemetry::{self as telemetry, LogConfig};
 ///
 /// telemetry::init(LogConfig::default());
 /// ```
@@ -776,7 +825,7 @@ pub fn init(mut cfg: LogConfig) -> TelemetryGuard {
     // 创建/收紧，挡住同机其他用户直接读文件。过期清理延后至数据库运行配置加载后执行，
     // 避免启动早期用默认留存天数误删用户配置保留更久的日志。
     if cfg.file_output {
-        crate::core::paths::restrict_private_dir(&cfg.file_dir);
+        restrict_private_dir(&cfg.file_dir);
     }
     // 接受部署时配置的目录软链接，但之后固定在它当时指向的实际目录。
     cfg.file_dir = cfg.file_dir.canonicalize().unwrap_or(cfg.file_dir);
@@ -1034,5 +1083,5 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/telemetry/privacy.rs"]
+#[path = "../tests/unit/privacy.rs"]
 mod privacy_tests;

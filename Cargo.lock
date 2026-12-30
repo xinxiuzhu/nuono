@@ -3620,6 +3620,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "nuono-backup"
+version = "0.0.30"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "flate2",
+ "futures",
+ "hex",
+ "nuono-app",
+ "nuono-build-meta",
+ "nuono-error",
+ "nuono-storage",
+ "nuono-tooling",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sysinfo",
+ "tar",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "nuono-build-meta"
 version = "0.0.30"
 dependencies = [
@@ -3810,11 +3838,12 @@ dependencies = [
  "nuono-host-ext",
  "nuono-plugin",
  "nuono-plugin-orm",
+ "nuono-status-card",
  "nuono-storage",
+ "nuono-telemetry",
  "rand 0.10.5",
  "regex",
  "reqwest 0.13.5",
- "rustix 1.1.6",
  "sea-orm",
  "serde",
  "serde_json",
@@ -3825,9 +3854,7 @@ dependencies = [
  "toml",
  "toml_edit",
  "tracing",
- "tracing-appender",
  "tracing-subscriber",
- "unicode-width",
  "url",
  "uuid",
 ]
@@ -3858,12 +3885,14 @@ dependencies = [
  "nuono-adapter-fixture",
  "nuono-agent",
  "nuono-app",
+ "nuono-backup",
  "nuono-build-meta",
  "nuono-canvas",
  "nuono-domain",
  "nuono-host-ext",
  "nuono-plugin",
  "nuono-runtime",
+ "nuono-telemetry",
  "nuono-tooling",
  "qrcode",
  "rand 0.10.5",
@@ -3887,6 +3916,15 @@ dependencies = [
  "url",
  "urlencoding",
  "uuid",
+]
+
+[[package]]
+name = "nuono-status-card"
+version = "0.0.30"
+dependencies = [
+ "anyhow",
+ "nuono-canvas",
+ "nuono-plugin",
 ]
 
 [[package]]
@@ -3915,6 +3953,27 @@ dependencies = [
  "toml",
  "tracing",
  "url",
+ "uuid",
+]
+
+[[package]]
+name = "nuono-telemetry"
+version = "0.0.30"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "nuono-app",
+ "nuono-domain",
+ "nuono-error",
+ "regex",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "unicode-width",
  "uuid",
 ]
 

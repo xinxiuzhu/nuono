@@ -1,5 +1,6 @@
 //! 宿主进程级周期性后台维护任务（记忆整理、历史压缩、过期会话与令牌清理、自动备份、审计日志留存清理）。
-use crate::{background_tasks::HostBackgroundTasks, backup};
+use crate::background_tasks::HostBackgroundTasks;
+use nuono_backup as backup;
 use nuono_runtime::{
     config::ConfigManager,
     core::{ConnectionManager, Paths},
@@ -155,8 +156,13 @@ pub(crate) fn start(
                     locked_round(&stop, &lock, || async {
                         // 一旦进入备份流程，绝不能用 select 中途取消该 Future：
                         // 必须等待 PostgreSQL 的 `pg_dump` 子进程或 SQLite 的备份连接完整结束后才能释放备份互斥锁。
+                        let policy = backup::BackupPolicy {
+                            interval_days: cfg.backup.interval_days,
+                            schedule_time: cfg.backup.schedule_time.clone(),
+                            keep_count: cfg.backup.keep_count,
+                        };
                         let result =
-                            backup::run_backup_cycle(&cfg.database.url, &data, &cfg.backup, anchor)
+                            backup::run_backup_cycle(&cfg.database.url, &data, &policy, anchor)
                                 .await;
                         match &result {
                             Ok(backup::BackupOutcome::Created(_))
@@ -248,15 +254,12 @@ pub(crate) fn start(
                     };
                     let retention_days = cfg.log.retention_days;
                     let max_total_mb = cfg.log.max_total_mb;
-                    nuono_runtime::telemetry::update_retention_policy(retention_days, max_total_mb);
+                    nuono_telemetry::update_retention_policy(retention_days, max_total_mb);
                     if (retention_days == 0 && max_total_mb == 0) || stop.is_cancelled() {
                         return;
                     }
-                    match nuono_runtime::service::log_files::cleanup_now(
-                        retention_days,
-                        max_total_mb,
-                    )
-                    .await
+                    match nuono_telemetry::log_files::cleanup_now(retention_days, max_total_mb)
+                        .await
                     {
                         Ok(report) if report.removed_files > 0 => info!(
                             removed_files = report.removed_files,

@@ -312,7 +312,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn http_deadline_does_not_abort_or_skip_confirmed_database_writes() {
-        let operations = crate::database_operations::DatabaseOperations::new();
+        let operations = nuono_backup::database_operations::DatabaseOperations::new();
         let lock = Arc::new(tokio::sync::Mutex::new(()));
         let (started, ready) = oneshot::channel();
         let (commit, committed) = oneshot::channel();
@@ -366,7 +366,7 @@ mod tests {
 
     #[tokio::test]
     async fn loopback_pending_body_closes_at_deadline_while_database_barrier_still_waits() {
-        let operations = crate::database_operations::DatabaseOperations::new();
+        let operations = nuono_backup::database_operations::DatabaseOperations::new();
         let lock = Arc::new(tokio::sync::Mutex::new(()));
         let (started, ready) = oneshot::channel();
         let (commit, committed) = oneshot::channel();

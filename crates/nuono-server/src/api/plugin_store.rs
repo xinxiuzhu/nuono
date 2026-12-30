@@ -8,6 +8,7 @@ pub use crate::source_operations::{
 };
 use crate::{AppState, api::ApiResponse};
 use axum::{
+    body::Body,
     extract::State,
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
@@ -104,6 +105,51 @@ async fn installed() -> crate::api::ApiReply<Vec<InstalledExtension>> {
     }
 }
 
+/// 将校验后的商店图标资源转换为带 ETag、缓存与 SVG 沙箱安全头的 HTTP 响应。
+fn store_icon_response(
+    asset: &source_operations::icon::StoreIconAsset,
+    request: &HeaderMap,
+) -> Response {
+    let etag = format!("\"{}\"", asset.hash);
+    let unchanged = request.get_all(header::IF_NONE_MATCH).iter().any(|value| {
+        value.to_str().is_ok_and(|value| {
+            value.split(',').any(|candidate| {
+                let candidate = candidate.trim();
+                candidate == "*" || candidate.strip_prefix("W/").unwrap_or(candidate) == etag
+            })
+        })
+    });
+    let mut response = Response::new(if unchanged {
+        Body::empty()
+    } else {
+        Body::from(asset.bytes.clone())
+    });
+    if unchanged {
+        *response.status_mut() = StatusCode::NOT_MODIFIED;
+    }
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(asset.content_type),
+    );
+    headers.insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=3600"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    if asset.content_type == "image/svg+xml" {
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("sandbox; default-src 'none'; style-src 'unsafe-inline'"),
+        );
+    }
+    response
+}
+
 async fn icon(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -111,7 +157,7 @@ async fn icon(
 ) -> Response {
     let cfg = state.config.snapshot().await;
     match source_operations::icon::load_icon(&id, &cfg.plugin_store).await {
-        Ok(Some(asset)) => asset.response(&headers),
+        Ok(Some(asset)) => store_icon_response(&asset, &headers),
         Ok(None) => {
             let mut response = StatusCode::NOT_FOUND.into_response();
             response.headers_mut().insert(
@@ -157,5 +203,41 @@ async fn check_installed(Path(id): Path<String>) -> crate::api::ApiReply<bool> {
     match plugin_target(&id) {
         Ok(target) => ApiResponse::ok(target.exists()),
         Err(error) => ApiResponse::bad_request(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+
+    #[tokio::test]
+    async fn svg_icon_response_sets_sandbox_csp_and_supports_etag_304() {
+        let asset = source_operations::icon::StoreIconAsset::from_bytes(
+            "image/svg+xml",
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".to_vec(),
+        )
+        .unwrap();
+        let response = store_icon_response(&asset, &HeaderMap::new());
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "image/svg+xml");
+        assert_eq!(
+            response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+            "nosniff"
+        );
+        assert!(
+            response.headers()[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap()
+                .contains("sandbox")
+        );
+        let etag = response.headers()[header::ETAG].clone();
+        let body = to_bytes(response.into_body(), 1024).await.unwrap();
+        assert_eq!(body.as_ref(), asset.bytes.as_slice());
+
+        let mut req_headers = HeaderMap::new();
+        req_headers.insert(header::IF_NONE_MATCH, etag);
+        let not_modified = store_icon_response(&asset, &req_headers);
+        assert_eq!(not_modified.status(), StatusCode::NOT_MODIFIED);
     }
 }

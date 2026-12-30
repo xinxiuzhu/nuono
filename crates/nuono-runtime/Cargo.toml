@@ -19,6 +19,8 @@ obscura = ["nuono-plugin/obscura"]
 nuono-adapter = { workspace = true }
 nuono-plugin = { workspace = true, features = ["image"] }
 nuono-host-ext = { workspace = true }
+nuono-telemetry = { workspace = true }
+nuono-status-card = { workspace = true }
 nuono-storage = { workspace = true, default-features = false }
 nuono-error = { workspace = true, features = ["database"] }
 nuono-domain = { workspace = true }
@@ -58,18 +60,12 @@ dashmap = { workspace = true }
 async-trait = { workspace = true }
 uuid = { workspace = true }
 base64 = { workspace = true }
-nuono-canvas = { workspace = true, features = ["text"] }
-unicode-width = { workspace = true }
 
 # WebSocket 与 OneBot
 http = { workspace = true }
 
 # HTTP 客户端
 reqwest = { workspace = true }
-
-# 日志与观测
-tracing-subscriber = { workspace = true }
-tracing-appender = { workspace = true }
 
 # 指标
 metrics = { workspace = true }
@@ -79,12 +75,10 @@ sysinfo = { workspace = true, features = ["system", "disk"] }
 
 [dev-dependencies]
 nuono-adapter-fixture = { path = "../../xtask/fixtures/adapter-host" }
+nuono-canvas = { workspace = true }
 nuono-plugin-orm = { workspace = true }
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "test-util"] }
-
-[target.'cfg(unix)'.dependencies]
-# 日志查看使用目录句柄和 NOFOLLOW，拒绝软链接与特殊文件。
-rustix = { version = "1.1.5", features = ["fs"] }
+tracing-subscriber = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # 读取当前进程由系统统计的 physical footprint，区别于 RSS。

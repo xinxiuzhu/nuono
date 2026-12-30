@@ -1,13 +1,14 @@
 //! 需认证并记入审计日志的非核心数据表批量删除与清空接口。
 
 use crate::api::input::ApiJson as Json;
-use crate::{AppState, api::ApiResponse, backup::RESTORE_MARKER, middleware::CallerIdentity};
+use crate::{AppState, api::ApiResponse, middleware::CallerIdentity};
 use axum::{
     Extension,
     extract::State,
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use nuono_backup::RESTORE_MARKER;
 use nuono_runtime::{
     db::{DropTablesRequest, DropTablesResult, TruncateTablesRequest, TruncateTablesResult},
     error::NuonoError,
@@ -30,7 +31,7 @@ async fn drop_tables(
     let result = tokio::time::timeout(std::time::Duration::from_secs(15), async {
         let _guard = state.restore_lock.lock().await;
         if state.paths.data.join(RESTORE_MARKER).exists()
-            || crate::backup::transfer::is_pending(&state.paths.data)
+            || nuono_backup::transfer::is_pending(&state.paths.data)
         {
             return Err(NuonoError::Conflict(
                 "数据库已安排恢复，请在重启完成后再执行删表操作".into(),
@@ -60,7 +61,7 @@ async fn truncate_tables(
     let result = tokio::time::timeout(std::time::Duration::from_secs(15), async {
         let _guard = state.restore_lock.lock().await;
         if state.paths.data.join(RESTORE_MARKER).exists()
-            || crate::backup::transfer::is_pending(&state.paths.data)
+            || nuono_backup::transfer::is_pending(&state.paths.data)
         {
             return Err(NuonoError::Conflict(
                 "数据库已安排恢复，请在重启完成后再执行清空操作".into(),

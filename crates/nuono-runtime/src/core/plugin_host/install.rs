@@ -35,7 +35,7 @@ impl PluginHost {
             &actual_storage,
         )
         .await?;
-        crate::telemetry::register_console_plugin_names(
+        nuono_telemetry::register_console_plugin_names(
             plan.candidates
                 .iter()
                 .map(|candidate| candidate.declaration.name.as_str())

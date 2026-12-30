@@ -16,7 +16,18 @@ use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, 
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+pub mod database_operations;
+pub mod operation_error;
 pub mod transfer;
+pub use nuono_storage::privacy_journal::PrivacyJournal;
+
+/// 自动定时备份策略参数（由宿主配置投影传入，使备份模块与运行时配置结构解耦）。
+#[derive(Debug, Clone)]
+pub struct BackupPolicy {
+    pub interval_days: u64,
+    pub schedule_time: String,
+    pub keep_count: u64,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RestoreMarker {
@@ -39,7 +50,7 @@ const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 const PG_DUMP_MAGIC: &[u8; 5] = b"PGDMP";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BackupFormat {
+pub enum BackupFormat {
     Sqlite,
     PostgresCustom,
 }
@@ -53,7 +64,7 @@ enum DatabaseKind {
     Postgres,
 }
 
-/// 复用 core 的 [`nuono_runtime::db::sqlite_database_path`]，不手写重复解析；
+/// 复用存储层的 [`nuono_storage::db::sqlite_database_path`]，不手写重复解析；
 /// 非 SQLite 连接串按 PostgreSQL 处理（格式错误由 pg 工具/连接阶段报错）。
 ///
 /// 先做 scheme 前缀判断，避免把其他后端的 URL 交给 SQLite 文件路径解析。
@@ -62,13 +73,13 @@ fn classify(database_url: &str) -> DatabaseKind {
     if !(lower.starts_with("sqlite:") || lower == ":memory:") {
         return DatabaseKind::Postgres;
     }
-    match nuono_runtime::db::sqlite_database_path(database_url) {
+    match nuono_storage::db::sqlite_database_path(database_url) {
         Ok(Some(path)) => DatabaseKind::SqliteFile(path),
         _ => DatabaseKind::SqliteMemory,
     }
 }
 
-pub(crate) fn detect_backup_format(path: &Path) -> Result<BackupFormat, String> {
+pub fn detect_backup_format(path: &Path) -> Result<BackupFormat, String> {
     use std::io::Read;
     let mut file = std::fs::File::open(path)
         .map_err(|e| format!("读取备份文件失败 ({}): {e}", path.display()))?;
@@ -104,7 +115,7 @@ pub fn validate_backup_filename(name: &str) -> bool {
 }
 
 /// 返回待恢复文件的真实路径；标记损坏时返回错误，清理操作必须保留现有备份。
-pub(crate) fn pending_restore_source(data_dir: &Path) -> Result<Option<PathBuf>, String> {
+pub fn pending_restore_source(data_dir: &Path) -> Result<Option<PathBuf>, String> {
     let marker = data_dir.join(RESTORE_MARKER);
     let metadata = match std::fs::symlink_metadata(&marker) {
         Ok(metadata) => metadata,
@@ -409,7 +420,7 @@ fn fsync_path(path: &Path) {
 /// （外部 SQLite 程序）仍连着目标库——切换 journal mode 需要整库独占，
 /// 任何其他连接都会让它 BUSY 失败。副作用是把目标切到 DELETE 模式，对即将被
 /// 换掉/换入的文件无害，启动连接 helper 会重新设回 WAL。Nuono 实例之间的互斥
-/// 由 sidecar 独占锁保证（见 [`nuono_runtime::db::SqliteDatabaseLock`] 的使用处），本探测只覆盖
+/// 由 sidecar 独占锁保证（见 [`nuono_storage::db::SqliteDatabaseLock`] 的使用处），本探测只覆盖
 /// 未协作客户端；文档要求外部 SQLite client 在恢复前关闭。
 async fn assert_no_other_sqlite_connection(path: &Path) -> Result<(), String> {
     let db = open_sqlite_snapshot(path, false, Duration::ZERO, Duration::from_secs(5))
@@ -436,11 +447,11 @@ async fn assert_no_other_sqlite_connection(path: &Path) -> Result<(), String> {
 /// 作用在副本上，不触碰 source 与旧 target；校验通过的副本随后**原样换入**目标
 /// 路径。`Database::shutdown` 关池并释放其共享 sidecar 锁，不留写批线程。
 async fn validate_restore_schema_compatibility(temp: &Path) -> Result<(), String> {
-    let cfg = nuono_runtime::config::DatabaseConfig {
+    let cfg = nuono_storage::config::DatabaseConfig {
         url: format!("sqlite://{}?mode=rwc", temp.display()),
         max_connections: 1,
     };
-    let db = nuono_runtime::Database::from_config(&cfg)
+    let db = nuono_storage::Database::from_config(&cfg)
         .await
         .map_err(|e| format!("备份与当前框架 schema 不兼容（迁移未通过，目标库未改动）: {e}"))?;
     db.shutdown()
@@ -502,7 +513,7 @@ fn companion_path(base: &Path, suffix: &str) -> PathBuf {
 ///    再用框架自身迁移验证 schema 兼容、checkpoint 收敛成自包含文件；任何失败
 ///    直接中止并清理全部临时文件，目标库保持原样；
 /// 2. 对目标库**无条件取 sidecar 独占锁并贯穿到换库结束**（Nuono 实例互斥，含
-///    目标尚不存在时的建库窗口；见 [`nuono_runtime::db::SqliteDatabaseLock`]，正常
+///    目标尚不存在时的建库窗口；见 [`nuono_storage::db::SqliteDatabaseLock`]，正常
 ///    Nuono 生命周期持共享锁），另用 journal-mode 探测兜底未协作的裸客户端
 ///    （见 [`assert_no_other_sqlite_connection`]）；
 /// 3. 旧库与 `-wal` / `-shm` 成组挪到保留文件（三者必须成组，避免旧 WAL 被新库
@@ -554,7 +565,7 @@ async fn sqlite_restore_database(database_url: &str, source: &Path) -> Result<()
     // Sidecar 独占锁无条件获取（目标不存在时同样要锁，堵住建库窗口）并持有到
     // 换库结束（guard drop 释放）：rename 前后不会再有正常 Nuono 实例拿到共享锁
     // 打开/创建该库。
-    let _exclusive = nuono_runtime::db::SqliteDatabaseLock::acquire_exclusive(&target)
+    let _exclusive = nuono_storage::db::SqliteDatabaseLock::acquire_exclusive(&target)
         .map_err(|e| format!("{e}；恢复已中止（目标数据库未改动）"))?;
     if target.exists()
         && let Err(e) = assert_no_other_sqlite_connection(&target).await
@@ -698,11 +709,8 @@ async fn pg_restore_database(database_url: &str, source: &Path) -> Result<(), St
 }
 
 /// 在托管数据库恢复完成前，重放不落明文内容的隐私删除日志（确保已注销/已删除的个人助手隐私数据不会因恢复旧备份而死灰复燃）。
-pub(crate) async fn replay_companion_deletions(
-    database_url: &str,
-    data_dir: &Path,
-) -> Result<(), String> {
-    let journal = nuono_runtime::service::privacy_journal::PrivacyJournal::new(data_dir);
+pub async fn replay_companion_deletions(database_url: &str, data_dir: &Path) -> Result<(), String> {
+    let journal = nuono_storage::privacy_journal::PrivacyJournal::new(data_dir);
     if journal
         .is_empty()
         .await
@@ -710,11 +718,11 @@ pub(crate) async fn replay_companion_deletions(
     {
         return Ok(());
     }
-    let config = nuono_runtime::config::DatabaseConfig {
+    let config = nuono_storage::config::DatabaseConfig {
         url: database_url.to_string(),
         ..Default::default()
     };
-    let db = nuono_runtime::db::Database::from_config(&config)
+    let db = nuono_storage::Database::from_config(&config)
         .await
         .map_err(|error| error.to_string())?;
     let replay = journal.replay(&db).await;
@@ -722,12 +730,12 @@ pub(crate) async fn replay_companion_deletions(
     replay.and(closed).map_err(|error| error.to_string())
 }
 
-pub(crate) async fn restore_managed_database(
+pub async fn restore_managed_database(
     database_url: &str,
     source: &Path,
     data_dir: &Path,
 ) -> Result<(), String> {
-    nuono_runtime::service::privacy_journal::PrivacyJournal::new(data_dir)
+    nuono_storage::privacy_journal::PrivacyJournal::new(data_dir)
         .is_empty()
         .await
         .map_err(|error| error.to_string())?;
@@ -925,7 +933,7 @@ pub fn list_auto_backups(data_dir: &Path) -> Vec<String> {
 pub async fn run_backup_cycle(
     database_url: &str,
     data_dir: &Path,
-    policy: &nuono_runtime::config::BackupConfig,
+    policy: &BackupPolicy,
     anchor: chrono::NaiveDateTime,
 ) -> anyhow::Result<BackupOutcome> {
     let backup_dir = data_dir.join(BACKUP_DIR);
@@ -993,5 +1001,5 @@ pub async fn run_backup_cycle(
 mod tests;
 
 #[cfg(test)]
-#[path = "../tests/unit/backup/privacy.rs"]
+#[path = "../tests/unit/privacy.rs"]
 mod privacy_tests;

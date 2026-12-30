@@ -1026,13 +1026,13 @@ fn safe_file_name(value: &str) -> Option<String> {
         .next()
         .map(str::trim)
         .filter(|value| !value.is_empty())?;
-    let name = sanitize_inline(&crate::telemetry::redact_text(name));
+    let name = sanitize_inline(&nuono_telemetry::redact_text(name));
     let (name, _) = truncate_preview(&name, 80);
     (!name.is_empty()).then_some(name)
 }
 
 fn sanitize_text(value: &str) -> String {
-    let value = crate::telemetry::redact_text(&strip_ansi(value));
+    let value = nuono_telemetry::redact_text(&strip_ansi(value));
     let mut result = String::with_capacity(value.len());
     let mut token = String::new();
 

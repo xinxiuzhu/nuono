@@ -21,6 +21,23 @@ const MAX_MANIFEST: u64 = 4 * 1024 * 1024;
 const FORMAT: u32 = 1;
 const PENDING: &str = "pending.json";
 
+/// 查询目标路径所在文件系统的剩余可用字节数，用于展开迁移包前的容量守卫。
+fn available_disk_bytes(path: &Path) -> Option<u64> {
+    let mut existing = path.to_path_buf();
+    while !existing.exists() {
+        if !existing.pop() {
+            return None;
+        }
+    }
+    let canonical = existing.canonicalize().ok()?;
+    let disks = sysinfo::Disks::new_with_refreshed_list().ok()?;
+    disks
+        .iter()
+        .filter(|disk| canonical.starts_with(disk.mount_point()))
+        .max_by_key(|disk| disk.mount_point().components().count())
+        .map(|disk| disk.available_space())
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Entry {
     pub path: String,
@@ -224,7 +241,7 @@ fn sqlite_relative(url: &str, data: &Path) -> Result<Option<PathBuf>, String> {
     if backend(url) != "sqlite" {
         return Ok(None);
     }
-    let p = nuono_runtime::db::sqlite_database_path(url)
+    let p = nuono_storage::db::sqlite_database_path(url)
         .map_err(ioerr)?
         .ok_or("内存数据库不能迁移")?;
     let abs = if p.is_absolute() {
@@ -550,8 +567,7 @@ pub fn inspect_upload(
         let manifest: Manifest = serde_json::from_slice(&bytes).map_err(OpError::invalid)?;
         validate_manifest(&manifest).map_err(OpError::invalid)?;
         let required = manifest.files.iter().map(|f| f.size).sum::<u64>();
-        let available = nuono_runtime::core::system_monitor::disk_space(&stage)
-            .map(|space| space.available_bytes)
+        let available = available_disk_bytes(&stage)
             .ok_or_else(|| ioerr(std::io::Error::other("无法读取目标磁盘剩余空间")))?;
         if available < required.saturating_add(64 * 1024 * 1024) {
             return Err(OpError::conflict(
@@ -996,7 +1012,7 @@ mod tests {
     async fn db(path: &Path, value: &str) -> String {
         let url = format!("sqlite://{}?mode=rwc", path.display());
         let framework =
-            nuono_runtime::db::Database::from_config(&nuono_runtime::config::DatabaseConfig {
+            nuono_storage::Database::from_config(&nuono_storage::config::DatabaseConfig {
                 url: url.clone(),
                 max_connections: 1,
             })

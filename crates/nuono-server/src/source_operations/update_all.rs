@@ -5,7 +5,7 @@ mod repo;
 #[cfg(test)]
 use super::StorePlugin;
 use super::{OperationContext, git, is_valid_plugin_id, is_valid_repo_url, jobs, store_catalog};
-use crate::operation_error::{OperationError as OpError, Result as OpResult};
+use nuono_backup::operation_error::{OperationError as OpError, Result as OpResult};
 use nuono_runtime::core_commands::{RestartReplyTarget, UpdateAllService, UpdateProgressReporter};
 use nuono_tooling::recovery::{persist, phase, process_alive, read_jobs};
 use nuono_tooling::source_build::{self, SourceKind};
@@ -160,8 +160,8 @@ impl UpdateAllService for ServerUpdateAllService {
 }
 
 fn has_pending_restore(data: &Path) -> bool {
-    crate::backup::transfer::is_pending(data)
-        || fs::symlink_metadata(data.join(crate::backup::RESTORE_MARKER)).is_ok()
+    nuono_backup::transfer::is_pending(data)
+        || fs::symlink_metadata(data.join(nuono_backup::RESTORE_MARKER)).is_ok()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -361,7 +361,7 @@ fn tee_build_output(
         let Some(buffer_lock) = captured.as_ref() else {
             return;
         };
-        let (clean, _) = nuono_runtime::telemetry::sanitize_file_line(line);
+        let (clean, _) = nuono_telemetry::sanitize_file_line(line);
         let trimmed = clean.trim();
         if trimmed.is_empty() {
             return;
@@ -376,7 +376,7 @@ fn tee_build_output(
 }
 
 fn captured_error_detail(lines: &Arc<Mutex<VecDeque<String>>>, fallback: &str) -> String {
-    let (clean_fallback, _) = nuono_runtime::telemetry::sanitize_file_line(fallback);
+    let (clean_fallback, _) = nuono_telemetry::sanitize_file_line(fallback);
     let tail = lines
         .lock()
         .ok()

@@ -1,12 +1,12 @@
 //! 整站数据迁移包的打包、上传校验与恢复接口（挂载于 `/api/database`，受 `ManageDatabase` 权限与 CSRF 保护）。
 use crate::api::input::{ApiJson as Json, ApiPath as Path};
-use crate::operation_error::OperationError as OpError;
-use crate::{AppState, api::ApiResponse, backup::transfer, middleware::CallerIdentity};
+use crate::{AppState, api::ApiResponse, middleware::CallerIdentity};
 use axum::{
     Extension,
     extract::{DefaultBodyLimit, State},
     response::{IntoResponse, Response},
 };
+use nuono_backup::{operation_error::OperationError as OpError, transfer};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -347,7 +347,7 @@ mod tests {
         let work = root.path().join("upload");
         std::fs::create_dir(&work).unwrap();
         std::fs::write(work.join("archive.nuono.tar.gz"), b"uploaded archive").unwrap();
-        let operations = crate::database_operations::DatabaseOperations::new();
+        let operations = nuono_backup::database_operations::DatabaseOperations::new();
         let task_operations = operations.clone();
         let lock = Arc::new(Mutex::new(()));
         let guard = lock.clone().lock_owned().await;

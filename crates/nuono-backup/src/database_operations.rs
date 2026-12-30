@@ -2,7 +2,7 @@
 //! 一旦操作开始执行，其生命周期独立于 HTTP 请求连接；注册与停机关闭互斥串行化，
 //! 并持续持有 `restore_lock` 直至整个操作（含 `spawn_blocking` 线程任务）彻底结束。
 use futures::FutureExt;
-use nuono_runtime::{NuonoError, Result};
+use nuono_error::{NuonoError, Result};
 use std::{
     future::Future,
     panic::AssertUnwindSafe,
@@ -11,14 +11,14 @@ use std::{
 use tokio::sync::{Mutex as AsyncMutex, oneshot};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
-pub(crate) struct DatabaseOperations {
+pub struct DatabaseOperations {
     closed: Mutex<bool>,
     stop: CancellationToken,
     tasks: TaskTracker,
 }
 
 impl DatabaseOperations {
-    pub(crate) fn new() -> Arc<Self> {
+    pub fn new() -> Arc<Self> {
         Arc::new(Self {
             closed: Mutex::new(false),
             stop: CancellationToken::new(),
@@ -26,7 +26,7 @@ impl DatabaseOperations {
         })
     }
 
-    pub(crate) async fn run<T: Send + 'static>(
+    pub async fn run<T: Send + 'static>(
         &self,
         lock: Arc<AsyncMutex<()>>,
         operation: impl Future<Output = T> + Send + 'static,
@@ -40,7 +40,7 @@ impl DatabaseOperations {
         self.run_owned(guard, operation).await
     }
 
-    pub(crate) async fn run_owned<T: Send + 'static>(
+    pub async fn run_owned<T: Send + 'static>(
         &self,
         guard: tokio::sync::OwnedMutexGuard<()>,
         operation: impl Future<Output = T> + Send + 'static,
@@ -72,7 +72,7 @@ impl DatabaseOperations {
             .map_err(|_| NuonoError::Internal("数据库文件操作任务丢失".into()))?
     }
 
-    pub(crate) fn close(&self) {
+    pub fn close(&self) {
         let mut closed = self
             .closed
             .lock()
@@ -83,7 +83,7 @@ impl DatabaseOperations {
     }
 
     /// 等待所有已受理的数据库文件操作完成（必须在关闭数据库连接池及其依赖项之前调用）。
-    pub(crate) async fn wait(&self) {
+    pub async fn wait(&self) {
         let wait = self.tasks.wait();
         tokio::pin!(wait);
         loop {

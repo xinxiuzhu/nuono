@@ -5,12 +5,12 @@ use super::{
     executor::{ensure_clean_source, recover_source_locked, run_job},
     log_output, reconcile_locked, source_root, tool_exists,
 };
-use crate::operation_error::{OperationError as OpError, Result as OpResult};
 use crate::source_operations::{
     InstallCandidate, OperationContext, find_installed_conflict, find_published_store_plugin,
     find_published_store_plugin_by_repo, find_store_plugin, git, is_valid_plugin_id,
     is_valid_repo_url, same_store_repo, scan_installed_sources,
 };
+use nuono_backup::operation_error::{OperationError as OpError, Result as OpResult};
 use nuono_tooling::recovery::{persist, phase, process_alive, read_jobs};
 use nuono_tooling::source_build::{self, SourceKind};
 use std::{fs, path::PathBuf, sync::Arc};
@@ -39,8 +39,8 @@ pub(crate) async fn submit_framework_checkout_with_isolations(
     expected: String,
     isolate_extensions: Vec<crate::source_operations::update_all::IsolateExtension>,
 ) -> OpResult<StoreJob> {
-    if crate::backup::transfer::is_pending(&state.data)
-        || state.data.join(crate::backup::RESTORE_MARKER).exists()
+    if nuono_backup::transfer::is_pending(&state.data)
+        || state.data.join(nuono_backup::RESTORE_MARKER).exists()
     {
         return Err(OpError::conflict(
             "已有数据恢复安排，完成恢复前不能切换框架源码",
@@ -55,8 +55,8 @@ pub(crate) async fn submit_framework_checkout_with_isolations(
             "已有构建或缓存维护正在运行，请在任务列表查看进度",
         ));
     };
-    if crate::backup::transfer::is_pending(&state.data)
-        || state.data.join(crate::backup::RESTORE_MARKER).exists()
+    if nuono_backup::transfer::is_pending(&state.data)
+        || state.data.join(nuono_backup::RESTORE_MARKER).exists()
     {
         return Err(OpError::conflict(
             "已有数据恢复安排，完成恢复前不能切换框架源码",
@@ -202,7 +202,7 @@ pub(crate) async fn submit_framework_checkout_with_isolations(
                     format!("{error}；恢复框架源码失败: {recovery}，请在终端检查仓库状态")
                 }
             };
-            let (error, _) = nuono_runtime::telemetry::sanitize_file_line(&error);
+            let (error, _) = nuono_telemetry::sanitize_file_line(&error);
             job.error = Some(error.clone());
             log_output(directory(&state), job.id.clone())(&error);
             let msg = if job.failed_extensions.is_empty() {
@@ -218,8 +218,8 @@ pub(crate) async fn submit_framework_checkout_with_isolations(
 
 /// 解除不兼容扩展的暂禁编译标记，并触发统一构建以恢复运行。
 pub(crate) async fn submit_enable(state: OperationContext, id: String) -> OpResult<StoreJob> {
-    if crate::backup::transfer::is_pending(&state.data)
-        || state.data.join(crate::backup::RESTORE_MARKER).exists()
+    if nuono_backup::transfer::is_pending(&state.data)
+        || state.data.join(nuono_backup::RESTORE_MARKER).exists()
     {
         return Err(OpError::conflict(
             "已有数据恢复安排，完成恢复前不能变更插件状态",
@@ -322,7 +322,7 @@ pub(crate) async fn submit_enable(state: OperationContext, id: String) -> OpResu
                 let _ = fs::write(&marker, bytes);
             }
             let _ = recover_source_locked(&root, &job, &build_lock).await;
-            let (error, _) = nuono_runtime::telemetry::sanitize_file_line(&error);
+            let (error, _) = nuono_telemetry::sanitize_file_line(&error);
             job.error = Some(format!("{error}；已保持该扩展的暂禁编译状态"));
             log_output(directory(&state), job.id.clone())(&error);
             let _ = phase(
@@ -470,8 +470,8 @@ async fn submit_with_id_mode(
             "扩展 ID 只能包含字母、数字、连字符和下划线，且不能使用保留名称",
         ));
     }
-    if crate::backup::transfer::is_pending(&state.data)
-        || state.data.join(crate::backup::RESTORE_MARKER).exists()
+    if nuono_backup::transfer::is_pending(&state.data)
+        || state.data.join(nuono_backup::RESTORE_MARKER).exists()
     {
         return Err(OpError::conflict(
             "已有数据恢复安排，完成恢复前不能变更插件源码",
@@ -495,8 +495,8 @@ async fn submit_with_id_mode(
         ));
     };
     // 与恢复安排持有同一把操作锁后重新核对，避免等待锁期间出现新恢复标记。
-    if crate::backup::transfer::is_pending(&state.data)
-        || state.data.join(crate::backup::RESTORE_MARKER).exists()
+    if nuono_backup::transfer::is_pending(&state.data)
+        || state.data.join(nuono_backup::RESTORE_MARKER).exists()
     {
         return Err(OpError::conflict(
             "已有数据恢复安排，完成恢复前不能变更插件源码",
@@ -658,7 +658,7 @@ async fn submit_with_id_mode(
                     format!("{error}；恢复源码失败: {recovery}，请保留源码目录并检查任务日志")
                 }
             };
-            let (error, _) = nuono_runtime::telemetry::sanitize_file_line(&error);
+            let (error, _) = nuono_telemetry::sanitize_file_line(&error);
             job.error = Some(error.clone());
             log_output(directory(&state), job.id.clone())(&error);
             let _ = phase(

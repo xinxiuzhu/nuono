@@ -25,6 +25,7 @@ pub mod plugin_scopes;
 pub mod plugin_subscriptions;
 pub mod plugins;
 pub mod portable;
+pub mod privacy_journal;
 pub mod security;
 mod service_policy;
 pub mod statistics;

@@ -1,0 +1,18 @@
+[package]
+name = "nuono-status-card"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "System status Bento card renderer for Nuono"
+
+[dependencies]
+nuono-canvas = { workspace = true, features = ["text"] }
+nuono-plugin = { workspace = true, features = ["image"] }
+anyhow = { workspace = true }
+
+[lints]
+workspace = true

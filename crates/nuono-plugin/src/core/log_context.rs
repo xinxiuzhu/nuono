@@ -1,26 +1,7 @@
 //! 日志的插件归属，随 Future 的轮询和受管阻塞任务进入、退出。
 //! 不用于权限判断；同一个依赖可同时为不同插件工作。
 
-use std::future::Future;
-
-tokio::task_local! {
-    static PLUGIN: Option<String>;
-}
-
-/// 当前执行工作的插件名；没有明确来源时返回 `None`。
-pub fn current_plugin() -> Option<String> {
-    PLUGIN.try_with(Clone::clone).ok().flatten()
-}
-
-/// 为一次异步调用设置来源，挂起、完成、取消和 panic 时恢复外层上下文。
-pub async fn scope<F: Future>(plugin: Option<String>, future: F) -> F::Output {
-    PLUGIN.scope(plugin, future).await
-}
-
-/// 为同步工作设置来源，退出或 panic 后不会污染复用的工作线程。
-pub fn scope_blocking<T>(plugin: Option<String>, job: impl FnOnce() -> T) -> T {
-    PLUGIN.sync_scope(plugin, job)
-}
+pub use nuono_app::log_context::{current_plugin, scope, scope_blocking};
 
 #[cfg(test)]
 mod tests {

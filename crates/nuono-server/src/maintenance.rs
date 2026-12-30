@@ -1,5 +1,5 @@
 //! 聊天命令和管理网页共用的运行时维护。
-use crate::backup;
+use nuono_backup as backup;
 use nuono_runtime::{
     core::{FrameworkControl, Paths, RuntimeActionRouter},
     core_commands::{PreparedRestart, RestartReplyTarget, RestartService},
@@ -444,7 +444,7 @@ async fn run_restart_prebuild(
     let capture_sink = captured_lines.clone();
     let output: source_build::BuildOutput = Arc::new(move |line| {
         job_log(line);
-        let (clean, _) = nuono_runtime::telemetry::sanitize_file_line(line);
+        let (clean, _) = nuono_telemetry::sanitize_file_line(line);
         let trimmed = clean.trim();
         if trimmed.is_empty() {
             return;

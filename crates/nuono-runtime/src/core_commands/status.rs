@@ -16,8 +16,7 @@ use crate::core::{
     event_kernel::RuntimeEventContext, plugin_host::PluginHost, system_monitor::SystemStatus,
 };
 
-mod renderer;
-use renderer::{
+use nuono_status_card::{
     CallbackSummary, CardDay, CardMetric, CardPlugin, InteractionBlock, StatusCard, SystemVitals,
     TodayScope,
 };
@@ -68,7 +67,7 @@ pub(super) async fn handle(commands: &CoreCommands, ctx: &RuntimeEventContext) {
                 card.vitals.disk_value = format!("{} / {}G", gib(used), gib(disk.total_bytes));
                 card.vitals.disk_percent = Some(percent);
             }
-            nuono_plugin::image_output::encode(&renderer::render(&card)?, &settings)
+            nuono_plugin::image_output::encode(&nuono_status_card::render(&card)?, &settings)
         }),
     )
     .await;

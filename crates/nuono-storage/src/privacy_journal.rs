@@ -186,5 +186,5 @@ fn read_entries(directory: &Path) -> Result<Vec<CompanionDeletion>> {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/service/privacy_journal.rs"]
+#[path = "../tests/unit/privacy_journal.rs"]
 mod tests;
