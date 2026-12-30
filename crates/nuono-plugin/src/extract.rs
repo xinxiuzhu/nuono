@@ -13,11 +13,15 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::Value;
 
-use crate::api::Bot;
-use crate::core::command::{Command, CommandHandler, PermissionLevel};
+use crate::api::bot::SendableMessage;
+use crate::api::{Bot, InboundFileRef, InboundImage};
+use crate::core::command::{Command, CommandChatScope, CommandHandler, PermissionLevel};
 use crate::core::trigger::{MatchData, Trigger, TriggerType};
-use crate::domain::DomainEvent;
+use crate::domain::{DomainEvent, IdentityRef};
 use crate::plugin::Event;
+
+mod args;
+pub use args::{ArgCursor, FromArg, FromCommandArgs, ParsedArgs, Rest};
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -109,24 +113,117 @@ pub trait FromCommandContext<S: Send + Sync>: Sized + Send {
     ) -> std::result::Result<Self, CommandRejection>;
 }
 
-/// 注入插件共享状态 `S`。
-#[derive(Debug, Clone)]
-pub struct CmdState<S>(pub S);
+/// 将任意提取器转为可选提取器：业务拒绝（`Reply` / `Silent`）映射为 `Ok(None)`，
+/// 内部系统错误（`Error`）仍原样向上透传，绝不静默掩盖底层故障。
+#[async_trait]
+impl<S, T> FromCommandContext<S> for Option<T>
+where
+    S: Send + Sync,
+    T: FromCommandContext<S>,
+{
+    async fn from_command_context(
+        ctx: &CommandContext<'_>,
+        state: &S,
+    ) -> std::result::Result<Self, CommandRejection> {
+        match T::from_command_context(ctx, state).await {
+            Ok(value) => Ok(Some(value)),
+            Err(CommandRejection::Reply(_) | CommandRejection::Silent) => Ok(None),
+            Err(CommandRejection::Error(error)) => Err(CommandRejection::Error(error)),
+        }
+    }
+}
 
-impl<S> Deref for CmdState<S> {
-    type Target = S;
+/// 从指令分组共享状态 `S` 投影子状态或能力句柄（与 Web 路由器按状态投影模式一致）。
+///
+/// 所有 `Clone` 类型默认可投影自身；大型插件可为自定义子存储或子服务类型实现此 Trait，
+/// 让指令处理器直接提取所需子句柄而无需层层解包（热更新配置提取请实现 [`HasLiveConfig`]）。
+pub trait FromCommandState<S> {
+    fn from_command_state(state: &S) -> Self;
+}
+
+impl<T: Clone> FromCommandState<T> for T {
+    fn from_command_state(state: &T) -> Self {
+        state.clone()
+    }
+}
+
+/// 注入插件共享状态 `T`（可直接取完整分组状态 `S`，或通过 [`FromCommandState`] 投影子状态）。
+#[derive(Debug, Clone)]
+pub struct CmdState<T>(pub T);
+
+impl<T> Deref for CmdState<T> {
+    type Target = T;
     fn deref(&self) -> &Self::Target {
         &self.0
     }
 }
 
 #[async_trait]
-impl<S: Clone + Send + Sync> FromCommandContext<S> for CmdState<S> {
+impl<S, T> FromCommandContext<S> for CmdState<T>
+where
+    S: Send + Sync,
+    T: FromCommandState<S> + Send,
+{
     async fn from_command_context(
         _ctx: &CommandContext<'_>,
         state: &S,
     ) -> std::result::Result<Self, CommandRejection> {
-        Ok(Self(state.clone()))
+        Ok(Self(T::from_command_state(state)))
+    }
+}
+
+/// 为插件共享状态声明可读取的热更新配置 [`crate::LiveConfig<T>`]，供 [`CmdConfig<T>`] 自动提取。
+///
+/// [`crate::LiveConfig<T>`] 自身已默认实现，且 [`Arc<S>`] 会自动透传；
+/// 大型插件只需为自身 `AppState` 实现此 Trait，即可在 `CommandGroup::with_state(Arc<AppState>)`
+/// 下的所有指令中直接声明 `CmdConfig(cfg): CmdConfig<MyConfig>`。
+pub trait HasLiveConfig<T: crate::ConfigSchema> {
+    fn live_config(&self) -> &crate::LiveConfig<T>;
+}
+
+impl<T: crate::ConfigSchema> HasLiveConfig<T> for crate::LiveConfig<T> {
+    fn live_config(&self) -> &crate::LiveConfig<T> {
+        self
+    }
+}
+
+impl<S, T> HasLiveConfig<T> for Arc<S>
+where
+    S: HasLiveConfig<T> + ?Sized,
+    T: crate::ConfigSchema,
+{
+    fn live_config(&self) -> &crate::LiveConfig<T> {
+        (**self).live_config()
+    }
+}
+
+/// 提取当前生效的热更新配置快照（自动复用 [`crate::LiveConfig::snapshot`] 的共享 `Arc<T>`）。
+///
+/// - 小型插件可直接用 `CommandGroup::with_state(ctx.live_config::<MyConfig>()?)`；
+/// - 大型插件只需为 `AppState` 实现 [`HasLiveConfig<MyConfig>`]，
+///   无论分组持有 `AppState` 还是 `Arc<AppState>`，均可直接声明 `CmdConfig(cfg): CmdConfig<MyConfig>`。
+#[derive(Debug, Clone)]
+pub struct CmdConfig<T>(pub Arc<T>);
+
+impl<T> Deref for CmdConfig<T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[async_trait]
+impl<S, T> FromCommandContext<S> for CmdConfig<T>
+where
+    S: HasLiveConfig<T> + Send + Sync,
+    T: crate::ConfigSchema + Send + Sync + 'static,
+{
+    async fn from_command_context(
+        _ctx: &CommandContext<'_>,
+        state: &S,
+    ) -> std::result::Result<Self, CommandRejection> {
+        Ok(Self(state.live_config().snapshot()?))
     }
 }
 
@@ -174,6 +271,42 @@ impl<S: Send + Sync> FromCommandContext<S> for RawArgs {
 /// 按空白拆分的指令参数列表。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Args(pub Vec<String>);
+
+impl Args {
+    /// 读取指定位置（0 起始）的原始参数词元。
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<&str> {
+        self.0.get(index).map(String::as_str)
+    }
+
+    /// 读取并解析必填位置参数；缺失或格式无效时返回面向用户的中文提示。
+    pub fn required<T: FromStr>(&self, index: usize, name: &str) -> CommandResult<T> {
+        let Some(raw) = self.get(index) else {
+            return Err(CommandRejection::reply(format!("缺少参数：{name}")));
+        };
+        raw.parse::<T>()
+            .map_err(|_| CommandRejection::reply(format!("参数「{name}」格式无效: {raw}")))
+    }
+
+    /// 读取并解析可选位置参数；缺失返回 `Ok(None)`，存在但格式无效时返回中文提示。
+    pub fn optional<T: FromStr>(&self, index: usize, name: &str) -> CommandResult<Option<T>> {
+        let Some(raw) = self.get(index) else {
+            return Ok(None);
+        };
+        raw.parse::<T>()
+            .map(Some)
+            .map_err(|_| CommandRejection::reply(format!("参数「{name}」格式无效: {raw}")))
+    }
+
+    /// 以单空格拼接从 `start` 起的剩余全部参数词元（越界时返回空字符串）。
+    #[must_use]
+    pub fn rest(&self, start: usize) -> String {
+        self.0
+            .get(start..)
+            .map(|tail| tail.join(" "))
+            .unwrap_or_default()
+    }
+}
 
 impl Deref for Args {
     type Target = [String];
@@ -317,6 +450,446 @@ impl<S: Send + Sync> FromCommandContext<S> for GroupId {
     }
 }
 
+/// 轻量跨平台发送者信息提取器（无需克隆整份 `EventSnapshot`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Sender {
+    /// 跨平台原生字符串用户 ID。
+    pub id: String,
+    /// 优先群名片、其次昵称、最后回退原生 ID 的展示名。
+    pub display_name: String,
+    /// 原始昵称（若存在且非空白）。
+    pub nickname: Option<String>,
+    /// 群名片（若存在且非空白）。
+    pub card: Option<String>,
+    /// 发送者群角色（如 `"owner"` / `"admin"` / `"member"`）。
+    pub role: String,
+    /// 宿主归一化的完整跨平台身份引用（存在时可直接调用 `db.resolve_identity`）。
+    pub identity: Option<IdentityRef>,
+}
+
+impl Sender {
+    /// 获取宿主归一化的完整跨平台身份引用；缺失时返回友好提示。
+    pub fn require_identity(&self) -> CommandResult<&IdentityRef> {
+        self.identity
+            .as_ref()
+            .ok_or_else(|| CommandRejection::reply("无法识别当前发送者的跨平台身份"))
+    }
+}
+
+#[async_trait]
+impl<S: Send + Sync> FromCommandContext<S> for Sender {
+    async fn from_command_context(
+        ctx: &CommandContext<'_>,
+        state: &S,
+    ) -> std::result::Result<Self, CommandRejection> {
+        let SenderId(id) = SenderId::from_command_context(ctx, state).await?;
+        let event = ctx.event();
+        let card = event.sender_card().map(str::to_owned);
+        let nickname = {
+            let nick = event.sender_nick().trim();
+            (!nick.is_empty()).then(|| nick.to_owned())
+        };
+        let display_name = card
+            .clone()
+            .or_else(|| nickname.clone())
+            .unwrap_or_else(|| id.clone());
+        let identity = if let Some(actor) = event.actor_identity() {
+            Some(actor.clone())
+        } else if event
+            .raw()
+            .get("domain_event")
+            .is_some_and(|v| !v.is_null())
+        {
+            event
+                .native_domain_event()
+                .map_err(CommandRejection::Error)?
+                .and_then(|domain| domain.actor.clone())
+        } else {
+            None
+        };
+        Ok(Self {
+            id,
+            display_name,
+            nickname,
+            card,
+            role: event.sender_role().to_owned(),
+            identity,
+        })
+    }
+}
+
+/// 仅限群聊或频道执行的会话上下文提取器；私聊触发时自动回复提示并拒绝执行。
+///
+/// 搭配 `Option<Group>` 可在群聊与私聊通用的指令中可选读取群聊上下文。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Group {
+    /// 群聊或频道的跨平台原生字符串 ID。
+    pub id: String,
+    /// 当前会话是否为频道（`false` 表示普通群聊）。
+    pub is_channel: bool,
+    /// 稳定的多平台多实例机器人隔离作用域（等同 [`Event::bot_scope`]）。
+    pub bot_scope: String,
+    /// 可用于主动推送或订阅保存的跨平台会话目标（当事件携带完整路由时有效）。
+    pub target: Option<crate::RuntimeMessageTarget>,
+}
+
+impl Group {
+    /// 取得可用于主动推送或订阅保存的会话目标；缺少路由时返回友好提示。
+    pub fn require_target(&self) -> CommandResult<&crate::RuntimeMessageTarget> {
+        self.target
+            .as_ref()
+            .ok_or_else(|| CommandRejection::reply("当前会话缺少可推送的机器人路由"))
+    }
+}
+
+impl Deref for Group {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        &self.id
+    }
+}
+
+#[async_trait]
+impl<S: Send + Sync> FromCommandContext<S> for Group {
+    async fn from_command_context(
+        ctx: &CommandContext<'_>,
+        state: &S,
+    ) -> std::result::Result<Self, CommandRejection> {
+        let GroupId(id) = GroupId::from_command_context(ctx, state).await?;
+        let event = ctx.event();
+        let is_channel = matches!(
+            ctx.domain_event().and_then(|d| d.conversation.as_ref()),
+            Some(crate::domain::ConversationRef::Channel { .. })
+        ) || event.message_type() == "channel";
+        Ok(Self {
+            id,
+            is_channel,
+            bot_scope: event.bot_scope(),
+            target: event.message_target().ok(),
+        })
+    }
+}
+
+/// 稳定的多平台多实例机器人隔离作用域提取器（等同 [`Event::bot_scope`]）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotScope(pub String);
+
+impl Deref for BotScope {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[async_trait]
+impl<S: Send + Sync> FromCommandContext<S> for BotScope {
+    async fn from_command_context(
+        ctx: &CommandContext<'_>,
+        _state: &S,
+    ) -> std::result::Result<Self, CommandRejection> {
+        Ok(Self(ctx.event().bot_scope()))
+    }
+}
+
+#[async_trait]
+impl<S: Send + Sync> FromCommandContext<S> for crate::Locale {
+    async fn from_command_context(
+        ctx: &CommandContext<'_>,
+        _state: &S,
+    ) -> std::result::Result<Self, CommandRejection> {
+        Ok(ctx.event().locale())
+    }
+}
+
+#[async_trait]
+impl<S: Send + Sync> FromCommandContext<S> for crate::LocaleContext {
+    async fn from_command_context(
+        ctx: &CommandContext<'_>,
+        _state: &S,
+    ) -> std::result::Result<Self, CommandRejection> {
+        Ok(ctx.event().locale_context())
+    }
+}
+
+#[async_trait]
+impl<S: Send + Sync> FromCommandContext<S> for crate::RuntimeBotRoute {
+    async fn from_command_context(
+        ctx: &CommandContext<'_>,
+        _state: &S,
+    ) -> std::result::Result<Self, CommandRejection> {
+        ctx.event()
+            .route()
+            .ok_or_else(|| CommandRejection::reply("当前消息缺少机器人路由信息"))
+    }
+}
+
+#[async_trait]
+impl<S: Send + Sync> FromCommandContext<S> for crate::RuntimeMessageTarget {
+    async fn from_command_context(
+        ctx: &CommandContext<'_>,
+        _state: &S,
+    ) -> std::result::Result<Self, CommandRejection> {
+        ctx.event()
+            .message_target()
+            .map_err(|_| CommandRejection::reply("当前会话不支持主动消息推送目标"))
+    }
+}
+
+/// 跨平台原生 `@` 用户提及列表提取器（已按出现顺序去重并排除机器人自身）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MentionedUsers(pub Vec<IdentityRef>);
+
+impl MentionedUsers {
+    /// 是否没有任何被提及的用户。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// 被提及的用户数量。
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// 第一位被提及的用户身份。
+    #[must_use]
+    pub fn first(&self) -> Option<&IdentityRef> {
+        self.0.first()
+    }
+
+    /// 要求恰好 `@` 了一位用户；缺失或超过一人时返回友好提示。
+    pub fn single(&self) -> CommandResult<&IdentityRef> {
+        match self.0.as_slice() {
+            [only] => Ok(only),
+            [] => Err(CommandRejection::reply("请 @ 一位用户")),
+            _ => Err(CommandRejection::reply("仅支持同时 @ 一位用户")),
+        }
+    }
+}
+
+impl Deref for MentionedUsers {
+    type Target = [IdentityRef];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+fn event_has_unverified_mentions(event: &Event<'_>) -> bool {
+    if event
+        .message_segments()
+        .iter()
+        .any(|seg| matches!(seg, crate::domain::MessageSegment::At { .. }))
+    {
+        return true;
+    }
+    event
+        .raw_event()
+        .and_then(|raw| raw.get("mentions"))
+        .and_then(Value::as_array)
+        .is_some_and(|items| !items.is_empty())
+}
+
+#[async_trait]
+impl<S: Send + Sync> FromCommandContext<S> for MentionedUsers {
+    async fn from_command_context(
+        ctx: &CommandContext<'_>,
+        _state: &S,
+    ) -> std::result::Result<Self, CommandRejection> {
+        let event = ctx.event();
+        // 缺少路由且消息中不存在任何提及段时直接返回空列表，避免简单文本事件或轻量单测误报错；
+        // 一旦存在路由或未验证提及段，始终走完整的跨平台作用域鉴权逻辑。
+        if event.route().is_none() && !event_has_unverified_mentions(event) {
+            return Ok(Self(Vec::new()));
+        }
+        event
+            .native_user_mentions()
+            .map(Self)
+            .map_err(CommandRejection::Error)
+    }
+}
+
+/// 跨平台引用（回复）消息提取器；未引用消息时回复提示。
+///
+/// 搭配 `Option<ReplyMessage>` 即可在“可引用也可直接输入”的指令中按需读取引用消息。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplyMessage {
+    snapshot: crate::ReplySnapshot,
+    route: Option<crate::RuntimeBotRoute>,
+}
+
+impl ReplyMessage {
+    /// 获取底层跨平台引用快照引用。
+    #[must_use]
+    pub fn snapshot(&self) -> &crate::ReplySnapshot {
+        &self.snapshot
+    }
+
+    /// 取出底层的 [`crate::ReplySnapshot`]。
+    #[must_use]
+    pub fn into_snapshot(self) -> crate::ReplySnapshot {
+        self.snapshot
+    }
+
+    /// 提取被引用消息携带的全部图片附件（已绑定当前路由与被引用消息的原消息 ID）。
+    #[must_use]
+    pub fn inbound_images(&self) -> Vec<InboundImage> {
+        let quoted_id =
+            (!self.snapshot.message_id.trim().is_empty()).then(|| self.snapshot.message_id.clone());
+        self.snapshot
+            .images
+            .iter()
+            .filter_map(|source| {
+                let raw = source.as_str().trim();
+                (!raw.is_empty()).then(|| {
+                    InboundImage::new(raw.to_owned(), None, self.route.clone(), quoted_id.clone())
+                })
+            })
+            .collect()
+    }
+}
+
+impl Deref for ReplyMessage {
+    type Target = crate::ReplySnapshot;
+
+    fn deref(&self) -> &Self::Target {
+        &self.snapshot
+    }
+}
+
+#[async_trait]
+impl<S: Send + Sync> FromCommandContext<S> for ReplyMessage {
+    async fn from_command_context(
+        ctx: &CommandContext<'_>,
+        _state: &S,
+    ) -> std::result::Result<Self, CommandRejection> {
+        let snapshot = ctx
+            .event()
+            .reply_snapshot()
+            .ok_or_else(|| CommandRejection::reply("请先引用一条消息再使用该指令"))?;
+        Ok(Self {
+            snapshot,
+            route: ctx.event().route(),
+        })
+    }
+}
+
+/// 当前消息顶层携带的跨平台入站图片列表提取器（不含被引用消息里的图片）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboundImages(pub Vec<InboundImage>);
+
+impl InboundImages {
+    /// 是否未附带图片。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// 图片数量。
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// 第一张图片引用。
+    #[must_use]
+    pub fn first(&self) -> Option<&InboundImage> {
+        self.0.first()
+    }
+
+    /// 要求至少附带一张图片；为空时回复友好提示。
+    pub fn require_non_empty(&self) -> CommandResult<&[InboundImage]> {
+        if self.0.is_empty() {
+            Err(CommandRejection::reply("请附带至少一张图片"))
+        } else {
+            Ok(&self.0)
+        }
+    }
+
+    /// 要求恰好附带一张图片；缺失或多张时回复友好提示。
+    pub fn single(&self) -> CommandResult<&InboundImage> {
+        match self.0.as_slice() {
+            [only] => Ok(only),
+            [] => Err(CommandRejection::reply("请附带一张图片")),
+            _ => Err(CommandRejection::reply("请只附带一张图片")),
+        }
+    }
+}
+
+impl Deref for InboundImages {
+    type Target = [InboundImage];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[async_trait]
+impl<S: Send + Sync> FromCommandContext<S> for InboundImages {
+    async fn from_command_context(
+        ctx: &CommandContext<'_>,
+        _state: &S,
+    ) -> std::result::Result<Self, CommandRejection> {
+        Ok(Self(ctx.event().inbound_images()))
+    }
+}
+
+/// 当前消息携带的跨平台入站文件列表提取器。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboundFiles(pub Vec<InboundFileRef>);
+
+impl InboundFiles {
+    /// 是否未附带文件。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// 文件数量。
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// 第一个文件引用。
+    #[must_use]
+    pub fn first(&self) -> Option<&InboundFileRef> {
+        self.0.first()
+    }
+
+    /// 要求恰好附带一个文件；缺失或多个时回复友好提示。
+    pub fn single(&self) -> CommandResult<&InboundFileRef> {
+        match self.0.as_slice() {
+            [only] => Ok(only),
+            [] => Err(CommandRejection::reply("请附带一个文件")),
+            _ => Err(CommandRejection::reply("请只附带一个文件")),
+        }
+    }
+}
+
+impl Deref for InboundFiles {
+    type Target = [InboundFileRef];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[async_trait]
+impl<S: Send + Sync> FromCommandContext<S> for InboundFiles {
+    async fn from_command_context(
+        ctx: &CommandContext<'_>,
+        _state: &S,
+    ) -> std::result::Result<Self, CommandRejection> {
+        Ok(Self(ctx.event().inbound_files()))
+    }
+}
+
 /// 持有拥有所有权的事件快照（供需要读取语言、元数据或领域事件的处理器使用）。
 #[derive(Debug, Clone)]
 pub struct EventSnapshot {
@@ -364,32 +937,113 @@ impl<S: Send + Sync> FromCommandContext<S> for EventSnapshot {
     }
 }
 
-/// 指令返回值转换 Trait（同时兼容 `anyhow::Result<()>`、`NuonoResult<()>` 与 `Result<(), CommandRejection>`）。
+/// 指令处理器成功执行后的可选自动回复输出。
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum CommandOutput {
+    /// 不自动发送额外回复（处理器已自行通过 `bot.send` 回复，或无需回复）。
+    None,
+    /// 自动通过当前会话 `bot.send(...)` 发送的回复消息。
+    Reply(SendableMessage),
+}
+
+/// 可作为指令成功返回值的类型（如 `()`、`String`、`&'static str`、`SendableMessage` 及 `Option<T>`）。
+pub trait IntoCommandOutput {
+    fn into_command_output(self) -> CommandOutput;
+}
+
+impl IntoCommandOutput for () {
+    fn into_command_output(self) -> CommandOutput {
+        CommandOutput::None
+    }
+}
+
+impl IntoCommandOutput for String {
+    fn into_command_output(self) -> CommandOutput {
+        CommandOutput::Reply(self.into())
+    }
+}
+
+impl IntoCommandOutput for &'static str {
+    fn into_command_output(self) -> CommandOutput {
+        CommandOutput::Reply(self.into())
+    }
+}
+
+impl IntoCommandOutput for SendableMessage {
+    fn into_command_output(self) -> CommandOutput {
+        CommandOutput::Reply(self)
+    }
+}
+
+impl IntoCommandOutput for crate::MessageSegment {
+    fn into_command_output(self) -> CommandOutput {
+        CommandOutput::Reply(self.into())
+    }
+}
+
+impl IntoCommandOutput for Vec<crate::MessageSegment> {
+    fn into_command_output(self) -> CommandOutput {
+        CommandOutput::Reply(self.into())
+    }
+}
+
+impl<T: IntoCommandOutput> IntoCommandOutput for Option<T> {
+    fn into_command_output(self) -> CommandOutput {
+        match self {
+            Some(output) => output.into_command_output(),
+            None => CommandOutput::None,
+        }
+    }
+}
+
+/// 指令返回值转换 Trait（兼容 `()`、`String`、`&'static str`、`SendableMessage`、
+/// `CommandResult<T>`、`NuonoResult<T>` 与 `anyhow::Result<T>`）。
 pub trait IntoCommandOutcome {
-    fn into_command_outcome(self) -> std::result::Result<(), CommandRejection>;
+    fn into_command_outcome(self) -> std::result::Result<CommandOutput, CommandRejection>;
 }
 
-impl IntoCommandOutcome for () {
-    fn into_command_outcome(self) -> std::result::Result<(), CommandRejection> {
-        Ok(())
+macro_rules! impl_infallible_command_outcome {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl IntoCommandOutcome for $ty {
+                fn into_command_outcome(self) -> std::result::Result<CommandOutput, CommandRejection> {
+                    Ok(self.into_command_output())
+                }
+            }
+        )+
+    };
+}
+
+impl_infallible_command_outcome!(
+    (),
+    String,
+    &'static str,
+    SendableMessage,
+    crate::MessageSegment,
+    Vec<crate::MessageSegment>,
+    Option<String>,
+    Option<&'static str>,
+    Option<SendableMessage>,
+);
+
+impl<T: IntoCommandOutput> IntoCommandOutcome for anyhow::Result<T> {
+    fn into_command_outcome(self) -> std::result::Result<CommandOutput, CommandRejection> {
+        self.map(IntoCommandOutput::into_command_output)
+            .map_err(CommandRejection::Error)
     }
 }
 
-impl IntoCommandOutcome for anyhow::Result<()> {
-    fn into_command_outcome(self) -> std::result::Result<(), CommandRejection> {
-        self.map_err(CommandRejection::Error)
+impl<T: IntoCommandOutput> IntoCommandOutcome for crate::NuonoResult<T> {
+    fn into_command_outcome(self) -> std::result::Result<CommandOutput, CommandRejection> {
+        self.map(IntoCommandOutput::into_command_output)
+            .map_err(|e| CommandRejection::Error(e.into()))
     }
 }
 
-impl IntoCommandOutcome for crate::NuonoResult<()> {
-    fn into_command_outcome(self) -> std::result::Result<(), CommandRejection> {
-        self.map_err(|e| CommandRejection::Error(e.into()))
-    }
-}
-
-impl IntoCommandOutcome for std::result::Result<(), CommandRejection> {
-    fn into_command_outcome(self) -> std::result::Result<(), CommandRejection> {
-        self
+impl<T: IntoCommandOutput> IntoCommandOutcome for std::result::Result<T, CommandRejection> {
+    fn into_command_outcome(self) -> std::result::Result<CommandOutput, CommandRejection> {
+        self.map(IntoCommandOutput::into_command_output)
     }
 }
 
@@ -438,13 +1092,13 @@ where
     }
 }
 
-/// 类型安全指令处理器 Trait，自动为 0–6 个提取器参数的异步函数实现。
+/// 类型安全指令处理器 Trait，自动为 0–10 个提取器参数的异步函数实现。
 pub trait TypedCommandHandler<S: Send + Sync, Extractors>: Clone + Send + Sync + 'static {
     fn invoke<'a>(
         &'a self,
         ctx: &'a CommandContext<'a>,
         state: &'a S,
-    ) -> BoxFuture<'a, std::result::Result<(), CommandRejection>>;
+    ) -> BoxFuture<'a, std::result::Result<CommandOutput, CommandRejection>>;
 }
 
 impl<S, F, Fut, Out> TypedCommandHandler<S, ()> for F
@@ -458,7 +1112,7 @@ where
         &'a self,
         _ctx: &'a CommandContext<'a>,
         _state: &'a S,
-    ) -> BoxFuture<'a, std::result::Result<(), CommandRejection>> {
+    ) -> BoxFuture<'a, std::result::Result<CommandOutput, CommandRejection>> {
         let fut = (self)();
         Box::pin(async move { fut.await.into_command_outcome() })
     }
@@ -479,7 +1133,7 @@ macro_rules! impl_typed_command_handler {
                 &'a self,
                 ctx: &'a CommandContext<'a>,
                 state: &'a S,
-            ) -> BoxFuture<'a, std::result::Result<(), CommandRejection>> {
+            ) -> BoxFuture<'a, std::result::Result<CommandOutput, CommandRejection>> {
                 Box::pin(async move {
                     $(
                         let $ty = $ty::from_command_context(ctx, state).await?;
@@ -497,6 +1151,10 @@ impl_typed_command_handler!(T1, T2, T3);
 impl_typed_command_handler!(T1, T2, T3, T4);
 impl_typed_command_handler!(T1, T2, T3, T4, T5);
 impl_typed_command_handler!(T1, T2, T3, T4, T5, T6);
+impl_typed_command_handler!(T1, T2, T3, T4, T5, T6, T7);
+impl_typed_command_handler!(T1, T2, T3, T4, T5, T6, T7, T8);
+impl_typed_command_handler!(T1, T2, T3, T4, T5, T6, T7, T8, T9);
+impl_typed_command_handler!(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10);
 
 struct ExtractedCommandHandler<S, H, E> {
     state: S,
@@ -520,7 +1178,11 @@ where
             }
         }
         match self.handler.invoke(&ctx, &self.state).await {
-            Ok(()) => Ok(()),
+            Ok(CommandOutput::None) => Ok(()),
+            Ok(CommandOutput::Reply(message)) => {
+                bot.send(message).await?;
+                Ok(())
+            }
             Err(rejection) => handle_rejection(bot, rejection).await,
         }
     }
@@ -547,6 +1209,7 @@ pub struct CommandGroup<S = ()> {
     state: S,
     group: Option<String>,
     default_permission: PermissionLevel,
+    default_chat_scope: CommandChatScope,
     default_priority: i32,
     default_block: Option<bool>,
     default_to_me: bool,
@@ -561,6 +1224,7 @@ impl<S> std::fmt::Debug for CommandGroup<S> {
         f.debug_struct("CommandGroup")
             .field("group", &self.group)
             .field("default_permission", &self.default_permission)
+            .field("default_chat_scope", &self.default_chat_scope)
             .field("default_priority", &self.default_priority)
             .field("default_block", &self.default_block)
             .field("default_to_me", &self.default_to_me)
@@ -597,6 +1261,7 @@ impl<S: Clone + Send + Sync + 'static> CommandGroup<S> {
             state,
             group: None,
             default_permission: PermissionLevel::Everyone,
+            default_chat_scope: CommandChatScope::All,
             default_priority: 0,
             default_block: None,
             default_to_me: false,
@@ -620,6 +1285,12 @@ impl<S: Clone + Send + Sync + 'static> CommandGroup<S> {
     /// `.permission(PermissionLevel::Everyone)`。
     pub fn permission(mut self, level: PermissionLevel) -> Self {
         self.default_permission = level;
+        self
+    }
+
+    /// 为本分组下所有后续指令设置默认允许触发的聊天场景（`All` / `GroupOnly` / `PrivateOnly`）。
+    pub fn chat_scope(mut self, scope: CommandChatScope) -> Self {
+        self.default_chat_scope = scope;
         self
     }
 
@@ -656,6 +1327,7 @@ impl<S: Clone + Send + Sync + 'static> CommandGroup<S> {
     fn apply_command_defaults(&self, mut command: Command) -> Command {
         command = command
             .permission(self.default_permission)
+            .chat_scope(self.default_chat_scope)
             .priority(self.default_priority)
             .block(self.default_block.unwrap_or(true))
             .to_me(self.default_to_me)
@@ -1086,5 +1758,211 @@ mod tests {
 
         assert_eq!(triggers[2].trigger_type, TriggerType::File);
         assert_eq!(triggers[2].pattern, "json");
+    }
+
+    #[tokio::test]
+    async fn rich_extractors_optional_wrapper_config_and_direct_reply_outputs_work() {
+        use std::sync::Mutex;
+
+        struct RecordingSink(Mutex<Vec<Value>>);
+
+        #[async_trait]
+        impl crate::RuntimeActionSink for RecordingSink {
+            async fn send_action(&self, action: Value) -> crate::NuonoResult<()> {
+                self.0.lock().expect("锁未中毒").push(action);
+                Ok(())
+            }
+        }
+
+        #[derive(Debug, Clone)]
+        struct DemoCfg {
+            tag: String,
+        }
+
+        impl crate::ConfigSchema for DemoCfg {
+            fn get_schema() -> Vec<crate::PluginConfigField> {
+                vec![crate::PluginConfigField::text(
+                    "tag",
+                    "标签",
+                    "测试标签",
+                    "v1",
+                )]
+            }
+
+            fn decode_value(value: Value) -> crate::NuonoResult<Self> {
+                Ok(Self {
+                    tag: value
+                        .get("tag")
+                        .and_then(Value::as_str)
+                        .unwrap_or("v1")
+                        .to_owned(),
+                })
+            }
+        }
+
+        #[derive(Clone)]
+        struct RichState {
+            cfg: crate::LiveConfig<DemoCfg>,
+        }
+
+        impl HasLiveConfig<DemoCfg> for RichState {
+            fn live_config(&self) -> &crate::LiveConfig<DemoCfg> {
+                &self.cfg
+            }
+        }
+
+        #[expect(clippy::too_many_arguments, reason = "覆盖 9 个提取器参数组合")]
+        async fn inspect(
+            CmdConfig(cfg): CmdConfig<DemoCfg>,
+            sender: Sender,
+            group: Option<Group>,
+            BotScope(scope): BotScope,
+            locale: crate::Locale,
+            mentions: MentionedUsers,
+            reply: Option<ReplyMessage>,
+            images: InboundImages,
+            ParsedArgs((day, count, note)): ParsedArgs<(u32, u32, Option<Rest>)>,
+        ) -> CommandResult<String> {
+            let group_id = group.as_deref().unwrap_or("private");
+            let quoted = reply
+                .as_ref()
+                .and_then(|r| r.text.as_deref())
+                .unwrap_or("-");
+            let quoted_imgs = reply
+                .as_ref()
+                .map(|r| r.inbound_images().len())
+                .unwrap_or(0);
+            let note = note.as_deref().unwrap_or("-");
+            Ok(format!(
+                "{}|{}|{}|{}|{}|m={}|q={}|qi={}|i={}|{}:{}:{}",
+                cfg.tag,
+                sender.display_name,
+                group_id,
+                scope,
+                locale.as_str(),
+                mentions.len(),
+                quoted,
+                quoted_imgs,
+                images.len(),
+                day,
+                count,
+                note
+            ))
+        }
+
+        let live = crate::LiveConfig::<DemoCfg>::default();
+        live.bind_handle(crate::PluginConfigHandle::new(json!({ "tag": "live" })))
+            .unwrap();
+        let state = Arc::new(RichState { cfg: live });
+        let commands = CommandGroup::with_state(state)
+            .chat_scope(CommandChatScope::GroupOnly)
+            .command("inspect", inspect)
+            .build();
+        assert_eq!(commands[0].chat_scope, CommandChatScope::GroupOnly);
+
+        let sink = Arc::new(RecordingSink(Mutex::new(Vec::new())));
+        let mut bot = Bot::new(
+            10000,
+            Arc::new(EventBus::new()),
+            Arc::new(WaitManager::new()),
+            Arc::new(ApiClient::new()),
+            None,
+            Some(sink.clone()),
+        );
+        let raw = json!({
+            "post_type": "message",
+            "platform": "onebot",
+            "message_type": "group",
+            "self_id": 10000,
+            "group_id": 20002,
+            "user_id": 10001,
+            "message_id": "m-2",
+            "raw_message": "inspect 3 9 hello world",
+            "sender": { "user_id": 10001, "nickname": "原昵称", "card": "群名片", "role": "admin" },
+            "route": { "platform": "onebot", "instance_id": "main", "bot_self_id": "10000" },
+            "message": [
+                {
+                    "type": "reply",
+                    "data": {
+                        "id": "m-1",
+                        "text": "原消息",
+                        "images": ["https://example.com/quoted.png"]
+                    }
+                },
+                { "type": "at", "data": { "qq": "30003" } },
+                { "type": "image", "data": { "url": "https://example.com/top.png" } },
+                { "type": "text", "data": { "text": "inspect 3 9 hello world" } }
+            ]
+        });
+        bot.set_current_message(
+            crate::api::bot::MessageContext::from_onebot_json(&raw).expect("valid message context"),
+        );
+
+        let event = Event::new(&raw).with_locale_context(crate::LocaleContext {
+            locale: crate::Locale::En,
+            source: crate::LocaleSource::User,
+        });
+        commands[0]
+            .handler
+            .as_ref()
+            .expect("command handler")
+            .handle(
+                &bot,
+                &event,
+                MatchData::new("inspect".into()).with_args("3 9 hello world".into()),
+            )
+            .await
+            .unwrap();
+
+        let actions = sink.0.lock().expect("锁未中毒");
+        assert_eq!(actions.len(), 1);
+        assert_eq!(
+            actions[0]["params"]["message"][0]["data"]["text"],
+            "live|群名片|20002|onebot:main:10000|en|m=1|q=原消息|qi=1|i=1|3:9:hello world"
+        );
+    }
+
+    #[tokio::test]
+    async fn option_extractor_turns_reply_rejection_into_none_but_propagates_internal_errors() {
+        #[derive(Debug)]
+        struct InternalErrorExtractor;
+
+        #[async_trait]
+        impl FromCommandContext<()> for InternalErrorExtractor {
+            async fn from_command_context(
+                _ctx: &CommandContext<'_>,
+                _state: &(),
+            ) -> std::result::Result<Self, CommandRejection> {
+                Err(CommandRejection::Error(anyhow::anyhow!("internal boom")))
+            }
+        }
+
+        let bot = Bot::new(
+            1,
+            Arc::new(EventBus::new()),
+            Arc::new(WaitManager::new()),
+            Arc::new(ApiClient::new()),
+            None,
+            None,
+        );
+        let raw = json!({
+            "post_type": "message",
+            "message_type": "private",
+            "user_id": 10001,
+            "raw_message": "hi"
+        });
+        let event = Event::new(&raw);
+        let data = MatchData::new("hi".into());
+        let ctx = CommandContext::new(&bot, &event, &data);
+
+        let group = Option::<Group>::from_command_context(&ctx, &())
+            .await
+            .expect("私聊拒绝应转为 None");
+        assert!(group.is_none());
+
+        let err = Option::<InternalErrorExtractor>::from_command_context(&ctx, &())
+            .await
+            .expect_err("内部错误不能被 Option 静默吞掉");
+        assert!(matches!(err, CommandRejection::Error(_)));
     }
 }

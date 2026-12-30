@@ -305,6 +305,36 @@ impl PluginHost {
                 metrics
                     .observe("on_load", plugin.mount(ctx.clone()))
                     .await?;
+                let mount_diagnostics = plugin.mount_diagnostics();
+                let mut hard_errors = Vec::new();
+                for diag in &mount_diagnostics {
+                    if diag.is_error() {
+                        tracing::error!(
+                            target: "nuono::plugins",
+                            plugin = %declaration.name,
+                            code = diag.code,
+                            subject = %diag.subject,
+                            "{diag}"
+                        );
+                        hard_errors.push(diag.to_string());
+                    } else {
+                        tracing::warn!(
+                            target: "nuono::plugins",
+                            plugin = %declaration.name,
+                            code = diag.code,
+                            subject = %diag.subject,
+                            "{diag}"
+                        );
+                    }
+                }
+                if !hard_errors.is_empty() {
+                    anyhow::bail!(
+                        "插件「{}」挂载契约校验失败（共 {} 项错误）：\n{}",
+                        declaration.name,
+                        hard_errors.len(),
+                        hard_errors.join("\n")
+                    );
+                }
                 // 两段式 Plugin 在 mount(ctx) 后产出带运行期状态的扩展、命令与 Web 路由；
                 // 此处按统一校验路径刷新快照并更新宿主扩展注册表。
                 let post_extensions = plugin.extensions();

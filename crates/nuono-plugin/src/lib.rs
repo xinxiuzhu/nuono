@@ -5,7 +5,7 @@
 //!
 //! SDK 按两层可见性组织（L3 宿主与部署级扩展已物理独立为 `nuono-host-ext` crate）：
 //! - **L1 核心业务面**：`use nuono_plugin::prelude::*;`（两段式生命周期、指令分组与提取器、配置、键值状态、统一错误）；
-//! - **L2 专项能力模块**：按需从对应子模块引入（如 [`web`]、[`db`]、[`agent`]、[`schedule`]、[`subscriptions`]、[`render`]、[`assets`]、[`browser`]、[`image_output`]、[`mcp`]、[`embedding`]、[`media_link`]、[`localization`]、[`identity`]、[`assistant`]、[`onebot`]、[`domain`]、[`status`]）。
+//! - **L2 专项能力模块**：按需从对应子模块引入（如 [`web`]、[`db`]、[`agent`]、[`schedule`]、[`subscriptions`]、[`render`]、[`assets`]、[`browser`]、[`image_output`]、`mcp`（需 `mcp` feature）、[`embedding`]、[`media_link`]、[`localization`]、[`identity`]、[`assistant`]、[`onebot`]、[`domain`]、[`status`]）。
 //!
 //! ## 快速示例
 //!
@@ -142,7 +142,8 @@ pub use crate::api::routed::{RuntimeMessageTarget, RuntimeTargetKind};
 pub use crate::api::segment::{MessageBuilder, MessageSegment};
 pub use crate::api::waiter::ReplyWaitMode;
 pub use crate::api::{
-    Bot, FetchedMessage, MessageLookup, NativeMessage, ReplySnapshot, UserAvatar,
+    Bot, FetchedMessage, InboundFile, InboundFileRef, InboundImage, MessageLookup, NativeMessage,
+    ReplySnapshot, UserAvatar,
 };
 pub use crate::assets::{AssetLimits, PluginAssets};
 pub use crate::browser::{
@@ -172,11 +173,17 @@ pub use crate::embedding::{
     PluginEmbeddingBatch, PluginEmbeddingModel, PluginEmbeddingPort, PluginEmbeddings,
 };
 pub use crate::extract::{
-    Args, CmdState, CommandContext, CommandGroup, CommandGuard, CommandRejection, CommandResult,
-    EventSnapshot, FromCommandContext, GroupId, IntoCommandOutcome, OptionalGroupId, ParsedArg,
-    RawArgs, SenderId, TypedCommandHandler, guard_fn,
+    ArgCursor, Args, BotScope, CmdConfig, CmdState, CommandContext, CommandGroup, CommandGuard,
+    CommandOutput, CommandRejection, CommandResult, EventSnapshot, FromArg, FromCommandArgs,
+    FromCommandContext, FromCommandState, Group, GroupId, HasLiveConfig, InboundFiles,
+    InboundImages, IntoCommandOutcome, IntoCommandOutput, MentionedUsers, OptionalGroupId,
+    ParsedArg, ParsedArgs, RawArgs, ReplyMessage, Rest, Sender, SenderId, TypedCommandHandler,
+    guard_fn,
 };
-pub use crate::factory::{MountedLifecycle, MountedPlugin, Plugin, PluginDescriptor};
+pub use crate::factory::{
+    MountedLifecycle, MountedPlugin, Plugin, PluginDescriptor, PluginDiagnostic,
+    PluginDiagnosticLevel,
+};
 pub use crate::help::{
     AutoHelpConfig, CommandHelpOptions, HelpAppearance, HelpCard, HelpColumns, HelpIcon,
     HelpIconSet, HelpItem, HelpSection, HelpTheme, PluginHelp,
@@ -241,14 +248,17 @@ pub type HttpClient = PluginHttpClient;
 /// 宿主与部署级扩展独立于 `nuono-host-ext` crate。
 pub mod prelude {
     pub use crate::{
-        Args, Bot, CmdState, Command, CommandChatScope, CommandContext, CommandGroup, CommandGuard,
-        CommandRejection, CommandResult, ConfigSchema, Event, EventSnapshot, FetchedMessage,
-        FromCommandContext, GroupId, LiveConfig, MatchData, MessageBuilder, MessageLookup,
-        MessageSegment, MessageTarget, MountedLifecycle, MountedPlugin, NoticeKind, NuonoError,
-        NuonoResult, OptionalGroupId, ParsedArg, PermissionLevel, Plugin, PluginArea,
-        PluginContext, PluginDescriptor, PluginEventFilter, PluginHelp, PluginResponse,
-        PluginStateScope, PluginStateStore, PluginStateValue, RawArgs, ReplySnapshot, SenderId,
-        ServicePolicy, TriggerType, Value, async_trait, guard_fn, register_plugin,
+        Args, Bot, BotScope, CmdConfig, CmdState, Command, CommandChatScope, CommandContext,
+        CommandGroup, CommandGuard, CommandOutput, CommandRejection, CommandResult, ConfigSchema,
+        Event, EventSnapshot, FetchedMessage, FromArg, FromCommandArgs, FromCommandContext,
+        FromCommandState, Group, GroupId, HasLiveConfig, InboundFileRef, InboundFiles,
+        InboundImage, InboundImages, LiveConfig, MatchData, MentionedUsers, MessageBuilder,
+        MessageLookup, MessageSegment, MessageTarget, MountedLifecycle, MountedPlugin, NoticeKind,
+        NuonoError, NuonoResult, OptionalGroupId, ParsedArg, ParsedArgs, PermissionLevel, Plugin,
+        PluginArea, PluginContext, PluginDescriptor, PluginEventFilter, PluginHelp, PluginResponse,
+        PluginStateScope, PluginStateStore, PluginStateValue, RawArgs, ReplyMessage, ReplySnapshot,
+        Rest, Sender, SenderId, ServicePolicy, TriggerType, Value, async_trait, guard_fn,
+        register_plugin,
     };
 }
 

@@ -57,9 +57,11 @@
 //! 使用 [`TestHost::with_sqlite`] 启动真实 SQLite 内存库。
 
 mod dispatch;
+mod events;
 mod host;
 mod subscriptions;
 pub use dispatch::{DispatchOutcome, MountedTestPlugin};
+pub use events::{TestEvent, TestEventBuilder};
 pub use host::TestHost;
 
 /// 基于真实 SQLite 宿主数据库构造插件订阅能力句柄，供插件自身集成测试使用。
@@ -249,6 +251,55 @@ impl TestBot {
     /// 断言已发送消息的文本列表与预期完全一致（含顺序与条数）。
     pub fn assert_sent_texts(&self, expected: &[&str]) {
         assert_eq!(self.sent_texts(), expected, "unexpected plugin replies");
+    }
+
+    /// 返回最后一条已发送消息的纯文本（若未发送消息则返回 `None`）。
+    #[must_use]
+    pub fn last_sent_text(&self) -> Option<String> {
+        self.sent_texts().pop()
+    }
+
+    /// 断言最后一条已发送消息的文本包含指定子串。
+    pub fn assert_last_reply_contains(&self, needle: &str) {
+        let last = self
+            .last_sent_text()
+            .unwrap_or_else(|| panic!("预期存在至少一条回复，但未发送任何消息"));
+        assert!(
+            last.contains(needle),
+            "最后一条回复不包含预期内容 {needle:?}，实际回复：{last:?}"
+        );
+    }
+
+    /// 提取已发送消息中全部图片段的来源标识（`file` 或 `url`）。
+    #[must_use]
+    pub fn sent_images(&self) -> Vec<String> {
+        self.sent_messages()
+            .into_iter()
+            .flat_map(|msg| {
+                msg.as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|seg| seg["type"] == "image")
+                    .filter_map(|seg| {
+                        seg["data"]["file"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| seg["data"]["url"].as_str().filter(|s| !s.is_empty()))
+                            .map(str::to_owned)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// 断言已发送图片数量与预期一致。
+    pub fn assert_sent_image_count(&self, expected: usize) {
+        let images = self.sent_images();
+        assert_eq!(
+            images.len(),
+            expected,
+            "发送图片数量不符，实际列表：{images:?}"
+        );
     }
 
     /// 断言未发生任何出站消息发送或 API 查询动作。

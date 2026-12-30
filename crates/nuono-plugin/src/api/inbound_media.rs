@@ -2,7 +2,137 @@
 use anyhow::{Result, anyhow, ensure};
 use serde_json::json;
 
-use crate::{Bot, PluginHttpClient, core::RuntimeBotRoute, media};
+use crate::{Bot, Event, PluginHttpClient, core::RuntimeBotRoute, media};
+
+/// 跨平台入站图片附件引用，已绑定来源标识与原消息路由上下文。
+///
+/// 通过 [`Event::inbound_images`] 或 [`Event::reply_images`] 获取，
+/// 调用 [`Self::read`] 即可跨平台按字节上限安全读取图片内容，无需手动拼接路由或消息 ID。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboundImage {
+    source: String,
+    id: Option<String>,
+    route: Option<RuntimeBotRoute>,
+    message_id: Option<String>,
+}
+
+impl InboundImage {
+    pub(crate) fn new(
+        source: String,
+        id: Option<String>,
+        route: Option<RuntimeBotRoute>,
+        message_id: Option<String>,
+    ) -> Self {
+        Self {
+            source,
+            id,
+            route,
+            message_id,
+        }
+    }
+
+    /// 原始图片来源标识（HTTP(S) 链接、`base64://` 数据或平台私有资源句柄）。
+    #[must_use]
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    /// 平台附带的文件/图片标识（若存在）。
+    #[must_use]
+    pub fn id(&self) -> Option<&str> {
+        self.id.as_deref()
+    }
+
+    /// 接收该图片消息的机器人路由（若事件携带）。
+    #[must_use]
+    pub fn route(&self) -> Option<&RuntimeBotRoute> {
+        self.route.as_ref()
+    }
+
+    /// 承载该图片的原消息 ID（飞书等按消息隔离资源的平台需要）。
+    #[must_use]
+    pub fn message_id(&self) -> Option<&str> {
+        self.message_id.as_deref()
+    }
+
+    /// 按字节上限读取该入站图片内容。
+    ///
+    /// HTTP(S) 与 `base64://` 来源可直接读取；平台私有资源句柄自动通过绑定路由交由适配器安全下载。
+    ///
+    /// # Errors
+    /// 超出大小上限、非合法图片格式、缺少平台路由或网络/适配器调用失败时返回错误。
+    pub async fn read(
+        &self,
+        bot: &Bot,
+        http: &PluginHttpClient,
+        max_bytes: usize,
+    ) -> Result<media::ImageUpload> {
+        ensure!(
+            max_bytes > 0 && max_bytes <= media::MAX_IMAGE_BYTES,
+            "入站图片大小上限无效"
+        );
+        let source = self.source.trim();
+        ensure!(!source.is_empty(), "入站图片来源为空");
+        if direct_source(source) {
+            return media::resolve_image(source, http.raw(), max_bytes).await;
+        }
+        let route = self
+            .route
+            .as_ref()
+            .ok_or_else(|| anyhow!("读取平台私有图片缺少机器人路由"))?;
+        bot.read_inbound_image(route, source, self.message_id.as_deref(), http, max_bytes)
+            .await
+    }
+}
+
+impl Event<'_> {
+    /// 提取当前消息顶层携带的所有入站图片附件（不包含被引用消息里的图片）。
+    #[must_use]
+    pub fn inbound_images(&self) -> Vec<InboundImage> {
+        let route = self.route();
+        let message_id = self.message_id_str();
+        self.message_segments()
+            .into_iter()
+            .filter_map(|segment| match segment {
+                nuono_domain::MessageSegment::Image { source, id } => {
+                    let raw = source.as_str().trim();
+                    (!raw.is_empty()).then(|| {
+                        InboundImage::new(raw.to_owned(), id, route.clone(), message_id.clone())
+                    })
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 提取被引用（回复）消息中携带的所有图片附件，自动绑定被引用消息的原消息 ID。
+    #[must_use]
+    pub fn reply_images(&self) -> Vec<InboundImage> {
+        let Some(snapshot) = self.reply_snapshot() else {
+            return Vec::new();
+        };
+        let route = self.route();
+        let quoted_id = (!snapshot.message_id.trim().is_empty()).then_some(snapshot.message_id);
+        snapshot
+            .images
+            .into_iter()
+            .filter_map(|source| {
+                let raw = source.as_str().trim();
+                (!raw.is_empty()).then(|| {
+                    InboundImage::new(raw.to_owned(), None, route.clone(), quoted_id.clone())
+                })
+            })
+            .collect()
+    }
+
+    /// 按「当前消息图片优先、被引用消息图片其次」顺序返回全部可见入站图片附件。
+    #[must_use]
+    pub fn all_inbound_images(&self) -> Vec<InboundImage> {
+        let mut images = self.inbound_images();
+        images.extend(self.reply_images());
+        images
+    }
+}
 
 impl Bot {
     /// 读取入站图片或文件消息段中的图片内容。
@@ -243,5 +373,55 @@ mod tests {
         );
         assert!(sink.calls.lock().unwrap().is_empty());
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn event_inbound_images_and_reply_images_read_with_bound_context() {
+        let (bot, route, sink) = fixture("feishu", json!({"base64": STANDARD.encode(PNG)}));
+        let http = PluginHttpClient::new();
+        let raw = json!({
+            "post_type": "message",
+            "message_type": "group",
+            "message_id": "om_current",
+            "route": {
+                "platform": route.platform,
+                "instance_id": route.instance_id,
+                "bot_self_id": route.bot_self_id
+            },
+            "message": [
+                {
+                    "type": "reply",
+                    "data": {
+                        "id": "om_quoted",
+                        "text": "原图",
+                        "images": ["image_key:quoted_img"]
+                    }
+                },
+                {
+                    "type": "image",
+                    "data": {
+                        "file": format!("base64://{}", STANDARD.encode(PNG))
+                    }
+                }
+            ]
+        });
+        let event = Event::new(&raw);
+
+        let top = event.inbound_images();
+        assert_eq!(top.len(), 1);
+        assert_eq!(top[0].message_id(), Some("om_current"));
+        assert_eq!(top[0].read(&bot, &http, 1024).await.unwrap().bytes, PNG);
+        assert!(sink.calls.lock().unwrap().is_empty());
+
+        let quoted = event.reply_images();
+        assert_eq!(quoted.len(), 1);
+        assert_eq!(quoted[0].source(), "image_key:quoted_img");
+        assert_eq!(quoted[0].message_id(), Some("om_quoted"));
+        assert_eq!(quoted[0].read(&bot, &http, 1024).await.unwrap().bytes, PNG);
+        assert_eq!(
+            sink.calls.lock().unwrap()[0]["params"]["message_id"],
+            "om_quoted"
+        );
+        assert_eq!(event.all_inbound_images().len(), 2);
     }
 }

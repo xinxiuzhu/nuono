@@ -5,11 +5,11 @@ use nuono_plugin::api::bot::MessageContext;
 use nuono_plugin::core::trigger::{MatchData, Trigger};
 use nuono_plugin::{
     ActorPermission, Event, MountedPlugin, NuonoResult, PluginContext, PluginDescriptor,
-    ServicePolicy, TriggerRegistry,
+    PluginDiagnostic, ServicePolicy, TriggerRegistry,
 };
 use serde_json::Value;
 
-use crate::TestBot;
+use crate::{TestBot, TestEvent, group_event, private_event};
 
 /// 单次消息路由分发的结果快照。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +50,7 @@ pub struct MountedTestPlugin {
     context: PluginContext,
     policy: ServicePolicy,
     registry: TriggerRegistry,
+    diagnostics: Vec<PluginDiagnostic>,
 }
 
 impl MountedTestPlugin {
@@ -59,6 +60,7 @@ impl MountedTestPlugin {
         context: PluginContext,
         policy: ServicePolicy,
         registry: TriggerRegistry,
+        diagnostics: Vec<PluginDiagnostic>,
     ) -> Self {
         Self {
             descriptor,
@@ -66,6 +68,33 @@ impl MountedTestPlugin {
             context,
             policy,
             registry,
+            diagnostics,
+        }
+    }
+
+    /// 返回挂载期收集到的全部静态诊断（含告警）；硬错误在 `TestHost::mount` 阶段已直接拦截。
+    #[must_use]
+    pub fn diagnostics(&self) -> &[PluginDiagnostic] {
+        &self.diagnostics
+    }
+
+    /// 断言当前插件挂载契约 0 错误、0 告警（推荐加入每个插件的契约测试中）。
+    ///
+    /// # Panics
+    /// 若存在任何诊断告警或错误，会逐条输出诊断详情与修复建议并 panic。
+    pub fn assert_healthy(&self) {
+        if !self.diagnostics.is_empty() {
+            let details = self
+                .diagnostics
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n");
+            panic!(
+                "插件「{}」存在 {} 条契约诊断：\n{details}",
+                self.descriptor.id,
+                self.diagnostics.len()
+            );
         }
     }
 
@@ -126,6 +155,42 @@ impl MountedTestPlugin {
         self.dispatch_event(bot, &runtime_event, actor_perm).await
     }
 
+    /// 分发由 [`crate::TestEventBuilder`] 构建的富测试事件（保留 `DomainEvent` 与语言快照）。
+    pub async fn dispatch_test_event(
+        &self,
+        bot: &TestBot,
+        event: &TestEvent,
+        actor_perm: impl Into<ActorPermission>,
+    ) -> NuonoResult<DispatchOutcome> {
+        self.dispatch_event(bot, &event.as_event(), actor_perm)
+            .await
+    }
+
+    /// 快捷分发一条群消息事件。
+    pub async fn dispatch_group(
+        &self,
+        bot: &TestBot,
+        group_id: i64,
+        user_id: i64,
+        text: &str,
+        actor_perm: impl Into<ActorPermission>,
+    ) -> NuonoResult<DispatchOutcome> {
+        self.dispatch(bot, &group_event(group_id, user_id, text), actor_perm)
+            .await
+    }
+
+    /// 快捷分发一条私聊消息事件。
+    pub async fn dispatch_private(
+        &self,
+        bot: &TestBot,
+        user_id: i64,
+        text: &str,
+        actor_perm: impl Into<ActorPermission>,
+    ) -> NuonoResult<DispatchOutcome> {
+        self.dispatch(bot, &private_event(user_id, text), actor_perm)
+            .await
+    }
+
     /// 按真实宿主路由管线分发已包装的 [`Event`]（支持携带 `DomainEvent` 与语言上下文）。
     ///
     /// 路由语义与错误隔离规则同 [`Self::dispatch`]。
@@ -170,12 +235,16 @@ impl MountedTestPlugin {
         };
         let matched_prefix = longest_matched_prefix(&self.policy, route_text);
 
-        let all_triggers = self.registry.get_all_triggers();
+        let is_private = event.is_private();
+        let all_triggers = self.registry.dispatch_snapshot();
         let mut matches = Vec::new();
-        for trigger in all_triggers {
-            if self.registry.is_trigger_command_disabled(&trigger) {
+        for entry in all_triggers.iter() {
+            if let Some(cmd) = entry.command.as_deref()
+                && (!cmd.enabled || !cmd.chat_scope.allows_event(is_private))
+            {
                 continue;
             }
+            let trigger = &entry.trigger;
             if let Some(required) = trigger.required_permission
                 && !actor_perm.has_permission(required)
             {
@@ -183,7 +252,7 @@ impl MountedTestPlugin {
             }
             if let Some(match_data) = trigger.matches_event(event, candidate_text) {
                 matches.push(MatchedTrigger {
-                    trigger,
+                    trigger: trigger.clone(),
                     match_data,
                 });
             }

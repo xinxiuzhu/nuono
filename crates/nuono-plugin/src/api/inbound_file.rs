@@ -4,7 +4,116 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use nuono_app::media::{InboundFileRequest, InboundFileResponse, MAX_FILE_BYTES};
 use serde_json::json;
 
-use crate::{Bot, PluginHttpClient, RuntimeBotRoute};
+use crate::{Bot, Event, PluginHttpClient, RuntimeBotRoute};
+
+/// 跨平台入站文件附件引用，已绑定文件名、来源标识与原消息路由上下文。
+///
+/// 通过 [`Event::inbound_files`] 获取，调用 [`Self::read`] 即可按字节上限安全读取文件内容。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboundFileRef {
+    name: String,
+    source: String,
+    route: Option<RuntimeBotRoute>,
+    message_id: Option<String>,
+}
+
+impl InboundFileRef {
+    /// 附件原始文件名（若平台未提供则为空字符串）。
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// 原始文件来源标识（HTTP(S) 链接、`base64://` 数据或平台私有资源句柄）。
+    #[must_use]
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    /// 文件名扩展名（不含前导点号，例如 `"json"`）。
+    #[must_use]
+    pub fn extension(&self) -> Option<&str> {
+        std::path::Path::new(&self.name)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .filter(|ext| !ext.is_empty())
+    }
+
+    /// 接收该文件消息的机器人路由（若事件携带）。
+    #[must_use]
+    pub fn route(&self) -> Option<&RuntimeBotRoute> {
+        self.route.as_ref()
+    }
+
+    /// 承载该文件的原消息 ID（飞书等按消息隔离资源的平台需要）。
+    #[must_use]
+    pub fn message_id(&self) -> Option<&str> {
+        self.message_id.as_deref()
+    }
+
+    /// 按字节上限读取该入站文件内容。
+    ///
+    /// # Errors
+    /// 超出大小上限、缺少平台路由、超时或网络/适配器调用失败时返回错误。
+    pub async fn read(
+        &self,
+        bot: &Bot,
+        http: &PluginHttpClient,
+        max_bytes: usize,
+    ) -> Result<InboundFile> {
+        ensure!(
+            max_bytes > 0 && max_bytes <= MAX_FILE_BYTES,
+            "入站文件大小上限无效"
+        );
+        let source = self.source.trim();
+        ensure!(!source.is_empty(), "入站文件来源为空");
+        if let Some(encoded) = source.strip_prefix("base64://") {
+            return Ok(InboundFile::Available {
+                bytes: decode(encoded, max_bytes)?,
+                file_name: (!self.name.is_empty()).then(|| self.name.clone()),
+                content_type: None,
+            });
+        }
+        if source.starts_with("https://") || source.starts_with("http://") {
+            return tokio::time::timeout(
+                std::time::Duration::from_secs(20),
+                download(source, http, max_bytes),
+            )
+            .await
+            .map_err(|_| anyhow!("读取入站文件超时"))?;
+        }
+        let route = self
+            .route
+            .as_ref()
+            .ok_or_else(|| anyhow!("读取平台私有文件缺少机器人路由"))?;
+        bot.read_inbound_file(route, source, self.message_id.as_deref(), http, max_bytes)
+            .await
+    }
+}
+
+impl Event<'_> {
+    /// 提取当前消息中携带的所有入站文件附件引用。
+    #[must_use]
+    pub fn inbound_files(&self) -> Vec<InboundFileRef> {
+        let route = self.route();
+        let message_id = self.message_id_str();
+        self.message_segments()
+            .into_iter()
+            .filter_map(|segment| match segment {
+                nuono_domain::MessageSegment::File { name, source } => {
+                    let raw = source.as_str().trim();
+                    (!raw.is_empty()).then(|| InboundFileRef {
+                        name,
+                        source: raw.to_owned(),
+                        route: route.clone(),
+                        message_id: message_id.clone(),
+                    })
+                }
+                _ => None,
+            })
+            .collect()
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]

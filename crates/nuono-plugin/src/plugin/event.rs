@@ -189,6 +189,42 @@ impl<'a> Event<'a> {
         Ok(target)
     }
 
+    /// 生成稳定的机器人多平台多实例隔离作用域，避免不同平台或实例的用户/群 ID 互相串号。
+    ///
+    /// 优先使用精确路由 `{platform}:{instance_id}:{bot_self_id}`；
+    /// 缺少路由时按平台名与机器人自身 ID 回退。
+    #[must_use]
+    pub fn bot_scope(&self) -> String {
+        if let Some(route) = self.route() {
+            let platform = route.platform.trim();
+            let instance = route.instance_id.trim();
+            let bot_id = route.bot_self_id.trim();
+            if !platform.is_empty() || !instance.is_empty() || !bot_id.is_empty() {
+                return format!("{platform}:{instance}:{bot_id}");
+            }
+        }
+        let platform = self.platform().trim();
+        let self_id = self
+            .bot_self_id()
+            .filter(|id| {
+                let trimmed = id.trim();
+                !trimmed.is_empty() && trimmed != "0"
+            })
+            .unwrap_or_else(|| {
+                let numeric = self.self_id();
+                if numeric > 0 {
+                    numeric.to_string()
+                } else {
+                    "default".to_owned()
+                }
+            });
+        if platform.is_empty() {
+            format!("default:{self_id}")
+        } else {
+            format!("{platform}:{self_id}")
+        }
+    }
+
     /// 获取原生字符串机器人 ID，保留旧 `self_id()` 数字访问器不变。
     pub fn bot_self_id(&self) -> Option<String> {
         self.inner
@@ -508,6 +544,33 @@ impl<'a> Event<'a> {
             .and_then(|s| s.get("nickname"))
             .and_then(|v| v.as_str())
             .unwrap_or("")
+    }
+
+    /// 获取发送者群名片（未设置或仅空白时返回 `None`）。
+    #[must_use]
+    pub fn sender_card(&self) -> Option<&str> {
+        self.inner
+            .get("sender")
+            .and_then(|s| s.get("card"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|card| !card.is_empty())
+    }
+
+    /// 获取发送者面向用户展示的名称：优先群名片，其次昵称，均缺失时回退原生用户 ID。
+    #[must_use]
+    pub fn sender_display_name(&self) -> String {
+        if let Some(card) = self.sender_card() {
+            return card.to_owned();
+        }
+        let nick = self.sender_nick().trim();
+        if !nick.is_empty() {
+            return nick.to_owned();
+        }
+        if let Some(actor) = self.actor_identity() {
+            return actor.value().as_str().to_owned();
+        }
+        self.user_id_str().unwrap_or_default()
     }
 
     /// 获取完整的 sender 对象
@@ -980,5 +1043,42 @@ mod tests {
         assert!(!private_event.is_at_me());
         assert!(private_event.is_to_me());
         assert_eq!(private_event.text_without_leading_bot_mention(), "你好");
+    }
+
+    #[test]
+    fn bot_scope_and_sender_display_name_fall_back_predictably() {
+        let with_route = json!({
+            "platform": "feishu",
+            "user_id": "ou_123",
+            "sender": { "nickname": "原昵称", "card": "  群名片  " },
+            "route": {
+                "platform": "feishu",
+                "instance_id": "fs-prod",
+                "bot_self_id": "cli_a1"
+            }
+        });
+        let ev = Event::new(&with_route);
+        assert_eq!(ev.bot_scope(), "feishu:fs-prod:cli_a1");
+        assert_eq!(ev.sender_card(), Some("群名片"));
+        assert_eq!(ev.sender_display_name(), "群名片");
+
+        let nick_only = json!({
+            "platform": "onebot",
+            "self_id": 10086,
+            "user_id": 42,
+            "sender": { "nickname": "  阿诺  ", "card": "   " }
+        });
+        let ev = Event::new(&nick_only);
+        assert_eq!(ev.bot_scope(), "onebot:10086");
+        assert_eq!(ev.sender_card(), None);
+        assert_eq!(ev.sender_display_name(), "阿诺");
+
+        let id_fallback = json!({
+            "self_id": 0,
+            "user_id": "u-99"
+        });
+        let ev = Event::new(&id_fallback);
+        assert_eq!(ev.bot_scope(), "default:default");
+        assert_eq!(ev.sender_display_name(), "u-99");
     }
 }

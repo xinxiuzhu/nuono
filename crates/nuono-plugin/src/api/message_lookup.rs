@@ -338,8 +338,9 @@ fn parse_segment(value: &Value) -> Option<MessageSegment> {
                 .to_owned(),
             source: FileSource::from_wire(
                 data.get("url")
-                    .or_else(|| data.get("file"))
                     .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| data.get("file").and_then(Value::as_str))
                     .unwrap_or_default(),
             ),
         },

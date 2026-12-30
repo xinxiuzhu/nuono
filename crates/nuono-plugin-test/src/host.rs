@@ -198,6 +198,8 @@ impl TestHost {
             descriptor.secret_fields.clone(),
         )?;
         let mut mounted = plugin.mount(ctx.clone()).await?;
+        let diagnostics = mounted.diagnostics(&descriptor);
+        mounted.validate(&descriptor)?;
         if let Some(lifecycle) = mounted.lifecycle.as_mut() {
             lifecycle.on_enable().await?;
         }
@@ -214,7 +216,12 @@ impl TestHost {
 
         let policy = descriptor.effective_service_policy();
         Ok(MountedTestPlugin::new(
-            descriptor, mounted, ctx, policy, registry,
+            descriptor,
+            mounted,
+            ctx,
+            policy,
+            registry,
+            diagnostics,
         ))
     }
 

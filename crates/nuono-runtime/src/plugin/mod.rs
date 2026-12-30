@@ -188,6 +188,15 @@ impl LoadedPlugin {
         Ok(())
     }
 
+    /// 对当前已挂载实例执行声明与运行期挂载契约诊断。
+    #[must_use]
+    pub fn mount_diagnostics(&self) -> Vec<nuono_plugin::PluginDiagnostic> {
+        let Some(mounted) = self.mounted.as_ref() else {
+            return Vec::new();
+        };
+        mounted.diagnostics(self.descriptor())
+    }
+
     pub async fn on_enable(&mut self) -> anyhow::Result<()> {
         if let Some(lifecycle) = self
             .mounted

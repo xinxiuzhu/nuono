@@ -3,6 +3,8 @@
 //! 将“静态元数据声明”与“持有 [`PluginContext`] 的运行期实例”彻底分离，
 //! 从类型系统层面消灭 `OnceLock<Database>` 与未初始化状态检查。
 
+use std::collections::HashMap;
+use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -463,6 +465,340 @@ impl MountedPlugin {
         self.lifecycle = Some(Box::new(lifecycle));
         self
     }
+
+    /// 对挂载后的指令、触发器、工具、帮助入口与 Web 路由执行静态一致性诊断。
+    ///
+    /// - [`PluginDiagnosticLevel::Error`] 表示必然导致运行期失效或静默覆盖的硬错误
+    ///   （如非法正则、空模式、缺失处理器、同一分组下重复指令键）；
+    /// - [`PluginDiagnosticLevel::Warning`] 表示高概率误配（如重复别名、重叠触发词、
+    ///   帮助入口缺少对应指令、声明了 Web 路由却未挂载路由器、重名 Agent 工具）。
+    #[must_use]
+    pub fn diagnostics(&self, descriptor: &PluginDescriptor) -> Vec<PluginDiagnostic> {
+        let mut items = Vec::new();
+        let mut seen_command_keys: HashMap<(Option<&str>, &str), usize> = HashMap::new();
+        let mut seen_patterns: HashMap<
+            (crate::core::trigger::TriggerType, String),
+            (&str, crate::core::command::CommandChatScope),
+        > = HashMap::new();
+
+        for (idx, cmd) in self.commands.iter().enumerate() {
+            let cmd_label = if cmd.name.trim().is_empty() {
+                format!("commands[{idx}]")
+            } else {
+                format!("指令「{}」", cmd.name)
+            };
+
+            if cmd.name.trim().is_empty() {
+                items.push(PluginDiagnostic {
+                    level: PluginDiagnosticLevel::Error,
+                    code: "empty_command_pattern",
+                    subject: cmd_label.clone(),
+                    message: "指令主模式为空，永远无法正常匹配".into(),
+                    suggestion: Some("请为该指令指定非空的主触发词或模式".into()),
+                });
+            }
+
+            if cmd.handler.is_none() {
+                items.push(PluginDiagnostic {
+                    level: PluginDiagnosticLevel::Error,
+                    code: "missing_command_handler",
+                    subject: cmd_label.clone(),
+                    message: "指令未绑定处理器".into(),
+                    suggestion: Some(
+                        "请通过 CommandGroup::command 或 Command::new 传入处理函数".into(),
+                    ),
+                });
+            }
+
+            if !cmd.name.trim().is_empty() {
+                let key = (cmd.group.as_deref(), cmd.name.as_str());
+                if let Some(prev_idx) = seen_command_keys.insert(key, idx) {
+                    items.push(PluginDiagnostic {
+                        level: PluginDiagnosticLevel::Error,
+                        code: "duplicate_command_key",
+                        subject: cmd_label.clone(),
+                        message: format!(
+                            "与同插件第 {} 条指令共享相同的分组与主名称，会在注册表中发生静默覆盖",
+                            prev_idx + 1
+                        ),
+                        suggestion: Some("请合并重复指令、修改主名称或归入不同功能分组".into()),
+                    });
+                }
+            }
+
+            if cmd.trigger_type == crate::core::trigger::TriggerType::Regex
+                && !cmd.name.trim().is_empty()
+                && let Err(err) = regex::Regex::new(&cmd.name)
+            {
+                items.push(PluginDiagnostic {
+                    level: PluginDiagnosticLevel::Error,
+                    code: "invalid_command_regex",
+                    subject: cmd_label.clone(),
+                    message: format!("正则表达式编译失败：{err}"),
+                    suggestion: Some(
+                        "请修正该正则表达式语法（可在单测中通过 TestHost::mount 验证）".into(),
+                    ),
+                });
+            }
+
+            let mut local_patterns: Vec<String> = Vec::with_capacity(cmd.aliases.len() + 1);
+            if !cmd.name.trim().is_empty() {
+                local_patterns.push(cmd.name.to_ascii_lowercase());
+            }
+
+            for (alias_idx, alias) in cmd.aliases.iter().enumerate() {
+                if alias.trim().is_empty() {
+                    items.push(PluginDiagnostic {
+                        level: PluginDiagnosticLevel::Error,
+                        code: "empty_command_alias",
+                        subject: format!("{cmd_label} 别名[{alias_idx}]"),
+                        message: "指令别名为空字符串".into(),
+                        suggestion: Some("请移除空别名或填写有效触发词".into()),
+                    });
+                    continue;
+                }
+                if cmd.trigger_type == crate::core::trigger::TriggerType::Regex
+                    && let Err(err) = regex::Regex::new(alias)
+                {
+                    items.push(PluginDiagnostic {
+                        level: PluginDiagnosticLevel::Error,
+                        code: "invalid_command_regex",
+                        subject: format!("{cmd_label} 别名「{alias}」"),
+                        message: format!("别名正则表达式编译失败：{err}"),
+                        suggestion: Some("请修正该别名的正则表达式语法".into()),
+                    });
+                }
+                let lower = alias.to_ascii_lowercase();
+                if local_patterns.contains(&lower) {
+                    items.push(PluginDiagnostic {
+                        level: PluginDiagnosticLevel::Warning,
+                        code: "duplicate_command_alias",
+                        subject: format!("{cmd_label} 别名「{alias}」"),
+                        message: "该别名与当前指令的主名称或已有别名重复（忽略大小写）".into(),
+                        suggestion: Some("请删除重复别名以避免产生冗余触发器".into()),
+                    });
+                } else {
+                    local_patterns.push(lower);
+                }
+            }
+
+            for pattern in local_patterns {
+                let sig = (cmd.trigger_type, pattern.clone());
+                if let Some((other_name, other_scope)) = seen_patterns.get(&sig) {
+                    if *other_name != cmd.name.as_str()
+                        && chat_scopes_overlap(*other_scope, cmd.chat_scope)
+                    {
+                        items.push(PluginDiagnostic {
+                            level: PluginDiagnosticLevel::Warning,
+                            code: "overlapping_command_pattern",
+                            subject: cmd_label.clone(),
+                            message: format!(
+                                "触发词「{pattern}」与同插件指令「{other_name}」存在重叠（匹配类型 {:?}）",
+                                cmd.trigger_type
+                            ),
+                            suggestion: Some(
+                                "若非刻意链式匹配，请调整触发词或通过 chat_scope / priority 明确分工"
+                                    .into(),
+                            ),
+                        });
+                    }
+                } else {
+                    seen_patterns.insert(sig, (cmd.name.as_str(), cmd.chat_scope));
+                }
+            }
+        }
+
+        for (idx, trigger) in self.triggers.iter().enumerate() {
+            let subject = format!("triggers[{idx}] ({:?})", trigger.trigger_type);
+            if trigger.trigger_type != crate::core::trigger::TriggerType::Message
+                && trigger.pattern.trim().is_empty()
+            {
+                items.push(PluginDiagnostic {
+                    level: PluginDiagnosticLevel::Error,
+                    code: "empty_trigger_pattern",
+                    subject: subject.clone(),
+                    message: "非任意消息触发器的匹配模式为空".into(),
+                    suggestion: Some("请提供非空模式，或改用 CommandGroup::on_message".into()),
+                });
+            }
+            if trigger.trigger_type == crate::core::trigger::TriggerType::Regex
+                && trigger.regex.is_none()
+            {
+                let reason = regex::Regex::new(&trigger.pattern)
+                    .err()
+                    .map(|err| err.to_string())
+                    .unwrap_or_else(|| "正则未编译".into());
+                items.push(PluginDiagnostic {
+                    level: PluginDiagnosticLevel::Error,
+                    code: "invalid_trigger_regex",
+                    subject,
+                    message: format!("触发器正则「{}」编译失败：{reason}", trigger.pattern),
+                    suggestion: Some("请修正该正则表达式语法".into()),
+                });
+            }
+        }
+
+        let mut seen_tools: HashMap<&str, usize> = HashMap::new();
+        for (idx, tool) in self.tools.iter().enumerate() {
+            let name = tool.name().trim();
+            if name.is_empty() {
+                items.push(PluginDiagnostic {
+                    level: PluginDiagnosticLevel::Error,
+                    code: "empty_tool_name",
+                    subject: format!("tools[{idx}]"),
+                    message: "Agent 工具名称为空".into(),
+                    suggestion: Some("请为该工具提供稳定的非空英文标识名".into()),
+                });
+            } else if let Some(prev) = seen_tools.insert(name, idx) {
+                items.push(PluginDiagnostic {
+                    level: PluginDiagnosticLevel::Warning,
+                    code: "duplicate_tool_name",
+                    subject: format!("工具「{name}」"),
+                    message: format!("与同插件第 {} 个 Agent 工具重名，前者将被覆盖", prev + 1),
+                    suggestion: Some("请确保同一插件内的工具名称互不重复".into()),
+                });
+            }
+        }
+
+        if let Some(help) = &descriptor.help
+            && !help.hidden
+            && let Some(entry) = help
+                .entry
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            let has_match = self.commands.iter().any(|cmd| {
+                cmd.name.eq_ignore_ascii_case(entry)
+                    || cmd
+                        .aliases
+                        .iter()
+                        .any(|alias| alias.eq_ignore_ascii_case(entry))
+            });
+            if !has_match {
+                items.push(PluginDiagnostic {
+                    level: PluginDiagnosticLevel::Warning,
+                    code: "help_entry_missing_command",
+                    subject: format!("帮助入口「{entry}」"),
+                    message: "PluginDescriptor 声明了二级帮助入口，但已挂载指令中未找到同名指令或别名"
+                        .into(),
+                    suggestion: Some(format!(
+                        "请在 mount 末尾调用 .with_auto_help(ctx, AutoHelpConfig::new(...).trigger({entry:?}))，或手动注册「{entry}」指令"
+                    )),
+                });
+            }
+        }
+
+        if !descriptor.web_routes.is_empty() && self.web_router.is_none() {
+            items.push(PluginDiagnostic {
+                level: PluginDiagnosticLevel::Warning,
+                code: "web_routes_without_router",
+                subject: "web_routes".into(),
+                message: format!(
+                    "PluginDescriptor 静态声明了 {} 条 Web 路由，但 MountedPlugin 未挂载 web_router",
+                    descriptor.web_routes.len()
+                ),
+                suggestion: Some("请在 mount 中通过 .with_web(router) 挂载对应的 PluginWebRouter".into()),
+            });
+        }
+
+        items
+    }
+
+    /// 校验挂载结果不存在 [`PluginDiagnosticLevel::Error`] 级硬错误。
+    ///
+    /// # Errors
+    /// 当存在非法正则、空模式、缺失处理器或重复指令键等硬错误时，返回包含完整诊断清单与修复建议的校验错误。
+    pub fn validate(&self, descriptor: &PluginDescriptor) -> NuonoResult<()> {
+        let errors: Vec<PluginDiagnostic> = self
+            .diagnostics(descriptor)
+            .into_iter()
+            .filter(|diag| diag.is_error())
+            .collect();
+        if errors.is_empty() {
+            return Ok(());
+        }
+        let details = errors
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        Err(crate::NuonoError::Validation(format!(
+            "插件「{}」挂载契约校验失败（共 {} 项错误）：\n{details}",
+            descriptor.id,
+            errors.len()
+        )))
+    }
+}
+
+fn chat_scopes_overlap(
+    a: crate::core::command::CommandChatScope,
+    b: crate::core::command::CommandChatScope,
+) -> bool {
+    use crate::core::command::CommandChatScope;
+    !matches!(
+        (a, b),
+        (CommandChatScope::GroupOnly, CommandChatScope::PrivateOnly)
+            | (CommandChatScope::PrivateOnly, CommandChatScope::GroupOnly)
+    )
+}
+
+/// 插件声明或挂载期静态诊断严重级别。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PluginDiagnosticLevel {
+    /// 必然导致运行期失效或静默覆盖的硬错误。
+    Error,
+    /// 高概率配置遗漏或规则冲突告警。
+    Warning,
+}
+
+impl fmt::Display for PluginDiagnosticLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Error => f.write_str("错误"),
+            Self::Warning => f.write_str("告警"),
+        }
+    }
+}
+
+/// 插件声明或挂载阶段产出的结构化开发诊断条目。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PluginDiagnostic {
+    pub level: PluginDiagnosticLevel,
+    pub code: &'static str,
+    pub subject: String,
+    pub message: String,
+    pub suggestion: Option<String>,
+}
+
+impl PluginDiagnostic {
+    /// 是否为 [`PluginDiagnosticLevel::Error`] 级硬错误。
+    #[must_use]
+    pub const fn is_error(&self) -> bool {
+        matches!(self.level, PluginDiagnosticLevel::Error)
+    }
+
+    /// 是否为 [`PluginDiagnosticLevel::Warning`] 级告警。
+    #[must_use]
+    pub const fn is_warning(&self) -> bool {
+        matches!(self.level, PluginDiagnosticLevel::Warning)
+    }
+}
+
+impl fmt::Display for PluginDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "[{}][{}] {}: {}",
+            self.level, self.code, self.subject, self.message
+        )?;
+        if let Some(suggestion) = &self.suggestion {
+            write!(f, "（建议：{suggestion}）")?;
+        }
+        Ok(())
+    }
 }
 
 /// Nuono 唯一插件契约（两段式生命周期）。
@@ -477,4 +813,61 @@ pub trait Plugin: Send + Sync + 'static {
 
     /// 阶段 2：数据库迁移与宿主上下文就绪后挂载运行期能力。
     async fn mount(&self, ctx: PluginContext) -> NuonoResult<MountedPlugin>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::command::CommandChatScope;
+    use crate::core::trigger::TriggerType;
+    use crate::extract::CommandResult;
+
+    async fn noop() -> CommandResult {
+        Ok(())
+    }
+
+    #[test]
+    fn diagnostics_catch_invalid_regex_duplicate_keys_and_missing_help_entry() {
+        let desc = PluginDescriptor::new("DiagDemo", "0.1.0", "诊断测试").help_entry("帮助");
+        let mounted = MountedPlugin::new().with_group(
+            CommandGroup::named("测试")
+                .command("ping", noop)
+                .command("ping", noop)
+                .command_with("[unclosed", noop, |c| c.match_type(TriggerType::Regex))
+                .regex("[bad-trigger", noop),
+        );
+
+        let diags = mounted.diagnostics(&desc);
+        let codes: Vec<&str> = diags.iter().map(|d| d.code).collect();
+        assert!(codes.contains(&"duplicate_command_key"), "{codes:?}");
+        assert!(codes.contains(&"invalid_command_regex"), "{codes:?}");
+        assert!(codes.contains(&"invalid_trigger_regex"), "{codes:?}");
+        assert!(codes.contains(&"help_entry_missing_command"), "{codes:?}");
+
+        let err = mounted.validate(&desc).expect_err("存在硬错误必须校验失败");
+        let text = err.to_string();
+        assert!(text.contains("DiagDemo"));
+        assert!(text.contains("invalid_command_regex"));
+    }
+
+    #[test]
+    fn diagnostics_allow_same_pattern_in_disjoint_chat_scopes_without_overlap_warning() {
+        let desc = PluginDescriptor::new("CleanDemo", "0.1.0", "无冲突测试").help_entry("帮助");
+        let mounted = MountedPlugin::new()
+            .with_group(
+                CommandGroup::named("群聊")
+                    .chat_scope(CommandChatScope::GroupOnly)
+                    .command("状态", noop),
+            )
+            .with_group(
+                CommandGroup::named("私聊")
+                    .chat_scope(CommandChatScope::PrivateOnly)
+                    .command("状态", noop)
+                    .command("帮助", noop),
+            );
+
+        let diags = mounted.diagnostics(&desc);
+        assert!(diags.is_empty(), "互斥作用域不应产生任何诊断: {diags:?}");
+        mounted.validate(&desc).unwrap();
+    }
 }
