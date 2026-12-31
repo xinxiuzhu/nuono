@@ -216,7 +216,7 @@ CREATE TABLE nuono_agent_memory_embeddings (
     model_revision TEXT COLLATE "C" NOT NULL CHECK (octet_length(model_revision) BETWEEN 1 AND 128),
     content_fingerprint TEXT COLLATE "C" NOT NULL CHECK (length(content_fingerprint) = 64),
     dimensions INTEGER NOT NULL CHECK (dimensions BETWEEN 1 AND 4096),
-    vector_blob BYTEA NOT NULL CHECK (octet_length(vector_blob) = dimensions * 4),
+    vector_json TEXT COLLATE "C" NOT NULL CHECK (octet_length(vector_json) <= 65536 AND vector_json::jsonb IS NOT NULL),
     updated_at BIGINT NOT NULL,
     PRIMARY KEY (memory_id, model_id)
 );

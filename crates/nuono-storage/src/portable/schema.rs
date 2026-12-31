@@ -148,81 +148,102 @@ impl Schema {
         for migration in &migrations {
             let pg = parse(&migration.postgres_sql, true)?;
             let sqlite = parse(&migration.sqlite_sql, false)?;
-            if pg.tables.keys().collect::<Vec<_>>() != sqlite.tables.keys().collect::<Vec<_>>() {
-                return Err(invalid(format!("{}：两端表名不一致", migration.name)));
+            if pg.ops.len() != sqlite.ops.len() {
+                return Err(invalid(format!(
+                    "{}：两端变更语句数量不一致",
+                    migration.name
+                )));
             }
-            for (name, table) in pg.tables {
-                let counterpart = &sqlite.tables[&name];
-                if table.primary_key != counterpart.primary_key
-                    || table.columns.len() != counterpart.columns.len()
-                {
-                    return Err(invalid(format!("{name}：两端主键或列不一致")));
-                }
-                for (a, b) in table.columns.iter().zip(&counterpart.columns) {
-                    check_column_parity(&name, a, b)?;
-                }
-                if tables.insert(name.clone(), table).is_some() {
-                    return Err(invalid(format!("重复表 {name}")));
-                }
-            }
-            if pg.added_columns.keys().collect::<Vec<_>>()
-                != sqlite.added_columns.keys().collect::<Vec<_>>()
-            {
-                return Err(invalid(format!("{}：两端变更表名不一致", migration.name)));
-            }
-            for (name, pg_cols) in pg.added_columns {
-                let sqlite_cols = &sqlite.added_columns[&name];
-                if pg_cols.len() != sqlite_cols.len() {
-                    return Err(invalid(format!("{name}：两端新增列数量不一致")));
-                }
-                let table = tables
-                    .get_mut(&name)
-                    .ok_or_else(|| invalid(format!("{name}：ALTER TABLE 目标表尚未声明")))?;
-                for (a, b) in pg_cols.iter().zip(sqlite_cols) {
-                    check_column_parity(&name, a, b)?;
-                    if table.columns.iter().any(|existing| existing.name == a.name) {
-                        return Err(invalid(format!("{name}.{}：重复新增列", a.name)));
+            for (pg_op, sqlite_op) in pg.ops.into_iter().zip(sqlite.ops) {
+                match (pg_op, sqlite_op) {
+                    (MigrationOp::CreateTable(table), MigrationOp::CreateTable(counterpart)) => {
+                        if table.name != counterpart.name {
+                            return Err(invalid(format!("{}：两端表名不一致", migration.name)));
+                        }
+                        if table.primary_key != counterpart.primary_key
+                            || table.columns.len() != counterpart.columns.len()
+                        {
+                            return Err(invalid(format!("{}：两端主键或列不一致", table.name)));
+                        }
+                        for (a, b) in table.columns.iter().zip(&counterpart.columns) {
+                            check_column_parity(&table.name, a, b)?;
+                        }
+                        let name = table.name.clone();
+                        if tables.insert(name.clone(), table).is_some() {
+                            return Err(invalid(format!("重复表 {name}")));
+                        }
                     }
-                    table.columns.push(a.clone());
-                }
-            }
-            if pg.dropped_columns.keys().collect::<Vec<_>>()
-                != sqlite.dropped_columns.keys().collect::<Vec<_>>()
-            {
-                return Err(invalid(format!("{}：两端删列表名不一致", migration.name)));
-            }
-            for (name, pg_cols) in pg.dropped_columns {
-                let sqlite_cols = &sqlite.dropped_columns[&name];
-                if pg_cols != *sqlite_cols {
-                    return Err(invalid(format!("{name}：两端删除列不一致")));
-                }
-                let table = tables
-                    .get_mut(&name)
-                    .ok_or_else(|| invalid(format!("{name}：ALTER TABLE 目标表尚未声明")))?;
-                for col_name in pg_cols {
-                    if table.primary_key.iter().any(|pk| pk == &col_name) {
+                    (
+                        MigrationOp::AddColumn {
+                            table: name,
+                            column: a,
+                        },
+                        MigrationOp::AddColumn {
+                            table: sq_name,
+                            column: b,
+                        },
+                    ) => {
+                        if name != sq_name {
+                            return Err(invalid(format!("{}：两端变更表名不一致", migration.name)));
+                        }
+                        let table = tables.get_mut(&name).ok_or_else(|| {
+                            invalid(format!("{name}：ALTER TABLE 目标表尚未声明"))
+                        })?;
+                        check_column_parity(&name, &a, &b)?;
+                        if table.columns.iter().any(|existing| existing.name == a.name) {
+                            return Err(invalid(format!("{name}.{}：重复新增列", a.name)));
+                        }
+                        table.columns.push(a);
+                    }
+                    (
+                        MigrationOp::DropColumn {
+                            table: name,
+                            column: col_name,
+                        },
+                        MigrationOp::DropColumn {
+                            table: sq_name,
+                            column: sq_col,
+                        },
+                    ) => {
+                        if name != sq_name {
+                            return Err(invalid(format!("{}：两端删列表名不一致", migration.name)));
+                        }
+                        if col_name != sq_col {
+                            return Err(invalid(format!("{name}：两端删除列不一致")));
+                        }
+                        let table = tables.get_mut(&name).ok_or_else(|| {
+                            invalid(format!("{name}：ALTER TABLE 目标表尚未声明"))
+                        })?;
+                        if table.primary_key.iter().any(|pk| pk == &col_name) {
+                            return Err(invalid(format!(
+                                "{name}.{col_name}：ALTER TABLE 不允许删除主键列"
+                            )));
+                        }
+                        let Some(pos) = table
+                            .columns
+                            .iter()
+                            .position(|existing| existing.name == col_name)
+                        else {
+                            return Err(invalid(format!(
+                                "{name}.{col_name}：ALTER TABLE 删除的目标列不存在"
+                            )));
+                        };
+                        table.columns.remove(pos);
+                    }
+                    (MigrationOp::DropTable(name), MigrationOp::DropTable(sq_name)) => {
+                        if name != sq_name {
+                            return Err(invalid(format!("{}：两端删表列表不一致", migration.name)));
+                        }
+                        if tables.remove(&name).is_none() {
+                            return Err(invalid(format!("{name}：DROP TABLE 目标表尚未声明")));
+                        }
+                    }
+                    _ => {
                         return Err(invalid(format!(
-                            "{name}.{col_name}：ALTER TABLE 不允许删除主键列"
+                            "{}：两端变更语句类型不一致",
+                            migration.name
                         )));
                     }
-                    let Some(pos) = table
-                        .columns
-                        .iter()
-                        .position(|existing| existing.name == col_name)
-                    else {
-                        return Err(invalid(format!(
-                            "{name}.{col_name}：ALTER TABLE 删除的目标列不存在"
-                        )));
-                    };
-                    table.columns.remove(pos);
-                }
-            }
-            if pg.dropped_tables != sqlite.dropped_tables {
-                return Err(invalid(format!("{}：两端删表列表不一致", migration.name)));
-            }
-            for name in pg.dropped_tables {
-                if tables.remove(&name).is_none() {
-                    return Err(invalid(format!("{name}：DROP TABLE 目标表尚未声明")));
                 }
             }
         }
@@ -336,11 +357,15 @@ fn validate_declarative_functions(sql: &str, _tables: &BTreeMap<String, Table>) 
     Ok(())
 }
 
+enum MigrationOp {
+    CreateTable(Table),
+    AddColumn { table: String, column: Column },
+    DropColumn { table: String, column: String },
+    DropTable(String),
+}
+
 struct ParsedMigration {
-    tables: BTreeMap<String, Table>,
-    added_columns: BTreeMap<String, Vec<Column>>,
-    dropped_columns: BTreeMap<String, Vec<String>>,
-    dropped_tables: Vec<String>,
+    ops: Vec<MigrationOp>,
 }
 
 fn check_column_parity(table: &str, pg: &Column, sqlite: &Column) -> Result<()> {
@@ -470,10 +495,7 @@ fn parse(sql: &str, pg: bool) -> Result<ParsedMigration> {
     let drop_table_re = &*DROP_TABLE_RE;
     let index_re = &*INDEX_RE;
     let pk_re = &*PK_RE;
-    let mut tables = BTreeMap::new();
-    let mut added_columns: BTreeMap<String, Vec<Column>> = BTreeMap::new();
-    let mut dropped_columns: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut dropped_tables = Vec::new();
+    let mut ops = Vec::new();
     for statement in split_sql(&cleaned, ';')? {
         let statement = statement.trim();
         if statement.is_empty() {
@@ -485,7 +507,7 @@ fn parse(sql: &str, pg: bool) -> Result<ParsedMigration> {
         if let Some(drop_caps) = drop_table_re.captures(statement) {
             let table_name = drop_caps[1].to_owned();
             quoted(&table_name)?;
-            dropped_tables.push(table_name);
+            ops.push(MigrationOp::DropTable(table_name));
             continue;
         }
         if let Some(alter_caps) = alter_re.captures(statement) {
@@ -504,10 +526,10 @@ fn parse(sql: &str, pg: bool) -> Result<ParsedMigration> {
                             "{table_name}：ALTER TABLE 不允许新增主键或自增列"
                         )));
                     }
-                    added_columns
-                        .entry(table_name.clone())
-                        .or_default()
-                        .push(column);
+                    ops.push(MigrationOp::AddColumn {
+                        table: table_name.clone(),
+                        column,
+                    });
                 } else if let Some(drop_caps) = drop_col_re.captures(clause) {
                     if !pg && drop_caps.get(1).is_some() {
                         return Err(invalid(format!(
@@ -516,10 +538,10 @@ fn parse(sql: &str, pg: bool) -> Result<ParsedMigration> {
                     }
                     let col_name = drop_caps[2].to_owned();
                     quoted(&col_name)?;
-                    dropped_columns
-                        .entry(table_name.clone())
-                        .or_default()
-                        .push(col_name);
+                    ops.push(MigrationOp::DropColumn {
+                        table: table_name.clone(),
+                        column: col_name,
+                    });
                 } else {
                     return Err(invalid(
                         "便携结构仅接受完整 CREATE TABLE/INDEX 或 ALTER TABLE ADD/DROP COLUMN，不执行数据修复或任意 SQL",
@@ -575,26 +597,13 @@ fn parse(sql: &str, pg: bool) -> Result<ParsedMigration> {
         {
             return Err(invalid(format!("{name}：需要声明有效主键")));
         }
-        if tables
-            .insert(
-                name.clone(),
-                Table {
-                    name: name.clone(),
-                    columns,
-                    primary_key,
-                },
-            )
-            .is_some()
-        {
-            return Err(invalid(format!("重复表 {name}")));
-        }
+        ops.push(MigrationOp::CreateTable(Table {
+            name,
+            columns,
+            primary_key,
+        }));
     }
-    Ok(ParsedMigration {
-        tables,
-        added_columns,
-        dropped_columns,
-        dropped_tables,
-    })
+    Ok(ParsedMigration { ops })
 }
 
 pub(super) fn strip_line_comments(sql: &str) -> String {
@@ -693,8 +702,13 @@ impl Schema {
             Regex::new(r#"(?i)REFERENCES\s+\"?([a-z][a-z0-9_]*)\"?\s*\("#)
                 .expect("外键引用正则应有效")
         });
+        static STMT_DROP_TABLE_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+            Regex::new(r#"(?is)^DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?\"?([a-z][a-z0-9_]*)\"?$"#)
+                .expect("删表声明正则应有效")
+        });
         let table = &*STMT_TABLE_RE;
         let references = &*REFERENCES_RE;
+        let drop_table = &*STMT_DROP_TABLE_RE;
         let mut pending = BTreeMap::new();
         let mut indexes = Vec::new();
         for migration in &self.migrations {
@@ -716,6 +730,14 @@ impl Schema {
                         .filter(|parent| *parent != name)
                         .collect::<std::collections::BTreeSet<_>>();
                     pending.insert(name, (statement.to_string(), dependencies));
+                } else if let Some(capture) = drop_table.captures(statement) {
+                    let name = capture[1].to_string();
+                    if self.tables.contains_key(&name) {
+                        // 表将在后续语句中按新定义重建，直接移除旧建表语句，避免在末尾误删新表。
+                        pending.remove(&name);
+                    } else {
+                        indexes.push(statement.to_string());
+                    }
                 } else {
                     indexes.push(statement.to_string());
                 }
