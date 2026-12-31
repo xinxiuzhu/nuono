@@ -402,6 +402,7 @@ impl<'a> Event<'a> {
 
         let mut current = raw;
         let mut stripped = false;
+        let mut stripped_reply = false;
         loop {
             let trimmed = current.trim_start();
             let next = if is_at_me {
@@ -412,11 +413,30 @@ impl<'a> Event<'a> {
                 None
             }
             .or_else(|| {
-                strip_leading_attachment_placeholder(
+                if stripped_reply {
+                    strip_leading_reply_auto_mention(
+                        trimmed,
+                        has_structured_segments,
+                        &mut attachments,
+                    )
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                let before_reply = attachments.reply;
+                let rest = strip_leading_attachment_placeholder(
                     trimmed,
                     has_structured_segments,
                     &mut attachments,
-                )
+                )?;
+                if attachments.reply < before_reply
+                    || (!has_structured_segments
+                        && strip_leading_cq_segment(trimmed, "reply").is_some())
+                {
+                    stripped_reply = true;
+                }
+                Some(rest)
             });
 
             match next {
@@ -461,6 +481,12 @@ impl<'a> Event<'a> {
                     {
                         continue;
                     }
+                    nuono_domain::MessageSegment::At { user_id }
+                        if counts.reply > 0 && counts.reply_at_ids.is_empty() =>
+                    {
+                        // QQ 等客户端回复他人消息时会自动在 reply 后附加一个 @被回复者，仅在路由层跳过该自动提及。
+                        counts.reply_at_ids.push(user_id.clone());
+                    }
                     nuono_domain::MessageSegment::Image { .. } => counts.image += 1,
                     nuono_domain::MessageSegment::Reply { .. } => counts.reply += 1,
                     nuono_domain::MessageSegment::File { .. } => counts.file += 1,
@@ -492,6 +518,21 @@ impl<'a> Event<'a> {
                             .is_some_and(|qq| bot_ids.iter().any(|id| id == &qq)) =>
                     {
                         continue;
+                    }
+                    Some("at") if counts.reply > 0 && counts.reply_at_ids.is_empty() => {
+                        if let Some(data) = segment.get("data") {
+                            if let Some(qq) = exact_string(data.get("qq")) {
+                                counts.reply_at_ids.push(qq);
+                            }
+                            if let Some(name) = data
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|name| !name.is_empty())
+                            {
+                                counts.reply_at_ids.push(name.to_owned());
+                            }
+                        }
                     }
                     Some("image") => counts.image += 1,
                     Some("reply") => counts.reply += 1,
@@ -872,6 +913,33 @@ struct LeadingAttachmentCounts {
     video: usize,
     record: usize,
     forward: usize,
+    /// 前导回复后紧跟的单个自动 `@被回复者` 标识（仅允许剥离一次，避免误吞正文中的 `@`）。
+    reply_at_ids: Vec<String>,
+    /// 纯 CQ 码报文（无结构化段）在剥离 `[CQ:reply,...]` 后是否已消耗过一次自动 `[CQ:at,...]`。
+    cq_reply_at_consumed: bool,
+}
+
+fn strip_leading_reply_auto_mention<'a>(
+    text: &'a str,
+    has_structured_segments: bool,
+    counts: &mut LeadingAttachmentCounts,
+) -> Option<&'a str> {
+    if !has_structured_segments {
+        if counts.cq_reply_at_consumed {
+            return None;
+        }
+        let rest = strip_leading_cq_segment(text, "at")?;
+        counts.cq_reply_at_consumed = true;
+        return Some(rest);
+    }
+    if counts.reply_at_ids.is_empty() {
+        return None;
+    }
+    let rest = strip_leading_cq_bot_mention(text, &counts.reply_at_ids)
+        .or_else(|| strip_leading_angle_bot_mention(text, &counts.reply_at_ids))
+        .or_else(|| strip_leading_plain_at_bot_mention(text, &counts.reply_at_ids))?;
+    counts.reply_at_ids.clear();
+    Some(rest)
 }
 
 fn strip_leading_cq_segment<'a>(text: &'a str, kind: &str) -> Option<&'a str> {
@@ -1364,6 +1432,43 @@ mod tests {
         assert_eq!(
             Event::new(&plain_without_segments).command_route_text(),
             "[图片]ww分析"
+        );
+
+        // 5. QQ 回复他人图片时默认会在 reply 后自动附带 @被回复者，路由层应剥离该自动提及
+        let reply_with_auto_at = json!({
+            "post_type": "message",
+            "message_type": "group",
+            "self_id": 10000,
+            "user_id": 42,
+            "group_id": 200,
+            "raw_message": "[CQ:reply,id=88][CQ:at,qq=99999,name=Cartethyia] ww上传尤诺体力图",
+            "message": [
+                {"type": "reply", "data": {"id": "88"}},
+                {"type": "at", "data": {"qq": "99999", "name": "Cartethyia"}},
+                {"type": "text", "data": {"text": " ww上传尤诺体力图"}}
+            ]
+        });
+        assert_eq!(
+            Event::new(&reply_with_auto_at).command_route_text(),
+            "ww上传尤诺体力图"
+        );
+
+        // 6. 非回复场景直接 @ 其他群友时，不能剥离该提及
+        let non_reply_at_other = json!({
+            "post_type": "message",
+            "message_type": "group",
+            "self_id": 10000,
+            "user_id": 42,
+            "group_id": 200,
+            "raw_message": "[CQ:at,qq=99999] ww上传尤诺体力图",
+            "message": [
+                {"type": "at", "data": {"qq": "99999"}},
+                {"type": "text", "data": {"text": " ww上传尤诺体力图"}}
+            ]
+        });
+        assert_eq!(
+            Event::new(&non_reply_at_other).command_route_text(),
+            "[CQ:at,qq=99999] ww上传尤诺体力图"
         );
     }
 

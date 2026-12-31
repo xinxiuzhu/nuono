@@ -15,7 +15,7 @@ pub use file::{
 };
 pub use native_file::NativeFileSendRequest;
 
-pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+pub const MAX_IMAGE_BYTES: usize = 15 * 1024 * 1024;
 
 pub struct ImageUpload {
     pub bytes: Vec<u8>,
