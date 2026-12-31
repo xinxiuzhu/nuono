@@ -284,6 +284,53 @@ impl PluginHost {
             .cloned()
     }
 
+    /// 跨已启用插件解析挂载在顶层 `/i/*` 的公开短链接路由。
+    ///
+    /// 仅匹配同时满足 `PluginWebAccessPolicy::Public` 且路径以 `/i/` 开头的声明；
+    /// 按字面路径段数最具体者优先，并列时按插件名排序确定性决胜，绝不向外部暴露 `/api/plugin/<id>`。
+    pub async fn resolve_public_short_web_route(
+        &self,
+        method: &http::Method,
+        path: &str,
+    ) -> Option<(String, crate::plugin::PluginWebRoute)> {
+        if !path.starts_with("/i/") {
+            return None;
+        }
+        let candidates: Vec<(String, crate::plugin::PluginWebRoute, usize)> = {
+            let routes = self.web_routes.read().await;
+            let mut matched = Vec::new();
+            for (plugin_name, items) in routes.iter() {
+                let public_short: Vec<crate::plugin::PluginWebRoute> = items
+                    .iter()
+                    .filter(|r| {
+                        matches!(r.policy, crate::plugin::PluginWebAccessPolicy::Public)
+                            && r.path.starts_with("/i/")
+                    })
+                    .cloned()
+                    .collect();
+                if let Some(route) = find_route(&public_short, method, path) {
+                    let specificity = super::route_pattern::literal_count(&route.path);
+                    matched.push((plugin_name.clone(), route.clone(), specificity));
+                }
+            }
+            matched
+        };
+
+        let mut sorted = candidates;
+        sorted.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+
+        for (plugin_name, route, _) in sorted {
+            if self
+                .get_plugin_config(&plugin_name)
+                .await
+                .is_some_and(|config| config.enabled)
+            {
+                return Some((plugin_name, route));
+            }
+        }
+        None
+    }
+
     pub async fn plugin_web_policy(
         &self,
         plugin_name: &str,

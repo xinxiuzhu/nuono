@@ -93,7 +93,7 @@ impl PluginHost {
         }
         if evt.post_type() == "message"
             && !self
-                .message_route(evt.text_without_leading_bot_mention())
+                .message_route(evt.command_route_text())
                 .await
                 .allows_plugin(plugin_name)
         {
@@ -219,7 +219,7 @@ impl PluginHost {
         locale: nuono_app::localization::LocaleContext,
     ) -> PluginProcessResult {
         let evt = Event::with_domain(event, domain).with_locale_context(locale);
-        let route_text = evt.text_without_leading_bot_mention();
+        let route_text = evt.command_route_text();
         let route = if evt.post_type() == "message" {
             self.message_route(route_text).await
         } else {

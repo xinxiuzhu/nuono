@@ -244,8 +244,8 @@ impl EventHandler {
         }
 
         let runtime_event = Event::with_domain(event_value, domain);
-        let route_text = runtime_event.text_without_leading_bot_mention();
-        // 插件 prefix 直接从剥离前导 @机器人 后的消息匹配；框架不再定义全局命令起始符。
+        let route_text = runtime_event.command_route_text();
+        // 插件 prefix 直接从剥离前导 @机器人 与真实媒体/回复占位符后的消息匹配；框架不再定义全局命令起始符。
         let processed_text = route_text.trim();
         let message_route = match &self.plugin_host {
             Some(host) => Some(host.message_route(route_text).await),

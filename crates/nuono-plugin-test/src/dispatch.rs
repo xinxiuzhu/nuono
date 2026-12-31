@@ -229,7 +229,7 @@ impl MountedTestPlugin {
             return Ok(DispatchOutcome::unmatched());
         }
 
-        let route_text = event.text_without_leading_bot_mention();
+        let route_text = event.command_route_text();
         let Some(candidate_text) = self.policy.message_text(route_text) else {
             return Ok(DispatchOutcome::unmatched());
         };

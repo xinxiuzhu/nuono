@@ -87,7 +87,7 @@ impl EventKernel {
         if event.is_at_me() {
             return true;
         }
-        let route_text = event.text_without_leading_bot_mention();
+        let route_text = event.command_route_text();
         if Self::looks_like_core_or_explicit_command(route_text) {
             return true;
         }
@@ -104,10 +104,9 @@ impl EventKernel {
             == Some("private")
     }
 
-    /// 提取剥离句首 `@机器人` 标记后的指令路由文本，供核心指令、插件前缀与命令识别统一复用。
+    /// 提取剥离句首 `@机器人` 及真实前导媒体/回复占位符后的指令路由文本，供核心指令、插件前缀与命令识别统一复用。
     pub(super) fn command_route_text(ctx: &RuntimeEventContext) -> &str {
-        nuono_plugin::Event::with_domain(&ctx.event, ctx.domain_event.as_ref())
-            .text_without_leading_bot_mention()
+        nuono_plugin::Event::with_domain(&ctx.event, ctx.domain_event.as_ref()).command_route_text()
     }
 
     /// 群聊场景仅在显式 `@机器人` 或 `/ai` 前缀触发 AI 交互时才进行占位用户懒创建，避免被动闲聊刷爆用户表。

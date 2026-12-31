@@ -45,7 +45,7 @@ impl WaitDelivery {
             return false;
         }
         let runtime_event = nuono_plugin::Event::with_domain(event, domain);
-        let text = runtime_event.text_without_leading_bot_mention();
+        let text = runtime_event.command_route_text();
         if self.core_commands.claims_message(text).await
             || self.host.message_route(text).await.is_explicit()
         {

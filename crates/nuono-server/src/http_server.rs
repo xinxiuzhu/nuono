@@ -40,6 +40,7 @@ pub(crate) fn router(app_state: AppState) -> Router {
     let app = Router::new()
         .merge(reverse)
         .route("/api/plugin/{*path}", any(plugin_web::handle))
+        .route("/i/{*path}", any(plugin_web::handle_short))
         .route("/webhook/feishu", post(source_ingress::legacy_feishu))
         .route("/webhook/qq/{instance_id}", post(source_ingress::legacy_qq))
         .route(

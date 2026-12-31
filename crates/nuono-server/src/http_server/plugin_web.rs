@@ -22,12 +22,76 @@ pub(super) async fn handle(
         return response;
     }
     let (plugin_name, path) = match full_path.split_once('/') {
-        Some((name, rest)) => (name, format!("/{rest}")),
-        None => (full_path.as_str(), String::from("/")),
+        Some((name, rest)) => (name.to_string(), format!("/{rest}")),
+        None => (full_path, String::from("/")),
     };
-    let host = &state.manager.plugin_host;
-    let route = host.plugin_web_route(plugin_name, &method, &path).await;
-    let body = match read_body(route.as_ref(), request.into_body()).await {
+    let route = state
+        .manager
+        .plugin_host
+        .plugin_web_route(&plugin_name, &method, &path)
+        .await;
+    dispatch(
+        &state,
+        &plugin_name,
+        path,
+        route.as_ref(),
+        caller,
+        method,
+        headers,
+        query,
+        request,
+    )
+    .await
+}
+
+/// 顶层 `/i/*` 公开短链接入口：仅分发声明为公开且前缀为 `/i/` 的插件路由，隐藏内部 `/api/plugin/<id>` 结构，且不传递管理会话身份。
+pub(super) async fn handle_short(
+    State(state): State<crate::AppState>,
+    Path(tail): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    request: Request,
+) -> Response {
+    if let Some(response) = crate::business_http::reject_unavailable(&state) {
+        return response;
+    }
+    let path = format!("/i/{tail}");
+    let Some((plugin_name, route)) = state
+        .manager
+        .plugin_host
+        .resolve_public_short_web_route(&method, &path)
+        .await
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    dispatch(
+        &state,
+        &plugin_name,
+        path,
+        Some(&route),
+        None,
+        method,
+        headers,
+        query,
+        request,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn dispatch(
+    state: &crate::AppState,
+    plugin_name: &str,
+    path: String,
+    route: Option<&PluginWebRoute>,
+    caller: Option<Extension<crate::middleware::CallerIdentity>>,
+    method: Method,
+    headers: HeaderMap,
+    query: HashMap<String, String>,
+    request: Request,
+) -> Response {
+    let body = match read_body(route, request.into_body()).await {
         Ok(body) => body,
         Err(status) => return status.into_response(),
     };
@@ -56,7 +120,13 @@ pub(super) async fn handle(
             }
         }),
     };
-    response(host.handle_web_request(plugin_name, &request).await)
+    response(
+        state
+            .manager
+            .plugin_host
+            .handle_web_request(plugin_name, &request)
+            .await,
+    )
 }
 
 async fn read_body(route: Option<&PluginWebRoute>, body: Body) -> Result<Vec<u8>, StatusCode> {

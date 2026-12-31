@@ -377,6 +377,137 @@ impl<'a> Event<'a> {
         }
     }
 
+    /// 返回用于指令路由与前缀匹配的正文切片。
+    ///
+    /// 在剥离句首真实 `@机器人` 标记的同时，也会剥离结构化消息段里实际出现在首个正文之前的前导
+    /// 图片、回复、文件、音视频与转发占位符（兼容统一投影占位符与 OneBot CQ 码），从而支持
+    /// “先贴图再写指令”或“回复消息加指令”的图文混排写法；纯文本手打的 `[图片]` 不会被误剥离，
+    /// 原始 `text()` 与消息段保持不变。
+    pub fn command_route_text(&self) -> &'a str {
+        let post_type = self.post_type();
+        if !post_type.is_empty() && post_type != "message" {
+            return self.text();
+        }
+        let raw = self.text();
+        let is_at_me = self.is_at_me();
+        if !is_at_me && !raw.trim_start().starts_with('[') {
+            return raw;
+        }
+        let bot_ids = if is_at_me {
+            self.bot_identity_ids()
+        } else {
+            Vec::new()
+        };
+        let (has_structured_segments, mut attachments) = self.leading_attachment_counts(&bot_ids);
+
+        let mut current = raw;
+        let mut stripped = false;
+        loop {
+            let trimmed = current.trim_start();
+            let next = if is_at_me {
+                strip_leading_cq_bot_mention(trimmed, &bot_ids)
+                    .or_else(|| strip_leading_angle_bot_mention(trimmed, &bot_ids))
+                    .or_else(|| strip_leading_plain_at_bot_mention(trimmed, &bot_ids))
+            } else {
+                None
+            }
+            .or_else(|| {
+                strip_leading_attachment_placeholder(
+                    trimmed,
+                    has_structured_segments,
+                    &mut attachments,
+                )
+            });
+
+            match next {
+                Some(rest) => {
+                    stripped = true;
+                    current = rest;
+                }
+                None => break,
+            }
+        }
+
+        if stripped {
+            current.trim_start()
+        } else if is_at_me
+            && self
+                .sub_type()
+                .eq_ignore_ascii_case("group_at_message_create")
+        {
+            raw.trim_start()
+        } else {
+            raw
+        }
+    }
+
+    /// 统计结构化消息段中出现在首个非空文本段之前的真实媒体/回复段数量。
+    ///
+    /// 返回 `(是否存在结构化消息段, 各类前导段计数)`：存在结构化段时严格按真实段数扣减，
+    /// 防止手打 `[图片]` 伪造前导媒体；仅在缺少结构化段（纯 OneBot CQ 码报文）时允许剥离
+    /// 协议级 `[CQ:...]` 媒体/回复标签。
+    fn leading_attachment_counts(&self, bot_ids: &[String]) -> (bool, LeadingAttachmentCounts) {
+        let mut counts = LeadingAttachmentCounts::default();
+        if let Some(domain) = self.domain
+            && let nuono_domain::DomainEventKind::Message(msg) = &domain.kind
+        {
+            for segment in &msg.segments {
+                match segment {
+                    nuono_domain::MessageSegment::Text { text } if text.trim().is_empty() => {
+                        continue;
+                    }
+                    nuono_domain::MessageSegment::At { user_id }
+                        if bot_ids.iter().any(|id| id == user_id) =>
+                    {
+                        continue;
+                    }
+                    nuono_domain::MessageSegment::Image { .. } => counts.image += 1,
+                    nuono_domain::MessageSegment::Reply { .. } => counts.reply += 1,
+                    nuono_domain::MessageSegment::File { .. } => counts.file += 1,
+                    nuono_domain::MessageSegment::Video { .. } => counts.video += 1,
+                    nuono_domain::MessageSegment::Record { .. } => counts.record += 1,
+                    nuono_domain::MessageSegment::Node { .. } => counts.forward += 1,
+                    _ => break,
+                }
+            }
+            return (true, counts);
+        }
+
+        if let Some(segments) = self.message().and_then(Value::as_array) {
+            for segment in segments {
+                match segment.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        let text = segment
+                            .get("data")
+                            .and_then(|data| data.get("text"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        if text.trim().is_empty() {
+                            continue;
+                        }
+                        break;
+                    }
+                    Some("at")
+                        if exact_string(segment.get("data").and_then(|data| data.get("qq")))
+                            .is_some_and(|qq| bot_ids.iter().any(|id| id == &qq)) =>
+                    {
+                        continue;
+                    }
+                    Some("image") => counts.image += 1,
+                    Some("reply") => counts.reply += 1,
+                    Some("file") => counts.file += 1,
+                    Some("video") => counts.video += 1,
+                    Some("record") => counts.record += 1,
+                    Some("forward" | "node") => counts.forward += 1,
+                    _ => break,
+                }
+            }
+            return (true, counts);
+        }
+
+        (false, counts)
+    }
+
     /// 收集本事件上可用于识别机器人自身的全部原生标识（领域账号 ID、路由 bot_self_id、数字 self_id
     /// 及 QQ 官方原始 mentions 中 `is_you: true` 携带的群内 member_openid / id）。
     fn bot_identity_ids(&self) -> Vec<String> {
@@ -733,6 +864,104 @@ fn strip_leading_plain_at_bot_mention<'a>(text: &'a str, bot_ids: &[String]) -> 
     None
 }
 
+#[derive(Default)]
+struct LeadingAttachmentCounts {
+    image: usize,
+    reply: usize,
+    file: usize,
+    video: usize,
+    record: usize,
+    forward: usize,
+}
+
+fn strip_leading_cq_segment<'a>(text: &'a str, kind: &str) -> Option<&'a str> {
+    let rest = text.strip_prefix("[CQ:")?.strip_prefix(kind)?;
+    if let Some(after) = rest.strip_prefix(']') {
+        return Some(after);
+    }
+    let params = rest.strip_prefix(',')?;
+    let end = params.find(']')?;
+    Some(&params[end + 1..])
+}
+
+fn strip_leading_file_placeholder(text: &str) -> Option<&str> {
+    if let Some(rest) = text.strip_prefix("[文件]") {
+        return Some(rest);
+    }
+    let rest = text.strip_prefix("[文件:")?;
+    let end = rest.find(']')?;
+    Some(&rest[end + 1..])
+}
+
+fn strip_leading_attachment_placeholder<'a>(
+    text: &'a str,
+    has_structured_segments: bool,
+    counts: &mut LeadingAttachmentCounts,
+) -> Option<&'a str> {
+    if !text.starts_with('[') {
+        return None;
+    }
+
+    if !has_structured_segments {
+        for kind in ["image", "reply", "file", "video", "record", "forward"] {
+            if let Some(rest) = strip_leading_cq_segment(text, kind) {
+                return Some(rest);
+            }
+        }
+        return None;
+    }
+
+    if counts.image > 0
+        && let Some(rest) = text
+            .strip_prefix("[图片]")
+            .or_else(|| strip_leading_cq_segment(text, "image"))
+    {
+        counts.image -= 1;
+        return Some(rest);
+    }
+    if counts.reply > 0
+        && let Some(rest) = text
+            .strip_prefix("[回复]")
+            .or_else(|| strip_leading_cq_segment(text, "reply"))
+    {
+        counts.reply -= 1;
+        return Some(rest);
+    }
+    if counts.file > 0
+        && let Some(rest) =
+            strip_leading_file_placeholder(text).or_else(|| strip_leading_cq_segment(text, "file"))
+    {
+        counts.file -= 1;
+        return Some(rest);
+    }
+    if counts.video > 0
+        && let Some(rest) = text
+            .strip_prefix("[视频]")
+            .or_else(|| strip_leading_cq_segment(text, "video"))
+    {
+        counts.video -= 1;
+        return Some(rest);
+    }
+    if counts.record > 0
+        && let Some(rest) = text
+            .strip_prefix("[语音]")
+            .or_else(|| strip_leading_cq_segment(text, "record"))
+    {
+        counts.record -= 1;
+        return Some(rest);
+    }
+    if counts.forward > 0
+        && let Some(rest) = text
+            .strip_prefix("[转发消息]")
+            .or_else(|| strip_leading_cq_segment(text, "forward"))
+    {
+        counts.forward -= 1;
+        return Some(rest);
+    }
+
+    None
+}
+
 impl<'a> std::ops::Deref for Event<'a> {
     type Target = Value;
 
@@ -1043,6 +1272,99 @@ mod tests {
         assert!(!private_event.is_at_me());
         assert!(private_event.is_to_me());
         assert_eq!(private_event.text_without_leading_bot_mention(), "你好");
+    }
+
+    #[test]
+    fn command_route_text_strips_real_leading_attachments_without_spoofing() {
+        // 1. 先贴图、后写指令（统一投影占位符与 OneBot CQ 码）
+        let projected_image = json!({
+            "post_type": "message",
+            "message_type": "group",
+            "self_id": 10000,
+            "user_id": 42,
+            "group_id": 200,
+            "raw_message": "[图片]\nww上传菲比体力图",
+            "message": [
+                {"type": "image", "data": {"url": "https://example.com/phoebe.png"}},
+                {"type": "text", "data": {"text": "\nww上传菲比体力图"}}
+            ]
+        });
+        assert_eq!(
+            Event::new(&projected_image).command_route_text(),
+            "ww上传菲比体力图"
+        );
+
+        let onebot_image = json!({
+            "post_type": "message",
+            "message_type": "group",
+            "self_id": 10000,
+            "user_id": 42,
+            "group_id": 200,
+            "raw_message": "[CQ:reply,id=99][CQ:at,qq=10000] [CQ:image,file=a.png,url=https://x/a.png] ww今汐评分",
+            "message": [
+                {"type": "reply", "data": {"id": "99"}},
+                {"type": "at", "data": {"qq": "10000"}},
+                {"type": "image", "data": {"file": "a.png"}},
+                {"type": "text", "data": {"text": " ww今汐评分"}}
+            ]
+        });
+        assert_eq!(Event::new(&onebot_image).command_route_text(), "ww今汐评分");
+
+        // 2. 纯文本手打 [图片] 无真实图片段时，不能误剥离
+        let spoofed = json!({
+            "post_type": "message",
+            "message_type": "group",
+            "self_id": 10000,
+            "user_id": 42,
+            "group_id": 200,
+            "raw_message": "[图片]ww上传菲比体力图",
+            "message": [
+                {"type": "text", "data": {"text": "[图片]ww上传菲比体力图"}}
+            ]
+        });
+        assert_eq!(
+            Event::new(&spoofed).command_route_text(),
+            "[图片]ww上传菲比体力图"
+        );
+
+        // 3. 1 张真图后紧跟手打的第二个 [图片] 时，只剥离真实段对应的那 1 个
+        let mixed = json!({
+            "post_type": "message",
+            "message_type": "group",
+            "self_id": 10000,
+            "user_id": 42,
+            "group_id": 200,
+            "raw_message": "[图片][图片]ww帮助",
+            "message": [
+                {"type": "image", "data": {"file": "real.png"}},
+                {"type": "text", "data": {"text": "[图片]ww帮助"}}
+            ]
+        });
+        assert_eq!(Event::new(&mixed).command_route_text(), "[图片]ww帮助");
+
+        // 4. 仅携带 CQ 码报文且无 message 数组时，只剥离协议级 CQ 标签
+        let cq_only = json!({
+            "post_type": "message",
+            "message_type": "group",
+            "self_id": 10000,
+            "user_id": 42,
+            "group_id": 200,
+            "raw_message": "[CQ:reply,id=77][CQ:image,file=a.png]ww分析"
+        });
+        assert_eq!(Event::new(&cq_only).command_route_text(), "ww分析");
+
+        let plain_without_segments = json!({
+            "post_type": "message",
+            "message_type": "group",
+            "self_id": 10000,
+            "user_id": 42,
+            "group_id": 200,
+            "raw_message": "[图片]ww分析"
+        });
+        assert_eq!(
+            Event::new(&plain_without_segments).command_route_text(),
+            "[图片]ww分析"
+        );
     }
 
     #[test]

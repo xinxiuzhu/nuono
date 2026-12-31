@@ -740,9 +740,9 @@ impl CoreCommands {
         if !ctx.is_message || ctx.blocked {
             return Ok(());
         }
-        // raw_text 是平台原始报文；指令文本来自已归一化事件，并剥离句首 @机器人 标记。
+        // raw_text 是平台原始报文；指令文本来自已归一化事件，并剥离句首 @机器人 与真实前导媒体/回复占位符。
         let runtime_event = nuono_plugin::Event::with_domain(&ctx.event, ctx.domain_event.as_ref());
-        let text = runtime_event.text_without_leading_bot_mention();
+        let text = runtime_event.command_route_text();
         let config = self.config.snapshot().await;
         let Some(matched) = match_command(text, &config.core_commands) else {
             return Ok(());
