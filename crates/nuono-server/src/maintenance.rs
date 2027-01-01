@@ -409,6 +409,7 @@ fn create_restart_prebuild_job(
         previously_enabled: false,
         purge_config: false,
         purge_data: false,
+        follow_upstream: false,
         expected: None,
         artifact: None,
         failed_extensions: Vec::new(),

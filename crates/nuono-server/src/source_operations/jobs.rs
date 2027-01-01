@@ -11,6 +11,7 @@ use executor::recover_source_locked;
 pub(crate) use submit::{
     submit, submit_checkout, submit_enable, submit_framework_checkout,
     submit_framework_checkout_with_isolations, submit_link_install, submit_uninstall,
+    submit_update,
 };
 
 use super::{OperationContext, git};
@@ -513,7 +514,10 @@ pub(crate) async fn retry(
     };
     let operation = job.operation.clone();
     match operation.as_str() {
-        "update_all" => super::update_all::submit_update_all(state, isolate_extensions).await,
+        "update_all" => {
+            super::update_all::submit_update_all(state, isolate_extensions, job.follow_upstream)
+                .await
+        }
         "framework_checkout" => {
             let commit = job
                 .target_commit
@@ -529,6 +533,14 @@ pub(crate) async fn retry(
         "restart_prebuild" => Err(OpError::conflict(
             "重启预编译任务不支持直接重试，请在修复源码后再次触发重启",
         )),
+        "update" if job.target_commit.is_none() && job.follow_upstream => {
+            if isolate_failed {
+                return Err(OpError::conflict(
+                    "仅联合更新或框架版本切换任务支持暂禁不兼容扩展并继续",
+                ));
+            }
+            submit_update(state, super::source_key(job.kind, &job.plugin_id), true).await
+        }
         _ => {
             if isolate_failed {
                 return Err(OpError::conflict(

@@ -44,6 +44,9 @@ pub struct StoreJob {
     /// 卸载插件重启生效后是否同步删除该插件的 KV、专属业务表及本地数据目录。
     #[serde(default)]
     pub purge_data: bool,
+    /// 更新任务是否跳过商店固定版本锁定，直接追踪扩展仓库默认分支最新提交。
+    #[serde(default)]
+    pub follow_upstream: bool,
     pub expected: Option<SourcePlugin>,
     /// 本次任务构建出的不可变候选应用产物信息（含完整的插件组合与二进制校验和）。
     #[serde(default, skip_serializing_if = "Option::is_none")]

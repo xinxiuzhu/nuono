@@ -91,6 +91,7 @@ async fn acquire_update_all_lock(
 fn create_update_all_job(
     state: &OperationContext,
     isolate_extensions: &[IsolateExtension],
+    follow_upstream: bool,
 ) -> OpResult<jobs::StoreJob> {
     let now = chrono::Utc::now().to_rfc3339();
     let job = jobs::StoreJob {
@@ -100,7 +101,11 @@ fn create_update_all_job(
         operation: "update_all".into(),
         phase: "queued".into(),
         message: if isolate_extensions.is_empty() {
-            "正在检查 Nuono 框架与全部已安装扩展的更新".into()
+            if follow_upstream {
+                "正在按仓库最新提交检查 Nuono 框架与全部已安装扩展的更新".into()
+            } else {
+                "正在检查 Nuono 框架与全部已安装扩展的更新".into()
+            }
         } else {
             "正在隔离不兼容扩展并检查框架与扩展更新".into()
         },
@@ -118,6 +123,7 @@ fn create_update_all_job(
         previously_enabled: false,
         purge_config: false,
         purge_data: false,
+        follow_upstream,
         expected: None,
         artifact: None,
         failed_extensions: Vec::new(),
@@ -139,7 +145,8 @@ impl UpdateAllService for ServerUpdateAllService {
         let (root, guard) = acquire_update_all_lock(&self.context)
             .await
             .map_err(|error| error.to_string())?;
-        let job = create_update_all_job(&self.context, &[]).map_err(|error| error.to_string())?;
+        let job =
+            create_update_all_job(&self.context, &[], false).map_err(|error| error.to_string())?;
         let context = self.context.clone();
         tokio::spawn(async move {
             run_update_all_job(
@@ -148,6 +155,7 @@ impl UpdateAllService for ServerUpdateAllService {
                 guard,
                 job,
                 Vec::new(),
+                false,
                 Some(ChatUpdateHooks {
                     reporter,
                     restart_reply,
@@ -217,11 +225,17 @@ enum ExtensionCheck {
     UpToDate {
         kind: SourceKind,
         id: String,
+        version: Option<String>,
+        commit: String,
     },
     LocalAhead {
         kind: SourceKind,
         id: String,
+        version: Option<String>,
+        commit: String,
         ahead: usize,
+        /// 为 `true` 表示已与仓库远端同步、仅领先商店固定提交；为 `false` 表示本地提交领先远端。
+        ahead_of_store: bool,
     },
     UpdateAvailable(ExtensionUpdate),
     Skipped {
@@ -397,10 +411,11 @@ fn captured_error_detail(lines: &Arc<Mutex<VecDeque<String>>>, fallback: &str) -
     }
 }
 
-/// 供 WebUI 提交的持久化事务性联合更新任务（同步拉取框架与全部已安装扩展源码，支持附带暂禁不兼容扩展）。
+/// 供 WebUI 提交的持久化事务性联合更新任务（同步拉取框架与全部已安装扩展源码，支持附带暂禁不兼容扩展与追仓库最新提交）。
 pub(crate) async fn submit_update_all(
     state: OperationContext,
     isolate_extensions: Vec<IsolateExtension>,
+    follow_upstream: bool,
 ) -> OpResult<jobs::StoreJob> {
     let (root, guard) = acquire_update_all_lock(&state).await?;
     for iso in &isolate_extensions {
@@ -419,10 +434,19 @@ pub(crate) async fn submit_update_all(
         }
     }
 
-    let job = create_update_all_job(&state, &isolate_extensions)?;
+    let job = create_update_all_job(&state, &isolate_extensions, follow_upstream)?;
     let response = job.clone();
     tokio::spawn(async move {
-        run_update_all_job(state, root, guard, job, isolate_extensions, None).await;
+        run_update_all_job(
+            state,
+            root,
+            guard,
+            job,
+            isolate_extensions,
+            follow_upstream,
+            None,
+        )
+        .await;
     });
     Ok(response)
 }
@@ -433,6 +457,7 @@ async fn run_update_all_job(
     operation_guard: OwnedMutexGuard<()>,
     mut job: jobs::StoreJob,
     isolate_extensions: Vec<IsolateExtension>,
+    follow_upstream: bool,
     chat: Option<ChatUpdateHooks>,
 ) {
     let directory = jobs::directory(&state);
@@ -492,8 +517,14 @@ async fn run_update_all_job(
             )),
         ),
     };
-    let extensions =
-        check_installed_extensions(&root, &catalog_plugins, is_valid_repo_url, &network).await;
+    let extensions = check_installed_extensions(
+        &root,
+        &catalog_plugins,
+        is_valid_repo_url,
+        &network,
+        follow_upstream,
+    )
+    .await;
 
     let framework_update = match &framework {
         FrameworkCheck::UpdateAvailable(update) => Some(update.clone()),

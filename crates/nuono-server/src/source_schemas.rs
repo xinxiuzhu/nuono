@@ -173,6 +173,9 @@ pub(crate) struct StoreJobSchema {
     pub purge_config: bool,
     #[serde(default)]
     pub purge_data: bool,
+    /// 更新任务是否跳过商店固定版本锁定，直接追踪扩展仓库默认分支最新提交。
+    #[serde(default)]
+    pub follow_upstream: bool,
     pub expected: Option<SourcePlugin>,
     /// 本次任务编译产出的可执行文件完整插件清单与二进制 SHA-256 摘要。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -210,6 +213,7 @@ const _: fn(&StoreJob) = |source| {
         previously_enabled,
         purge_config,
         purge_data,
+        follow_upstream,
         expected,
         artifact,
         failed_extensions,
@@ -237,6 +241,7 @@ const _: fn(&StoreJob) = |source| {
     let _: &bool = previously_enabled;
     let _: &bool = purge_config;
     let _: &bool = purge_data;
+    let _: &bool = follow_upstream;
     let _: &Option<SourcePlugin> = expected;
     let _: &Option<BuildArtifact> = artifact;
     let _: &Vec<FailedExtension> = failed_extensions;

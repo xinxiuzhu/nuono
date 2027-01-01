@@ -201,6 +201,7 @@ pub(super) async fn check_installed_extensions(
     catalog: &[StorePlugin],
     allow_remote: fn(&str) -> bool,
     network: &source_build::SourceNetwork,
+    follow_upstream: bool,
 ) -> Vec<ExtensionCheck> {
     let mut targets = Vec::new();
     for kind in [SourceKind::Plugin, SourceKind::Adapter] {
@@ -224,7 +225,16 @@ pub(super) async fn check_installed_extensions(
             .iter()
             .find(|item| item.kind == kind && item.id == id && !item.repo_url.is_empty());
         checks.push(
-            check_extension_repo(kind, &id, &target, store_entry, allow_remote, network).await,
+            check_extension_repo(
+                kind,
+                &id,
+                &target,
+                store_entry,
+                allow_remote,
+                network,
+                follow_upstream,
+            )
+            .await,
         );
     }
     checks
@@ -237,6 +247,7 @@ pub(super) async fn check_extension_repo(
     store_entry: Option<&StorePlugin>,
     allow_remote: fn(&str) -> bool,
     network: &source_build::SourceNetwork,
+    follow_upstream: bool,
 ) -> ExtensionCheck {
     let skip = |reason: String| ExtensionCheck::Skipped {
         kind,
@@ -267,8 +278,14 @@ pub(super) async fn check_extension_repo(
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
 
-    // 商店已收录并锁定版本的扩展始终遵守商店策略，防止绕过商店固定 commit。
-    if let Some(store) = store_entry {
+    let mut fetched = false;
+    let mut ahead_of_store: Option<usize> = None;
+
+    // 默认按商店固定 commit 升级以保障安全；若调用方显式要求追仓库最新提交，
+    // 或本地已经主动领先于商店固定版本，则继续检查该扩展自身仓库的远端分支。
+    if !follow_upstream
+        && let Some(store) = store_entry
+    {
         if origin != store.repo_url && !same_store_repo(&origin, &store.repo_url) {
             return skip("仓库地址与商店发布记录不一致".into());
         }
@@ -280,6 +297,8 @@ pub(super) async fn check_extension_repo(
                 return ExtensionCheck::UpToDate {
                     kind,
                     id: id.to_string(),
+                    version: from_version,
+                    commit: current,
                 };
             }
             if let Err(error) = git::run_git_with_network(
@@ -291,6 +310,7 @@ pub(super) async fn check_extension_repo(
             {
                 return skip(format!("拉取远端更新失败（{error}）"));
             }
+            fetched = true;
             if let Err(error) = git::verify_commit(target, pinned).await {
                 return skip(error);
             }
@@ -299,6 +319,8 @@ pub(super) async fn check_extension_repo(
                     return ExtensionCheck::UpToDate {
                         kind,
                         id: id.to_string(),
+                        version: from_version,
+                        commit: current,
                     };
                 }
                 Ok((0, _)) => {
@@ -314,11 +336,8 @@ pub(super) async fn check_extension_repo(
                     });
                 }
                 Ok((ahead, 0)) => {
-                    return ExtensionCheck::LocalAhead {
-                        kind,
-                        id: id.to_string(),
-                        ahead,
-                    };
+                    // 本地已主动切到比商店更新的版本，不再卡死在 LocalAhead，而是继续检查远端主分支新提交。
+                    ahead_of_store = Some(ahead);
                 }
                 Ok((ahead, behind)) => {
                     return skip(format!(
@@ -332,13 +351,14 @@ pub(super) async fn check_extension_repo(
         }
     }
 
-    // 未由商店固定版本的 Git 链接扩展：按当前分支上游或 `origin/HEAD` 安全快进检查。
-    if let Err(error) = git::run_git_with_network(
-        target,
-        &["fetch", "--tags", "--no-recurse-submodules", "origin"],
-        network,
-    )
-    .await
+    // 未由商店固定版本、显式追仓库最新提交，或已领先商店固定版本的扩展：按当前分支上游或 `origin/HEAD` 安全快进检查。
+    if !fetched
+        && let Err(error) = git::run_git_with_network(
+            target,
+            &["fetch", "--tags", "--no-recurse-submodules", "origin"],
+            network,
+        )
+        .await
     {
         return skip(format!("拉取远端更新失败（{error}）"));
     }
@@ -362,10 +382,25 @@ pub(super) async fn check_extension_repo(
     };
 
     match ahead_behind(target, &current, &remote_head).await {
-        Ok((0, 0)) => ExtensionCheck::UpToDate {
-            kind,
-            id: id.to_string(),
-        },
+        Ok((0, 0)) => {
+            if let Some(ahead) = ahead_of_store {
+                ExtensionCheck::LocalAhead {
+                    kind,
+                    id: id.to_string(),
+                    version: from_version,
+                    commit: current,
+                    ahead,
+                    ahead_of_store: true,
+                }
+            } else {
+                ExtensionCheck::UpToDate {
+                    kind,
+                    id: id.to_string(),
+                    version: from_version,
+                    commit: current,
+                }
+            }
+        }
         Ok((0, _)) => ExtensionCheck::UpdateAvailable(ExtensionUpdate {
             kind,
             id: id.to_string(),
@@ -379,7 +414,10 @@ pub(super) async fn check_extension_repo(
         Ok((ahead, 0)) => ExtensionCheck::LocalAhead {
             kind,
             id: id.to_string(),
+            version: from_version,
+            commit: current,
             ahead,
+            ahead_of_store: false,
         },
         Ok((ahead, behind)) => skip(format!(
             "本地提交与远端分叉（领先 {ahead} / 落后 {behind} 个提交），请手动处理"
@@ -683,7 +721,7 @@ pub(super) fn format_up_to_date_summary(
             "- 已安装扩展：共 {} 个（{up_to_date} 个最新，{ahead} 个本地领先，{skipped} 个跳过）",
             extensions.len()
         ));
-        append_skipped_extensions(&mut lines, extensions);
+        append_extension_details(&mut lines, extensions);
     }
 
     if let Some(warning) = catalog_warning {
@@ -749,6 +787,48 @@ pub(super) fn format_update_completed(
     }
     append_skipped_extensions(&mut lines, all_extensions);
     lines.join("\n")
+}
+
+fn append_extension_details(lines: &mut Vec<String>, extensions: &[ExtensionCheck]) {
+    for item in extensions {
+        match item {
+            ExtensionCheck::UpToDate {
+                kind,
+                id,
+                version,
+                commit,
+            } => lines.push(format!(
+                "  · {} {}（{}）：已是最新",
+                kind_label(*kind),
+                id,
+                format_version_commit(version.as_deref(), Some(commit))
+            )),
+            ExtensionCheck::LocalAhead {
+                kind,
+                id,
+                version,
+                commit,
+                ahead,
+                ahead_of_store,
+            } => {
+                let status = if *ahead_of_store {
+                    format!("已是远端最新（领先商店固定版本 {ahead} 个提交）")
+                } else {
+                    format!("本地分支领先远端 {ahead} 个提交")
+                };
+                lines.push(format!(
+                    "  · {} {}（{}）：{status}",
+                    kind_label(*kind),
+                    id,
+                    format_version_commit(version.as_deref(), Some(commit))
+                ));
+            }
+            ExtensionCheck::Skipped { kind, id, reason } => {
+                lines.push(format!("  · {} {}：已跳过（{reason}）", kind_label(*kind), id));
+            }
+            ExtensionCheck::UpdateAvailable(_) => {}
+        }
+    }
 }
 
 fn append_skipped_extensions(lines: &mut Vec<String>, extensions: &[ExtensionCheck]) {

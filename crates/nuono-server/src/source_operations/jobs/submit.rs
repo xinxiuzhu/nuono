@@ -118,6 +118,7 @@ pub(crate) async fn submit_framework_checkout_with_isolations(
         previously_enabled: false,
         purge_config: false,
         purge_data: false,
+        follow_upstream: false,
         expected: None,
         artifact: None,
         failed_extensions: Vec::new(),
@@ -274,6 +275,7 @@ pub(crate) async fn submit_enable(state: OperationContext, id: String) -> OpResu
         previously_enabled: false,
         purge_config: false,
         purge_data: false,
+        follow_upstream: false,
         expected: None,
         artifact: None,
         failed_extensions: Vec::new(),
@@ -402,6 +404,7 @@ pub(crate) async fn submit_link_install(
         explicit_id,
         false,
         false,
+        false,
     )
     .await
 }
@@ -423,6 +426,28 @@ pub(crate) async fn submit_uninstall(
         true,
         purge_config,
         purge_data,
+        false,
+    )
+    .await
+}
+
+/// 提交单个扩展的在线更新任务，支持显式跳过商店固定版本直接追踪仓库最新提交。
+pub(crate) async fn submit_update(
+    state: OperationContext,
+    id: String,
+    follow_upstream: bool,
+) -> OpResult<StoreJob> {
+    submit_with_id_mode(
+        state,
+        id,
+        "update",
+        None,
+        None,
+        None,
+        true,
+        false,
+        false,
+        follow_upstream,
     )
     .await
 }
@@ -445,6 +470,7 @@ pub(crate) async fn submit(
         true,
         false,
         false,
+        false,
     )
     .await
 }
@@ -463,6 +489,7 @@ async fn submit_with_id_mode(
     explicit_id: bool,
     purge_config: bool,
     purge_data: bool,
+    follow_upstream: bool,
 ) -> OpResult<StoreJob> {
     let (kind, id) = crate::source_operations::parse_source_key(&id).map_err(OpError::invalid)?;
     if !is_valid_plugin_id(&id) {
@@ -603,6 +630,7 @@ async fn submit_with_id_mode(
         previously_enabled: false,
         purge_config: allow_purge && purge_config,
         purge_data: allow_purge && purge_data,
+        follow_upstream: operation == "update" && follow_upstream,
         expected: None,
         artifact: None,
         failed_extensions: Vec::new(),

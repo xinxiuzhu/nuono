@@ -47,10 +47,21 @@ struct IsolateExtensionBody {
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
+struct UpdatePluginBody {
+    /// 是否跳过商店固定版本锁定，直接拉取该扩展仓库默认分支最新提交。
+    #[serde(default)]
+    follow_upstream: bool,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct UpdateAllBody {
     /// 需要本次联合更新时暂时隔离（跳过编译、保留源码与数据）的不兼容扩展。
     #[serde(default)]
     isolate_extensions: Vec<IsolateExtensionBody>,
+    /// 是否跳过商店固定版本锁定，直接按各扩展仓库默认分支最新提交检查并更新。
+    #[serde(default)]
+    follow_upstream: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -92,8 +103,9 @@ async fn install(
 async fn update(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Json(payload): Json<UpdatePluginBody>,
 ) -> crate::api::ApiReply<StoreJob> {
-    match jobs::submit(context(&state), id, "update", None, None, None).await {
+    match jobs::submit_update(context(&state), id, payload.follow_upstream).await {
         Ok(job) => ApiResponse::ok(job),
         Err(error) => ApiResponse::from_err(&error.0),
     }
@@ -112,7 +124,13 @@ async fn update_all_route(
             reason: item.reason,
         })
         .collect();
-    match update_all::submit_update_all(context(&state), isolate_extensions).await {
+    match update_all::submit_update_all(
+        context(&state),
+        isolate_extensions,
+        payload.follow_upstream,
+    )
+    .await
+    {
         Ok(job) => ApiResponse::ok(job),
         Err(error) => ApiResponse::from_err(&error.0),
     }

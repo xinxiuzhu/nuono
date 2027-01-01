@@ -269,35 +269,24 @@ pub(super) async fn run_job(
             .await?;
             let origin = git::origin(&target).await?;
             let explicit = job.target_commit.is_some();
-            let commit = if let Some(commit) = &job.target_commit {
-                git::target_policy(plugin.as_ref(), &origin, commit)?;
-                git::verify_commit(&target, commit).await?;
-                commit.clone()
-            } else {
-                let plugin = plugin.as_ref().ok_or(
-                    "该插件没有商店发布记录，请在终端更新来源，或配置提供该插件的商店目录",
-                )?;
-                if !same_store_repo(&origin, &plugin.repo_url) {
-                    return Err("已安装插件的仓库与商店发布记录不同，已停止更新".into());
-                }
-                plugin
-                    .pinned_commit
-                    .clone()
-                    .ok_or("商店尚未发布固定版本，暂不支持在线更新")?
-            };
             ensure_clean_source(&target).await?;
             if let Some(expected) = &job.expected_source_commit {
                 git::expected_head(&target, expected).await?;
             }
-            job.previous_commit = Some(git::current_commit(&target).await?);
+            let previous_commit = git::current_commit(&target).await?;
+            let previous_branch = git::current_branch(&target).await;
+            job.previous_commit = Some(previous_commit.clone());
+            job.previous_branch = previous_branch.clone();
             phase(
                 &directory,
                 job,
                 "downloading",
                 if explicit {
                     "正在准备所选 Git 版本"
+                } else if job.follow_upstream {
+                    "正在拉取扩展仓库默认分支最新提交"
                 } else {
-                    "正在获取商店发布的固定版本"
+                    "正在获取扩展目标版本"
                 },
             )?;
             if !explicit {
@@ -315,30 +304,123 @@ pub(super) async fn run_job(
                 .await?;
             }
             ensure_clean_source(&target).await?;
-            git::expected_head(&target, job.previous_commit.as_deref().unwrap()).await?;
+            git::expected_head(&target, &previous_commit).await?;
+
+            let resolve_upstream_head = |target: PathBuf, branch: Option<String>| async move {
+                let reference = if let Some(branch) = branch {
+                    let candidate = format!("refs/remotes/origin/{branch}");
+                    if git::run_git(
+                        &target,
+                        &["rev-parse", "--verify", &format!("{candidate}^{{commit}}")],
+                    )
+                    .await
+                    .is_ok()
+                    {
+                        candidate
+                    } else {
+                        git::resolve_default_origin_branch(&target)
+                            .await
+                            .map(|(_, r)| r)
+                            .ok_or_else(|| "无法确定远端默认分支，请检查 Git 远端配置".to_string())?
+                    }
+                } else {
+                    git::resolve_default_origin_branch(&target)
+                        .await
+                        .map(|(_, r)| r)
+                        .ok_or_else(|| "无法确定远端默认分支，请检查 Git 远端配置".to_string())?
+                };
+                let sha = git::run_git(
+                    &target,
+                    &["rev-parse", "--verify", &format!("{reference}^{{commit}}")],
+                )
+                .await?
+                .trim()
+                .to_ascii_lowercase();
+                if !nuono_tooling::recovery::is_valid_commit(&sha) {
+                    return Err("远端分支指向的提交无效".into());
+                }
+                Ok::<String, String>(sha)
+            };
+
+            let commit = if let Some(commit) = &job.target_commit {
+                git::target_policy(plugin.as_ref(), &origin, commit)?;
+                git::verify_commit(&target, commit).await?;
+                commit.clone()
+            } else if job.follow_upstream {
+                let remote_head = resolve_upstream_head(target.clone(), previous_branch.clone()).await?;
+                match git::ahead_behind(&target, &previous_commit, &remote_head).await? {
+                    (0, 0) => return Err("当前已是仓库远端最新提交，无需重复更新".into()),
+                    (0, _) => remote_head,
+                    (ahead, 0) => {
+                        return Err(format!(
+                            "当前本地提交领先仓库远端 {ahead} 个提交，已阻止自动回退；如需切换请在「Git 版本」页手动操作"
+                        ));
+                    }
+                    (ahead, behind) => {
+                        return Err(format!(
+                            "本地提交与仓库远端分叉（领先 {ahead} / 落后 {behind} 个提交），请在「Git 版本」页手动切换"
+                        ));
+                    }
+                }
+            } else {
+                let plugin = plugin.as_ref().ok_or(
+                    "该插件没有商店发布记录，请开启「追仓库最新提交」或前往「Git 版本」页手动切换",
+                )?;
+                if !same_store_repo(&origin, &plugin.repo_url) {
+                    return Err("已安装插件的仓库与商店发布记录不同，已停止更新".into());
+                }
+                let pinned = plugin
+                    .pinned_commit
+                    .clone()
+                    .ok_or("商店尚未发布固定版本，请开启「追仓库最新提交」更新")?;
+                git::verify_commit(&target, &pinned).await?;
+                if let Ok((ahead, 0)) = git::ahead_behind(&target, &previous_commit, &pinned).await
+                    && ahead > 0
+                {
+                    // 本地已主动领先商店固定版本时，自动转去检查仓库远端是否有更新提交。
+                    let remote_head =
+                        resolve_upstream_head(target.clone(), previous_branch.clone()).await?;
+                    match git::ahead_behind(&target, &previous_commit, &remote_head).await? {
+                        (0, behind) if behind > 0 => remote_head,
+                        (0, 0) => {
+                            return Err(format!(
+                                "当前已安装版本领先商店固定版本 {ahead} 个提交，且已与仓库远端同步"
+                            ));
+                        }
+                        _ => {
+                            return Err(format!(
+                                "当前已安装版本领先商店固定版本 {ahead} 个提交，已阻止自动回退；如需回退请在「Git 版本」页手动切换"
+                            ));
+                        }
+                    }
+                } else {
+                    pinned
+                }
+            };
             git::verify_commit(&target, &commit).await?;
-            if !explicit
-                && let Some(previous) = job.previous_commit.as_deref()
-                && let Ok((ahead, 0)) = git::ahead_behind(&target, previous, &commit).await
-                && ahead > 0
-            {
-                return Err(format!(
-                    "当前已安装版本领先商店固定版本 {ahead} 个提交，已阻止自动回退；如需回退请在「Git 版本」页手动切换"
-                ));
-            }
             job.target_commit = Some(commit.clone());
             if job.expected_source_commit.is_none() {
                 job.expected_source_commit = job.previous_commit.clone();
             }
             job.source_switched = Some(true);
             persist(&directory, job)?;
-            logged_git(
-                &target,
-                vec!["checkout".into(), "--detach".into(), commit.clone()],
-                output.clone(),
-                &network,
-            )
-            .await?;
+            if !explicit && previous_branch.is_some() && job.follow_upstream {
+                logged_git(
+                    &target,
+                    vec!["merge".into(), "--ff-only".into(), commit.clone()],
+                    output.clone(),
+                    &network,
+                )
+                .await?;
+            } else {
+                logged_git(
+                    &target,
+                    vec!["checkout".into(), "--detach".into(), commit.clone()],
+                    output.clone(),
+                    &network,
+                )
+                .await?;
+            }
             if !git::current_commit(&target)
                 .await?
                 .eq_ignore_ascii_case(&commit)

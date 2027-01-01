@@ -354,7 +354,8 @@ async fn apply_and_rollback_restores_framework_and_all_extensions_including_pins
         FrameworkCheck::UpdateAvailable(update) => update,
         other => panic!("expected framework update, got {other:?}"),
     };
-    let ext_checks = check_installed_extensions(&work, &catalog, allow_any_remote, &network).await;
+    let ext_checks =
+        check_installed_extensions(&work, &catalog, allow_any_remote, &network, false).await;
     assert_eq!(ext_checks.len(), 2);
     let ext_updates: Vec<_> = ext_checks
         .iter()
@@ -459,7 +460,8 @@ async fn store_policy_mismatch_and_invalid_manifest_prevent_unsafe_extension_upd
     }];
     let network = source_build::SourceNetwork::default();
     let checks =
-        check_installed_extensions(&work, &mismatch_catalog, allow_any_remote, &network).await;
+        check_installed_extensions(&work, &mismatch_catalog, allow_any_remote, &network, false)
+            .await;
     assert!(matches!(
         checks.as_slice(),
         [ExtensionCheck::Skipped { reason, .. }] if reason.contains("仓库地址与商店发布记录不一致")
@@ -478,7 +480,8 @@ async fn store_policy_mismatch_and_invalid_manifest_prevent_unsafe_extension_upd
         ..mismatch_catalog[0].clone()
     }];
     let checks =
-        check_installed_extensions(&work, &matching_catalog, allow_any_remote, &network).await;
+        check_installed_extensions(&work, &matching_catalog, allow_any_remote, &network, false)
+            .await;
     let update = match checks.as_slice() {
         [ExtensionCheck::UpdateAvailable(update)] => update.clone(),
         other => panic!("expected update candidate, got {other:?}"),
@@ -535,7 +538,7 @@ async fn store_pinned_older_commit_never_downgrades_newer_local_extension() {
         description: String::new(),
         author: "nuono".into(),
         repo_url: plugin_bare.to_string_lossy().into_owned(),
-        pinned_commit: Some(v1),
+        pinned_commit: Some(v1.clone()),
         license: None,
         updated_at: None,
         installed: true,
@@ -549,11 +552,81 @@ async fn store_pinned_older_commit_never_downgrades_newer_local_extension() {
         sdk_profile: None,
     }];
     let network = source_build::SourceNetwork::default();
-    let checks = check_installed_extensions(&work, &stale_store, allow_any_remote, &network).await;
+    let checks =
+        check_installed_extensions(&work, &stale_store, allow_any_remote, &network, false).await;
     assert!(matches!(
         checks.as_slice(),
-        [ExtensionCheck::LocalAhead { id, ahead: 1, .. }] if id == "ahead-plugin"
+        [ExtensionCheck::LocalAhead { id, ahead: 1, ahead_of_store: true, .. }] if id == "ahead-plugin"
     ));
+
+    // 当远端仓库继续推送 v3 时，已领先商店固定版本（v1）的本地扩展（v2）应自动追踪远端并升级至 v3。
+    fs::write(
+        plugin_seed.join("Cargo.toml"),
+        "[package]\nname = \"ahead-plugin\"\nversion = \"0.3.0\"\nedition = \"2024\"\n\n[package.metadata.nuono]\nkind = \"plugin\"\nid = \"ahead-plugin\"\n",
+    )
+    .unwrap();
+    git_ok(&plugin_seed, &["add", "."]).await;
+    git_ok(&plugin_seed, &["commit", "-m", "v3"]).await;
+    git_ok(&plugin_seed, &["push", "origin", "HEAD"]).await;
+    let v3 = git::current_commit(&plugin_seed).await.unwrap();
+
+    let follow_checks =
+        check_installed_extensions(&work, &stale_store, allow_any_remote, &network, false).await;
+    assert!(matches!(
+        follow_checks.as_slice(),
+        [ExtensionCheck::UpdateAvailable(update)] if update.id == "ahead-plugin" && update.to == v3
+    ));
+
+    // 即使本地停留在商店固定版本 v1，开启 follow_upstream 后也会直接跳过商店锁定并更新至远端 v3。
+    git_ok(&plugin_dir, &["checkout", "--detach", &v1]).await;
+    let pinned_checks =
+        check_installed_extensions(&work, &stale_store, allow_any_remote, &network, false).await;
+    assert!(matches!(
+        pinned_checks.as_slice(),
+        [ExtensionCheck::UpToDate { id, .. }] if id == "ahead-plugin"
+    ));
+    let upstream_checks =
+        check_installed_extensions(&work, &stale_store, allow_any_remote, &network, true).await;
+    assert!(matches!(
+        upstream_checks.as_slice(),
+        [ExtensionCheck::UpdateAvailable(update)] if update.id == "ahead-plugin" && update.to == v3
+    ));
+}
+
+#[test]
+fn up_to_date_summary_lists_each_extension_name_and_status() {
+    let framework = FrameworkCheck::UpToDate {
+        commit: "7605a87000000000000000000000000000000000".into(),
+        version: Some("0.0.32".into()),
+    };
+    let extensions = vec![
+        ExtensionCheck::UpToDate {
+            kind: SourceKind::Plugin,
+            id: "alpha".into(),
+            version: Some("0.1.0".into()),
+            commit: "1111111000000000000000000000000000000000".into(),
+        },
+        ExtensionCheck::LocalAhead {
+            kind: SourceKind::Plugin,
+            id: "WuWaNN".into(),
+            version: Some("0.1.3".into()),
+            commit: "7909210000000000000000000000000000000000".into(),
+            ahead: 3,
+            ahead_of_store: true,
+        },
+        ExtensionCheck::Skipped {
+            kind: SourceKind::Adapter,
+            id: "napcat".into(),
+            reason: "有未提交的本地修改".into(),
+        },
+    ];
+    let summary = format_up_to_date_summary(&framework, &extensions, None);
+    assert!(summary.contains("插件 alpha（v0.1.0 · 1111111）：已是最新"), "{summary}");
+    assert!(
+        summary.contains("插件 WuWaNN（v0.1.3 · 7909210）：已是远端最新（领先商店固定版本 3 个提交）"),
+        "{summary}"
+    );
+    assert!(summary.contains("适配器 napcat：已跳过（有未提交的本地修改）"), "{summary}");
 }
 
 #[test]
