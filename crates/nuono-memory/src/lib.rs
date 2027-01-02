@@ -368,6 +368,7 @@ pub fn rank_memories(
     }
     if candidates.len() > budget.lexical.max_rows
         || query.len() > budget.lexical.max_query_bytes
+        || budget.lexical.max_document_bytes == 0
         || budget.max_results == 0
         || budget.max_output_bytes == 0
     {
@@ -392,17 +393,12 @@ pub fn rank_memories(
         if !ids.insert(memory.id) {
             return Err(NuonoError::Validation("记忆召回包含重复 ID".into()));
         }
-        let bytes = memory
-            .memory_key
-            .len()
-            .checked_add(memory.content.len())
-            .and_then(|size| size.checked_add(1))
-            .filter(|size| *size <= budget.lexical.max_document_bytes)
-            .ok_or_else(|| NuonoError::Validation("单条记忆超出检索文本预算".into()))?;
-        let mut text = String::with_capacity(bytes);
-        text.push_str(&memory.memory_key);
-        text.push(' ');
-        text.push_str(&memory.content);
+        // 单条长记忆仅截断用于 BM25 词法打分的检索文本副本，避免单条超长记录拖垮整个作用域的召回。
+        let text = build_lexical_document(
+            &memory.memory_key,
+            &memory.content,
+            budget.lexical.max_document_bytes,
+        );
         rows.push(index);
         documents.push(text);
     }
@@ -501,4 +497,20 @@ pub fn rank_memories(
     });
     ranked.truncate(limit.min(budget.max_results));
     Ok(ranked)
+}
+
+/// 构造用于 BM25 词法打分的检索文本副本，超长时按 UTF-8 字符边界安全截断。
+/// 优先保留完整的 `memory_key`，再填充 `content` 前缀，绝不修改原始记忆内容。
+fn build_lexical_document(memory_key: &str, content: &str, max_bytes: usize) -> String {
+    let key_limit = memory_key.floor_char_boundary(max_bytes);
+    let key = &memory_key[..key_limit];
+    let Some(remaining_after_space) = max_bytes.checked_sub(key.len() + 1) else {
+        return key.to_owned();
+    };
+    let content_limit = content.floor_char_boundary(remaining_after_space);
+    let mut text = String::with_capacity(key.len() + 1 + content_limit);
+    text.push_str(key);
+    text.push(' ');
+    text.push_str(&content[..content_limit]);
+    text
 }

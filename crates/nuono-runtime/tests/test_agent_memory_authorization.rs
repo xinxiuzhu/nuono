@@ -371,3 +371,90 @@ async fn invalid_expiry_is_rejected_and_explicit_clear_remains_available() {
     }
     db.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn global_memory_is_read_only_for_all_conversation_tools() {
+    let db = test_support::test_db(2).await;
+    let tools = BuiltinToolRegistry::read_only();
+    let (global_record, _) = db
+        .upsert_agent_memory(memory("global", "global".into()))
+        .await
+        .unwrap();
+
+    let assistant = AgentContext::for_assistant(7, "vaultmarker".into());
+    let group_caller = context(1001, Some(3001));
+    let private_caller = context(1001, None);
+    let plugin_chat =
+        AgentContext::for_account_chat("third-party", 7, "vaultmarker".into(), "system".into());
+
+    // 个人助手、群聊、外部私聊均可只读检索全局记忆，但任何写入/更新/删除尝试都必须被拒绝。
+    for caller in [&assistant, &group_caller, &private_caller] {
+        let read = call(
+            &tools,
+            &db,
+            caller,
+            "memory.read",
+            json!({"scope_type": "global", "scope_key": "global"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(read["memories"][0]["id"], global_record.id.to_string());
+
+        for (name, input) in [
+            (
+                "memory.write",
+                json!({
+                    "scope_type": "global",
+                    "scope_key": "global",
+                    "memory_key": "vaultmarker",
+                    "content": "must not overwrite global",
+                }),
+            ),
+            (
+                "memory.update",
+                json!({"id": global_record.id, "content": "must not update global"}),
+            ),
+            ("memory.delete", json!({"id": global_record.id})),
+        ] {
+            assert!(
+                matches!(
+                    call(&tools, &db, caller, name, input).await,
+                    Err(NuonoError::PermissionDenied(_))
+                ),
+                "{name} must reject global scope mutation"
+            );
+        }
+    }
+
+    // 第三方插件发起的账号对话保持严格隔离，既不能读也不能修改全局记忆。
+    assert!(matches!(
+        call(
+            &tools,
+            &db,
+            &plugin_chat,
+            "memory.read",
+            json!({"scope_type": "global", "scope_key": "global"}),
+        )
+        .await,
+        Err(NuonoError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        call(
+            &tools,
+            &db,
+            &plugin_chat,
+            "memory.update",
+            json!({"id": global_record.id, "content": "must not update global"}),
+        )
+        .await,
+        Err(NuonoError::PermissionDenied(_))
+    ));
+
+    let untouched = db
+        .get_agent_memory(global_record.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(untouched.content, global_record.content);
+    db.shutdown().await.unwrap();
+}

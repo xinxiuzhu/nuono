@@ -591,10 +591,10 @@ impl AgentTool for MemoryReadTool {
             };
             vec![(scope_type, scope_key)]
         } else {
-            memory_scopes(&ctx.agent)
+            ctx.agent.readable_memory_scopes()
         };
         for (scope_type, scope_key) in &scopes {
-            authorize_memory_scope(&ctx.agent, scope_type, scope_key)?;
+            authorize_readable_memory_scope(&ctx.agent, scope_type, scope_key)?;
         }
         let policy = ctx.memory_policy.unwrap_or_default();
         let mut rows = if let Some(recaller) = ctx.memory_recaller.as_ref() {
@@ -639,7 +639,7 @@ impl AgentTool for MemoryWriteTool {
             ToolParameter::new(
                 "scope_type",
                 ToolParameterType::String,
-                "Scope: global, session, user, or group. Defaults to session.",
+                "Scope: session, user, or group (global memory is read-only for conversation tools). Defaults to the current context.",
             ),
             ToolParameter::new(
                 "scope_key",
@@ -685,7 +685,7 @@ impl AgentTool for MemoryWriteTool {
         } else {
             ctx.agent.writable_memory_scope()
         };
-        authorize_memory_scope(&ctx.agent, &scope_type, &scope_key)?;
+        authorize_mutable_memory_scope(&ctx.agent, &scope_type, &scope_key)?;
         let memory_key = required_string(&input, "memory_key")?;
         let content = required_string(&input, "content")?;
         let tier = parse_optional_memory_tier(&input)?.unwrap_or(super::store::MemoryTier::Hot);
@@ -838,12 +838,12 @@ impl AgentTool for MemoryUpdateTool {
             .get_agent_memory(id)
             .await?
             .ok_or_else(|| NuonoError::NotFound(format!("memory {id} not found")))?;
-        authorize_memory_scope(&ctx.agent, &existing.scope_type, &existing.scope_key)?;
+        authorize_mutable_memory_scope(&ctx.agent, &existing.scope_type, &existing.scope_key)?;
 
         let row = db
             .update_agent_memory_in_scopes(
                 id,
-                &memory_scopes(&ctx.agent),
+                &ctx.agent.mutable_memory_scopes(),
                 AgentMemoryUpdateRecord {
                     scope_type: None,
                     scope_key: None,
@@ -905,10 +905,10 @@ impl AgentTool for MemoryDeleteTool {
         let id = memory_id(&input)?;
         let before = db.get_agent_memory(id).await?;
         if let Some(row) = &before {
-            authorize_memory_scope(&ctx.agent, &row.scope_type, &row.scope_key)?;
+            authorize_mutable_memory_scope(&ctx.agent, &row.scope_type, &row.scope_key)?;
         }
         let deleted = db
-            .delete_agent_memory_in_scopes(id, &memory_scopes(&ctx.agent))
+            .delete_agent_memory_in_scopes(id, &ctx.agent.mutable_memory_scopes())
             .await?;
         if deleted && let Some(row) = before.as_ref() {
             record_memory_tool_audit(db, "agent.memory_deleted", row, "tool_deleted").await;
@@ -961,8 +961,13 @@ fn memory_expiry_patch(input: &Value) -> Result<Option<Option<chrono::DateTime<c
     }
 }
 
-fn authorize_memory_scope(ctx: &AgentContext, scope_type: &str, scope_key: &str) -> Result<()> {
-    if memory_scopes(ctx)
+fn authorize_readable_memory_scope(
+    ctx: &AgentContext,
+    scope_type: &str,
+    scope_key: &str,
+) -> Result<()> {
+    if ctx
+        .readable_memory_scopes()
         .iter()
         .any(|(kind, key)| kind == scope_type && key == scope_key)
     {
@@ -970,6 +975,24 @@ fn authorize_memory_scope(ctx: &AgentContext, scope_type: &str, scope_key: &str)
     } else {
         Err(NuonoError::PermissionDenied(
             "不能访问当前上下文之外的记忆作用域".into(),
+        ))
+    }
+}
+
+fn authorize_mutable_memory_scope(
+    ctx: &AgentContext,
+    scope_type: &str,
+    scope_key: &str,
+) -> Result<()> {
+    if ctx
+        .mutable_memory_scopes()
+        .iter()
+        .any(|(kind, key)| kind == scope_type && key == scope_key)
+    {
+        Ok(())
+    } else {
+        Err(NuonoError::PermissionDenied(
+            "不能修改当前上下文可写范围之外的记忆作用域".into(),
         ))
     }
 }
@@ -1016,10 +1039,6 @@ fn parse_memory_tier_filter(input: &Value) -> Result<Option<super::store::Memory
             .map(Some)
             .map_err(NuonoError::Validation),
     }
-}
-
-fn memory_scopes(ctx: &AgentContext) -> Vec<(String, String)> {
-    ctx.tool_memory_scopes()
 }
 
 fn memory_json(row: MemoryEntry) -> Value {

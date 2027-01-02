@@ -639,12 +639,18 @@ impl AgentContext {
 
     /// 返回当前对话允许读取的长期记忆作用域。
     ///
-    /// 个人会话与群会话默认严格隔离：
-    /// - 账号级个人助手仅读取其专属角色卡作用域；
+    /// - 账号级个人助手读取全局记忆及其专属角色卡/个人作用域；
+    /// - 第三方插件发起的账号级对话仅读取其专属命名空间作用域，严格隔离全局与平台记忆；
     /// - 群聊与频道仅读取全局记忆、本群会话记忆与本群记忆，绝不拉取发言人的私聊个人记忆；
     /// - 外部私聊读取全局记忆、当前会话记忆与该用户个人记忆。
     pub fn readable_memory_scopes(&self) -> Vec<(String, String)> {
-        if self.account_chat.is_some() {
+        if let Some(chat) = &self.account_chat {
+            if chat.assistant {
+                return vec![
+                    ("global".to_owned(), "global".to_owned()),
+                    ("user".to_owned(), self.user_scope_key()),
+                ];
+            }
             return vec![("user".to_owned(), self.user_scope_key())];
         }
         let mut scopes = vec![
@@ -672,9 +678,15 @@ impl AgentContext {
         ("user".to_owned(), self.user_scope_key())
     }
 
-    /// 返回记忆工具允许访问的全部作用域（与可读作用域保持单一真相，群聊严禁越权读写私聊域）。
-    pub fn tool_memory_scopes(&self) -> Vec<(String, String)> {
+    /// 返回 Agent 工具允许写入、更新或删除的记忆作用域。
+    ///
+    /// 全局记忆仅允许由管理端维护，任何对话上下文通过工具都只能读取，不可修改或删除；
+    /// 群聊同样严禁越权读写发言人的私聊个人域。
+    pub fn mutable_memory_scopes(&self) -> Vec<(String, String)> {
         self.readable_memory_scopes()
+            .into_iter()
+            .filter(|(scope_type, _)| scope_type != "global")
+            .collect()
     }
 
     /// 获取按单个发言人隔离的基础会话 ID（用于活跃运行控制，且在群聊切换角色卡时保持稳定）。
@@ -784,5 +796,71 @@ mod personal_profile_tests {
             ..profile
         });
         assert!(opt_out.account_chat.unwrap().personal_context.is_none());
+    }
+}
+
+#[cfg(test)]
+mod memory_scope_tests {
+    use super::*;
+
+    #[test]
+    fn readable_and_mutable_memory_scopes_separate_global_read_from_writes() {
+        let global = ("global".to_owned(), "global".to_owned());
+
+        // 个人助手可读全局记忆与自身角色卡域，但只能修改自身域，不能通过对话工具改写全局记忆。
+        let assistant = AgentContext::for_assistant(7, "hello".into());
+        assert_eq!(
+            assistant.readable_memory_scopes(),
+            vec![
+                global.clone(),
+                ("user".to_owned(), assistant.user_scope_key())
+            ]
+        );
+        assert_eq!(
+            assistant.mutable_memory_scopes(),
+            vec![("user".to_owned(), assistant.user_scope_key())]
+        );
+
+        // 第三方插件发起的账号对话保持命名空间隔离，既不可读也不可写全局记忆。
+        let plugin_chat =
+            AgentContext::for_account_chat("third-party", 7, "hello".into(), "system".into());
+        assert_eq!(
+            plugin_chat.readable_memory_scopes(),
+            vec![("user".to_owned(), plugin_chat.user_scope_key())]
+        );
+        assert_eq!(
+            plugin_chat.mutable_memory_scopes(),
+            vec![("user".to_owned(), plugin_chat.user_scope_key())]
+        );
+
+        // 外部群聊与私聊均可读全局记忆，但可写作用域同样排除全局记忆。
+        let group = AgentContext::from_runtime_event(
+            42,
+            &serde_json::json!({
+                "post_type": "message",
+                "message_type": "group",
+                "user_id": 1001,
+                "group_id": 3001,
+                "message": "hi",
+                "raw_message": "hi"
+            }),
+        )
+        .unwrap();
+        assert!(group.readable_memory_scopes().contains(&global));
+        assert!(!group.mutable_memory_scopes().contains(&global));
+
+        let private = AgentContext::from_runtime_event(
+            42,
+            &serde_json::json!({
+                "post_type": "message",
+                "message_type": "private",
+                "user_id": 1001,
+                "message": "hi",
+                "raw_message": "hi"
+            }),
+        )
+        .unwrap();
+        assert!(private.readable_memory_scopes().contains(&global));
+        assert!(!private.mutable_memory_scopes().contains(&global));
     }
 }

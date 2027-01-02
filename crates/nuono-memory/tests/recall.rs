@@ -435,3 +435,48 @@ fn fixed_fixture_compares_previous_bigram_bm25_and_controlled_semantic_policy() 
         fixture.queries.len()
     );
 }
+
+#[test]
+fn oversized_memory_is_safely_truncated_for_lexical_scoring_without_failing_recall() {
+    // 构造一条超过默认 16KB 词法文档上限、但仍在 64KB 输出预算内的多字节中文长记忆（约 52KB），
+    // 以及一条超过 64KB 输出预算的超大记忆（约 80KB），确保它们不会拖垮同作用域召回。
+    let long_prefix = "星海编年史世界书核心设定：主角来自雪松港。";
+    let padding = "这是一段用于测试多字节中文字符安全截断的背景设定补充内容。";
+    let medium_long = memory(
+        1,
+        "worldbook",
+        &format!("{long_prefix}{}", padding.repeat(600)),
+    );
+    assert!(medium_long.content.len() > MemoryRecallBudget::default().lexical.max_document_bytes);
+    assert!(medium_long.content.len() < MemoryRecallBudget::default().max_output_bytes);
+
+    let huge = memory(
+        2,
+        "huge_archive",
+        &format!("巨型归档{}", padding.repeat(950)),
+    );
+    assert!(huge.content.len() > MemoryRecallBudget::default().max_output_bytes);
+
+    let normal = memory(3, "tea", "我平时最喜欢喝伯爵红茶 EarlGrey。");
+    let rows = [medium_long, huge, normal];
+
+    // 命中 52KB 长记忆前部关键词时，建索引安全截断不报错，且仍在输出预算内正常召回。
+    let long_hits = rank(&rows, "雪松港", None);
+    assert_eq!(
+        long_hits
+            .iter()
+            .map(|hit| hit.memory_id)
+            .collect::<Vec<_>>(),
+        [1]
+    );
+
+    // 存在 52KB 与 80KB 长记忆时，同作用域内的普通记忆依然可正常召回，不会整批失败。
+    let normal_hits = rank(&rows, "EarlGrey", None);
+    assert_eq!(
+        normal_hits
+            .iter()
+            .map(|hit| hit.memory_id)
+            .collect::<Vec<_>>(),
+        [3]
+    );
+}
