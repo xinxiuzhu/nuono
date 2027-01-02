@@ -230,21 +230,7 @@ impl Database {
     /// SQLite：真正**数据库级** `BEGIN IMMEDIATE`——在 BEGIN 语句本身就拿写锁，
     /// 不是进程内 mutex，跨连接、跨进程都互斥。
     pub async fn begin_write(&self) -> Result<DatabaseTransaction> {
-        match self.backend {
-            DbBackend::Postgres => Ok(self.conn.begin().await?),
-            DbBackend::Sqlite => Ok(self
-                .conn
-                .begin_with_options(TransactionOptions {
-                    isolation_level: None,
-                    access_mode: None,
-                    sqlite_transaction_mode: Some(SqliteTransactionMode::Immediate),
-                })
-                .await?),
-            _ => Err(NuonoError::NotImplemented(format!(
-                "begin_write 不支持后端 {:?}",
-                self.backend
-            ))),
-        }
+        begin_write_on(&self.conn).await
     }
 
     /// 从配置创建数据库连接并执行迁移（按 URL scheme 自动选择 PG / SQLite）。
@@ -833,5 +819,23 @@ pub(crate) fn trend_time_buckets(
                 .collect();
             Ok((start, end, 86_400_000, labels))
         }
+    }
+}
+
+/// 在给定连接上开启写事务：SQLite 使用 `BEGIN IMMEDIATE` 直接获取写锁，避免 `DEFERRED` 事务
+/// 先读后写升级锁时撞上并发写入而直接返回 `SQLITE_BUSY`。
+pub(crate) async fn begin_write_on(conn: &DatabaseConnection) -> Result<DatabaseTransaction> {
+    match conn.get_database_backend() {
+        DbBackend::Postgres => Ok(conn.begin().await?),
+        DbBackend::Sqlite => Ok(conn
+            .begin_with_options(TransactionOptions {
+                isolation_level: None,
+                access_mode: None,
+                sqlite_transaction_mode: Some(SqliteTransactionMode::Immediate),
+            })
+            .await?),
+        other => Err(NuonoError::NotImplemented(format!(
+            "begin_write 不支持后端 {other:?}"
+        ))),
     }
 }

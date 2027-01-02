@@ -165,7 +165,7 @@ impl ActivityWriter {
                     let count = batch.len() as u64;
                     let result =
                         tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                            let tx = conn.begin().await?;
+                            let tx = crate::db::begin_write_on(&conn).await?;
                             if clean {
                                 rows::Entity::delete_many()
                                     .filter(rows::Column::Day.lt(
@@ -203,7 +203,8 @@ impl ActivityWriter {
                                     .exec_without_returning(&tx)
                                     .await?;
                             }
-                            tx.commit().await
+                            tx.commit().await?;
+                            Ok::<(), NuonoError>(())
                         })
                         .await;
                     if matches!(result, Ok(Ok(()))) {

@@ -13,7 +13,6 @@ use crate::{
 };
 use sea_orm::{
     ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter,
-    TransactionTrait,
 };
 use serde_json::Value;
 #[cfg(test)]
@@ -224,7 +223,8 @@ impl HistoryWriter {
                 let batch_len = batch.len() as u64;
                 cache.sync_epoch(lookup_epoch.load(Ordering::Acquire));
                 let result = tokio::time::timeout(limits.write_timeout, async {
-                    let tx = conn.begin().await?;
+                    // SQLite 必须使用 BEGIN IMMEDIATE，避免 DEFERRED 事务先读后写升级锁时撞上并发写立刻触发 SQLITE_BUSY。
+                    let tx = super::begin_write_on(&conn).await?;
                     for Pending { record, _payload } in batch {
                         insert_with_cache(&tx, record, &mut cache).await?;
                     }
