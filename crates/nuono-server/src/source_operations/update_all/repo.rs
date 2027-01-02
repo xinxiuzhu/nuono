@@ -283,9 +283,7 @@ pub(super) async fn check_extension_repo(
 
     // 默认按商店固定 commit 升级以保障安全；若调用方显式要求追仓库最新提交，
     // 或本地已经主动领先于商店固定版本，则继续检查该扩展自身仓库的远端分支。
-    if !follow_upstream
-        && let Some(store) = store_entry
-    {
+    if !follow_upstream && let Some(store) = store_entry {
         if origin != store.repo_url && !same_store_repo(&origin, &store.repo_url) {
             return skip("仓库地址与商店发布记录不一致".into());
         }
@@ -824,7 +822,11 @@ fn append_extension_details(lines: &mut Vec<String>, extensions: &[ExtensionChec
                 ));
             }
             ExtensionCheck::Skipped { kind, id, reason } => {
-                lines.push(format!("  · {} {}：已跳过（{reason}）", kind_label(*kind), id));
+                lines.push(format!(
+                    "  · {} {}：已跳过（{reason}）",
+                    kind_label(*kind),
+                    id
+                ));
             }
             ExtensionCheck::UpdateAvailable(_) => {}
         }

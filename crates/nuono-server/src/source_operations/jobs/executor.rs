@@ -321,7 +321,9 @@ pub(super) async fn run_job(
                         git::resolve_default_origin_branch(&target)
                             .await
                             .map(|(_, r)| r)
-                            .ok_or_else(|| "无法确定远端默认分支，请检查 Git 远端配置".to_string())?
+                            .ok_or_else(|| {
+                                "无法确定远端默认分支，请检查 Git 远端配置".to_string()
+                            })?
                     }
                 } else {
                     git::resolve_default_origin_branch(&target)
@@ -347,7 +349,8 @@ pub(super) async fn run_job(
                 git::verify_commit(&target, commit).await?;
                 commit.clone()
             } else if job.follow_upstream {
-                let remote_head = resolve_upstream_head(target.clone(), previous_branch.clone()).await?;
+                let remote_head =
+                    resolve_upstream_head(target.clone(), previous_branch.clone()).await?;
                 match git::ahead_behind(&target, &previous_commit, &remote_head).await? {
                     (0, 0) => return Err("当前已是仓库远端最新提交，无需重复更新".into()),
                     (0, _) => remote_head,

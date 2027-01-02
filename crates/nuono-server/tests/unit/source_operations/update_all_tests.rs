@@ -560,15 +560,15 @@ async fn store_pinned_older_commit_never_downgrades_newer_local_extension() {
     ));
 
     // 当远端仓库继续推送 v3 时，已领先商店固定版本（v1）的本地扩展（v2）应自动追踪远端并升级至 v3。
-    fs::write(
-        plugin_seed.join("Cargo.toml"),
-        "[package]\nname = \"ahead-plugin\"\nversion = \"0.3.0\"\nedition = \"2024\"\n\n[package.metadata.nuono]\nkind = \"plugin\"\nid = \"ahead-plugin\"\n",
+    let v3 = push_update(
+        &plugin_seed,
+        &[(
+            "Cargo.toml",
+            "[package]\nname = \"ahead-plugin\"\nversion = \"0.3.0\"\nedition = \"2024\"\n\n[package.metadata.nuono]\nkind = \"plugin\"\nid = \"ahead-plugin\"\n",
+        )],
+        "v3",
     )
-    .unwrap();
-    git_ok(&plugin_seed, &["add", "."]).await;
-    git_ok(&plugin_seed, &["commit", "-m", "v3"]).await;
-    git_ok(&plugin_seed, &["push", "origin", "HEAD"]).await;
-    let v3 = git::current_commit(&plugin_seed).await.unwrap();
+    .await;
 
     let follow_checks =
         check_installed_extensions(&work, &stale_store, allow_any_remote, &network, false).await;
@@ -621,12 +621,19 @@ fn up_to_date_summary_lists_each_extension_name_and_status() {
         },
     ];
     let summary = format_up_to_date_summary(&framework, &extensions, None);
-    assert!(summary.contains("插件 alpha（v0.1.0 · 1111111）：已是最新"), "{summary}");
     assert!(
-        summary.contains("插件 WuWaNN（v0.1.3 · 7909210）：已是远端最新（领先商店固定版本 3 个提交）"),
+        summary.contains("插件 alpha（v0.1.0 · 1111111）：已是最新"),
         "{summary}"
     );
-    assert!(summary.contains("适配器 napcat：已跳过（有未提交的本地修改）"), "{summary}");
+    assert!(
+        summary
+            .contains("插件 WuWaNN（v0.1.3 · 7909210）：已是远端最新（领先商店固定版本 3 个提交）"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("适配器 napcat：已跳过（有未提交的本地修改）"),
+        "{summary}"
+    );
 }
 
 #[test]
