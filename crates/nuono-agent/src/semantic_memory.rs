@@ -69,6 +69,16 @@ fn cache_for_candidates(
         .collect()
 }
 
+// 重排开启时先扩大粗排候选池，再保证不少于调用方请求的条数。
+// 旧实现 `clamp(limit, 24)` 在 `limit > 24` 时因下限大于上限而触发 panic。
+fn coarse_candidate_limit(limit: usize, can_rerank: bool) -> usize {
+    if can_rerank {
+        limit.saturating_mul(3).min(24).max(limit)
+    } else {
+        limit
+    }
+}
+
 impl std::fmt::Debug for AgentRuntime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AgentRuntime").finish_non_exhaustive()
@@ -186,11 +196,7 @@ impl AgentRuntime {
             semantic.filter(|_| current.embedding_model_id == initial_embedding_model_id);
         let rerank_model_id = current.rerank_model_id;
         let can_rerank = rerank_model_id.is_some() && self.memory_reranker.is_some();
-        let coarse_limit = if can_rerank {
-            limit.saturating_mul(3).clamp(limit, 24)
-        } else {
-            limit
-        };
+        let coarse_limit = coarse_candidate_limit(limit, can_rerank);
         let mut ranked = super::memory::rank_recall_candidates(
             self.db.as_ref(),
             scopes,
@@ -603,5 +609,31 @@ impl AgentRuntime {
         }
 
         Ok(saved + synced_existing)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::coarse_candidate_limit;
+
+    #[test]
+    fn coarse_candidate_limit_keeps_requested_limit_above_rerank_cap() {
+        // limit > 24 时旧实现 clamp(limit, 24) 因下限大于上限而 panic。
+        assert_eq!(coarse_candidate_limit(50, true), 50);
+        assert_eq!(coarse_candidate_limit(usize::MAX, true), usize::MAX);
+    }
+
+    #[test]
+    fn coarse_candidate_limit_expands_candidates_within_cap() {
+        assert_eq!(coarse_candidate_limit(10, true), 24);
+        assert_eq!(coarse_candidate_limit(24, true), 24);
+        assert_eq!(coarse_candidate_limit(0, true), 0);
+    }
+
+    #[test]
+    fn coarse_candidate_limit_does_not_expand_without_rerank() {
+        assert_eq!(coarse_candidate_limit(10, false), 10);
+        assert_eq!(coarse_candidate_limit(50, false), 50);
+        assert_eq!(coarse_candidate_limit(0, false), 0);
     }
 }

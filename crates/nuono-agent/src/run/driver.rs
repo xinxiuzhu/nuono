@@ -402,6 +402,25 @@ impl AgentRuntime {
                             images: Vec::new(),
                             elapsed_ms: 0,
                         });
+                        if matches!(
+                            execution.status,
+                            ToolExecutionStatus::Failed
+                                | ToolExecutionStatus::Timeout
+                                | ToolExecutionStatus::Rejected
+                        ) {
+                            tracing::warn!(
+                                round = state.rounds,
+                                tool = %execution.tool_name,
+                                status = %tool_status_code(execution.status),
+                                elapsed_ms = execution.elapsed_ms,
+                                error = execution
+                                    .output
+                                    .get("error")
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or_default(),
+                                "工具执行失败"
+                            );
+                        }
                         push_trace_step(
                             &mut state.trace,
                             RunTraceStep {
