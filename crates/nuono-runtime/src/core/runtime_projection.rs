@@ -187,7 +187,14 @@ pub fn unified_event_to_runtime_json_with_route(
             }
 
             let raw_object = msg.raw.as_object();
-            for key in ["openid", "group_openid", "event_id", "qq_target_type"] {
+            for key in [
+                "openid",
+                "group_openid",
+                "event_id",
+                "qq_target_type",
+                // 网页对话的请求键需要真实网页会话 ID，避免不同会话复用从 -1 开始的消息序号而碰撞。
+                "web_chat_session_id",
+            ] {
                 if let Some(native_value) = raw_object.and_then(|raw| raw.get(key)) {
                     value[key] = native_value.clone();
                 }
@@ -420,6 +427,32 @@ mod tests {
         assert_eq!(projected["channel_id"], channel_id);
         assert_eq!(projected["guild_id"], guild_id);
         assert_eq!(projected["reply_context"]["user_id"], user_id);
+    }
+
+    #[test]
+    fn web_chat_session_id_survives_unified_projection() {
+        let session_id = "30a47a90-04ef-42ce-9f69-fe25412f7447";
+        let event = UnifiedEvent::Message(UnifiedMessage {
+            message_id: "-1".to_string(),
+            self_id: 0,
+            user_id: 0,
+            group_id: None,
+            content: "你好".to_string(),
+            message_type: MessageType::Private,
+            sub_type: "friend".to_string(),
+            sender: SenderInfo {
+                user_id: "0".to_string(),
+                nickname: Some("tester".to_string()),
+                card: None,
+                role: None,
+            },
+            time: 0,
+            raw: json!({"web_chat_session_id": session_id}),
+            segments: vec![],
+        });
+
+        let projected = super::unified_event_to_runtime_json("onebot", &event);
+        assert_eq!(projected["web_chat_session_id"], session_id);
     }
 
     #[test]
