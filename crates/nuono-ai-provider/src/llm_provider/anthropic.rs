@@ -106,9 +106,9 @@ impl OpenAiCompatibleProvider {
 
         // Anthropic 较新模型不支持同时传入 temperature 和 top_p，仅在显式指定时按优先级传递。
         if let Some(temperature) = request.temperature {
-            body["temperature"] = json!(temperature);
+            body["temperature"] = json!(rounded_sampling_value(temperature));
         } else if let Some(top_p) = request.top_p {
-            body["top_p"] = json!(top_p);
+            body["top_p"] = json!(rounded_sampling_value(top_p));
         }
         if let Some(stop) = &request.stop
             && !stop.is_empty()
@@ -298,9 +298,11 @@ impl OpenAiCompatibleProvider {
             }
         };
         let (tx, rx) = tokio::sync::mpsc::channel(100);
+        let protocol = self.provider_type;
         tokio::spawn(async move {
             let mut state = StreamState::new(model);
-            let outcome = sse::forward(
+            let started = std::time::Instant::now();
+            let summary = sse::forward(
                 response,
                 tx,
                 |data| state.parse_event(data, &aliases, &mut attempt),
@@ -308,7 +310,8 @@ impl OpenAiCompatibleProvider {
                 false,
             )
             .await;
-            attempt.finish(outcome);
+            attempt.finish(summary.outcome);
+            log_stream_summary(protocol, &state.model, started, &summary);
         });
         Ok(rx)
     }

@@ -611,3 +611,58 @@ fn model_profile_controls_reasoning_and_capabilities_across_all_protocols() {
         0
     );
 }
+
+#[test]
+fn sampling_parameters_are_rounded_to_two_decimals_on_every_protocol() {
+    assert_eq!(rounded_sampling_value(0.7_f32), 0.7);
+    assert_eq!(rounded_sampling_value(1.0_f32), 1.0);
+    assert_eq!(rounded_sampling_value(f32::NAN), 0.0);
+
+    let mut request = ChatRequest::new(vec![ChatMessage::user("hello")]).with_temperature(0.7_f32);
+    request.top_p = Some(0.85_f32);
+
+    let openai = OpenAiCompatibleProvider::new(
+        "test",
+        "https://api.example.com/v1",
+        ProviderType::OpenAiCompatible,
+    )
+    .unwrap();
+    let body = openai.build_request_body(&request, false).unwrap();
+    assert_eq!(body["temperature"], serde_json::json!(0.7));
+    assert_eq!(body["top_p"], serde_json::json!(0.85));
+    assert!(!body["temperature"].to_string().contains("6999"));
+
+    let anthropic = OpenAiCompatibleProvider::new(
+        "test",
+        "https://api.anthropic.com/v1",
+        ProviderType::Anthropic,
+    )
+    .unwrap();
+    let body = anthropic.anthropic_body(&request, false).unwrap();
+    assert_eq!(body["temperature"], serde_json::json!(0.7));
+
+    let gemini = OpenAiCompatibleProvider::new(
+        "test",
+        "https://generativelanguage.googleapis.com/v1beta",
+        ProviderType::Gemini,
+    )
+    .unwrap();
+    let body = gemini.gemini_body(&request).unwrap();
+    assert_eq!(
+        body["generationConfig"]["temperature"],
+        serde_json::json!(0.7)
+    );
+    assert_eq!(body["generationConfig"]["topP"], serde_json::json!(0.85));
+}
+
+#[test]
+fn provider_error_includes_upstream_business_code() {
+    let error = provider_error(
+        400,
+        r#"{"error":{"code":"1210","message":"temperature参数非法：限制小数点[2]位"}}"#,
+    );
+    let message = error.to_string();
+    assert!(message.contains("HTTP 400"), "{message}");
+    assert!(message.contains("temperature参数非法"), "{message}");
+    assert!(message.contains("code 1210"), "{message}");
+}

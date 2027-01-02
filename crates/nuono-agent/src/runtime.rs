@@ -16,25 +16,10 @@ use std::{
     hash::{Hash, Hasher},
     sync::Arc,
 };
-use tracing::warn;
+use tracing::{debug, warn};
 
 use super::tool::ToolRegistry;
 use super::{AgentContext, AgentPolicy};
-
-fn provider_error_kind(error: &nuono_app::ai::AiError) -> &'static str {
-    use nuono_app::ai::AiError;
-    match error {
-        AiError::RequestFailed(_) => "request_failed",
-        AiError::ResponseParseFailed(_) => "response_parse_failed",
-        AiError::Timeout(_) => "timeout",
-        AiError::RateLimitExceeded(_) => "rate_limit_exceeded",
-        AiError::LocalQuotaExceeded(_) => "local_quota_exceeded",
-        AiError::InvalidApiKey => "invalid_api_key",
-        AiError::ModelNotFound(_) => "model_not_found",
-        AiError::ContextLengthExceeded(_, _) => "context_length_exceeded",
-        AiError::Other(_) => "provider_error",
-    }
-}
 
 /// Agent 处理结果。
 #[derive(Debug, Clone)]
@@ -467,6 +452,20 @@ impl AgentRuntime {
                     request.tools.clear();
                 }
                 // 本地等待模型并发槽位的时间计入任务总超时，但不属于模型提供方自身的调用耗时，因此不计入提供方超时或健康度熔断统计。
+                debug!(
+                    provider = %candidate.label,
+                    model = %candidate.model,
+                    attempt = attempt_index + 1,
+                    total_candidates,
+                    retry = retry_attempt,
+                    max_retries,
+                    messages = request.messages.len(),
+                    tools = request.tools.len(),
+                    max_tokens = ?request.max_tokens,
+                    temperature = ?request.temperature,
+                    timeout_secs,
+                    "Agent 开始调用模型"
+                );
                 let permit = self
                     .acquire_model_request(ModelRequestPolicy::Conversation {
                         context: ctx,
@@ -493,6 +492,20 @@ impl AgentRuntime {
                 {
                     Ok(Ok(response)) => {
                         let elapsed_ms = started_at.elapsed().as_millis();
+                        debug!(
+                            provider = %candidate.label,
+                            model = %candidate.model,
+                            attempt = attempt_index + 1,
+                            elapsed_ms = elapsed_ms.min(u128::from(u64::MAX)) as u64,
+                            content_chars = response.content.chars().count(),
+                            reasoning_chars = response
+                                .reasoning
+                                .as_deref()
+                                .map_or(0, |reasoning| reasoning.chars().count()),
+                            tool_calls = response.tool_calls.len(),
+                            finish_reason = response.finish_reason.as_deref().unwrap_or(""),
+                            "Agent 模型调用成功"
+                        );
                         self.record_provider_audit(
                             "agent.provider_attempt",
                             ctx,
@@ -523,6 +536,8 @@ impl AgentRuntime {
                     }
                     Ok(Err(e)) => {
                         let elapsed_ms = started_at.elapsed().as_millis();
+                        let error_kind = e.kind();
+                        let error_detail = e.to_string();
                         let streamed_any =
                             progress.is_some_and(|progress| !progress.borrow().content.is_empty());
                         let is_transient = matches!(
@@ -536,22 +551,33 @@ impl AgentRuntime {
                             warn!(
                                 provider = %candidate.label,
                                 model = %candidate.model,
+                                error_kind,
+                                error = %error_detail,
                                 retry = retry_attempt + 1,
                                 max_retries,
+                                backoff_ms,
+                                elapsed_ms = elapsed_ms.min(u128::from(u64::MAX)) as u64,
                                 "模型调用遇到临时错误，短暂退避后重试同一路由"
                             );
                             tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
                             continue;
                         }
-                        let message = if ctx.account_chat.is_some() {
-                            provider_error_kind(&e).to_string()
+                        // 账号级私聊在审计与健康度里只保留稳定错误分类，避免把上游回显的私人内容写入审计表；
+                        // 但服务端日志仍必须输出完整错误详情，否则只剩 request_failed 这类无法排障的分类。
+                        let audit_error = if ctx.account_chat.is_some() {
+                            error_kind.to_string()
                         } else {
-                            e.to_string()
+                            error_detail.clone()
                         };
                         warn!(
                             provider = %candidate.label,
                             model = %candidate.model,
-                            error = %message,
+                            attempt = attempt_index + 1,
+                            total_candidates,
+                            retry = retry_attempt,
+                            elapsed_ms = elapsed_ms.min(u128::from(u64::MAX)) as u64,
+                            error_kind,
+                            error = %error_detail,
                             "Agent provider router candidate failed"
                         );
                         self.record_provider_audit(
@@ -564,7 +590,7 @@ impl AgentRuntime {
                             timeout_secs,
                             "failed",
                             elapsed_ms,
-                            Some(message.clone()),
+                            Some(audit_error),
                         )
                         .await;
                         let is_context_overflow =
@@ -595,8 +621,12 @@ impl AgentRuntime {
                             warn!(
                                 provider = %candidate.label,
                                 model = %candidate.model,
+                                attempt = attempt_index + 1,
+                                total_candidates,
                                 retry = retry_attempt + 1,
                                 max_retries,
+                                backoff_ms,
+                                elapsed_ms = elapsed_ms.min(u128::from(u64::MAX)) as u64,
                                 timeout_secs,
                                 "模型调用超时，短暂退避后重试同一路由"
                             );
@@ -607,6 +637,9 @@ impl AgentRuntime {
                         warn!(
                             provider = %candidate.label,
                             model = %candidate.model,
+                            attempt = attempt_index + 1,
+                            total_candidates,
+                            elapsed_ms = elapsed_ms.min(u128::from(u64::MAX)) as u64,
                             timeout_secs,
                             "Agent provider router candidate timed out"
                         );

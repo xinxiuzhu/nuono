@@ -3583,6 +3583,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "tokio",
+ "tracing",
  "url",
  "uuid",
 ]

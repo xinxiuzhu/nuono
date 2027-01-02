@@ -45,6 +45,23 @@ pub enum AiError {
     Other(String),
 }
 
+impl AiError {
+    /// 稳定的错误分类，供日志、审计与健康度统计使用；不包含上游返回的错误正文。
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::RequestFailed(_) => "request_failed",
+            Self::ResponseParseFailed(_) => "response_parse_failed",
+            Self::Timeout(_) => "timeout",
+            Self::RateLimitExceeded(_) => "rate_limit_exceeded",
+            Self::LocalQuotaExceeded(_) => "local_quota_exceeded",
+            Self::InvalidApiKey => "invalid_api_key",
+            Self::ModelNotFound(_) => "model_not_found",
+            Self::ContextLengthExceeded(_, _) => "context_length_exceeded",
+            Self::Other(_) => "provider_error",
+        }
+    }
+}
+
 /// 聊天消息
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {

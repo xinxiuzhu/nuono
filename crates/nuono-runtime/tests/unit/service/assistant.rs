@@ -96,3 +96,19 @@ fn direct_sync_identity_only_matches_supported_direct_platforms() {
     assert!(!is_direct_sync_identity("telegram", ""));
     assert!(!is_direct_sync_identity("feishu", "cli_a8c90f2e11"));
 }
+
+#[test]
+fn long_qq_official_message_ids_produce_bounded_unique_request_keys() {
+    let identity = br#"{"platform":"qq_official","account":"102679542","instance":"main"}"#;
+    let qq_message_id = format!("ROBOT1.0_{}", "a".repeat(108));
+    assert_eq!(qq_message_id.len(), 117);
+    assert!(qq_message_id.len() > 64);
+    let key = direct_sync_request_key(identity, &qq_message_id);
+    assert!(key.len() <= 256, "request key too long: {}", key.len());
+    assert!(key.starts_with("qq:"));
+    assert_eq!(direct_sync_request_key(identity, &qq_message_id), key);
+    assert_ne!(
+        direct_sync_request_key(identity, &format!("{qq_message_id}b")),
+        key
+    );
+}

@@ -170,6 +170,19 @@ fn supports_direct_sync(
     }
 }
 
+/// 为跨端私聊请求生成固定长度的幂等键。
+///
+/// QQ 官方（以及部分平台）的消息 ID 会明显超过 64 字符（实测 ROBOT1.0 前缀的消息 ID 为 117 字符），
+/// 而个人助手轮次的 request_key 最多允许 256 字符；对机器人身份与消息 ID 都做 SHA-256 后，
+/// 既不会因为原始消息 ID 过长触发校验失败，也不会把不同消息映射成同一个请求。
+fn direct_sync_request_key(identity: &[u8], message_id: &str) -> String {
+    format!(
+        "qq:{}:{}",
+        hex::encode(Sha256::digest(identity)),
+        hex::encode(Sha256::digest(message_id.as_bytes()))
+    )
+}
+
 impl Assistant {
     pub(crate) fn new(
         db: Database,
@@ -555,7 +568,22 @@ impl Assistant {
                                 .submit_text_with_output(context, progress_tx)
                                 .await;
                             let run_result = match task_result {
-                                Ok(Some(task)) => task.await.map(|_| Some(())),
+                                Ok(Some(task)) => match task.await {
+                                    Ok(reply) => {
+                                        if let Some(error) = reply.error.as_ref() {
+                                            tracing::warn!(
+                                                account_id,
+                                                turn_id = %receipt.id,
+                                                status = %error.status,
+                                                model = ?error.model,
+                                                detail = %error.detail,
+                                                "助手 Agent 运行返回失败"
+                                            );
+                                        }
+                                        Ok(Some(()))
+                                    }
+                                    Err(error) => Err(error),
+                                },
                                 Ok(None) => Ok(None),
                                 Err(error) => Err(error),
                             };
@@ -941,7 +969,23 @@ impl Assistant {
             return false;
         }
         let age = (chrono::Utc::now() - event.occurred_at).num_seconds();
-        if !(-60..=300).contains(&age) || message.message_id.as_str().len() > 64 {
+        tracing::debug!(
+            account_id,
+            platform = %event.bot.platform(),
+            age_secs = age,
+            message_id_len = message.message_id.as_str().len(),
+            private_trigger = ?private_trigger,
+            "跨端私聊进入个人助手处理"
+        );
+        // 这里只校验消息是否仍在同步时间窗内。消息 ID 长度不能再作为门槛：
+        // QQ 官方机器人消息 ID 超过 64 字符，旧逻辑会在不记录任何模型调用的情况下静默丢弃。
+        if !(-60..=300).contains(&age) {
+            tracing::debug!(
+                account_id,
+                platform = %event.bot.platform(),
+                age_secs = age,
+                "跨端私聊消息超出同步时间窗，跳过个人助手处理"
+            );
             return true;
         }
         let text: String = message
@@ -1031,7 +1075,14 @@ impl Assistant {
                 return Some("暂时无法回复，请稍后重试。");
             }
         };
-        let key = format!("qq:{}:{message_id}", hex::encode(Sha256::digest(identity)));
+        let key = direct_sync_request_key(&identity, message_id);
+        tracing::debug!(
+            account_id,
+            platform = %bot.platform(),
+            message_id_len = message_id.len(),
+            request_key = %key,
+            "跨端私聊请求进入个人助手"
+        );
         if self.db.assistant_request_seen(account_id, &key).await.ok() == Some(true) {
             return None;
         }
