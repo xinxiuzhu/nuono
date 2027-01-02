@@ -24,14 +24,27 @@ use nuono_ai::{
     ChatStreamToolCallDelta, ChatToolCall, MessageRole,
 };
 
-/// 把 f32 采样参数四舍五入到两位小数后再写入 JSON。
+/// 把 temperature 四舍五入到两位小数后再写入 JSON。
 /// 直接序列化 f32 会带上二进制浮点尾差（例如 0.7f32 -> 0.699999988079071），
 /// 部分 OpenAI 兼容服务会因此以“temperature 限制小数点 2 位”拒绝整个请求。
-pub(super) fn rounded_sampling_value(value: f32) -> f64 {
+/// 非有限值（NaN / ±inf）视为未指定，返回 `None` 由调用方省略字段，绝不静默改成 0.0。
+pub(super) fn rounded_temperature(value: f32) -> Option<f64> {
     if !value.is_finite() {
-        return 0.0;
+        return None;
     }
-    (f64::from(value) * 100.0).round() / 100.0
+    let rounded = (f64::from(value) * 100.0).round() / 100.0;
+    Some(if rounded == 0.0 { 0.0 } else { rounded })
+}
+
+/// top_p 不做四舍五入：0.995 若进位成 1.0，会被部分厂商（如智谱）以“需在 (0, 1) 开区间”拒绝。
+/// 这里只把 f32 转成其最短十进制表示再解析为 f64，仅消除 f32 -> f64 的精度噪音；
+/// 非有限值返回 `None` 由调用方省略字段。
+pub(super) fn normalized_top_p(value: f32) -> Option<f64> {
+    if !value.is_finite() {
+        return None;
+    }
+    let normalized = value.to_string().parse::<f64>().ok()?;
+    normalized.is_finite().then_some(normalized)
 }
 
 /// 日志中只保留协议、主机与路径，去掉可能携带凭据的查询串、片段和 userinfo。
@@ -436,10 +449,14 @@ impl OpenAiCompatibleProvider {
     }
 
     fn log_request_start(&self, request: &ChatRequest, model: &str, streaming: bool) {
+        // 未开启 debug 日志时直接返回，避免在请求热路径上遍历全部消息统计字符数与拼接工具名。
+        if !tracing::enabled!(tracing::Level::DEBUG) {
+            return;
+        }
         let endpoint = loggable_endpoint(&normalize_base_url(&self.base_url));
         let max_tokens = request.max_tokens.unwrap_or(self.max_tokens);
-        let temperature = rounded_sampling_value(request.temperature.unwrap_or(self.temperature));
-        let top_p = request.top_p.map(rounded_sampling_value);
+        let temperature = rounded_temperature(request.temperature.unwrap_or(self.temperature));
+        let top_p = request.top_p.and_then(normalized_top_p);
         let prompt_chars: usize = request
             .messages
             .iter()
@@ -461,7 +478,7 @@ impl OpenAiCompatibleProvider {
             tools = request.tools.len(),
             tool_names = %tool_names,
             max_tokens,
-            temperature,
+            temperature = ?temperature,
             top_p = ?top_p,
             has_session_id = request.session_id.is_some(),
             "AI 请求开始"
@@ -497,7 +514,7 @@ impl OpenAiCompatibleProvider {
                 model,
                 elapsed_ms,
                 error_kind = error.kind(),
-                error = %error,
+                error = %error.diagnostic_summary(),
                 "AI 请求失败"
             ),
         }
@@ -581,11 +598,13 @@ impl OpenAiCompatibleProvider {
         });
 
         body["max_tokens"] = serde_json::json!(request.max_tokens.unwrap_or(self.max_tokens));
-        body["temperature"] = serde_json::json!(rounded_sampling_value(
-            request.temperature.unwrap_or(self.temperature)
-        ));
-        if let Some(top_p) = request.top_p {
-            body["top_p"] = serde_json::json!(rounded_sampling_value(top_p));
+        if let Some(temperature) =
+            rounded_temperature(request.temperature.unwrap_or(self.temperature))
+        {
+            body["temperature"] = serde_json::json!(temperature);
+        }
+        if let Some(top_p) = request.top_p.and_then(normalized_top_p) {
+            body["top_p"] = serde_json::json!(top_p);
         }
         if let Some(stop) = &request.stop {
             body["stop"] = serde_json::json!(stop);
@@ -713,7 +732,7 @@ impl AiService for OpenAiCompatibleProvider {
                 model = %model,
                 elapsed_ms,
                 error_kind = error.kind(),
-                error = %error,
+                error = %error.diagnostic_summary(),
                 "AI 流式请求失败"
             ),
         }
@@ -1275,11 +1294,16 @@ fn provider_error(status: u16, body: &str) -> AiError {
                 code.as_str()
                     .map(ToOwned::to_owned)
                     .or_else(|| code.as_i64().map(|code| code.to_string()))
+                    .or_else(|| code.as_u64().map(|code| code.to_string()))
             });
-            if let Some(code) = code.filter(|code| !code.trim().is_empty()) {
+            let code = code
+                .map(|code| code.trim().to_owned())
+                .filter(|code| !code.is_empty());
+            if let Some(code) = code {
                 message.push_str(&format!(" (code {code})"));
             }
-            Some(message)
+            let message = message.trim();
+            (!message.is_empty()).then(|| message.to_owned())
         })
         .unwrap_or_else(|| body.to_string());
 

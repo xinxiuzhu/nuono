@@ -85,6 +85,7 @@ pub(super) enum Event {
 }
 
 /// 一次流式转发结束后的诊断统计，供上层写入 debug/warn 日志（不包含正文）。
+/// `error` 只保存 `AiError::diagnostic_summary()` 等隐私安全摘要，绝不保存上游错误正文。
 #[derive(Debug)]
 pub(crate) struct ForwardSummary {
     pub outcome: UsageOutcome,
@@ -139,7 +140,7 @@ pub(super) async fn forward(
             Some(Ok(bytes)) => bytes,
             Some(Err(error)) => {
                 let mapped = request_error(error);
-                summary.error = Some(mapped.to_string());
+                summary.error = Some(mapped.diagnostic_summary());
                 if let Some(tx) = &tx {
                     let _ = tx.send(Err(mapped)).await;
                 }
@@ -153,11 +154,10 @@ pub(super) async fn forward(
                 if finished {
                     finish!(UsageOutcome::Succeeded);
                 }
-                summary.error = Some(premature_end.to_owned());
+                let error = AiError::RequestFailed(premature_end.into());
+                summary.error = Some(error.diagnostic_summary());
                 if let Some(tx) = &tx {
-                    let _ = tx
-                        .send(Err(AiError::RequestFailed(premature_end.into())))
-                        .await;
+                    let _ = tx.send(Err(error)).await;
                 }
                 finish!(UsageOutcome::Failed);
             }
@@ -170,7 +170,7 @@ pub(super) async fn forward(
             {
                 Ok(event) => event,
                 Err(error) => {
-                    summary.error = Some(error.to_string());
+                    summary.error = Some(error.diagnostic_summary());
                     if let Some(tx) = &tx {
                         let _ = tx.send(Err(error)).await;
                     }

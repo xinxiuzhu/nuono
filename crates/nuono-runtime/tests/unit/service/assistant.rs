@@ -103,12 +103,25 @@ fn long_qq_official_message_ids_produce_bounded_unique_request_keys() {
     let qq_message_id = format!("ROBOT1.0_{}", "a".repeat(108));
     assert_eq!(qq_message_id.len(), 117);
     assert!(qq_message_id.len() > 64);
-    let key = direct_sync_request_key(identity, &qq_message_id);
+    let key = direct_sync_request_key(identity, &qq_message_id).unwrap();
     assert!(key.len() <= 256, "request key too long: {}", key.len());
     assert!(key.starts_with("qq:"));
-    assert_eq!(direct_sync_request_key(identity, &qq_message_id), key);
+    assert_eq!(
+        direct_sync_request_key(identity, &qq_message_id),
+        Some(key.clone())
+    );
     assert_ne!(
         direct_sync_request_key(identity, &format!("{qq_message_id}b")),
-        key
+        Some(key)
     );
+}
+
+#[test]
+fn empty_or_whitespace_message_ids_have_no_request_key() {
+    let identity = br#"{"platform":"qq_official","account":"102679542","instance":"main"}"#;
+    assert_eq!(direct_sync_request_key(identity, ""), None);
+    assert_eq!(direct_sync_request_key(identity, " \t\r\n "), None);
+    // 异常适配器传空 ID 时不能退化成同一个碰撞去重键。
+    assert!(direct_sync_request_key(identity, "").is_none());
+    assert!(direct_sync_request_key(identity, "   ").is_none());
 }

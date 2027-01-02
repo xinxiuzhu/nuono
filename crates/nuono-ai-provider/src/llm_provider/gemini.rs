@@ -92,11 +92,11 @@ impl OpenAiCompatibleProvider {
         let mut generation_config = json!({
             "maxOutputTokens": request.max_tokens.unwrap_or(self.max_tokens),
         });
-        if let Some(temperature) = request.temperature {
-            generation_config["temperature"] = json!(rounded_sampling_value(temperature));
+        if let Some(temperature) = request.temperature.and_then(rounded_temperature) {
+            generation_config["temperature"] = json!(temperature);
         }
-        if let Some(top_p) = request.top_p {
-            generation_config["topP"] = json!(rounded_sampling_value(top_p));
+        if let Some(top_p) = request.top_p.and_then(normalized_top_p) {
+            generation_config["topP"] = json!(top_p);
         }
         if let Some(stop) = &request.stop
             && !stop.is_empty()

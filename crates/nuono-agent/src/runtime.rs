@@ -537,7 +537,14 @@ impl AgentRuntime {
                     Ok(Err(e)) => {
                         let elapsed_ms = started_at.elapsed().as_millis();
                         let error_kind = e.kind();
-                        let error_detail = e.to_string();
+                        let account_chat = ctx.account_chat.is_some();
+                        // 账号级私聊的上游错误可能回显用户正文：日志只保留隐私安全摘要，
+                        // 非账号级私聊保留完整详情便于排障。
+                        let log_error = if account_chat {
+                            e.diagnostic_summary()
+                        } else {
+                            e.to_string()
+                        };
                         let streamed_any =
                             progress.is_some_and(|progress| !progress.borrow().content.is_empty());
                         let is_transient = matches!(
@@ -552,7 +559,7 @@ impl AgentRuntime {
                                 provider = %candidate.label,
                                 model = %candidate.model,
                                 error_kind,
-                                error = %error_detail,
+                                error = %log_error,
                                 retry = retry_attempt + 1,
                                 max_retries,
                                 backoff_ms,
@@ -562,12 +569,11 @@ impl AgentRuntime {
                             tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
                             continue;
                         }
-                        // 账号级私聊在审计与健康度里只保留稳定错误分类，避免把上游回显的私人内容写入审计表；
-                        // 但服务端日志仍必须输出完整错误详情，否则只剩 request_failed 这类无法排障的分类。
-                        let audit_error = if ctx.account_chat.is_some() {
+                        // 账号级私聊在审计表里只保留稳定错误分类，避免把上游回显的私人内容写入审计表。
+                        let audit_error = if account_chat {
                             error_kind.to_string()
                         } else {
-                            error_detail.clone()
+                            log_error.clone()
                         };
                         warn!(
                             provider = %candidate.label,
@@ -577,7 +583,7 @@ impl AgentRuntime {
                             retry = retry_attempt,
                             elapsed_ms = elapsed_ms.min(u128::from(u64::MAX)) as u64,
                             error_kind,
-                            error = %error_detail,
+                            error = %log_error,
                             "Agent provider router candidate failed"
                         );
                         self.record_provider_audit(

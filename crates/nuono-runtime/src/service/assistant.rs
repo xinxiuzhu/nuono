@@ -175,12 +175,16 @@ fn supports_direct_sync(
 /// QQ 官方（以及部分平台）的消息 ID 会明显超过 64 字符（实测 ROBOT1.0 前缀的消息 ID 为 117 字符），
 /// 而个人助手轮次的 request_key 最多允许 256 字符；对机器人身份与消息 ID 都做 SHA-256 后，
 /// 既不会因为原始消息 ID 过长触发校验失败，也不会把不同消息映射成同一个请求。
-fn direct_sync_request_key(identity: &[u8], message_id: &str) -> String {
-    format!(
+/// 空串或纯空白消息 ID 视为无效输入，返回 `None`，避免所有异常消息碰撞成同一个去重键。
+fn direct_sync_request_key(identity: &[u8], message_id: &str) -> Option<String> {
+    if message_id.trim().is_empty() {
+        return None;
+    }
+    Some(format!(
         "qq:{}:{}",
         hex::encode(Sha256::digest(identity)),
         hex::encode(Sha256::digest(message_id.as_bytes()))
-    )
+    ))
 }
 
 impl Assistant {
@@ -576,7 +580,7 @@ impl Assistant {
                                                 turn_id = %receipt.id,
                                                 status = %error.status,
                                                 model = ?error.model,
-                                                detail = %error.detail,
+                                                detail_chars = error.detail.chars().count(),
                                                 "助手 Agent 运行返回失败"
                                             );
                                         }
@@ -1075,7 +1079,15 @@ impl Assistant {
                 return Some("暂时无法回复，请稍后重试。");
             }
         };
-        let key = direct_sync_request_key(&identity, message_id);
+        let Some(key) = direct_sync_request_key(&identity, message_id) else {
+            tracing::warn!(
+                account_id,
+                platform = %bot.platform(),
+                message_id_len = message_id.len(),
+                "跨端私聊消息缺少有效消息 ID，跳过个人助手处理"
+            );
+            return Some("暂时无法回复，请稍后重试。");
+        };
         tracing::debug!(
             account_id,
             platform = %bot.platform(),

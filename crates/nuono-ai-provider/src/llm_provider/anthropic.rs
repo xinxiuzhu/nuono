@@ -105,10 +105,13 @@ impl OpenAiCompatibleProvider {
         });
 
         // Anthropic 较新模型不支持同时传入 temperature 和 top_p，仅在显式指定时按优先级传递。
-        if let Some(temperature) = request.temperature {
-            body["temperature"] = json!(rounded_sampling_value(temperature));
-        } else if let Some(top_p) = request.top_p {
-            body["top_p"] = json!(rounded_sampling_value(top_p));
+        // 非有限的 temperature 视为未指定，可回退到 top_p；两者不会同时出现。
+        let temperature = request.temperature.and_then(rounded_temperature);
+        let top_p = request.top_p.and_then(normalized_top_p);
+        if let Some(temperature) = temperature {
+            body["temperature"] = json!(temperature);
+        } else if let Some(top_p) = top_p {
+            body["top_p"] = json!(top_p);
         }
         if let Some(stop) = &request.stop
             && !stop.is_empty()
