@@ -92,10 +92,10 @@ impl OpenAiCompatibleProvider {
         let mut generation_config = json!({
             "maxOutputTokens": request.max_tokens.unwrap_or(self.max_tokens),
         });
-        if let Some(temperature) = request.temperature {
+        if let Some(temperature) = request.temperature.and_then(rounded_temperature) {
             generation_config["temperature"] = json!(temperature);
         }
-        if let Some(top_p) = request.top_p {
+        if let Some(top_p) = request.top_p.and_then(normalized_top_p) {
             generation_config["topP"] = json!(top_p);
         }
         if let Some(stop) = &request.stop
@@ -254,9 +254,11 @@ impl OpenAiCompatibleProvider {
             }
         };
         let (tx, rx) = tokio::sync::mpsc::channel(100);
+        let protocol = self.provider_type;
         tokio::spawn(async move {
             let mut state = StreamState::new(model);
-            let outcome = sse::forward(
+            let started = std::time::Instant::now();
+            let summary = sse::forward(
                 response,
                 tx,
                 |data| state.parse_event(data, &aliases, &mut attempt),
@@ -264,7 +266,8 @@ impl OpenAiCompatibleProvider {
                 false,
             )
             .await;
-            attempt.finish(outcome);
+            attempt.finish(summary.outcome);
+            log_stream_summary(protocol, &state.model, started, &summary);
         });
         Ok(rx)
     }

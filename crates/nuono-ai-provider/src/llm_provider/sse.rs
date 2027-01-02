@@ -84,13 +84,43 @@ pub(super) enum Event {
     Ignore,
 }
 
+/// 一次流式转发结束后的诊断统计，供上层写入 debug/warn 日志（不包含正文）。
+/// `error` 只保存 `AiError::diagnostic_summary()` 等隐私安全摘要，绝不保存上游错误正文。
+#[derive(Debug)]
+pub(crate) struct ForwardSummary {
+    pub outcome: UsageOutcome,
+    pub bytes: usize,
+    pub chunks: usize,
+    pub tool_call_deltas: usize,
+    pub content_chars: usize,
+    pub reasoning_chars: usize,
+    pub finish_reason: Option<String>,
+    pub error: Option<String>,
+}
+
 pub(super) async fn forward(
     response: reqwest::Response,
     tx: mpsc::Sender<Result<ChatStreamChunk, AiError>>,
     mut parse: impl FnMut(&str) -> Result<Event, AiError>,
     premature_end: &'static str,
     drain_usage_footer: bool,
-) -> UsageOutcome {
+) -> ForwardSummary {
+    let mut summary = ForwardSummary {
+        outcome: UsageOutcome::Succeeded,
+        bytes: 0,
+        chunks: 0,
+        tool_call_deltas: 0,
+        content_chars: 0,
+        reasoning_chars: 0,
+        finish_reason: None,
+        error: None,
+    };
+    macro_rules! finish {
+        ($outcome:expr) => {{
+            summary.outcome = $outcome;
+            return summary;
+        }};
+    }
     let mut stream = response.bytes_stream();
     let mut tx = Some(tx);
     let mut decoder = Decoder::default();
@@ -102,34 +132,37 @@ pub(super) async fn forward(
             _ = async {
                 if let Some(tx) = &tx { tx.closed().await; }
                 else { futures::future::pending::<()>().await; }
-            }, if !finished => return UsageOutcome::Cancelled,
-            _ = async { if let Some(deadline) = footer_deadline {tokio::time::sleep_until(deadline).await;} else {futures::future::pending::<()>().await;} } => return UsageOutcome::Succeeded,
+            }, if !finished => finish!(UsageOutcome::Cancelled),
+            _ = async { if let Some(deadline) = footer_deadline {tokio::time::sleep_until(deadline).await;} else {futures::future::pending::<()>().await;} } => finish!(UsageOutcome::Succeeded),
             part = stream.next() => part,
         };
         let bytes = match part {
             Some(Ok(bytes)) => bytes,
             Some(Err(error)) => {
+                let mapped = request_error(error);
+                summary.error = Some(mapped.diagnostic_summary());
                 if let Some(tx) = &tx {
-                    let _ = tx.send(Err(request_error(error))).await;
+                    let _ = tx.send(Err(mapped)).await;
                 }
-                return if finished {
+                finish!(if finished {
                     UsageOutcome::Succeeded
                 } else {
                     UsageOutcome::Failed
-                };
+                });
             }
             None => {
                 if finished {
-                    return UsageOutcome::Succeeded;
+                    finish!(UsageOutcome::Succeeded);
                 }
+                let error = AiError::RequestFailed(premature_end.into());
+                summary.error = Some(error.diagnostic_summary());
                 if let Some(tx) = &tx {
-                    let _ = tx
-                        .send(Err(AiError::RequestFailed(premature_end.into())))
-                        .await;
+                    let _ = tx.send(Err(error)).await;
                 }
-                return UsageOutcome::Failed;
+                finish!(UsageOutcome::Failed);
             }
         };
+        summary.bytes = summary.bytes.saturating_add(bytes.len());
         for byte in bytes {
             let event = match decoder
                 .push(byte)
@@ -137,27 +170,41 @@ pub(super) async fn forward(
             {
                 Ok(event) => event,
                 Err(error) => {
+                    summary.error = Some(error.diagnostic_summary());
                     if let Some(tx) = &tx {
                         let _ = tx.send(Err(error)).await;
                     }
-                    return if finished {
+                    finish!(if finished {
                         UsageOutcome::Succeeded
                     } else {
                         UsageOutcome::Failed
-                    };
+                    });
                 }
             };
             match event {
                 Event::Chunk(chunk) => {
+                    summary.chunks = summary.chunks.saturating_add(1);
+                    summary.content_chars = summary
+                        .content_chars
+                        .saturating_add(chunk.delta_content.chars().count());
+                    summary.reasoning_chars = summary
+                        .reasoning_chars
+                        .saturating_add(chunk.delta_reasoning.chars().count());
+                    summary.tool_call_deltas = summary
+                        .tool_call_deltas
+                        .saturating_add(chunk.tool_call_deltas.len());
                     let terminal = chunk.finish_reason.is_some();
+                    if terminal {
+                        summary.finish_reason = chunk.finish_reason.clone();
+                    }
                     if let Some(tx) = &tx
                         && tx.send(Ok(chunk)).await.is_err()
                     {
-                        return UsageOutcome::Cancelled;
+                        finish!(UsageOutcome::Cancelled);
                     }
                     if terminal {
                         if !drain_usage_footer {
-                            return UsageOutcome::Succeeded;
+                            finish!(UsageOutcome::Succeeded);
                         }
                         finished = true;
                         // 立即关闭面向调用方的输出通道，后台任务仅继续读取流尾部的用量信息。
@@ -169,7 +216,7 @@ pub(super) async fn forward(
                             Some(tokio::time::Instant::now() + std::time::Duration::from_secs(2));
                     }
                 }
-                Event::Done => return UsageOutcome::Succeeded,
+                Event::Done => finish!(UsageOutcome::Succeeded),
                 Event::Ignore => {}
             }
         }

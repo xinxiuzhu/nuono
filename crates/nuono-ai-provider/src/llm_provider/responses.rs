@@ -187,8 +187,10 @@ impl OpenAiCompatibleProvider {
             }
         };
         let (tx, rx) = tokio::sync::mpsc::channel(100);
+        let protocol = self.provider_type;
         tokio::spawn(async move {
-            let outcome = sse::forward(
+            let started = std::time::Instant::now();
+            let summary = sse::forward(
                 response,
                 tx,
                 |data| {
@@ -205,7 +207,8 @@ impl OpenAiCompatibleProvider {
                 false,
             )
             .await;
-            attempt.finish(outcome);
+            attempt.finish(summary.outcome);
+            log_stream_summary(protocol, &model, started, &summary);
         });
         Ok(rx)
     }

@@ -611,3 +611,194 @@ fn model_profile_controls_reasoning_and_capabilities_across_all_protocols() {
         0
     );
 }
+
+const SAMPLING_PROTOCOLS: [ProviderType; 3] = [
+    ProviderType::OpenAiCompatible,
+    ProviderType::Anthropic,
+    ProviderType::Gemini,
+];
+
+fn provider_for_protocol(provider_type: ProviderType) -> OpenAiCompatibleProvider {
+    let base_url = match provider_type {
+        ProviderType::OpenAiCompatible | ProviderType::Responses => "https://api.example.com/v1",
+        ProviderType::Anthropic => "https://api.anthropic.com/v1",
+        ProviderType::Gemini => "https://generativelanguage.googleapis.com/v1beta",
+    };
+    OpenAiCompatibleProvider::new("test", base_url, provider_type).unwrap()
+}
+
+fn sampling_body(provider_type: ProviderType, request: &ChatRequest) -> Value {
+    let provider = provider_for_protocol(provider_type);
+    match provider_type {
+        ProviderType::OpenAiCompatible => provider.build_request_body(request, false).unwrap(),
+        ProviderType::Anthropic => provider.anthropic_body(request, false).unwrap(),
+        ProviderType::Gemini => provider.gemini_body(request).unwrap(),
+        ProviderType::Responses => provider.responses_body(request, false).unwrap(),
+    }
+}
+
+/// 返回 (temperature, top_p) 的 JSON 值引用；字段缺失时为 None。
+fn sampling_fields(provider_type: ProviderType, body: &Value) -> (Option<&Value>, Option<&Value>) {
+    match provider_type {
+        ProviderType::Gemini => {
+            let config = body.get("generationConfig");
+            (
+                config.and_then(|config| config.get("temperature")),
+                config.and_then(|config| config.get("topP")),
+            )
+        }
+        _ => (body.get("temperature"), body.get("top_p")),
+    }
+}
+
+#[test]
+fn temperature_rounding_eliminates_f32_tail_on_every_protocol() {
+    assert_eq!(rounded_temperature(0.7_f32), Some(0.7));
+    assert_eq!(rounded_temperature(1.0_f32), Some(1.0));
+    assert_eq!(rounded_temperature(0.123_456_f32), Some(0.12));
+    assert_eq!(rounded_temperature(f32::NAN), None);
+    assert_eq!(rounded_temperature(f32::INFINITY), None);
+    assert_eq!(rounded_temperature(f32::NEG_INFINITY), None);
+
+    let request = ChatRequest::new(vec![ChatMessage::user("hello")]).with_temperature(0.7_f32);
+    for protocol in SAMPLING_PROTOCOLS {
+        let body = sampling_body(protocol, &request);
+        let (temperature, _) = sampling_fields(protocol, &body);
+        let temperature = temperature.and_then(Value::as_f64);
+        assert_eq!(temperature, Some(0.7), "{protocol:?}: {body}");
+        let serialized = temperature.unwrap().to_string();
+        assert!(!serialized.contains("6999"), "{protocol:?}: {serialized}");
+        assert!(
+            !serialized.contains("0.699999"),
+            "{protocol:?}: {serialized}"
+        );
+    }
+}
+
+#[test]
+fn top_p_keeps_configured_precision_and_never_rounds_up_to_one() {
+    assert_eq!(normalized_top_p(0.995_f32), Some(0.995));
+    assert_eq!(normalized_top_p(0.7_f32), Some(0.7));
+    assert_eq!(normalized_top_p(f32::NAN), None);
+    assert_eq!(normalized_top_p(f32::INFINITY), None);
+    assert_eq!(normalized_top_p(f32::NEG_INFINITY), None);
+
+    let mut request = ChatRequest::new(vec![ChatMessage::user("hello")]);
+    request.top_p = Some(0.995_f32);
+    for protocol in SAMPLING_PROTOCOLS {
+        let body = sampling_body(protocol, &request);
+        let (_, top_p) = sampling_fields(protocol, &body);
+        let top_p = top_p.and_then(Value::as_f64);
+        assert_eq!(top_p, Some(0.995), "{protocol:?}: {body}");
+        assert_ne!(top_p, Some(1.0), "{protocol:?}: {body}");
+        assert_eq!(top_p.unwrap().to_string(), "0.995", "{protocol:?}: {body}");
+    }
+
+    let mut request = ChatRequest::new(vec![ChatMessage::user("hello")]);
+    request.top_p = Some(0.7_f32);
+    for protocol in SAMPLING_PROTOCOLS {
+        let body = sampling_body(protocol, &request);
+        let (_, top_p) = sampling_fields(protocol, &body);
+        assert_eq!(
+            top_p.and_then(Value::as_f64),
+            Some(0.7),
+            "{protocol:?}: {body}"
+        );
+        assert!(!body.to_string().contains("6999"), "{protocol:?}: {body}");
+    }
+}
+
+#[test]
+fn non_finite_sampling_values_are_omitted_on_every_protocol() {
+    let mut request = ChatRequest::new(vec![ChatMessage::user("hello")]);
+    request.temperature = Some(f32::NAN);
+    request.top_p = Some(f32::INFINITY);
+    for protocol in SAMPLING_PROTOCOLS {
+        let body = sampling_body(protocol, &request);
+        let (temperature, top_p) = sampling_fields(protocol, &body);
+        assert!(
+            temperature.is_none(),
+            "{protocol:?} 不应写入 temperature: {body}"
+        );
+        assert!(top_p.is_none(), "{protocol:?} 不应写入 top_p: {body}");
+    }
+
+    // Anthropic：非有限 temperature 视为未指定，可回退到 top_p，且不会同时传两个字段。
+    let mut request = ChatRequest::new(vec![ChatMessage::user("hello")]);
+    request.temperature = Some(f32::NAN);
+    request.top_p = Some(0.9_f32);
+    let body = sampling_body(ProviderType::Anthropic, &request);
+    let (temperature, top_p) = sampling_fields(ProviderType::Anthropic, &body);
+    assert!(temperature.is_none(), "{body}");
+    assert_eq!(top_p.and_then(Value::as_f64), Some(0.9), "{body}");
+
+    // OpenAI Compatible：显式传入非有限 temperature 时，不能退回配置默认值 0.7 或静默改成 0.0。
+    let body = sampling_body(ProviderType::OpenAiCompatible, &request);
+    let (temperature, top_p) = sampling_fields(ProviderType::OpenAiCompatible, &body);
+    assert!(temperature.is_none(), "{body}");
+    assert_eq!(top_p.and_then(Value::as_f64), Some(0.9), "{body}");
+}
+
+#[test]
+fn provider_error_includes_upstream_business_code() {
+    let error = provider_error(
+        400,
+        r#"{"error":{"code":"1210","message":"temperature参数非法：限制小数点[2]位"}}"#,
+    );
+    let message = error.to_string();
+    assert!(message.contains("HTTP 400"), "{message}");
+    assert!(message.contains("temperature参数非法"), "{message}");
+    assert!(message.contains("code 1210"), "{message}");
+}
+
+#[test]
+fn provider_error_supports_numeric_codes_and_trims_message() {
+    let string_code = provider_error(
+        400,
+        r#"{"error":{"code":" 1210 ","message":"  温度参数非法  "}}"#,
+    );
+    let message = string_code.to_string();
+    assert!(
+        message.contains("HTTP 400: 温度参数非法 (code 1210)"),
+        "{message}"
+    );
+    assert_eq!(message, message.trim());
+
+    let integer_code = provider_error(400, r#"{"error":{"code":1210,"message":"温度参数非法"}}"#);
+    assert!(integer_code.to_string().contains("(code 1210)"));
+
+    let u64_code = provider_error(
+        400,
+        r#"{"error":{"code":18446744073709551615,"message":"温度参数非法"}}"#,
+    );
+    assert!(u64_code.to_string().contains("(code 18446744073709551615)"));
+
+    let negative_code = provider_error(400, r#"{"error":{"code":-1210,"message":"bad"}}"#);
+    assert!(negative_code.to_string().contains("(code -1210)"));
+
+    let blank_code = provider_error(400, r#"{"error":{"code":"   ","message":"bad request"}}"#);
+    assert!(!blank_code.to_string().contains("(code"));
+}
+
+#[test]
+fn provider_error_diagnostic_summary_redacts_upstream_body() {
+    let secret = "这是上游回显的用户私聊正文";
+    let error = provider_error(
+        400,
+        &format!(r#"{{"error":{{"code":"1210","message":"{secret}"}}}}"#),
+    );
+    let summary = error.diagnostic_summary();
+    assert!(summary.contains("request_failed"), "{summary}");
+    assert!(summary.contains("status 400"), "{summary}");
+    assert!(summary.contains("code 1210"), "{summary}");
+    assert!(!summary.contains(secret), "{summary}");
+
+    let raw_body = provider_error(502, &format!("<html>{secret}</html>"));
+    let summary = raw_body.diagnostic_summary();
+    assert!(summary.contains("request_failed"), "{summary}");
+    assert!(summary.contains("status 502"), "{summary}");
+    assert!(!summary.contains(secret), "{summary}");
+
+    let auth_error = provider_error(401, &format!(r#"{{"error":{{"message":"{secret}"}}}}"#));
+    assert_eq!(auth_error.diagnostic_summary(), "invalid_api_key");
+}

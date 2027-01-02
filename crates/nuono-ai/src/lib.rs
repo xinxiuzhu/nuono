@@ -45,6 +45,81 @@ pub enum AiError {
     Other(String),
 }
 
+impl AiError {
+    /// 稳定的错误分类，供日志、审计与健康度统计使用；不包含上游返回的错误正文。
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::RequestFailed(_) => "request_failed",
+            Self::ResponseParseFailed(_) => "response_parse_failed",
+            Self::Timeout(_) => "timeout",
+            Self::RateLimitExceeded(_) => "rate_limit_exceeded",
+            Self::LocalQuotaExceeded(_) => "local_quota_exceeded",
+            Self::InvalidApiKey => "invalid_api_key",
+            Self::ModelNotFound(_) => "model_not_found",
+            Self::ContextLengthExceeded(_, _) => "context_length_exceeded",
+            Self::Other(_) => "provider_error",
+        }
+    }
+
+    /// 生成隐私安全的诊断摘要：只包含错误分类、HTTP 状态码与上游业务错误码，
+    /// 绝不包含上游返回的错误正文（上游可能回显用户私聊内容）。
+    ///
+    /// 适用于账号级私聊日志、审计与健康度统计等不能落盘正文的场景；
+    /// 非私聊排障仍可直接使用 `Display` 获取完整错误详情。
+    pub fn diagnostic_summary(&self) -> String {
+        let message = match self {
+            Self::RequestFailed(message)
+            | Self::ResponseParseFailed(message)
+            | Self::Timeout(message)
+            | Self::RateLimitExceeded(message)
+            | Self::ModelNotFound(message)
+            | Self::Other(message) => Some(message.as_str()),
+            Self::InvalidApiKey
+            | Self::LocalQuotaExceeded(_)
+            | Self::ContextLengthExceeded(_, _) => None,
+        };
+        let mut extras = Vec::new();
+        if let Some(message) = message {
+            let message = message.trim();
+            if let Some(status) = leading_http_status(message) {
+                extras.push(format!("status {status}"));
+            }
+            if let Some(code) = trailing_error_code(message) {
+                extras.push(format!("code {code}"));
+            }
+        }
+        let mut summary = self.kind().to_owned();
+        if !extras.is_empty() {
+            summary.push_str(" (");
+            summary.push_str(&extras.join(", "));
+            summary.push(')');
+        }
+        summary
+    }
+}
+
+/// 读取形如 `HTTP 400: ...` 的消息前缀状态码，仅保留纯数字部分。
+fn leading_http_status(message: &str) -> Option<&str> {
+    let rest = message.strip_prefix("HTTP ")?;
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    (end > 0).then_some(&rest[..end])
+}
+
+/// 从 `... (code xxx)` 形式的消息尾部提取业务错误码。
+/// 仅接受不含空白与控制字符的短标识符，防止上游回显正文被误当作错误码写入日志。
+fn trailing_error_code(message: &str) -> Option<&str> {
+    let code = message
+        .trim_end()
+        .strip_suffix(')')?
+        .rsplit_once(" (code ")?
+        .1
+        .trim();
+    (!code.is_empty() && code.chars().count() <= 64 && code.chars().all(|c| c.is_ascii_graphic()))
+        .then_some(code)
+}
+
 /// 聊天消息
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
@@ -394,7 +469,7 @@ impl Default for AiConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::ChatMessage;
+    use super::{AiError, ChatMessage};
 
     #[test]
     fn checkpoints_without_images_remain_compatible() {
@@ -414,5 +489,52 @@ mod tests {
         let restored: ChatMessage = serde_json::from_value(saved).unwrap();
         assert_eq!(restored.images, message.images);
         assert!(restored.content.is_empty());
+    }
+
+    #[test]
+    fn diagnostic_summary_keeps_status_and_code_without_upstream_body() {
+        let secret = "这是上游回显的用户私聊正文";
+        let error = AiError::RequestFailed(format!("HTTP 400: {secret} (code 1210)"));
+        let summary = error.diagnostic_summary();
+        assert_eq!(summary, "request_failed (status 400, code 1210)");
+        assert!(!summary.contains(secret), "{summary}");
+
+        // 兼容错误码前后带空白，以及消息整体带首尾空白的情况。
+        let padded = AiError::RequestFailed(format!("  HTTP 400: {secret} (code  1210 )  "));
+        assert_eq!(
+            padded.diagnostic_summary(),
+            "request_failed (status 400, code 1210)"
+        );
+    }
+
+    #[test]
+    fn diagnostic_summary_handles_variants_without_exposing_detail() {
+        assert_eq!(
+            AiError::InvalidApiKey.diagnostic_summary(),
+            "invalid_api_key"
+        );
+        assert_eq!(
+            AiError::LocalQuotaExceeded("额度不足：私聊正文".into()).diagnostic_summary(),
+            "local_quota_exceeded"
+        );
+        assert_eq!(
+            AiError::ContextLengthExceeded(1, 2).diagnostic_summary(),
+            "context_length_exceeded"
+        );
+        assert_eq!(
+            AiError::Timeout("HTTP 504: 网关正文 (code 42)".into()).diagnostic_summary(),
+            "timeout (status 504, code 42)"
+        );
+
+        let parse_error =
+            AiError::RequestFailed("Chat Completions 流失败：{\"error\":\"私聊正文\"}".into());
+        assert_eq!(parse_error.diagnostic_summary(), "request_failed");
+
+        // 错误码只在消息末尾且为短标识符时才提取，避免把正文误当错误码带出。
+        let malformed_code = AiError::RequestFailed("HTTP 400: 正文 (code 含 空格 的正文)".into());
+        assert_eq!(
+            malformed_code.diagnostic_summary(),
+            "request_failed (status 400)"
+        );
     }
 }

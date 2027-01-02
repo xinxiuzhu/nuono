@@ -17,11 +17,99 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
+use tracing::{debug, warn};
 
 use nuono_ai::{
     AiConfig, AiError, AiService, ChatRequest, ChatResponse, ChatStreamChunk,
     ChatStreamToolCallDelta, ChatToolCall, MessageRole,
 };
+
+/// 把 temperature 四舍五入到两位小数后再写入 JSON。
+/// 直接序列化 f32 会带上二进制浮点尾差（例如 0.7f32 -> 0.699999988079071），
+/// 部分 OpenAI 兼容服务会因此以“temperature 限制小数点 2 位”拒绝整个请求。
+/// 非有限值（NaN / ±inf）视为未指定，返回 `None` 由调用方省略字段，绝不静默改成 0.0。
+pub(super) fn rounded_temperature(value: f32) -> Option<f64> {
+    if !value.is_finite() {
+        return None;
+    }
+    let rounded = (f64::from(value) * 100.0).round() / 100.0;
+    Some(if rounded == 0.0 { 0.0 } else { rounded })
+}
+
+/// top_p 不做四舍五入：0.995 若进位成 1.0，会被部分厂商（如智谱）以“需在 (0, 1) 开区间”拒绝。
+/// 这里只把 f32 转成其最短十进制表示再解析为 f64，仅消除 f32 -> f64 的精度噪音；
+/// 非有限值返回 `None` 由调用方省略字段。
+pub(super) fn normalized_top_p(value: f32) -> Option<f64> {
+    if !value.is_finite() {
+        return None;
+    }
+    let normalized = value.to_string().parse::<f64>().ok()?;
+    normalized.is_finite().then_some(normalized)
+}
+
+/// 日志中只保留协议、主机与路径，去掉可能携带凭据的查询串、片段和 userinfo。
+fn loggable_endpoint(raw: &str) -> String {
+    let Ok(mut url) = url::Url::parse(raw) else {
+        return "<invalid>".to_string();
+    };
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.set_query(None);
+    url.set_fragment(None);
+    url.to_string()
+}
+
+/// 在所有协议的流式任务结束时记录同一组统计字段，便于按模型检索完整的流生命周期。
+pub(super) fn log_stream_summary(
+    protocol: ProviderType,
+    model: &str,
+    started: std::time::Instant,
+    summary: &sse::ForwardSummary,
+) {
+    let elapsed_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+    let finish_reason = summary.finish_reason.as_deref().unwrap_or("");
+    if summary.outcome == nuono_ai::usage::UsageOutcome::Succeeded {
+        debug!(
+            protocol = protocol.as_str(),
+            model,
+            elapsed_ms,
+            bytes = summary.bytes,
+            chunks = summary.chunks,
+            content_chars = summary.content_chars,
+            reasoning_chars = summary.reasoning_chars,
+            tool_call_deltas = summary.tool_call_deltas,
+            finish_reason,
+            late_error = summary.error.as_deref().unwrap_or(""),
+            "AI 流式响应完成"
+        );
+    } else if let Some(error) = summary.error.as_deref() {
+        warn!(
+            protocol = protocol.as_str(),
+            model,
+            elapsed_ms,
+            outcome = summary.outcome.as_str(),
+            bytes = summary.bytes,
+            chunks = summary.chunks,
+            content_chars = summary.content_chars,
+            reasoning_chars = summary.reasoning_chars,
+            tool_call_deltas = summary.tool_call_deltas,
+            finish_reason,
+            error,
+            "AI 流式响应失败"
+        );
+    } else {
+        debug!(
+            protocol = protocol.as_str(),
+            model,
+            elapsed_ms,
+            outcome = summary.outcome.as_str(),
+            bytes = summary.bytes,
+            chunks = summary.chunks,
+            finish_reason,
+            "AI 流式响应结束"
+        );
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderType {
@@ -360,6 +448,78 @@ impl OpenAiCompatibleProvider {
         .map(|p| p.model("llama3"))
     }
 
+    fn log_request_start(&self, request: &ChatRequest, model: &str, streaming: bool) {
+        // 未开启 debug 日志时直接返回，避免在请求热路径上遍历全部消息统计字符数与拼接工具名。
+        if !tracing::enabled!(tracing::Level::DEBUG) {
+            return;
+        }
+        let endpoint = loggable_endpoint(&normalize_base_url(&self.base_url));
+        let max_tokens = request.max_tokens.unwrap_or(self.max_tokens);
+        let temperature = rounded_temperature(request.temperature.unwrap_or(self.temperature));
+        let top_p = request.top_p.and_then(normalized_top_p);
+        let prompt_chars: usize = request
+            .messages
+            .iter()
+            .map(|message| message.content.chars().count())
+            .sum();
+        let tool_names = request
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        debug!(
+            protocol = self.provider_type.as_str(),
+            model,
+            endpoint = %endpoint,
+            stream = streaming,
+            messages = request.messages.len(),
+            prompt_chars,
+            tools = request.tools.len(),
+            tool_names = %tool_names,
+            max_tokens,
+            temperature = ?temperature,
+            top_p = ?top_p,
+            has_session_id = request.session_id.is_some(),
+            "AI 请求开始"
+        );
+    }
+
+    fn log_chat_result(
+        &self,
+        model: &str,
+        elapsed_ms: u64,
+        result: &Result<ChatResponse, AiError>,
+    ) {
+        match result {
+            Ok(response) => debug!(
+                protocol = self.provider_type.as_str(),
+                model,
+                response_model = %response.model,
+                elapsed_ms,
+                content_chars = response.content.chars().count(),
+                reasoning_chars = response
+                    .reasoning
+                    .as_deref()
+                    .map_or(0, |reasoning| reasoning.chars().count()),
+                tool_calls = response.tool_calls.len(),
+                finish_reason = response.finish_reason.as_deref().unwrap_or(""),
+                prompt_tokens = response.usage.prompt_tokens,
+                completion_tokens = response.usage.completion_tokens,
+                total_tokens = response.usage.total_tokens,
+                "AI 请求完成"
+            ),
+            Err(error) => warn!(
+                protocol = self.provider_type.as_str(),
+                model,
+                elapsed_ms,
+                error_kind = error.kind(),
+                error = %error.diagnostic_summary(),
+                "AI 请求失败"
+            ),
+        }
+    }
+
     fn build_request_body(&self, request: &ChatRequest, stream: bool) -> Result<Value, AiError> {
         validate_request_images(request)?;
         let model = request
@@ -438,8 +598,12 @@ impl OpenAiCompatibleProvider {
         });
 
         body["max_tokens"] = serde_json::json!(request.max_tokens.unwrap_or(self.max_tokens));
-        body["temperature"] = serde_json::json!(request.temperature.unwrap_or(self.temperature));
-        if let Some(top_p) = request.top_p {
+        if let Some(temperature) =
+            rounded_temperature(request.temperature.unwrap_or(self.temperature))
+        {
+            body["temperature"] = serde_json::json!(temperature);
+        }
+        if let Some(top_p) = request.top_p.and_then(normalized_top_p) {
             body["top_p"] = serde_json::json!(top_p);
         }
         if let Some(stop) = &request.stop {
@@ -482,21 +646,106 @@ impl OpenAiCompatibleProvider {
 impl AiService for OpenAiCompatibleProvider {
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, AiError> {
         let request = self.prepare_request(request);
-        let _permit = match &self.concurrency_gate {
-            Some(sem) => Some(
-                Arc::clone(sem)
-                    .acquire_owned()
-                    .await
-                    .map_err(|_| AiError::RequestFailed("模型并发闸门已关闭".into()))?,
-            ),
-            None => None,
-        };
-        match self.provider_type {
-            ProviderType::Responses => return self.responses_chat(request).await,
-            ProviderType::Anthropic => return self.anthropic_chat(request).await,
-            ProviderType::Gemini => return self.gemini_chat(request).await,
-            ProviderType::OpenAiCompatible => {}
+        let model = request
+            .model
+            .clone()
+            .unwrap_or_else(|| self.default_model.clone());
+        self.log_request_start(&request, &model, false);
+        let started = std::time::Instant::now();
+        let result = async {
+            let _permit = match &self.concurrency_gate {
+                Some(sem) => Some(
+                    Arc::clone(sem)
+                        .acquire_owned()
+                        .await
+                        .map_err(|_| AiError::RequestFailed("模型并发闸门已关闭".into()))?,
+                ),
+                None => None,
+            };
+            match self.provider_type {
+                ProviderType::Responses => self.responses_chat(request).await,
+                ProviderType::Anthropic => self.anthropic_chat(request).await,
+                ProviderType::Gemini => self.gemini_chat(request).await,
+                ProviderType::OpenAiCompatible => self.openai_chat(request).await,
+            }
         }
+        .await;
+        let elapsed_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+        self.log_chat_result(&model, elapsed_ms, &result);
+        result
+    }
+
+    async fn chat_stream(
+        &self,
+        request: ChatRequest,
+    ) -> Result<tokio::sync::mpsc::Receiver<Result<ChatStreamChunk, AiError>>, AiError> {
+        let request = self.prepare_request(request);
+        let model = request
+            .model
+            .clone()
+            .unwrap_or_else(|| self.default_model.clone());
+        self.log_request_start(&request, &model, true);
+        let started = std::time::Instant::now();
+        let result: Result<tokio::sync::mpsc::Receiver<Result<ChatStreamChunk, AiError>>, AiError> =
+            async {
+                let permit = match &self.concurrency_gate {
+                    Some(sem) => Some(
+                        Arc::clone(sem)
+                            .acquire_owned()
+                            .await
+                            .map_err(|_| AiError::RequestFailed("模型并发闸门已关闭".into()))?,
+                    ),
+                    None => None,
+                };
+                let inner_rx = match self.provider_type {
+                    ProviderType::Responses => self.responses_stream(request).await?,
+                    ProviderType::Anthropic => self.anthropic_stream(request).await?,
+                    ProviderType::Gemini => self.gemini_stream(request).await?,
+                    ProviderType::OpenAiCompatible => self.openai_chat_stream(request).await?,
+                };
+                if let Some(permit) = permit {
+                    let (tx, rx) = tokio::sync::mpsc::channel(100);
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        let mut inner = inner_rx;
+                        while let Some(item) = inner.recv().await {
+                            if tx.send(item).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    return Ok(rx);
+                }
+                Ok(inner_rx)
+            }
+            .await;
+        let elapsed_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+        match &result {
+            Ok(_) => debug!(
+                protocol = self.provider_type.as_str(),
+                model = %model,
+                elapsed_ms,
+                "AI 流式连接已建立"
+            ),
+            Err(error) => warn!(
+                protocol = self.provider_type.as_str(),
+                model = %model,
+                elapsed_ms,
+                error_kind = error.kind(),
+                error = %error.diagnostic_summary(),
+                "AI 流式请求失败"
+            ),
+        }
+        result
+    }
+
+    fn service_name(&self) -> &str {
+        self.provider_type.as_str()
+    }
+}
+
+impl OpenAiCompatibleProvider {
+    async fn openai_chat(&self, request: ChatRequest) -> Result<ChatResponse, AiError> {
         let aliases = tool_aliases(&request)?;
         let model_name = request
             .model
@@ -575,46 +824,6 @@ impl AiService for OpenAiCompatibleProvider {
         });
         result
     }
-
-    async fn chat_stream(
-        &self,
-        request: ChatRequest,
-    ) -> Result<tokio::sync::mpsc::Receiver<Result<ChatStreamChunk, AiError>>, AiError> {
-        let request = self.prepare_request(request);
-        let permit = match &self.concurrency_gate {
-            Some(sem) => Some(
-                Arc::clone(sem)
-                    .acquire_owned()
-                    .await
-                    .map_err(|_| AiError::RequestFailed("模型并发闸门已关闭".into()))?,
-            ),
-            None => None,
-        };
-        let inner_rx = match self.provider_type {
-            ProviderType::Responses => self.responses_stream(request).await?,
-            ProviderType::Anthropic => self.anthropic_stream(request).await?,
-            ProviderType::Gemini => self.gemini_stream(request).await?,
-            ProviderType::OpenAiCompatible => self.openai_chat_stream(request).await?,
-        };
-        if let Some(permit) = permit {
-            let (tx, rx) = tokio::sync::mpsc::channel(100);
-            tokio::spawn(async move {
-                let _permit = permit;
-                let mut inner = inner_rx;
-                while let Some(item) = inner.recv().await {
-                    if tx.send(item).await.is_err() {
-                        break;
-                    }
-                }
-            });
-            return Ok(rx);
-        }
-        Ok(inner_rx)
-    }
-
-    fn service_name(&self) -> &str {
-        self.provider_type.as_str()
-    }
 }
 
 impl OpenAiCompatibleProvider {
@@ -688,8 +897,10 @@ impl OpenAiCompatibleProvider {
             }
         };
         let (tx, rx) = tokio::sync::mpsc::channel(100);
+        let protocol = self.provider_type;
         tokio::spawn(async move {
-            let outcome = sse::forward(
+            let started = std::time::Instant::now();
+            let summary = sse::forward(
                 response,
                 tx,
                 |data| {
@@ -706,7 +917,8 @@ impl OpenAiCompatibleProvider {
                 tracked,
             )
             .await;
-            attempt.finish(outcome);
+            attempt.finish(summary.outcome);
+            log_stream_summary(protocol, &model_name, started, &summary);
         });
         Ok(rx)
     }
@@ -921,19 +1133,36 @@ fn chat_completions_url(base_url: &str) -> String {
     }
 }
 
+/// 沿 source 链展开 reqwest 底层错误（连接失败、TLS、DNS 等真实原因往往只存在于 cause 中）。
+fn error_chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let detail = cause.to_string();
+        if !detail.is_empty() && !message.contains(&detail) {
+            message.push_str(": ");
+            message.push_str(&detail);
+        }
+        source = cause.source();
+    }
+    message
+}
+
 fn request_error(error: reqwest::Error) -> AiError {
+    let message = error_chain(&error);
     if error.is_timeout() {
-        AiError::Timeout(error.to_string())
+        AiError::Timeout(message)
     } else {
-        AiError::RequestFailed(error.to_string())
+        AiError::RequestFailed(message)
     }
 }
 
 fn response_error(error: reqwest::Error) -> AiError {
+    let message = error_chain(&error);
     if error.is_timeout() {
-        AiError::Timeout(error.to_string())
+        AiError::Timeout(message)
     } else {
-        AiError::ResponseParseFailed(error.to_string())
+        AiError::ResponseParseFailed(message)
     }
 }
 
@@ -1047,18 +1276,34 @@ fn provider_error(status: u16, body: &str) -> AiError {
                 .and_then(|name| name.as_str())
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
-            match (provider, raw) {
+            let mut message = match (provider, raw) {
                 (Some(p), Some(r)) => {
                     let detail: String = r.chars().take(400).collect();
-                    Some(format!("{base} ({p}: {detail})"))
+                    format!("{base} ({p}: {detail})")
                 }
                 (None, Some(r)) => {
                     let detail: String = r.chars().take(400).collect();
-                    Some(format!("{base}: {detail}"))
+                    format!("{base}: {detail}")
                 }
-                (Some(p), None) => Some(format!("{base} ({p})")),
-                (None, None) => Some(base.to_owned()),
+                (Some(p), None) => format!("{base} ({p})"),
+                (None, None) => base.to_owned(),
+            };
+            // 智谱等兼容服务把可定位问题的业务错误码放在 error.code 中（如 1210 温度格式非法）。
+            // 旧实现只取 message，导致日志里只剩一段自然语言，排障时缺少稳定检索键。
+            let code = error.get("code").and_then(|code| {
+                code.as_str()
+                    .map(ToOwned::to_owned)
+                    .or_else(|| code.as_i64().map(|code| code.to_string()))
+                    .or_else(|| code.as_u64().map(|code| code.to_string()))
+            });
+            let code = code
+                .map(|code| code.trim().to_owned())
+                .filter(|code| !code.is_empty());
+            if let Some(code) = code {
+                message.push_str(&format!(" (code {code})"));
             }
+            let message = message.trim();
+            (!message.is_empty()).then(|| message.to_owned())
         })
         .unwrap_or_else(|| body.to_string());
 
