@@ -10,6 +10,7 @@ mod ai;
 mod ai_usage;
 mod ai_web;
 mod assistant;
+mod assistant_memories;
 mod audit;
 pub mod auth;
 mod bot_instances;

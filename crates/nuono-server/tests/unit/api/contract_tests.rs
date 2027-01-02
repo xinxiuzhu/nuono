@@ -5,6 +5,8 @@ mod account_merge;
 mod asset_upload_fault_tests;
 #[path = "assistant.rs"]
 mod assistant;
+#[path = "assistant_memories.rs"]
+mod assistant_memories;
 #[path = "companion.rs"]
 mod companion;
 #[path = "companion_experience.rs"]

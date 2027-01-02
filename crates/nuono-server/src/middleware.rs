@@ -190,6 +190,7 @@ pub(crate) fn route_capability(method: &axum::http::Method, path: &str) -> Capab
     if let Some(rest) = path.strip_prefix("/api/assistant/") {
         let parts: Vec<_> = rest.split('/').collect();
         let card_id = |id: &str| uuid::Uuid::parse_str(id).is_ok();
+        let memory_id = |id: &str| id.parse::<i64>().is_ok_and(|value| value > 0);
         let requirement = match parts.as_slice() {
             // 角色卡写操作在路由层放行给已登录账号，由 companion 处理器结合「允许普通用户自建角色卡」开关与 ManageRuntime 精确鉴权。
             ["cards"] if matches!(*method, Method::GET | Method::POST) => {
@@ -209,6 +210,19 @@ pub(crate) fn route_capability(method: &axum::http::Method, path: &str) -> Capab
                         Method::GET | Method::HEAD | Method::POST | Method::DELETE
                     ) =>
             {
+                Some(Capability::ManageOwnAccount)
+            }
+            // 个人记忆管理在路由层放行给已登录账号，由 assistant_memories 结合站长开关、助手授权与本人归属严格鉴权。
+            ["memories"] if matches!(*method, Method::GET | Method::POST) => {
+                Some(Capability::ManageOwnAccount)
+            }
+            ["memories", id]
+                if memory_id(id)
+                    && matches!(*method, Method::GET | Method::PUT | Method::DELETE) =>
+            {
+                Some(Capability::ManageOwnAccount)
+            }
+            ["memories", id, "pin"] if memory_id(id) && *method == Method::PATCH => {
                 Some(Capability::ManageOwnAccount)
             }
             ["presets"] if *method == Method::GET => Some(Capability::ManageOwnAccount),

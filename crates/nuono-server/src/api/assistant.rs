@@ -25,6 +25,7 @@ use crate::{
 pub(super) fn router() -> axum::Router<AppState> {
     axum::Router::new()
         .merge(super::companion::router())
+        .merge(super::assistant_memories::router())
         .route(
             "/assistant/data/clear-conversation",
             axum::routing::post(clear_conversation),

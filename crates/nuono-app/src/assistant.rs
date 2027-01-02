@@ -12,6 +12,8 @@ pub struct AssistantSettings {
     pub require_grant: bool,
     /// 是否允许普通用户在网页对话中自建、编辑和切换私有角色卡（管理员始终不受限）。
     pub allow_user_custom_cards: bool,
+    /// 是否允许普通用户在个人助手中查看与管理自己角色卡的私有长期记忆（管理员本人始终不受限）。
+    pub allow_user_memory_management: bool,
     pub daily_limit: u32,
     /// 原始完整对话保留的天数（超过此天数后逐步压缩为摘要）。
     pub raw_retention_days: u16,
@@ -25,6 +27,7 @@ impl Default for AssistantSettings {
             enabled: false,
             require_grant: false,
             allow_user_custom_cards: false,
+            allow_user_memory_management: false,
             daily_limit: 0,
             raw_retention_days: 7,
             qq_bot_id: None,
