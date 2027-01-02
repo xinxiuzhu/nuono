@@ -187,7 +187,7 @@ impl AgentRuntime {
         let rerank_model_id = current.rerank_model_id;
         let can_rerank = rerank_model_id.is_some() && self.memory_reranker.is_some();
         let coarse_limit = if can_rerank {
-            limit.saturating_mul(3).clamp(limit, 24)
+            limit.saturating_mul(3).min(24).max(limit)
         } else {
             limit
         };

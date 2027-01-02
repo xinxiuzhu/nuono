@@ -621,12 +621,19 @@ fn up_to_date_summary_lists_each_extension_name_and_status() {
         },
     ];
     let summary = format_up_to_date_summary(&framework, &extensions, None);
-    assert!(summary.contains("插件 alpha（v0.1.0 · 1111111）：已是最新"), "{summary}");
     assert!(
-        summary.contains("插件 WuWaNN（v0.1.3 · 7909210）：已是远端最新（领先商店固定版本 3 个提交）"),
+        summary.contains("插件 alpha（v0.1.0 · 1111111）：已是最新"),
         "{summary}"
     );
-    assert!(summary.contains("适配器 napcat：已跳过（有未提交的本地修改）"), "{summary}");
+    assert!(
+        summary
+            .contains("插件 WuWaNN（v0.1.3 · 7909210）：已是远端最新（领先商店固定版本 3 个提交）"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("适配器 napcat：已跳过（有未提交的本地修改）"),
+        "{summary}"
+    );
 }
 
 #[test]

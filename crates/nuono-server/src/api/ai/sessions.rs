@@ -6,8 +6,8 @@ use axum::extract::State;
 use nuono_app::groups::GroupStore;
 use serde::{Deserialize, Serialize};
 
-use super::private_scope;
 use super::runs::{AgentRunTraceStepResponse, run_operator};
+use super::{private_scope, scope_owned_by_user_id};
 use crate::AppState;
 use crate::api::ApiResponse;
 use crate::api::input::{ApiPath as Path, ApiQuery as Query};
@@ -338,6 +338,7 @@ pub(super) async fn list_ai_sessions(
     caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,
     Query(query): Query<AiSessionListQuery>,
 ) -> crate::api::ApiReply<Vec<AiSessionSummaryResponse>> {
+    let caller_user_id = caller.as_ref().map(|caller| caller.0.user_id);
     if let Err(error) = run_operator(&state, caller).await {
         return ApiResponse::forbidden(error);
     }
@@ -389,9 +390,9 @@ pub(super) async fn list_ai_sessions(
     let mut by_session: HashMap<String, AiSessionSummaryResponse> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
     for run in runs {
-        if run.platform == nuono_app::agent::ACCOUNT_CHAT_PLATFORM
-            || private_scope(&run.history_session_id)
-        {
+        let assistant_session = run.platform == nuono_app::agent::ACCOUNT_CHAT_PLATFORM
+            || private_scope(&run.history_session_id);
+        if assistant_session && !scope_owned_by_user_id(caller_user_id, &run.history_session_id) {
             continue;
         }
         let is_group = is_group_message_type(&run.message_type);
@@ -403,20 +404,29 @@ pub(super) async fn list_ai_sessions(
             existing.run_count = existing.run_count.saturating_add(1);
             continue;
         }
-        let (title, subtitle_id, avatar_url) = resolve_session_identity(
-            is_group,
-            &run.platform,
-            run.group_id,
-            run.user_id,
-            &group_names,
-            &user_nicknames,
-        );
+        let (title, subtitle_id, avatar_url) = if assistant_session {
+            ("个人助手".to_owned(), None, None)
+        } else {
+            resolve_session_identity(
+                is_group,
+                &run.platform,
+                run.group_id,
+                run.user_id,
+                &group_names,
+                &user_nicknames,
+            )
+        };
         let ai_avatar_url = resolve_ai_avatar_url(
             &run.platform,
             run.bot_id,
             run.persona_name.as_deref(),
             &persona_avatars,
         );
+        let persona_name = if assistant_session {
+            Some("个人助手".to_owned())
+        } else {
+            run.persona_name
+        };
         let summary = AiSessionSummaryResponse {
             session_id: run.history_session_id.clone(),
             title,
@@ -428,7 +438,7 @@ pub(super) async fn list_ai_sessions(
             bot_id: run.bot_id,
             group_id: run.group_id,
             user_id: (!is_group).then_some(run.user_id),
-            persona_name: run.persona_name,
+            persona_name,
             run_count: 1,
             last_status: run.status,
             last_model: run.model,
@@ -459,10 +469,13 @@ pub(super) async fn get_ai_session(
     Path(session_id): Path<String>,
     Query(query): Query<AiSessionDetailQuery>,
 ) -> crate::api::ApiReply<AiSessionDetailResponse> {
+    let caller_user_id = caller.as_ref().map(|caller| caller.0.user_id);
     if let Err(error) = run_operator(&state, caller).await {
         return ApiResponse::forbidden(error);
     }
-    if session_id.trim().is_empty() || private_scope(&session_id) {
+    if session_id.trim().is_empty()
+        || (private_scope(&session_id) && !scope_owned_by_user_id(caller_user_id, &session_id))
+    {
         return ApiResponse::not_found("会话不存在");
     }
     let msg_limit = query.limit.unwrap_or(120).clamp(1, 200);
@@ -488,10 +501,7 @@ pub(super) async fn get_ai_session(
     };
     let mut session_runs: Vec<_> = all_runs
         .into_iter()
-        .filter(|run| {
-            run.history_session_id == session_id
-                && run.platform != nuono_app::agent::ACCOUNT_CHAT_PLATFORM
-        })
+        .filter(|run| run.history_session_id == session_id)
         .collect();
     if session_runs.is_empty() && raw_messages.is_empty() {
         return ApiResponse::not_found("会话不存在");
@@ -507,7 +517,12 @@ pub(super) async fn get_ai_session(
         .map(|run| run.platform.clone())
         .unwrap_or_else(|| "onebot".to_owned());
     let bot_id = latest.map(|run| run.bot_id).unwrap_or(0);
-    let persona_name = latest.and_then(|run| run.persona_name.clone());
+    let assistant_session = private_scope(&session_id);
+    let persona_name = if assistant_session {
+        Some("个人助手".to_owned())
+    } else {
+        latest.and_then(|run| run.persona_name.clone())
+    };
     let ai_avatar_url =
         resolve_ai_avatar_url(&platform, bot_id, persona_name.as_deref(), &persona_avatars);
 
@@ -551,14 +566,18 @@ pub(super) async fn get_ai_session(
         }
     }
 
-    let (title, subtitle_id, avatar_url) = resolve_session_identity(
-        is_group,
-        &platform,
-        group_id,
-        user_id,
-        &group_names,
-        &user_nicknames,
-    );
+    let (title, subtitle_id, avatar_url) = if assistant_session {
+        ("个人助手".to_owned(), None, None)
+    } else {
+        resolve_session_identity(
+            is_group,
+            &platform,
+            group_id,
+            user_id,
+            &group_names,
+            &user_nicknames,
+        )
+    };
 
     // 运行列表按时间升序排列，与上下文聊天时间轴保持一致。
     session_runs.reverse();

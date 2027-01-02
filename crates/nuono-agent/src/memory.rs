@@ -87,7 +87,13 @@ pub async fn rank_recall_candidates(
         Err(_) if !policy.forgetting_enabled => HashMap::new(),
         Err(error) => return Err(error),
     };
-    let budget = MemoryRecallBudget::default();
+    let mut budget = MemoryRecallBudget::default();
+    // 单条记忆可能远大于通用检索文档上限（例如完整角色卡全局记忆）。只要不超过整次召回的输出预算，
+    // 就应允许进入排序，而不是让一条较长记忆导致整个作用域的 memory.read 失败。
+    budget.lexical.max_document_bytes = budget
+        .lexical
+        .max_document_bytes
+        .max(budget.max_output_bytes);
     let mut ranked = rank_memories(
         &candidates,
         &allowed,

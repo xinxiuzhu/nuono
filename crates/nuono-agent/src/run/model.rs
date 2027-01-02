@@ -436,57 +436,50 @@ pub(super) fn history_session(run: &AgentRunRecord, state: &Checkpoint) -> Strin
     }
 }
 
-/// 解析本次推理与工具执行生效的自治等级：
-/// - 网页对话与个人助手上限为 `LowRiskTools`；若全局自治仍为 `ReplyOnly`，但在开启长期记忆或联网能力时，
-///   自动放开只读检索工具（`memory.read`、`web.search`、`web.fetch`）以保持与外部平台一致的按需检索体验。
-/// - 第三方插件发起的账号对话保持 `ReplyOnly` 隔离。
+/// 解析本次推理与工具执行生效的自治等级。
+/// 所有平台一律使用全局工具风险等级；子任务与角色能力档位只可进一步收紧，不能按平台额外放宽或隐藏。
 pub(super) fn effective_run_autonomy(
     ctx: &AgentContext,
     child_scope: Option<&ChildScope>,
     cfg: &nuono_app::settings::AIConfig,
 ) -> AutonomyLevel {
-    if let Some(chat) = &ctx.account_chat {
-        if chat.assistant {
-            let capped = cfg.agent_autonomy_level().min(AutonomyLevel::LowRiskTools);
-            if capped == AutonomyLevel::ReplyOnly
-                && (cfg.agent_memory_enabled
-                    || cfg.web.search.enabled
-                    || cfg.web.fetch.enabled
-                    || cfg.image_gen_model_id.is_some()
-                    || cfg.tts_model_id.is_some())
-            {
-                AutonomyLevel::LowRiskTools
-            } else {
-                capped
-            }
-        } else {
-            AutonomyLevel::ReplyOnly
+    let base = child_scope
+        .map(|scope| scope.autonomy.min(cfg.agent_autonomy_level()))
+        .unwrap_or_else(|| cfg.agent_autonomy_level());
+    match ctx.persona.as_ref().map(|persona| persona.capability_tier) {
+        Some(nuono_app::persona::PersonaCapabilityTier::ChatOnly) => AutonomyLevel::ReplyOnly,
+        Some(nuono_app::persona::PersonaCapabilityTier::LowRisk) => {
+            base.min(AutonomyLevel::LowRiskTools)
         }
-    } else {
-        let base = child_scope
-            .map(|scope| scope.autonomy.min(cfg.agent_autonomy_level()))
-            .unwrap_or_else(|| cfg.agent_autonomy_level());
-        match ctx.persona.as_ref().map(|persona| persona.capability_tier) {
-            Some(nuono_app::persona::PersonaCapabilityTier::ChatOnly) => AutonomyLevel::ReplyOnly,
-            Some(nuono_app::persona::PersonaCapabilityTier::LowRisk) => {
-                base.min(AutonomyLevel::LowRiskTools)
-            }
-            Some(nuono_app::persona::PersonaCapabilityTier::FollowGlobal) | None => base,
-        }
+        Some(nuono_app::persona::PersonaCapabilityTier::FollowGlobal) | None => base,
     }
 }
 
-/// 当个人助手因开启长期记忆、联网能力或文生图而在 `ReplyOnly` 下获得内置工具权限时，
-/// 仅放行受控内置工具，不放开其他外部低风险工具。
-pub(super) fn assistant_readonly_subset(
-    ctx: &AgentContext,
-    cfg: &nuono_app::settings::AIConfig,
-) -> bool {
-    ctx.account_chat.as_ref().is_some_and(|chat| chat.assistant)
-        && cfg.agent_autonomy_level() == AutonomyLevel::ReplyOnly
-        && (cfg.agent_memory_enabled
-            || cfg.web.search.enabled
-            || cfg.web.fetch.enabled
-            || cfg.image_gen_model_id.is_some()
-            || cfg.tts_model_id.is_some())
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn account_chat_uses_the_global_autonomy_level() {
+        let assistant = AgentContext::for_assistant(1, "hello".into());
+        let plugin_chat =
+            AgentContext::for_account_chat("plugin", 1, "hello".into(), "system".into());
+        let mut cfg = nuono_app::settings::AIConfig {
+            agent_autonomy: "admin_approved".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            effective_run_autonomy(&assistant, None, &cfg),
+            AutonomyLevel::AdminApproved
+        );
+        assert_eq!(
+            effective_run_autonomy(&plugin_chat, None, &cfg),
+            AutonomyLevel::AdminApproved
+        );
+        cfg.agent_autonomy = "reply_only".into();
+        assert_eq!(
+            effective_run_autonomy(&assistant, None, &cfg),
+            AutonomyLevel::ReplyOnly
+        );
+    }
 }

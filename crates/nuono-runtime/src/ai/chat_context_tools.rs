@@ -578,7 +578,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn search_history_tool_is_strictly_locked_to_current_group_and_hides_on_web() {
+    async fn search_history_tool_is_strictly_locked_to_current_group_and_lists_on_web() {
         let db = nuono_storage::test_support::test_db(2).await;
         let now_ms = nuono_storage::clock::db_now().timestamp_millis();
         for (group_id, sender_id, nickname, content, ts) in [
@@ -627,16 +627,22 @@ mod tests {
                 .iter()
                 .any(|tool| tool.name == SEARCH_HISTORY_TOOL_NAME)
         );
+        let web_ctx = AgentContext::for_assistant(1, "hi".into());
         assert!(
-            !registry
-                .chat_tools_for_context(
-                    &AgentContext::for_assistant(1, "hi".into()),
-                    AutonomyLevel::LowRiskTools,
-                    false
-                )
+            registry
+                .chat_tools_for_context(&web_ctx, AutonomyLevel::LowRiskTools, false)
                 .iter()
                 .any(|tool| tool.name == SEARCH_HISTORY_TOOL_NAME)
         );
+        let denied = registry
+            .execute(
+                SEARCH_HISTORY_TOOL_NAME,
+                AutonomyLevel::LowRiskTools,
+                AgentToolContext::new(web_ctx),
+                json!({"keyword": "漫展"}),
+            )
+            .await;
+        assert_eq!(denied.status, ToolExecutionStatus::Failed);
 
         let exec = registry
             .execute(
@@ -693,16 +699,25 @@ mod tests {
                 .any(|tool| tool.name == MEMBER_INFO_TOOL_NAME)
         );
 
-        // 非查询能力平台（Telegram）与私聊上下文均不暴露群成员信息工具。
+        // 工具按统一风险等级发放：Telegram 上下文也能看到群成员信息工具，但实际查询会在执行时按平台能力拒绝。
         let mut tg_ctx = group_ctx.clone();
         tg_ctx.platform = "telegram".into();
         tg_ctx.bot_id = 9999;
         assert!(
-            !registry
+            registry
                 .chat_tools_for_context(&tg_ctx, AutonomyLevel::LowRiskTools, false)
                 .iter()
                 .any(|tool| tool.name == MEMBER_INFO_TOOL_NAME)
         );
+        let denied = registry
+            .execute(
+                MEMBER_INFO_TOOL_NAME,
+                AutonomyLevel::LowRiskTools,
+                AgentToolContext::new(tg_ctx),
+                json!({}),
+            )
+            .await;
+        assert_eq!(denied.status, ToolExecutionStatus::Failed);
 
         let exec = registry
             .execute(

@@ -30,9 +30,9 @@ use crate::{
 use super::{
     guard::{RunGuard, SteeringInput},
     model::{
-        AgentRunErrorInfo, AgentRunReply, Checkpoint, RunDiagnostics, RunTraceStep,
-        assistant_readonly_subset, autonomy_code, checkpoint_used_memory, effective_run_autonomy,
-        history_session, is_active, push_trace_step, tool_status_code, truncate_trace_text,
+        AgentRunErrorInfo, AgentRunReply, Checkpoint, RunDiagnostics, RunTraceStep, autonomy_code,
+        checkpoint_used_memory, effective_run_autonomy, history_session, is_active,
+        push_trace_step, tool_status_code, truncate_trace_text,
     },
 };
 
@@ -402,6 +402,25 @@ impl AgentRuntime {
                             images: Vec::new(),
                             elapsed_ms: 0,
                         });
+                        if matches!(
+                            execution.status,
+                            ToolExecutionStatus::Failed
+                                | ToolExecutionStatus::Timeout
+                                | ToolExecutionStatus::Rejected
+                        ) {
+                            tracing::warn!(
+                                round = state.rounds,
+                                tool = %execution.tool_name,
+                                status = %tool_status_code(execution.status),
+                                elapsed_ms = execution.elapsed_ms,
+                                error = execution
+                                    .output
+                                    .get("error")
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or_default(),
+                                "工具执行失败"
+                            );
+                        }
                         push_trace_step(
                             &mut state.trace,
                             RunTraceStep {
@@ -529,28 +548,12 @@ impl AgentRuntime {
                 let ai_cfg = cfg.model_config();
                 let autonomy =
                     effective_run_autonomy(&state.context, state.child_scope.as_ref(), &cfg);
-                let readonly_subset = assistant_readonly_subset(&state.context, &cfg);
                 let mut tools = Vec::new();
                 let mut plugin_allowed_cache = std::collections::HashMap::<String, bool>::new();
                 for tool in self
                     .tool_registry
                     .chat_tools_for_context(&state.context, autonomy, cfg.agent_memory_enabled)
                     .into_iter()
-                    .filter(|tool| {
-                        !readonly_subset
-                            || matches!(
-                                tool.name.as_str(),
-                                "memory.read"
-                                    | "web.search"
-                                    | "web.fetch"
-                                    | "media.generate_image"
-                                    | "media.speak"
-                            )
-                    })
-                    .filter(|tool| {
-                        tool.name != "media.generate_image" || cfg.image_gen_model_id.is_some()
-                    })
-                    .filter(|tool| tool.name != "media.speak" || cfg.tts_model_id.is_some())
                     .filter(|tool| policy.allows_tool(&tool.name))
                     .filter(|tool| cfg.web.allows_tool(&tool.name))
                     .filter(|tool| {
@@ -980,15 +983,7 @@ impl AgentRuntime {
                         .finish_run(&mut run, &mut state, "completed", response.content)
                         .await;
                 }
-                if autonomy == AutonomyLevel::ReplyOnly
-                    || (readonly_subset
-                        && response.tool_calls.iter().any(|call| {
-                            !matches!(
-                                call.name.as_str(),
-                                "memory.read" | "web.search" | "web.fetch" | "media.generate_image"
-                            )
-                        }))
-                {
+                if autonomy == AutonomyLevel::ReplyOnly {
                     return self
                         .finish_run(
                             &mut run,

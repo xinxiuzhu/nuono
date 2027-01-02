@@ -176,6 +176,7 @@ async fn administrative_memory_endpoints_cannot_read_or_modify_private_card_memo
         .unwrap();
     let response = list_memories(
         State(fixture.state.clone()),
+        None,
         Query(MemoryQuery {
             scope_type: None,
             scope_key: None,
@@ -193,14 +194,14 @@ async fn administrative_memory_endpoints_cannot_read_or_modify_private_card_memo
     assert!(!body.contains("private preference"));
     assert!(body.contains("game nickname"));
     assert_eq!(
-        get_memory(State(fixture.state.clone()), Path(private.id))
+        get_memory(State(fixture.state.clone()), None, Path(private.id))
             .await
             .into_response()
             .status(),
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        delete_memory(State(fixture.state.clone()), Path(private.id))
+        delete_memory(State(fixture.state.clone()), None, Path(private.id))
             .await
             .into_response()
             .status(),
@@ -209,6 +210,7 @@ async fn administrative_memory_endpoints_cannot_read_or_modify_private_card_memo
     assert_eq!(
         get_memory_graph(
             State(fixture.state.clone()),
+            None,
             Query(MemoryGraphQuery {
                 scope_type: "user".into(),
                 scope_key: private_key.clone(),
@@ -222,6 +224,7 @@ async fn administrative_memory_endpoints_cannot_read_or_modify_private_card_memo
     assert_eq!(
         create_memory(
             State(fixture.state.clone()),
+            None,
             Json(CreateMemoryPayload {
                 scope_type: "user".into(),
                 scope_key: private_key,
@@ -301,11 +304,14 @@ async fn session_summaries_endpoint_excludes_private_account_chat_sessions() {
         })
         .await
         .unwrap();
-    let admin =
-        nuono_runtime::auth::CallerIdentity::new(1, "admin", nuono_runtime::auth::Role::Admin);
+    let other_admin = nuono_runtime::auth::CallerIdentity::new(
+        owner.id + 1,
+        "other-admin",
+        nuono_runtime::auth::Role::Admin,
+    );
     let response = list_session_summaries(
         State(fixture.state.clone()),
-        Some(axum::extract::Extension(admin)),
+        Some(axum::extract::Extension(other_admin)),
         Query(SessionSummaryQuery { limit: Some(50) }),
     )
     .await
@@ -318,5 +324,177 @@ async fn session_summaries_endpoint_excludes_private_account_chat_sessions() {
     assert_eq!(rows[0]["session_id"], public_session);
     assert_eq!(rows[0]["compacted_message_count"], 8);
     assert!(!String::from_utf8_lossy(&body).contains("私人角色卡敏感摘要"));
+    // 所属账号本人可以看到自己的私人角色卡会话摘要。
+    let owner_caller = nuono_runtime::auth::CallerIdentity::new(
+        owner.id,
+        "owner",
+        nuono_runtime::auth::Role::Owner,
+    );
+    let owner_response = list_session_summaries(
+        State(fixture.state.clone()),
+        Some(axum::extract::Extension(owner_caller)),
+        Query(SessionSummaryQuery { limit: Some(50) }),
+    )
+    .await
+    .into_response();
+    assert_eq!(owner_response.status(), StatusCode::OK);
+    let owner_body = to_bytes(owner_response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let owner_json: serde_json::Value = serde_json::from_slice(&owner_body).unwrap();
+    let owner_rows = owner_json["data"].as_array().expect("summaries data array");
+    assert_eq!(owner_rows.len(), 2);
+    assert!(
+        owner_rows
+            .iter()
+            .any(|row| row["summary"] == "私人角色卡敏感摘要")
+    );
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn session_endpoints_show_owner_private_account_chat_runs_only() {
+    use crate::api::ai::sessions::{
+        AiSessionDetailQuery, AiSessionListQuery, get_ai_session, list_ai_sessions,
+    };
+    use crate::api::contract_tests::Fixture;
+    use axum::body::to_bytes;
+    use axum::http::StatusCode;
+
+    let fixture = Fixture::new(false).await;
+    let owner = fixture
+        .state
+        .db
+        .create_user(nuono_runtime::db::NewUser {
+            username: "private-session-owner".into(),
+            email: None,
+            password: "private-session-password".into(),
+            role: "user".into(),
+            status: "active".into(),
+            email_verified: false,
+        })
+        .await
+        .unwrap();
+    let private_session = format!(
+        "{}:context:1",
+        nuono_app::agent::companion_scope_key(owner.id, "00000000-0000-4000-8000-000000000011")
+    );
+    let state_json = serde_json::json!({
+        "context": {
+            "account_chat": {
+                "key": private_session,
+                "system_prompt": "",
+                "personal_context": null,
+                "memory_scope": null,
+                "assistant": true,
+                "turn_id": null
+            },
+            "persona": null,
+            "native": null,
+            "bot_id": 0,
+            "platform": nuono_app::agent::ACCOUNT_CHAT_PLATFORM,
+            "message_type": "private",
+            "user_id": owner.id,
+            "group_id": null,
+            "channel_id": null,
+            "message_id": null,
+            "raw_message": "owner private question",
+            "content": "owner private question"
+        },
+        "messages": [],
+        "pending": [],
+        "steering": [],
+        "rounds": 1,
+        "tool_calls": 0,
+        "tokens": 1,
+        "active_ms": 1,
+        "reply": "owner private reply"
+    })
+    .to_string();
+    fixture
+        .state
+        .db
+        .create_agent_run(nuono_app::agent::store::AgentRunRecord {
+            id: "private-session-run".into(),
+            parent_id: None,
+            session_id: private_session.clone(),
+            status: "completed".into(),
+            state_json,
+            approval_id: None,
+            revision: 1,
+        })
+        .await
+        .unwrap();
+
+    let other_admin = nuono_runtime::auth::CallerIdentity::new(
+        owner.id + 7,
+        "other-admin",
+        nuono_runtime::auth::Role::Admin,
+    );
+    let response = list_ai_sessions(
+        State(fixture.state.clone()),
+        Some(axum::extract::Extension(other_admin.clone())),
+        Query(AiSessionListQuery {
+            scope: None,
+            limit: None,
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["data"].as_array().expect("session list").len(), 0);
+    assert!(!String::from_utf8_lossy(&body).contains("owner private"));
+    let hidden_detail = get_ai_session(
+        State(fixture.state.clone()),
+        Some(axum::extract::Extension(other_admin)),
+        Path(private_session.clone()),
+        Query(AiSessionDetailQuery { limit: Some(20) }),
+    )
+    .await
+    .into_response();
+    assert_eq!(hidden_detail.status(), StatusCode::NOT_FOUND);
+
+    let owner_caller = nuono_runtime::auth::CallerIdentity::new(
+        owner.id,
+        "owner",
+        nuono_runtime::auth::Role::Owner,
+    );
+    let owner_response = list_ai_sessions(
+        State(fixture.state.clone()),
+        Some(axum::extract::Extension(owner_caller.clone())),
+        Query(AiSessionListQuery {
+            scope: None,
+            limit: None,
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(owner_response.status(), StatusCode::OK);
+    let owner_body = to_bytes(owner_response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let owner_json: serde_json::Value = serde_json::from_slice(&owner_body).unwrap();
+    let sessions = owner_json["data"].as_array().expect("session list");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["session_id"], private_session);
+    assert_eq!(sessions[0]["title"], "个人助手");
+    assert_eq!(sessions[0]["scope"], "private");
+    assert_eq!(sessions[0]["run_count"], 1);
+
+    let detail = get_ai_session(
+        State(fixture.state.clone()),
+        Some(axum::extract::Extension(owner_caller)),
+        Path(private_session),
+        Query(AiSessionDetailQuery { limit: Some(20) }),
+    )
+    .await
+    .into_response();
+    assert_eq!(detail.status(), StatusCode::OK);
+    let detail_body = to_bytes(detail.into_body(), usize::MAX).await.unwrap();
+    let detail_json: serde_json::Value = serde_json::from_slice(&detail_body).unwrap();
+    assert_eq!(detail_json["data"]["title"], "个人助手");
+    assert_eq!(detail_json["data"]["runs"][0]["id"], "private-session-run");
     fixture.close().await;
 }

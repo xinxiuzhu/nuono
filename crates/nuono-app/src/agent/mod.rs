@@ -639,13 +639,14 @@ impl AgentContext {
 
     /// 返回当前对话允许读取的长期记忆作用域。
     ///
-    /// 个人会话与群会话默认严格隔离：
-    /// - 账号级个人助手仅读取其专属角色卡作用域；
-    /// - 群聊与频道仅读取全局记忆、本群会话记忆与本群记忆，绝不拉取发言人的私聊个人记忆；
-    /// - 外部私聊读取全局记忆、当前会话记忆与该用户个人记忆。
+    /// 全局记忆对所有平台与对话开放；账号级个人助手额外读取其专属角色卡作用域，
+    /// 群聊与频道读取本群作用域，个人会话额外读取当前用户作用域；不同私人作用域之间仍不互通。
     pub fn readable_memory_scopes(&self) -> Vec<(String, String)> {
         if self.account_chat.is_some() {
-            return vec![("user".to_owned(), self.user_scope_key())];
+            return vec![
+                ("global".to_owned(), "global".to_owned()),
+                ("user".to_owned(), self.user_scope_key()),
+            ];
         }
         let mut scopes = vec![
             ("global".to_owned(), "global".to_owned()),
@@ -784,5 +785,18 @@ mod personal_profile_tests {
             ..profile
         });
         assert!(opt_out.account_chat.unwrap().personal_context.is_none());
+    }
+}
+
+#[cfg(test)]
+mod memory_scope_tests {
+    use super::*;
+
+    #[test]
+    fn personal_assistant_reads_global_memory_and_its_own_scope() {
+        let ctx = AgentContext::for_assistant(7, "hello".into());
+        let scopes = ctx.readable_memory_scopes();
+        assert!(scopes.contains(&("global".to_owned(), "global".to_owned())));
+        assert!(scopes.contains(&("user".to_owned(), ctx.user_scope_key())));
     }
 }

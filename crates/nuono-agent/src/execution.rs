@@ -163,23 +163,9 @@ impl ToolExecutionService {
         } else {
             None
         };
-        // 若等待期间全局配置的自主等级被调低，未获人工特批的模型调用需按较低的等级执行；
-        // 个人助手在对应能力（长期记忆/联网）启用时允许只读检索工具，保持与外部平台体验一致。
+        // 若等待期间全局配置的自主等级被调低，未获人工特批的模型调用需按较低的等级执行。
         let current = self.config.ai_settings().await;
-        let assistant_readonly_allowed =
-            ctx.account_chat.as_ref().is_some_and(|chat| chat.assistant)
-                && ((name == "memory.read" && current.agent_memory_enabled)
-                    || (name == "web.search" && current.web.search.enabled)
-                    || (name == "web.fetch" && current.web.fetch.enabled)
-                    || (name == "media.generate_image" && current.image_gen_model_id.is_some())
-                    || (name == "media.speak" && current.tts_model_id.is_some()));
-        let global_cap = if assistant_readonly_allowed {
-            current
-                .agent_autonomy_level()
-                .max(AutonomyLevel::LowRiskTools)
-        } else {
-            current.agent_autonomy_level()
-        };
+        let global_cap = current.agent_autonomy_level();
         let autonomy = if approved {
             autonomy
         } else {

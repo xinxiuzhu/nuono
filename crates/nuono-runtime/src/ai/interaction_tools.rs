@@ -718,7 +718,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn poke_tool_only_exposes_on_poke_capable_connections() {
+    async fn poke_tool_lists_uniformly_and_validates_capability_at_execution() {
         let router = Arc::new(RuntimeActionRouter::new());
         let sink = Arc::new(RecordingSink::default());
         router.register(
@@ -761,11 +761,12 @@ mod tests {
                 .chat_tools_for_context(&onebot_group, AutonomyLevel::ReplyOnly, false)
                 .is_empty()
         );
-        // 频道与 Web 个人助手不暴露戳一戳工具。
+        // 工具按统一风险等级发放：频道与 Web 个人助手也能看到戳一戳工具，执行时再校验平台能力。
         assert!(
             registry
                 .chat_tools_for_context(&onebot_channel, AutonomyLevel::LowRiskTools, false)
-                .is_empty()
+                .iter()
+                .any(|tool| tool.name == POKE_TOOL_NAME)
         );
         assert!(
             registry
@@ -774,10 +775,11 @@ mod tests {
                     AutonomyLevel::LowRiskTools,
                     false
                 )
-                .is_empty()
+                .iter()
+                .any(|tool| tool.name == POKE_TOOL_NAME)
         );
 
-        // 非 OneBot 平台（官Q、飞书、Telegram）不暴露戳一戳工具，直接调用也会被拒绝。
+        // 非 OneBot 平台（官Q、飞书、Telegram）同样列出工具，直接调用由工具自身按平台能力拒绝。
         for (platform, bot_id) in [("qq_official", 0), ("feishu", 0), ("telegram", 9999)] {
             let mut ctx = onebot_group.clone();
             ctx.platform = platform.into();
@@ -785,7 +787,8 @@ mod tests {
             assert!(
                 registry
                     .chat_tools_for_context(&ctx, AutonomyLevel::LowRiskTools, false)
-                    .is_empty()
+                    .iter()
+                    .any(|tool| tool.name == POKE_TOOL_NAME)
             );
             let exec = registry
                 .execute(
@@ -795,7 +798,12 @@ mod tests {
                     json!({}),
                 )
                 .await;
-            assert_eq!(exec.status, ToolExecutionStatus::Rejected);
+            assert_eq!(exec.status, ToolExecutionStatus::Failed);
+            assert!(
+                exec.output["error"]
+                    .as_str()
+                    .is_some_and(|error| error.contains("戳一戳"))
+            );
         }
     }
 
@@ -906,7 +914,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn react_tool_normalizes_emojis_respects_platform_and_deduplicates() {
+    async fn react_tool_normalizes_emojis_and_validates_context_at_execution() {
         assert_eq!(normalize_onebot_emoji_id("👍").unwrap(), "76");
         assert_eq!(normalize_onebot_emoji_id("❤️").unwrap(), "66");
         assert_eq!(normalize_onebot_emoji_id("笑哭").unwrap(), "128514");
@@ -929,13 +937,22 @@ mod tests {
         register(&registry, router);
 
         let mut group_ctx = onebot_group_ctx(10000, 30001, 20001);
-        // 缺少 message_id（如戳一戳提醒事件）时隐藏表情回应工具。
+        // 工具按统一风险等级发放：缺少 message_id 时仍会列出，执行时再由工具校验消息上下文。
         assert!(
-            !registry
+            registry
                 .chat_tools_for_context(&group_ctx, AutonomyLevel::LowRiskTools, false)
                 .iter()
                 .any(|tool| tool.name == REACT_TOOL_NAME)
         );
+        let missing_message = registry
+            .execute(
+                REACT_TOOL_NAME,
+                AutonomyLevel::LowRiskTools,
+                AgentToolContext::new(group_ctx.clone()),
+                json!({"emoji": "👍"}),
+            )
+            .await;
+        assert_eq!(missing_message.status, ToolExecutionStatus::Failed);
         group_ctx.message_id = Some("88001".into());
         assert!(
             registry
@@ -944,16 +961,25 @@ mod tests {
                 .any(|tool| tool.name == REACT_TOOL_NAME)
         );
 
-        // 非 OneBot 平台隐藏并拒绝表情回应。
+        // 非 OneBot 平台同样列出工具，执行时由工具按平台能力拒绝。
         let mut qq_ctx = group_ctx.clone();
         qq_ctx.platform = "qq_official".into();
         qq_ctx.bot_id = 0;
         assert!(
-            !registry
+            registry
                 .chat_tools_for_context(&qq_ctx, AutonomyLevel::LowRiskTools, false)
                 .iter()
                 .any(|tool| tool.name == REACT_TOOL_NAME)
         );
+        let unsupported = registry
+            .execute(
+                REACT_TOOL_NAME,
+                AutonomyLevel::LowRiskTools,
+                AgentToolContext::new(qq_ctx),
+                json!({"emoji": "👍"}),
+            )
+            .await;
+        assert_eq!(unsupported.status, ToolExecutionStatus::Failed);
 
         // 1. 默认回应当前消息。
         let first = registry

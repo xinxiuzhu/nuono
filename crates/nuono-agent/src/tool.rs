@@ -98,16 +98,11 @@ impl ToolRegistry {
     pub(super) fn plan(&self, name: &str, ctx: &AgentContext, input: &Value) -> ToolPlan {
         let tool = self.tools.get(name).map(|entry| entry.value().clone());
         let risk = tool.as_ref().map(|entry| entry.tool.risk_level());
-        let availability_error = tool
+        let input_error = tool
             .as_ref()
-            .filter(|entry| !entry.tool.is_available(ctx))
-            .map(|_| format!("工具 {name} 在当前平台或会话中不可用"));
-        let input_error = availability_error.or_else(|| {
-            tool.as_ref()
-                .and_then(|entry| entry.input.as_ref())
-                .and_then(|schema| schema.validate(input).err())
-                .map(|error| error.to_string())
-        });
+            .and_then(|entry| entry.input.as_ref())
+            .and_then(|schema| schema.validate(input).err())
+            .map(|error| error.to_string());
         let scheduling = tool
             .as_ref()
             .filter(|_| input_error.is_none())
@@ -265,10 +260,10 @@ impl ToolRegistry {
             .collect()
     }
 
-    /// 生成对当前会话上下文可见的工具列表，同时按自主等级、记忆开关与上下文可用性过滤。
+    /// 生成对当前会话可见的工具列表，仅按自主等级、记忆开关与工具开关过滤；平台和会话能力由工具执行时自行校验。
     pub fn chat_tools_for_context(
         &self,
-        ctx: &AgentContext,
+        _ctx: &AgentContext,
         autonomy_level: AutonomyLevel,
         memory_enabled: bool,
     ) -> Vec<ChatTool> {
@@ -283,7 +278,6 @@ impl ToolRegistry {
             .filter(|entry| {
                 entry.tool.risk_level().allowed_by(autonomy_level)
                     && memory_tool_rejection(entry.tool.name(), memory_enabled).is_none()
-                    && entry.tool.is_available(ctx)
             })
             .map(|entry| {
                 ChatTool::new(
@@ -1396,7 +1390,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn context_unavailable_tool_is_hidden_and_rejected_on_execution() {
+    async fn context_restricted_tools_are_listed_and_validate_at_execution() {
         struct OneBotOnlyTool;
 
         #[async_trait]
@@ -1417,7 +1411,10 @@ mod tests {
                 ctx.platform == "onebot"
             }
 
-            async fn call(&self, _ctx: AgentToolContext, _input: Value) -> Result<Value> {
+            async fn call(&self, ctx: AgentToolContext, _input: Value) -> Result<Value> {
+                if ctx.agent.platform != "onebot" {
+                    return Err(NuonoError::Validation("only available on onebot".into()));
+                }
                 Ok(json!({"ok": true}))
             }
         }
@@ -1436,7 +1433,8 @@ mod tests {
 
         let feishu_tools =
             registry.chat_tools_for_context(&feishu_ctx, AutonomyLevel::LowRiskTools, false);
-        assert!(feishu_tools.is_empty());
+        assert_eq!(feishu_tools.len(), 1);
+        assert_eq!(feishu_tools[0].name, "interaction.test_onebot_only");
 
         let ok = registry
             .execute(
@@ -1448,7 +1446,7 @@ mod tests {
             .await;
         assert_eq!(ok.status, ToolExecutionStatus::Succeeded);
 
-        let rejected = registry
+        let failed = registry
             .execute(
                 "interaction.test_onebot_only",
                 AutonomyLevel::LowRiskTools,
@@ -1456,6 +1454,11 @@ mod tests {
                 json!({}),
             )
             .await;
-        assert_eq!(rejected.status, ToolExecutionStatus::Rejected);
+        assert_eq!(failed.status, ToolExecutionStatus::Failed);
+        assert!(
+            failed.output["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("only available on onebot"))
+        );
     }
 }

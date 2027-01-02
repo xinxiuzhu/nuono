@@ -150,7 +150,7 @@ async fn setup_runtime(
         model: "fixture-model".into(),
         api_key: Some("fixture-key".into()),
         provider_health_fuse_enabled: false,
-        agent_autonomy: "reply_only".into(),
+        agent_autonomy: "low_risk_tools".into(),
         agent_memory_enabled: true,
         agent_memory_auto_extract_enabled: true,
         agent_memory_policy: MemoryPolicy {
@@ -341,7 +341,7 @@ async fn web_personal_chat_uses_unified_memory_compaction_sleep_evolution_and_pr
         "显式“记住：”在个人助手对话中应写入热记忆"
     );
 
-    // 2. 全局为 ReplyOnly 时，个人助手仍放行只读 memory.read 按需召回冷记忆，且不暴露写入工具。
+    // 2. 全局为 LowRiskTools 时，个人助手按统一风险等级放行只读 memory.read，不暴露需要审批的 memory.write。
     let t2 = companion_turn(
         "turn-2",
         &scope_key,
@@ -384,11 +384,11 @@ async fn web_personal_chat_uses_unified_memory_compaction_sleep_evolution_and_pr
         .collect::<Vec<_>>();
     assert!(
         tool_names.contains(&"memory.read"),
-        "ReplyOnly 下个人助手应暴露只读 memory.read，实际: {tool_names:?}"
+        "LowRiskTools 下个人助手应暴露只读 memory.read，实际: {tool_names:?}"
     );
     assert!(
         !tool_names.contains(&"memory.write"),
-        "ReplyOnly 下绝不能暴露 memory.write，实际: {tool_names:?}"
+        "LowRiskTools 下绝不能暴露 memory.write，实际: {tool_names:?}"
     );
     let tool_msg = reqs_t2[1]
         .messages

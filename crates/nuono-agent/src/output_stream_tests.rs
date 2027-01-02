@@ -344,7 +344,7 @@ async fn web_assistant_streams_with_web_search_tool_and_reports_active_tools() {
     {
         let ai = cfg.0.get_mut().unwrap();
         ai.assistant.enabled = true;
-        ai.agent_autonomy = "reply_only".into();
+        ai.agent_autonomy = "low_risk_tools".into();
         ai.web.search.enabled = true;
     }
     let tools = ToolRegistry::new();

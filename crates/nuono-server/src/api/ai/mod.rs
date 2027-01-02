@@ -40,15 +40,27 @@ pub(super) fn private_scope(key: &str) -> bool {
     key.starts_with(nuono_app::agent::ACCOUNT_CHAT_PREFIX)
 }
 
-pub(super) async fn public_memory(
+/// 账号私有作用域只对所属账号本人可见，其他管理员仍然看不到。
+pub(super) fn scope_owned_by_user_id(caller_user_id: Option<i64>, scope_key: &str) -> bool {
+    private_scope(scope_key)
+        && caller_user_id
+            .is_some_and(|user_id| nuono_app::agent::account_chat_owner(scope_key) == Some(user_id))
+}
+
+pub(super) fn scope_visible_to_user_id(caller_user_id: Option<i64>, scope_key: &str) -> bool {
+    !private_scope(scope_key) || scope_owned_by_user_id(caller_user_id, scope_key)
+}
+
+pub(super) async fn visible_memory(
     state: &AppState,
     id: i64,
+    caller_user_id: Option<i64>,
 ) -> nuono_runtime::error::Result<Option<nuono_runtime::entity::agent_memories::Model>> {
     Ok(state
         .db
         .get_agent_memory(id)
         .await?
-        .filter(|row| !private_scope(&row.scope_key)))
+        .filter(|row| scope_visible_to_user_id(caller_user_id, &row.scope_key)))
 }
 
 pub fn router() -> axum::Router<AppState> {

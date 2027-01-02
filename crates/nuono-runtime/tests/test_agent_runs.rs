@@ -366,6 +366,7 @@ async fn account_conversation_reuses_owned_history_and_memory_with_reply_only_ac
     {
         let mut cfg = h.config.0.write().await;
         cfg.agent_allowed_platforms = vec![ACCOUNT_CHAT_PLATFORM.into()];
+        cfg.agent_autonomy = "reply_only".into();
         cfg.agent_memory_enabled = true;
         cfg.agent_memory_auto_extract_enabled = true;
     }
@@ -436,12 +437,15 @@ async fn account_conversation_reuses_owned_history_and_memory_with_reply_only_ac
                 |message| message.role == MessageRole::Assistant && message.content == "记下了"
             )
         );
-        assert!(requests.iter().all(|request| {
-            request
-                .messages
-                .iter()
-                .all(|message| !message.content.contains("PLATFORM_ONLY"))
-        }));
+        assert!(
+            requests.iter().all(|request| {
+                request
+                    .messages
+                    .iter()
+                    .any(|message| message.content.contains("PLATFORM_ONLY"))
+            }),
+            "全局记忆应对所有账号对话可读"
+        );
         assert!(
             requests[2]
                 .messages

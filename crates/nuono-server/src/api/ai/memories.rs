@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::config::normalize_policy_list;
 use super::runs::run_operator;
-use super::{private_scope, public_memory};
+use super::{private_scope, scope_visible_to_user_id, visible_memory};
 use crate::AppState;
 use crate::api::ApiResponse;
 use crate::api::input::{ApiJson as Json, ApiPath as Path, ApiQuery as Query};
@@ -26,9 +26,11 @@ pub struct MemoryGraphQuery {
 
 pub(super) async fn get_memory_graph(
     State(state): State<AppState>,
+    caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,
     Query(query): Query<MemoryGraphQuery>,
 ) -> crate::api::ApiReply<serde_json::Value> {
-    if private_scope(query.scope_key.trim()) {
+    let caller_user_id = caller.as_ref().map(|caller| caller.0.user_id);
+    if !scope_visible_to_user_id(caller_user_id, query.scope_key.trim()) {
         return ApiResponse::not_found("记忆不存在");
     }
     let Some(scope_type) = normalize_memory_scope(&query.scope_type) else {
@@ -125,18 +127,15 @@ pub(super) async fn list_session_summaries(
     caller: Option<axum::extract::Extension<nuono_app::auth::CallerIdentity>>,
     Query(query): Query<SessionSummaryQuery>,
 ) -> crate::api::ApiReply<Vec<SessionSummaryResponse>> {
+    let caller_user_id = caller.as_ref().map(|caller| caller.0.user_id);
     if let Err(e) = run_operator(&state, caller).await {
         return ApiResponse::forbidden(e);
     }
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
-    match state
-        .db
-        .list_session_summaries(Some(nuono_app::agent::ACCOUNT_CHAT_PREFIX), limit)
-        .await
-    {
+    match state.db.list_session_summaries(None, limit).await {
         Ok(rows) => ApiResponse::ok(
             rows.into_iter()
-                .filter(|row| !private_scope(&row.session_id))
+                .filter(|row| scope_visible_to_user_id(caller_user_id, &row.session_id))
                 .map(|row| SessionSummaryResponse {
                     session_id: row.session_id,
                     summary: row.summary,
@@ -309,10 +308,11 @@ pub(super) async fn pin_memory(
     Path(id): Path<i64>,
     Json(body): Json<PinMemoryPayload>,
 ) -> crate::api::ApiReply<serde_json::Value> {
+    let caller_user_id = caller.as_ref().map(|caller| caller.0.user_id);
     if let Err(e) = run_operator(&state, caller).await {
         return ApiResponse::forbidden(e);
     }
-    match public_memory(&state, id).await {
+    match visible_memory(&state, id, caller_user_id).await {
         Ok(Some(_)) => {}
         Ok(None) => return ApiResponse::not_found("记忆不存在"),
         Err(error) => return ApiResponse::from_err(&error),
@@ -384,8 +384,10 @@ pub struct UpdateMemoryPayload {
 
 pub(super) async fn list_memories(
     State(state): State<AppState>,
+    caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,
     Query(query): Query<MemoryQuery>,
 ) -> crate::api::ApiReply<Vec<MemoryResponse>> {
+    let caller_user_id = caller.as_ref().map(|caller| caller.0.user_id);
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
     let scope_type = query.scope_type.as_deref().and_then(normalize_memory_scope);
     let scope_key = query
@@ -411,7 +413,7 @@ pub(super) async fn list_memories(
 
     let rows: Vec<_> = rows
         .into_iter()
-        .filter(|row| !private_scope(&row.scope_key))
+        .filter(|row| scope_visible_to_user_id(caller_user_id, &row.scope_key))
         .collect();
     let cfg = state.config.snapshot().await;
     let profiles = match state
@@ -450,9 +452,11 @@ pub(super) async fn list_memories(
 
 pub(super) async fn get_memory(
     State(state): State<AppState>,
+    caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,
     Path(id): Path<i64>,
 ) -> crate::api::ApiReply<MemoryResponse> {
-    match public_memory(&state, id).await {
+    let caller_user_id = caller.as_ref().map(|caller| caller.0.user_id);
+    match visible_memory(&state, id, caller_user_id).await {
         Ok(Some(row)) => match memory_response_current(&state, row).await {
             Ok(response) => ApiResponse::ok(response),
             Err(e) => ApiResponse::from_err(&e),
@@ -464,13 +468,15 @@ pub(super) async fn get_memory(
 
 pub(super) async fn create_memory(
     State(state): State<AppState>,
+    caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,
     Json(body): Json<CreateMemoryPayload>,
 ) -> crate::api::ApiReply<MemoryResponse> {
+    let caller_user_id = caller.as_ref().map(|caller| caller.0.user_id);
     let Some(scope_type) = normalize_memory_scope(&body.scope_type) else {
         return ApiResponse::bad_request("scope_type 只允许 session/user/group/global".to_string());
     };
     let scope_key = body.scope_key.trim().to_string();
-    if private_scope(&scope_key) {
+    if !scope_visible_to_user_id(caller_user_id, &scope_key) {
         return ApiResponse::not_found("记忆不存在");
     }
     let memory_key = body.memory_key.trim().to_string();
@@ -523,15 +529,32 @@ pub(super) async fn create_memory(
 
 pub(super) async fn update_memory(
     State(state): State<AppState>,
+    caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,
     Path(id): Path<i64>,
     Json(body): Json<UpdateMemoryPayload>,
 ) -> crate::api::ApiReply<MemoryResponse> {
-    match public_memory(&state, id).await {
-        Ok(Some(_)) => {}
+    let caller_user_id = caller.as_ref().map(|caller| caller.0.user_id);
+    let existing = match visible_memory(&state, id, caller_user_id).await {
+        Ok(Some(row)) => row,
         Ok(None) => return ApiResponse::not_found("记忆不存在"),
         Err(error) => return ApiResponse::from_err(&error),
-    }
-    if body
+    };
+    if private_scope(&existing.scope_key) {
+        let changed_type = body
+            .scope_type
+            .as_deref()
+            .and_then(normalize_memory_scope)
+            .is_some_and(|scope_type| scope_type != existing.scope_type);
+        let changed_key = body
+            .scope_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .is_some_and(|key| key != existing.scope_key);
+        if changed_type || changed_key {
+            return ApiResponse::bad_request("私有角色卡记忆不能更改作用域");
+        }
+    } else if body
         .scope_key
         .as_deref()
         .is_some_and(|key| private_scope(key.trim()))
@@ -607,9 +630,11 @@ pub(super) async fn update_memory(
 
 pub(super) async fn delete_memory(
     State(state): State<AppState>,
+    caller: Option<axum::extract::Extension<nuono_runtime::auth::CallerIdentity>>,
     Path(id): Path<i64>,
 ) -> crate::api::ApiReply<()> {
-    let before = match public_memory(&state, id).await {
+    let caller_user_id = caller.as_ref().map(|caller| caller.0.user_id);
+    let before = match visible_memory(&state, id, caller_user_id).await {
         Ok(Some(row)) => row,
         Ok(None) => return ApiResponse::not_found("记忆不存在"),
         Err(error) => return ApiResponse::from_err(&error),

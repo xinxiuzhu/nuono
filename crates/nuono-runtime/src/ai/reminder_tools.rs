@@ -770,17 +770,18 @@ mod tests {
         let ctx_a = onebot_group_ctx(10000, 30001, 20001);
         let ctx_b = onebot_group_ctx(10000, 30001, 20002);
 
-        // Web 个人助手不暴露聊天提醒工具；群聊在 LowRiskTools 下暴露全部 3 个工具。
-        assert!(
-            !registry
-                .chat_tools_for_context(
-                    &AgentContext::for_assistant(1, "hi".into()),
-                    AutonomyLevel::LowRiskTools,
-                    false
-                )
-                .iter()
-                .any(|tool| tool.name.starts_with("reminder."))
+        // 工具按统一风险等级发放：Web 个人助手在 LowRiskTools 下也能看到全部 3 个提醒工具，实际执行时再校验投递能力。
+        let assistant_tools = registry.chat_tools_for_context(
+            &AgentContext::for_assistant(1, "hi".into()),
+            AutonomyLevel::LowRiskTools,
+            false,
         );
+        for name in [CREATE_TOOL_NAME, LIST_TOOL_NAME, CANCEL_TOOL_NAME] {
+            assert!(
+                assistant_tools.iter().any(|tool| tool.name == name),
+                "Web 个人助手应看到提醒工具 {name}"
+            );
+        }
         let exposed: Vec<String> = registry
             .chat_tools_for_context(&ctx_a, AutonomyLevel::LowRiskTools, false)
             .into_iter()
